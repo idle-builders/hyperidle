@@ -5,11 +5,30 @@ import type {
 	BakedContextBundle,
 	BakedSessionResumeRequest,
 	ModelTier,
+	ServerSessionOutcome,
 	SessionOutcome,
 } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import type { ConversationMessage, SessionMetrics } from "@hyperidle/harness-protocol";
 import type { AgentSessionRequest, RunnerDb } from "@hyperidle/runner-db";
+
+/** Payload a session-lifecycle reporter sends to the server for one state transition. */
+export interface SessionReportInput {
+	readonly agentId: string;
+	readonly sessionId: string;
+	readonly taskId: string | null;
+	readonly state: "queued" | "running" | "ended";
+	readonly outcome?: ServerSessionOutcome;
+	readonly handoverNotes?: string | null;
+	readonly failureReason?: string | null;
+	readonly tokensJson?: string | null;
+	readonly attempt?: number;
+}
+
+/** Optional port: report session lifecycle to the server. Absent → no server-side session record. */
+export interface SessionReporter {
+	report(input: SessionReportInput): Promise<void>;
+}
 
 /** Deps `HarnessPort`'s two methods need. `TDb` is the composition root's real DB type. */
 export interface HarnessPortDeps<TDb = unknown> {
@@ -178,6 +197,8 @@ export interface RuntimePorts {
 	readonly sessionLifecycle: RunOrchestrationSessionLifecycleRuntime;
 	/** Test-only execution seam; production runSession binds the internal provisioner. */
 	readonly sessionProvisioner?: RunOrchestrationSessionProvisioner;
+	/** Optional: forward session lifecycle events to the server. Absent → no server-side mirror. */
+	readonly sessionReporter?: SessionReporter;
 }
 
 export type RunResult =

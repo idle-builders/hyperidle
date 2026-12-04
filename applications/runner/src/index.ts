@@ -364,6 +364,20 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		actionTools: () => coreTools,
 		editDocument,
 		searchDocuments,
+		reportSession: async (input) => {
+			const key = runner.keyFor(input.agentId);
+			if (!key) return;
+			const { agentId, sessionId, ...rest } = input;
+			await door.call(key, "edit_session", { id: sessionId, ...rest }).catch((err: unknown) => {
+				logger.error("edit_session report failed", {
+					agentId,
+					sessionId,
+					state: input.state,
+					errorName: err instanceof Error ? err.name : typeof err,
+					errorMessage: err instanceof Error ? err.message : String(err),
+				});
+			});
+		},
 	});
 	const runRuntime = await composition.startRuntime(
 		composition.runtimeDeps(runnerDb, eventBus, {

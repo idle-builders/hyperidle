@@ -37,6 +37,8 @@ export type {
 	RuntimeDeps,
 	RuntimeHandle,
 	RuntimePorts,
+	SessionReporter,
+	SessionReportInput,
 } from "./contracts.js";
 export { endRunForHandoff } from "./end-run-for-handoff.js";
 export { startWatcher } from "./file-watcher.js";

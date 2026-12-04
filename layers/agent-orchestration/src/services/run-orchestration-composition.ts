@@ -18,10 +18,15 @@ import {
 	type RuntimeDeps,
 	type RuntimePorts,
 	runSession as runSessionInternal,
+	type SessionReporter,
+	type SessionReportInput,
 	startRuntime as startRuntimeInternal,
 	startWatcher,
 	transitionRun as transitionRunInternal,
 } from "@hyperidle/run-orchestration";
+
+export type { SessionReportInput } from "@hyperidle/run-orchestration";
+
 import type { RunnerDb } from "@hyperidle/runner-db";
 import {
 	claimSessionRequest,
@@ -238,18 +243,21 @@ const sessionLifecyclePort: SessionLifecycleRuntime = {
 	},
 };
 
-const runOrchestrationPorts: RuntimePorts = {
-	sessionRequests: {
-		claimSessionRequest,
-		findSessionRequest,
-		listSessionRequests,
-		releaseClaim,
-		renewClaim,
-		transitionSessionRequest,
-		abortSessionRun: (sessionId, reason) => sessionRunRegistry.abort(sessionId, reason),
-	},
-	sessionLifecycle: sessionLifecyclePort,
-};
+function buildOrchestrationPorts(sessionReporter?: SessionReporter): RuntimePorts {
+	return {
+		sessionRequests: {
+			claimSessionRequest,
+			findSessionRequest,
+			listSessionRequests,
+			releaseClaim,
+			renewClaim,
+			transitionSessionRequest,
+			abortSessionRun: (sessionId, reason) => sessionRunRegistry.abort(sessionId, reason),
+		},
+		sessionLifecycle: sessionLifecyclePort,
+		...(sessionReporter ? { sessionReporter } : {}),
+	};
+}
 
 // One composition: runtimeDeps/runSession/startRuntime bound to execution adapters.
 export interface RunOrchestrationComposition {
@@ -272,6 +280,8 @@ export function buildRunOrchestrationComposition(config: {
 	// Document runners for writeback; absent → no writeback port (bare-app fixture / eval).
 	readonly editDocument?: RunOrchestrationEditDocument;
 	readonly searchDocuments?: RunOrchestrationSearchDocuments;
+	// Optional: report session lifecycle events to the server via edit_session.
+	readonly reportSession?: (input: SessionReportInput) => Promise<void>;
 }): RunOrchestrationComposition {
 	const sessionLifecyclePorts = buildSessionLifecyclePorts(
 		config.harnessRuntime,
@@ -283,6 +293,12 @@ export function buildRunOrchestrationComposition(config: {
 		config.editDocument && config.searchDocuments
 			? buildDocumentWritebackPort(config.editDocument, config.searchDocuments)
 			: undefined;
+
+	const sessionReporter: SessionReporter | undefined = config.reportSession
+		? { report: config.reportSession }
+		: undefined;
+
+	const orchestrationPorts = buildOrchestrationPorts(sessionReporter);
 
 	function runtimeDeps(
 		db: RunnerDb,
@@ -297,7 +313,7 @@ export function buildRunOrchestrationComposition(config: {
 			eventBus,
 			...rest,
 			...(runtime ? { runtime: runtime as RuntimeInput } : {}),
-			ports: overrides.ports ?? runOrchestrationPorts,
+			ports: overrides.ports ?? orchestrationPorts,
 			composition: {
 				context: contextPorts,
 				provisioner: sessionLifecyclePorts,
