@@ -388,7 +388,7 @@ export const inbox = pgTable(
 			.where(sql`${table.readAt} IS NULL`),
 		check(
 			"inbox_reason_ck",
-			sql`${table.reason} IN ('subscription', 'message', 'task_run', 'task_stop', 'review_answered')`,
+			sql`${table.reason} IN ('subscription', 'message', 'task_run', 'task_stop', 'review_answered', 'stop')`,
 		),
 	],
 );

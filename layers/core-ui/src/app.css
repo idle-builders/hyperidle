@@ -209,6 +209,22 @@ button.chip--quiet:hover {
 .huddle-banner span {
 	flex: 1;
 }
+.session-banner {
+	display: flex;
+	align-items: center;
+	gap: var(--sp-3);
+	padding: var(--sp-3) var(--sp-6);
+	border-bottom: var(--line-w) solid var(--line);
+	background: var(--sunk);
+	font: var(--t-body);
+	color: var(--ink-2);
+}
+.session-banner span {
+	flex: 1;
+}
+.session-banner--waiting {
+	color: var(--ink-3);
+}
 .huddle-fold-btn {
 	display: flex;
 	align-items: center;

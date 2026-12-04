@@ -102,6 +102,16 @@ function makeDeps(_db: HyperIdleDb) {
 				now: string,
 			) => taskDispatchAttemptStore.markEnded(exec, taskId, agentId, status, now),
 		},
+		agents: {
+			findAgent: async (_db2: HyperIdleDb, _id: string) =>
+				({ ownerUserId: null, teamIds: [] as readonly string[] }) as const,
+			findActorTeamIds: async (_db2: HyperIdleDb, _actorId: string) => [] as readonly string[],
+		},
+		inbox: {
+			insertStopRow: async (_db2: HyperIdleDb, _agentId: string, _sessionId: string) => {
+				/* no-op in tests */
+			},
+		},
 	};
 }
 

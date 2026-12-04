@@ -1,22 +1,28 @@
 /**
- * Session actions: edit_session and search_sessions.
+ * Session actions: edit_session, search_sessions, stop_session.
  *
  * edit_session: the calling agent (ctx.actor) creates or updates its own session.
- * search_sessions: anyone who can see the task or thread.
+ * search_sessions: everyone who can see the task or thread.
+ * stop_session: the agent's owner or any team member requests the session be stopped.
  *
  * Reactions on edit_session:
  * - state → "running": transition task to in_progress (if legal), mark dispatch attempt running.
  * - state → "ended": mark dispatch attempt completed/failed/cancelled, add tokens to task.
  */
 
-import type { WriteExecutor } from "@hyperidle/db";
+import type { HyperIdleDb, WriteExecutor } from "@hyperidle/db";
 import type {
 	ActionResult,
 	EditSessionInput,
 	SearchSessionsInput,
 	ServerSession,
+	StopSessionInput,
 } from "@hyperidle/domain-model";
-import { editSession, searchSessions as searchSessionsDeclaration } from "@hyperidle/domain-model";
+import {
+	editSession,
+	searchSessions as searchSessionsDeclaration,
+	stopSession as stopSessionDeclaration,
+} from "@hyperidle/domain-model";
 import type { Action, ActionContext } from "./action-types.js";
 import * as sessionDb from "./session-service.js";
 
@@ -44,6 +50,21 @@ export interface SessionActionsDeps {
 			status: "completed" | "failed" | "cancelled",
 			now: string,
 		): Promise<void>;
+	};
+	/** Injected agent ownership lookups — session may not import @hyperidle/user directly. */
+	readonly agents: {
+		/** ownerUserId and teamIds for the given agent, or undefined if not found. */
+		findAgent(
+			db: HyperIdleDb,
+			id: string,
+		): Promise<{ ownerUserId: string | null; teamIds: readonly string[] } | undefined>;
+		/** All team ids the actor belongs to. */
+		findActorTeamIds(db: HyperIdleDb, actorId: string): Promise<readonly string[]>;
+	};
+	/** Injected inbox insertion — session may not import @hyperidle/user directly. */
+	readonly inbox: {
+		/** Insert a stop row for the agent's inbox, idempotent on (userId, key). */
+		insertStopRow(db: HyperIdleDb, agentId: string, sessionId: string): Promise<void>;
 	};
 }
 
@@ -112,8 +133,58 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 		return { ok: true, data: rows };
 	}
 
+	async function stopSessionRun(
+		ctx: ActionContext,
+		input: StopSessionInput,
+	): Promise<ActionResult<null>> {
+		const session = await sessionDb.getSession(ctx.db, input.id);
+		if (!session) {
+			return {
+				ok: false,
+				problems: [{ code: "not_found", message: "Session not found." }],
+			};
+		}
+		if (session.state === "ended") {
+			// Already done — idempotent success.
+			return { ok: true, data: null };
+		}
+
+		const agent = await deps.agents.findAgent(ctx.db, session.agentId);
+		if (!agent) {
+			return {
+				ok: false,
+				problems: [{ code: "not_found", message: "Agent not found." }],
+			};
+		}
+
+		// Same people who may edit the agent: the owner, or any team member.
+		const isOwner = agent.ownerUserId === ctx.actor;
+		const isTeamMember =
+			!isOwner &&
+			agent.teamIds.length > 0 &&
+			(await deps.agents.findActorTeamIds(ctx.db, ctx.actor)).some((t) =>
+				agent.teamIds.includes(t),
+			);
+
+		if (!(isOwner || isTeamMember)) {
+			return {
+				ok: false,
+				problems: [
+					{
+						code: "forbidden",
+						message: "Only the agent's owner or a team member may stop it.",
+					},
+				],
+			};
+		}
+
+		await deps.inbox.insertStopRow(ctx.db, session.agentId, input.id);
+		return { ok: true, data: null };
+	}
+
 	return [
 		{ declaration: editSession, run: editSessionRun } as Action,
 		{ declaration: searchSessionsDeclaration, run: searchSessionsRun } as Action,
+		{ declaration: stopSessionDeclaration, run: stopSessionRun } as Action,
 	];
 }

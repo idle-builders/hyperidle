@@ -20,6 +20,7 @@ import {
 	readAgentRunConfig,
 	recordReviewVerdict,
 	requestRunStopForTasks,
+	stopSessionRun,
 } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
 import {
@@ -455,6 +456,17 @@ async function actOnTaskStop(
 }
 
 /**
+ * Stop the specific session named in the inbox row's objectId.
+ */
+async function actOnStop(deps: InboxWorkDeps, _agent: HeldAgent, row: InboxRowView): Promise<void> {
+	const sessionId = row.objectId;
+	if (!sessionId) throw new NothingToDo("the row names no session");
+	await stopSessionRun(deps.db, deps.eventBus, sessionId, (id) =>
+		sessionRunRegistry.abort(id, "stop"),
+	);
+}
+
+/**
  * Tell the people in the row's thread that the agent gave up on it after repeated failures.
  * The caller logs a failure to post it.
  */
@@ -505,6 +517,8 @@ export async function actOnInboxRow(
 				return await actOnTaskRun(deps, agent, row);
 			case "task_stop":
 				return await actOnTaskStop(deps, agent, row);
+			case "stop":
+				return await actOnStop(deps, agent, row);
 			case "subscription":
 				return await actOnSubscription(deps, agent, row);
 		}

@@ -199,8 +199,6 @@ const LEGACY_EVENTS: readonly string[] = [
 const UNIMPLEMENTED_UI_ACTIONS: readonly string[] = [
 	// edit_session is runner-only: agents call it via the API, never the UI.
 	"edit_session",
-	// search_sessions gains a call() site in Step 5 (task-page handover notes + People.tsx).
-	"search_sessions",
 ];
 
 /** Path to the event-bus vocabulary this rule's clause 4 reads. */

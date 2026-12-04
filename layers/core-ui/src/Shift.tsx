@@ -4,6 +4,7 @@ import {
 	type Message,
 	type QuestionnairePayload,
 	type ReviewPayload,
+	type ServerSession,
 	type Task,
 	type TaskNode,
 	type TaskView,
@@ -164,6 +165,7 @@ function TaskScreen({
 	const around = useAround(view);
 	const users = useAction("search_users", {}, ["users"]);
 	const me = useAction("open_user", {});
+	const taskSessions = useAction("search_sessions", { taskId: root.id }, [`task:${root.id}`]);
 	const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
 	const [focus, setFocus] = useState<string | null>(null);
 	const [problem, setProblem] = useState<string | null>(null);
@@ -206,10 +208,20 @@ function TaskScreen({
 			}),
 	};
 
+	const sessions = taskSessions.data ?? [];
+	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
+
 	const edit = async (input: Omit<InputOf<"edit_task">, "id">) => {
 		const done = await call("edit_task", { id: sel.id, ...input });
 		setProblem(done.ok ? null : (done.problems[0]?.message ?? "That did not work."));
 		reload();
+	};
+
+	const stopRunningSession = async (): Promise<void> => {
+		if (!runningSession) return;
+		const res = await call("stop_session", { id: runningSession.id });
+		setProblem(res.ok ? null : (res.problems[0]?.message ?? "Could not stop the session."));
+		if (res.ok) taskSessions.reload();
 	};
 	const following = me.data?.subscriptions.find(
 		(s) => s.objectId === sel.id && s.event === "task.changed",
@@ -288,8 +300,10 @@ function TaskScreen({
 						docs={around.docs}
 						following={me.data ? Boolean(following) : null}
 						problem={problem}
+						runningSession={runningSession}
 						onFollow={() => void follow()}
 						onEdit={(input) => void edit(input)}
+						onStopSession={() => void stopRunningSession()}
 						onPick={pick}
 						onAsk={(task, message) => {
 							onPick(task);
@@ -806,8 +820,10 @@ function TaskBox({
 	docs,
 	following,
 	problem,
+	runningSession,
 	onFollow,
 	onEdit,
+	onStopSession,
 	onPick,
 	onAsk,
 }: {
@@ -822,8 +838,10 @@ function TaskBox({
 	/** Null until it is known whether you follow it. */
 	following: boolean | null;
 	problem: string | null;
+	runningSession: ServerSession | undefined;
 	onFollow: () => void;
 	onEdit: (input: Omit<InputOf<"edit_task">, "id">) => void;
+	onStopSession: () => void;
 	onPick: (id: string) => void;
 	onAsk: (task: string, message: string) => void;
 }) {
@@ -957,9 +975,14 @@ function TaskBox({
 						{held ? "Take off hold" : "Put on hold"}
 					</button>
 				)}
+				{runningSession && (
+					<button type="button" className="btn" onClick={onStopSession}>
+						Stop session
+					</button>
+				)}
 				{!(done || stopped) && (
 					<button type="button" className="btn" onClick={() => onEdit({ paused: "stopped" })}>
-						Stop
+						Stop task
 					</button>
 				)}
 				{!(done || reviewed || stopped) && (

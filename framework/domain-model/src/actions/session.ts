@@ -94,7 +94,24 @@ export const searchSessions: ActionDeclaration<SearchSessionsInput, ServerSessio
 	output: z.array(ServerSessionSchema),
 };
 
+const StopSessionInputSchema = z
+	.object({
+		/** The session to stop. */
+		id: z.string(),
+	})
+	.strict();
+export type StopSessionInput = z.infer<typeof StopSessionInputSchema>;
+
+export const stopSession: ActionDeclaration<StopSessionInput, null> = {
+	name: "stop_session",
+	sentence:
+		"Request that a running session be stopped. The agent's runner acts on the request via its inbox. Only the agent's owner or a team member may stop it.",
+	input: StopSessionInputSchema,
+	output: z.null(),
+};
+
 export const SESSION_ACTIONS = {
 	edit_session: editSession,
 	search_sessions: searchSessions,
+	stop_session: stopSession,
 } as const;

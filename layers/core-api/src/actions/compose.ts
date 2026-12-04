@@ -37,6 +37,7 @@ import {
 	getSubscription,
 	getTeam,
 	type InboxTell,
+	insertInboxRow,
 	insertSubscription,
 	insertUserIfAbsent,
 	isRunnableAgent,
@@ -410,6 +411,29 @@ export function buildCoreActions(bindings: {
 				taskDispatchAttemptStore.markRunning(exec, taskId, agentId, now),
 			markEnded: (exec, taskId, agentId, status, now) =>
 				taskDispatchAttemptStore.markEnded(exec, taskId, agentId, status, now),
+		},
+		agents: {
+			findAgent: async (db, id) => {
+				const row = await findUser(db, { id });
+				if (row?.kind !== "ai") return undefined;
+				return { ownerUserId: row.ownerUserId ?? null, teamIds: row.teamIds };
+			},
+			findActorTeamIds: async (db, actorId) => {
+				const row = await findUser(db, { id: actorId });
+				return row?.teamIds ?? [];
+			},
+		},
+		inbox: {
+			insertStopRow: async (db, agentId, sessionId) => {
+				await insertInboxRow(db, {
+					id: crypto.randomUUID(),
+					userId: agentId,
+					reason: "stop",
+					key: `stop-session:${sessionId}`,
+					objectId: sessionId,
+					createdAt: new Date().toISOString(),
+				});
+			},
 		},
 	};
 	const sessionActions = createSessionActions(sessionDeps) as readonly Action[];

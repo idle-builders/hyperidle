@@ -65,6 +65,7 @@ export type {
 	ServerSessionState,
 	SessionRow,
 	SessionState,
+	StopSessionInput,
 } from "./actions/session.js";
 export {
 	editSession,
@@ -75,6 +76,7 @@ export {
 	ServerSessionSchema,
 	SessionRowSchema,
 	searchSessions,
+	stopSession,
 } from "./actions/session.js";
 export type {
 	DoneWhenLine,

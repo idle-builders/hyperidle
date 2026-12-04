@@ -6,6 +6,7 @@ import {
 	type PlainReadPayload,
 	type QuestionnairePayload,
 	type ReviewPayload,
+	type ServerSession,
 	SYSTEM_ACTOR_ID,
 	SYSTEM_ACTOR_NAME,
 	type Task,
@@ -336,6 +337,7 @@ export function ThreadPage({ id }: { id: string }) {
 		`thread:${id}`,
 		"documents",
 	]);
+	const activeSessions = useAction("search_sessions", { threadId: id }, [`thread:${id}`]);
 	const [problem, setProblem] = useState<string | null>(null);
 	const scroll = useRef<HTMLDivElement>(null);
 
@@ -343,6 +345,21 @@ export function ThreadPage({ id }: { id: string }) {
 	const people = peopleOf(users.data ?? []);
 	const firstName = (uid: string) =>
 		uid === you ? "You" : (people.get(uid)?.name.split(" ")[0] ?? "Someone");
+
+	const sessions = activeSessions.data ?? [];
+	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
+	const queuedSession = sessions.find((s): s is ServerSession => s.state === "queued");
+
+	const stopRunningSession = async (): Promise<void> => {
+		if (!runningSession) return;
+		const res = await call("stop_session", { id: runningSession.id });
+		if (!res.ok) {
+			setProblem(res.problems[0]?.message ?? "Could not stop the session.");
+			return;
+		}
+		activeSessions.reload();
+	};
+
 	const messages = [...(view.data?.messages ?? NO_MESSAGES)]
 		.filter((m) => m.deletedAt === null)
 		.reverse();
@@ -505,6 +522,20 @@ export function ThreadPage({ id }: { id: string }) {
 				</div>
 			)}
 			{callProblem && <p className="composer-problem">{callProblem}</p>}
+
+			{runningSession && (
+				<div className="session-banner">
+					<span>{firstName(runningSession.agentId)} is working on this</span>
+					<button type="button" className="btn" onClick={() => void stopRunningSession()}>
+						Stop
+					</button>
+				</div>
+			)}
+			{!runningSession && queuedSession && (
+				<div className="session-banner session-banner--waiting">
+					<span>{firstName(queuedSession.agentId)} is waiting to work on this</span>
+				</div>
+			)}
 
 			<div className="thread-scroll" ref={scroll} role="log" aria-label="Messages">
 				{entries.map((e) => {
