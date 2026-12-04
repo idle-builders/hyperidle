@@ -71,8 +71,6 @@ interface Thing {
 	readonly open: () => void;
 }
 
-const NO_RUNNING: ReadonlySet<string> = new Set();
-
 /** A review hangs on the task it names; one that names none hangs on its thread's task. */
 function reviewIsFor(m: Message, taskId: string): boolean {
 	return m.type === "review" && ((m.payload as ReviewPayload).taskId ?? taskId) === taskId;
@@ -166,6 +164,7 @@ function TaskScreen({
 	const users = useAction("search_users", {}, ["users"]);
 	const me = useAction("open_user", {});
 	const taskSessions = useAction("search_sessions", { taskId: root.id }, [`task:${root.id}`]);
+	const runningSessions = useAction("search_sessions", { state: "running" }, ["sessions:running"]);
 	const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
 	const [focus, setFocus] = useState<string | null>(null);
 	const [problem, setProblem] = useState<string | null>(null);
@@ -188,13 +187,24 @@ function TaskScreen({
 		depthOf(tree, sel.id) + (sel.children.length > 0 ? 1 : 0) + (open.size > 0 ? 1 : 0);
 	const first = Math.max(1, deepest - 2);
 	const from = [root.id, ...path, sel.id].find((id) => depthOf(tree, id) === first - 1) ?? root.id;
+
+	const sessions = taskSessions.data ?? [];
+	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
+	const endedSessions = sessions.filter((s) => s.state === "ended");
+	// Build the set of task IDs that have a running session, so parts of the tree can show "running".
+	const runningTaskIds: ReadonlySet<string> = new Set(
+		(runningSessions.data ?? []).flatMap((s) =>
+			s.taskId && tree.byId.has(s.taskId) ? [s.taskId] : [],
+		),
+	);
+
 	const graph: View = {
 		tree,
 		sel: sel.id,
 		path: new Set(path),
 		open,
 		unfolded,
-		running: NO_RUNNING,
+		running: runningTaskIds,
 		owner,
 		docs: around.docs,
 		asks: around.asks,
@@ -207,9 +217,6 @@ function TaskScreen({
 				return next;
 			}),
 	};
-
-	const sessions = taskSessions.data ?? [];
-	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
 
 	const edit = async (input: Omit<InputOf<"edit_task">, "id">) => {
 		const done = await call("edit_task", { id: sel.id, ...input });
@@ -241,20 +248,20 @@ function TaskScreen({
 		<section className="detail">
 			<header className="detail-head">
 				<span className="chip chip--quiet">Task</span>
-				<span className="doc-state">{headWords(tree, root, NO_RUNNING)}</span>
+				<span className="doc-state">{headWords(tree, root, runningTaskIds)}</span>
 			</header>
 
 			<div className="detail-scroll">
 				<article className="tk-page">
 					<div className="tk-main">
 						<h1 className="page-title">{root.title}</h1>
-						<Stand tree={tree} n={root} running={NO_RUNNING} owner={owner} />
+						<Stand tree={tree} n={root} running={runningTaskIds} owner={owner} />
 						<Description task={root} />
 
 						{root.children.length > 0 && (
 							<section className="tk-map" aria-label="Parts of this task">
 								<h3>
-									Parts <span>{tally(tree, root, NO_RUNNING)}</span>
+									Parts <span>{tally(tree, root, runningTaskIds)}</span>
 								</h3>
 								{sel !== root && (
 									<nav className="crumbs" aria-label="Where you are in this task">
@@ -277,7 +284,7 @@ function TaskScreen({
 							{sel !== root && (
 								<>
 									<h2 className="tk-part-title">{sel.title}</h2>
-									<Stand tree={tree} n={sel} running={NO_RUNNING} owner={owner} />
+									<Stand tree={tree} n={sel} running={runningTaskIds} owner={owner} />
 									<Description task={sel} />
 								</>
 							)}
@@ -292,7 +299,7 @@ function TaskScreen({
 						key={sel.id}
 						tree={tree}
 						n={sel}
-						running={NO_RUNNING}
+						running={runningTaskIds}
 						owner={owner}
 						people={people}
 						you={you}
@@ -301,6 +308,7 @@ function TaskScreen({
 						following={me.data ? Boolean(following) : null}
 						problem={problem}
 						runningSession={runningSession}
+						endedSessions={endedSessions}
 						onFollow={() => void follow()}
 						onEdit={(input) => void edit(input)}
 						onStopSession={() => void stopRunningSession()}
@@ -821,6 +829,7 @@ function TaskBox({
 	following,
 	problem,
 	runningSession,
+	endedSessions,
 	onFollow,
 	onEdit,
 	onStopSession,
@@ -839,6 +848,7 @@ function TaskBox({
 	following: boolean | null;
 	problem: string | null;
 	runningSession: ServerSession | undefined;
+	endedSessions: readonly ServerSession[];
 	onFollow: () => void;
 	onEdit: (input: Omit<InputOf<"edit_task">, "id">) => void;
 	onStopSession: () => void;
@@ -1056,6 +1066,24 @@ function TaskBox({
 					</section>
 				);
 			})}
+
+			{endedSessions.length > 0 && (
+				<section className="tbox-sec">
+					<h4>Sessions</h4>
+					{endedSessions.map((s) => (
+						<div key={s.id} className="tbox-session">
+							{s.outcome === "failed" && s.failureReason ? (
+								<p className="tbox-session__failure">{s.failureReason}</p>
+							) : s.handoverNotes ? (
+								<p className="tbox-session__notes">{s.handoverNotes}</p>
+							) : (
+								<p className="tbox-session__empty">Ended without a summary</p>
+							)}
+							{s.endedAt && <span className="tbox-session__when">{ago(s.endedAt)}</span>}{" "}
+						</div>
+					))}
+				</section>
+			)}
 		</aside>
 	);
 }
