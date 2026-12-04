@@ -45,12 +45,17 @@ void (async () => {
 	const mcpBaseUrl = `http://127.0.0.1:${mcpPort}`;
 	const agentExecution = await bootAgentExecution({ mcpBaseUrl });
 
+	const parentPort = (process as { parentPort?: ParentPort }).parentPort;
+
 	const runner = await startRunner({
 		serverUrl,
 		personKey,
 		dataDir,
 		agentExecution,
 		mcpPort,
+		notifyDesktop: parentPort
+			? (text) => parentPort.postMessage({ type: "notice", text })
+			: undefined,
 	});
 	await runner.start();
 
@@ -59,7 +64,6 @@ void (async () => {
 		movedAway: runner.movedAwayAgentIds().length,
 	});
 
-	const parentPort = (process as { parentPort?: ParentPort }).parentPort;
 	if (parentPort) {
 		parentPort.on("message", (event: { data: unknown }) => {
 			const msg = event.data as { type?: string; agentId?: string; reqId?: string } | null;

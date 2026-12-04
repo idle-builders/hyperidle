@@ -193,12 +193,21 @@ export interface RuntimePorts {
 			| "terminal"
 		>;
 		abortSessionRun(sessionId: string, reason: "stop" | "return"): Promise<boolean>;
+		requeueRun(
+			exec: RunnerDb,
+			original: AgentSessionRequest,
+			options: { backoffMs: number },
+		): Promise<AgentSessionRequest>;
 	};
 	readonly sessionLifecycle: RunOrchestrationSessionLifecycleRuntime;
 	/** Test-only execution seam; production runSession binds the internal provisioner. */
 	readonly sessionProvisioner?: RunOrchestrationSessionProvisioner;
 	/** Optional: forward session lifecycle events to the server. Absent → no server-side mirror. */
 	readonly sessionReporter?: SessionReporter;
+	/** Optional: send a desktop notice when an agent's account has trouble (signed out, quota, etc.). */
+	readonly agentNotify?: {
+		accountTrouble(agentId: string, reason: string): void;
+	};
 }
 
 export type RunResult =

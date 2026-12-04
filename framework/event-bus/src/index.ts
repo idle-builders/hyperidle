@@ -11,6 +11,7 @@ export type {
 	ObjectChangeEvent,
 	PropagationAppliedEvent,
 	PropagationFailedEvent,
+	RunFailedPermanentlyEvent,
 	SandboxWritebackChange,
 	SandboxWritebackChangesDetectedEvent,
 	SessionEndedEvent,

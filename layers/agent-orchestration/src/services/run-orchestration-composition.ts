@@ -34,6 +34,7 @@ import {
 	listSessionRequests,
 	releaseClaim,
 	renewClaim,
+	requeueRun,
 	sessionRunRegistry,
 	transitionSessionRequest,
 } from "@hyperidle/session-requests";
@@ -243,7 +244,10 @@ const sessionLifecyclePort: SessionLifecycleRuntime = {
 	},
 };
 
-function buildOrchestrationPorts(sessionReporter?: SessionReporter): RuntimePorts {
+function buildOrchestrationPorts(
+	sessionReporter?: SessionReporter,
+	agentNotify?: RuntimePorts["agentNotify"],
+): RuntimePorts {
 	return {
 		sessionRequests: {
 			claimSessionRequest,
@@ -253,9 +257,11 @@ function buildOrchestrationPorts(sessionReporter?: SessionReporter): RuntimePort
 			renewClaim,
 			transitionSessionRequest,
 			abortSessionRun: (sessionId, reason) => sessionRunRegistry.abort(sessionId, reason),
+			requeueRun,
 		},
 		sessionLifecycle: sessionLifecyclePort,
 		...(sessionReporter ? { sessionReporter } : {}),
+		...(agentNotify ? { agentNotify } : {}),
 	};
 }
 
@@ -282,6 +288,8 @@ export function buildRunOrchestrationComposition(config: {
 	readonly searchDocuments?: RunOrchestrationSearchDocuments;
 	// Optional: report session lifecycle events to the server via edit_session.
 	readonly reportSession?: (input: SessionReportInput) => Promise<void>;
+	// Optional: notify the desktop when an agent's account has trouble.
+	readonly onAccountTrouble?: (agentId: string, reason: string) => void;
 }): RunOrchestrationComposition {
 	const sessionLifecyclePorts = buildSessionLifecyclePorts(
 		config.harnessRuntime,
@@ -298,7 +306,11 @@ export function buildRunOrchestrationComposition(config: {
 		? { report: config.reportSession }
 		: undefined;
 
-	const orchestrationPorts = buildOrchestrationPorts(sessionReporter);
+	const agentNotify: RuntimePorts["agentNotify"] | undefined = config.onAccountTrouble
+		? { accountTrouble: config.onAccountTrouble }
+		: undefined;
+
+	const orchestrationPorts = buildOrchestrationPorts(sessionReporter, agentNotify);
 
 	function runtimeDeps(
 		db: RunnerDb,

@@ -185,6 +185,8 @@ const LEGACY_EVENTS: readonly string[] = [
 	"session_started",
 	"session_ended",
 	"session_not_returned",
+	// Runner-internal retry plumbing — emitted inside the runner process, never serialised to the server.
+	"run_failed_permanently",
 ];
 
 /**

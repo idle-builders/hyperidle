@@ -13,6 +13,7 @@ export {
 	queueRun,
 	releaseClaim,
 	renewClaim,
+	requeueRun,
 	type SessionRequestTransition,
 	transitionSessionRequest,
 } from "./service.js";

@@ -65,6 +65,10 @@ export const agentSessionRequests = pgTable(
 		terminationRequestedBy: text("termination_requested_by"),
 		errorCode: text("error_code"),
 		errorMessage: text("error_message"),
+		/** How many times this request has been attempted (0 = first attempt). */
+		attemptCount: integer("attempt_count").notNull().default(0),
+		/** ISO timestamp after which the runner may claim this row again (NULL = ready now). */
+		retryAfter: text("retry_after"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
@@ -77,6 +81,7 @@ export const agentSessionRequests = pgTable(
 		index("agent_session_requests_status_created_idx").on(table.status, table.createdAt),
 		index("agent_session_requests_source_idx").on(table.sourceKind, table.sourceId),
 		index("agent_session_requests_claim_expires_idx").on(table.claimExpiresAt),
+		index("agent_session_requests_retry_after_idx").on(table.retryAfter),
 		check(
 			"agent_session_requests_correlation_ck",
 			sql`

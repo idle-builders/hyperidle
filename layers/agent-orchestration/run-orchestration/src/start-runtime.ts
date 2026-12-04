@@ -1,6 +1,7 @@
 import { EventBus } from "@hyperidle/event-bus";
 import { type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
+import { classifyRunFailure } from "./classify-failure.js";
 import { createContextAssembler } from "./context.js";
 import type { RuntimeDeps, RuntimeHandle, RuntimePorts } from "./contracts.js";
 import { createProvisioner } from "./provisioner.js";
@@ -157,12 +158,134 @@ interface AgentLayerHandle {
 	readonly join: () => Promise<void>;
 }
 
+/** Backoff ladder in milliseconds for retryable failures (indexed by attempt number, capped). */
+const RETRY_BACKOFF_MS = [30_000, 120_000, 600_000] as const;
+/** Maximum total attempts before a run is declared permanently failed. */
+const MAX_ATTEMPTS = 3;
+/** Account-trouble backoff ladder (longer, capped at 5 min). */
+const ACCOUNT_TROUBLE_BACKOFF_MS = [30_000, 120_000, 300_000] as const;
+
+function humanReadableReason(errorCode: string | null, errorMessage: string | null): string {
+	const msg = errorMessage ?? errorCode ?? "unknown reason";
+	if (msg.length > 120) return `${msg.slice(0, 120)}…`;
+	return msg;
+}
+
 async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	assertStartable(deps);
 	const runtime = deps.runtime;
 	const eventBus = resolveEventBus(deps);
 	await recoverRunningRequests(deps.db, eventBus, deps.ports);
 	await deps.ports.sessionLifecycle.recoverRequestedTerminations(deps.db, eventBus);
+
+	// Track agents currently in account-trouble state to deduplicate desktop notices.
+	const accountTroubleAgents = new Set<string>();
+
+	// Retry orchestration: subscribe to session_ended and re-queue or permanently fail.
+	const unsubRetry = eventBus.on("session_ended", (event) => {
+		if (event.outcome !== "crashed" && event.outcome !== "not_returned") {
+			// Successful or stopped: clear any account-trouble flag for this agent.
+			accountTroubleAgents.delete(event.agentId);
+			return;
+		}
+		if (!event.requestId) return;
+		const { requestId, agentId, streamId, sourceKind, sourceId, taskId } = event;
+		if (!(sourceKind && sourceId)) return;
+
+		void (async () => {
+			const request = await deps.ports.sessionRequests.findSessionRequest(deps.db, {
+				by: "id",
+				requestId,
+			});
+			if (!request) return;
+
+			const kind = classifyRunFailure({
+				outcome: event.outcome as "crashed" | "not_returned",
+				errorName: request.errorCode ?? undefined,
+				errorMessage: request.errorMessage ?? undefined,
+			});
+
+			// (c) Permanent failure — no retry.
+			if (kind === "wont_fix_itself") {
+				eventBus.emit({
+					type: "run_failed_permanently",
+					streamId,
+					agentId,
+					sourceKind,
+					sourceId,
+					taskId: taskId ?? null,
+					failureReason: humanReadableReason(request.errorCode, request.errorMessage),
+					timestamp: Date.now(),
+				});
+				return;
+			}
+
+			// (d) Not returned — retry once, then give up.
+			if (kind === "not_returned") {
+				if (request.attemptCount >= 1) {
+					eventBus.emit({
+						type: "run_failed_permanently",
+						streamId,
+						agentId,
+						sourceKind,
+						sourceId,
+						taskId: taskId ?? null,
+						failureReason: "It ran but did not finish. I stopped retrying.",
+						timestamp: Date.now(),
+					});
+					return;
+				}
+				await deps.ports.sessionRequests.requeueRun(deps.db, request, { backoffMs: 30_000 });
+				return;
+			}
+
+			// (a) Account trouble — pause with growing backoff; send one desktop notice.
+			if (kind === "account_trouble") {
+				if (request.attemptCount >= MAX_ATTEMPTS - 1) {
+					eventBus.emit({
+						type: "run_failed_permanently",
+						streamId,
+						agentId,
+						sourceKind,
+						sourceId,
+						taskId: taskId ?? null,
+						failureReason: humanReadableReason(request.errorCode, request.errorMessage),
+						timestamp: Date.now(),
+					});
+					accountTroubleAgents.delete(agentId);
+					return;
+				}
+				const backoffMs = ACCOUNT_TROUBLE_BACKOFF_MS[request.attemptCount] ?? 300_000;
+				await deps.ports.sessionRequests.requeueRun(deps.db, request, { backoffMs });
+				if (!accountTroubleAgents.has(agentId)) {
+					accountTroubleAgents.add(agentId);
+					deps.ports.agentNotify?.accountTrouble(
+						agentId,
+						humanReadableReason(request.errorCode, request.errorMessage),
+					);
+				}
+				return;
+			}
+
+			// (b) Likely temporary — retry up to MAX_ATTEMPTS total.
+			if (request.attemptCount >= MAX_ATTEMPTS - 1) {
+				eventBus.emit({
+					type: "run_failed_permanently",
+					streamId,
+					agentId,
+					sourceKind,
+					sourceId,
+					taskId: taskId ?? null,
+					failureReason: humanReadableReason(request.errorCode, request.errorMessage),
+					timestamp: Date.now(),
+				});
+				return;
+			}
+			const backoffMs = RETRY_BACKOFF_MS[request.attemptCount] ?? 600_000;
+			await deps.ports.sessionRequests.requeueRun(deps.db, request, { backoffMs });
+		})();
+	});
+
 	// @lore: dispose — service lane reuses fixture DB after dispose(); stop triggers synchronously first, then join the async wake path before DB is truncated
 	let stopping = false;
 	let active: Promise<void> | null = null;
@@ -194,6 +317,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 		if (stopping) return;
 		stopping = true;
 		clearInterval(timer);
+		unsubRetry();
 	};
 	const join = (): Promise<void> => {
 		stop();

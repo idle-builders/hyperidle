@@ -52,6 +52,11 @@ export interface StartRunnerDeps {
 	 * port in the `mcpBaseUrl` that agentExecution was booted with.
 	 */
 	readonly mcpPort: number;
+	/**
+	 * Optional: called when an agent's account has trouble (signed out, quota, etc.)
+	 * so the host can show a desktop notice. Called at most once per agent per episode.
+	 */
+	readonly notifyDesktop?: (text: string) => void;
 }
 
 export interface RunnerHandle {
@@ -309,6 +314,40 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 			"No agent program is signed in on this computer. Sign in to one under [Agent programs](/people/me), then send your message again.",
 	};
 
+	// When a run permanently fails (retries exhausted or won't-fix-itself), the agent
+	// posts a short note in the conversation or task so the person knows what happened.
+	eventBus.on("run_failed_permanently", (event) => {
+		const { agentId, streamId, sourceKind, sourceId, taskId, failureReason } = event;
+		const key = runner.keyFor(agentId);
+		if (!key) return;
+
+		void (async () => {
+			try {
+				const selfResult = await door.call<UserView>(key, "open_user", {});
+				const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
+				const text = `${displayName} could not finish. ${failureReason}`;
+
+				if (sourceKind === "assistant") {
+					// For thread sessions, sourceId is the threadId.
+					await door.call(key, "send_message", {
+						threadId: sourceId,
+						clientKey: `run-failed-permanently:${streamId}:${sourceId}:${agentId}`,
+						text,
+					});
+				} else if (sourceKind === "task" && taskId !== null) {
+					logger.warn("run permanently failed for task", { agentId, taskId, failureReason });
+				}
+			} catch (err) {
+				logger.warn("could not post run-failed-permanently notice", {
+					agentId,
+					sourceKind,
+					sourceId,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		})();
+	});
+
 	eventBus.on("agent_run_admission_failed", (event) => {
 		const { agentId, threadId, taskId, sourceKind, failureCode, streamId, sourceId } = event;
 		const key = runner.keyFor(agentId);
@@ -378,6 +417,12 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				});
 			});
 		},
+		onAccountTrouble: deps.notifyDesktop
+			? (agentId, reason) => {
+					deps.notifyDesktop?.(`An agent is paused — ${reason}`);
+					logger.warn("account trouble paused agent", { agentId, reason });
+				}
+			: undefined,
 	});
 	const runRuntime = await composition.startRuntime(
 		composition.runtimeDeps(runnerDb, eventBus, {

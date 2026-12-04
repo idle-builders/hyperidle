@@ -8,6 +8,7 @@ import {
 	dialog,
 	ipcMain,
 	Menu,
+	Notification,
 	nativeImage,
 	nativeTheme,
 	powerMonitor,
@@ -565,6 +566,12 @@ function forkRunner(serverUrl: string, apiKey: string, dataDir: string): (() => 
 		log("forkRunner launching", { entry, serverUrl, dataDir, runnerDrizzleDir });
 		const child = utilityProcess.fork(entry, [], forkOptions);
 		runnerChild = child;
+		child.on("message", (msg: unknown) => {
+			const m = msg as { type?: string; text?: string } | null;
+			if (m?.type === "notice" && typeof m.text === "string" && Notification.isSupported()) {
+				new Notification({ title: "HyperIdle", body: m.text }).show();
+			}
+		});
 		child.on("exit", (code) => {
 			if (runnerChild === child) runnerChild = null;
 			log("runner process exited", { code });

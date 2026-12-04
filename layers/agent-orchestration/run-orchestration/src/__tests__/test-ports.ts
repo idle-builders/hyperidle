@@ -84,6 +84,7 @@ export function buildTestPorts(): RuntimePorts {
 				return await transitionSessionRequest(exec, transition);
 			},
 			abortSessionRun: vi.fn(async () => false),
+			requeueRun: vi.fn(async (_db, original) => original),
 		},
 		sessionLifecycle: realSessionLifecyclePort,
 		sessionProvisioner: {
