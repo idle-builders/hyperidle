@@ -60,3 +60,5 @@ The `return_status` tool (`layers/agent-execution/harness-registry/src/return-st
 - `crashed` or `stopped` → `"returned"` regardless of the gate
 
 `SessionOutcome` is `"completed" | "crashed" | "stopped" | "not_returned"`. Every `switch(outcome)` consumer must handle all four.
+
+The server session record (`ServerSessionOutcome` in `framework/domain-model`) uses a user-facing vocabulary: `completed`, `failed`, `stopped`, `paused`. The runner maps internal outcomes to server outcomes when reporting via `edit_session`: `completed → completed`, `crashed | not_returned → failed`, `stopped → stopped`.

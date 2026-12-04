@@ -50,6 +50,15 @@ const agents = [
 	},
 	// 4. Unowned with no team → should NOT be taken.
 	{ ...baseAgent, id: "agent-none", name: "None", ownerUserId: null, teams: [] },
+	// 5. In the person's team but the person is NOT the default runner → should NOT be taken.
+	//    Being a team member alone is not enough — the person must also be defaultRunnerId.
+	{
+		...baseAgent,
+		id: "agent-team-nondefault",
+		name: "Team non-default",
+		ownerUserId: null,
+		teams: [{ id: "team-1", name: "Alpha", isGlobal: false, defaultRunnerId: "other-runner" }],
+	},
 ];
 
 function buildDoor(): AgentRunnerDeps["door"] {
@@ -134,6 +143,8 @@ describe("agent runner assignment filtering", () => {
 		// Agent in a different team and unassigned agent are not taken.
 		expect(held).not.toContain("agent-other");
 		expect(held).not.toContain("agent-none");
+		// In the person's team but person is NOT the default runner — also not taken.
+		expect(held).not.toContain("agent-team-nondefault");
 
 		await runner.stop();
 	});
