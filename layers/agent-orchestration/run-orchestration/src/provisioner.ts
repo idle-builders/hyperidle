@@ -997,10 +997,6 @@ async function admitSession(
 		throw new ConcurrencyLimitError(params.agentId, runConfig.maxConcurrentSessions);
 	}
 
-	// A task's `in_progress` transition fires as a `session_started` reaction
-	// (`core-api/src/services/work-session-started-reactions.ts`), after
-	// phases 4-7 below commit the session row.
-
 	// ── Phase 3.5: resolve cursor-agent handover.
 	// When cursor-agent deliver is unsupported, the held message is queued as a
 	// new thread_turn. On that next run, adopt the original sandbox so md5(cwd)
@@ -1047,12 +1043,7 @@ async function admitSession(
 
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
 	// context assembly → start watcher. If any step throws here, the session
-	// row/harness never fully launched — see the note above
-	// `SessionLifecycleWorkAccessor`'s deletion for why no task-state revert
-	// is needed: the task's `in_progress` transition itself only fires
-	// reactively on `session_started`, emitted AFTER this block succeeds, so
-	// a failure in this window never transitioned the task away from
-	// `accepted`/`blocked` in the first place.
+	// row/harness never fully launched.
 	let sessionId: string;
 	let sandboxPath: string;
 	let trustedPaths: string[] = [];

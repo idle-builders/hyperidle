@@ -57,8 +57,25 @@ export {
 	SearchPluginsInputSchema,
 	searchPlugins,
 } from "./actions/platform.js";
-export type { SessionRow, SessionState } from "./actions/session.js";
-export { SESSION_STATES, SessionRowSchema } from "./actions/session.js";
+export type {
+	EditSessionInput,
+	SearchSessionsInput,
+	ServerSession,
+	ServerSessionOutcome,
+	ServerSessionState,
+	SessionRow,
+	SessionState,
+} from "./actions/session.js";
+export {
+	editSession,
+	SERVER_SESSION_OUTCOMES,
+	SERVER_SESSION_STATES,
+	SESSION_ACTIONS,
+	SESSION_STATES,
+	ServerSessionSchema,
+	SessionRowSchema,
+	searchSessions,
+} from "./actions/session.js";
 export type {
 	DoneWhenLine,
 	EditTaskInput,

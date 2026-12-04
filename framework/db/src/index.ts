@@ -7,6 +7,7 @@ export {
 export { applyMigrations, isDowngrade, type MigrationResult } from "./migrate.js";
 export * as schema from "./schema.js";
 export {
+	agentSessions,
 	type Change,
 	changes,
 	type DocumentRow,

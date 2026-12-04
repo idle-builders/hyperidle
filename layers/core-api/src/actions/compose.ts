@@ -20,8 +20,15 @@ import type {
 	TaskView,
 	ThreadView,
 } from "@hyperidle/domain-model";
+import { createSessionActions, type SessionActionsDeps } from "@hyperidle/session";
 import { createPlatformActions, markDetached, type PlatformActionsDeps } from "@hyperidle/settings";
-import { createTaskActions, type TaskActionsDeps } from "@hyperidle/task";
+import {
+	createTaskActions,
+	setTaskTokens,
+	type TaskActionsDeps,
+	taskDispatchAttemptStore,
+	transitionTaskToInProgress,
+} from "@hyperidle/task";
 import { createThreadActions, listMessages, type ThreadActionsDeps } from "@hyperidle/thread";
 import {
 	createUserActions,
@@ -393,7 +400,27 @@ export function buildCoreActions(bindings: {
 		buildPlatformActionsDeps(documentActions, bindings),
 	) as readonly Action[];
 	const userActions = createUserActions(buildUserActionsDeps(documentActions)) as readonly Action[];
-	return [...taskActions, ...threadActions, ...documentActions, ...platformActions, ...userActions];
+	const sessionDeps: SessionActionsDeps = {
+		task: {
+			transitionToInProgress: (exec, taskId, now) => transitionTaskToInProgress(exec, taskId, now),
+			mergeTokens: (exec, taskId, tokensJson, now) => setTaskTokens(exec, taskId, tokensJson, now),
+		},
+		attempt: {
+			markRunning: (exec, taskId, agentId, now) =>
+				taskDispatchAttemptStore.markRunning(exec, taskId, agentId, now),
+			markEnded: (exec, taskId, agentId, status, now) =>
+				taskDispatchAttemptStore.markEnded(exec, taskId, agentId, status, now),
+		},
+	};
+	const sessionActions = createSessionActions(sessionDeps) as readonly Action[];
+	return [
+		...taskActions,
+		...threadActions,
+		...documentActions,
+		...platformActions,
+		...userActions,
+		...sessionActions,
+	];
 }
 
 /**

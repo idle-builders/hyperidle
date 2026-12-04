@@ -194,7 +194,12 @@ const LEGACY_EVENTS: readonly string[] = [
  * subsequent commits). Only shrinks: once an action gains a UI call site,
  * its entry must be removed in the same PR. A wired action left here is a finding.
  */
-const UNIMPLEMENTED_UI_ACTIONS: readonly string[] = [];
+const UNIMPLEMENTED_UI_ACTIONS: readonly string[] = [
+	// edit_session is runner-only: agents call it via the API, never the UI.
+	"edit_session",
+	// search_sessions gains a call() site in Step 5 (task-page handover notes + People.tsx).
+	"search_sessions",
+];
 
 /** Path to the event-bus vocabulary this rule's clause 4 reads. */
 const EVENT_TYPES_FILE = "framework/event-bus/src/events.ts";

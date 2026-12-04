@@ -75,6 +75,43 @@ export const taskDispatchAttemptStore = {
 			.returning({ id: taskDispatchAttempts.id });
 		return Math.min(rows.length, batchSize);
 	},
+	/** Transition the latest `requested` attempt for task+agent to `running`. */
+	markRunning: async (
+		exec: WriteExecutor,
+		taskId: string,
+		agentId: string,
+		now: string,
+	): Promise<void> => {
+		await exec
+			.update(taskDispatchAttempts)
+			.set({ status: "running", updatedAt: now })
+			.where(
+				and(
+					eq(taskDispatchAttempts.taskId, taskId),
+					eq(taskDispatchAttempts.agentId, agentId),
+					eq(taskDispatchAttempts.status, "requested"),
+				),
+			);
+	},
+	/** Transition the latest `running` attempt for task+agent to a terminal status. */
+	markEnded: async (
+		exec: WriteExecutor,
+		taskId: string,
+		agentId: string,
+		status: "completed" | "failed" | "cancelled",
+		now: string,
+	): Promise<void> => {
+		await exec
+			.update(taskDispatchAttempts)
+			.set({ status, updatedAt: now })
+			.where(
+				and(
+					eq(taskDispatchAttempts.taskId, taskId),
+					eq(taskDispatchAttempts.agentId, agentId),
+					eq(taskDispatchAttempts.status, "running"),
+				),
+			);
+	},
 };
 /** Internal raw update shape. Consumers use the operator-aware generic patch. */
 /** `NewTask` widened so a patch field may carry a raw `SQL` fragment. */
@@ -555,4 +592,42 @@ export async function transition<E extends keyof WorkEntityTransitionPatchMap>(
 	}
 
 	return { applied: rows.length > 0, affected: rows.length };
+}
+
+/**
+ * Move a task to `in_progress` from any legally reachable state.
+ * No-ops if the task is already in_progress, blocked, or not found.
+ * Used by session reactions to advance state when an agent starts work.
+ */
+export async function transitionTaskToInProgress(
+	exec: WriteExecutor,
+	taskId: string,
+	now: string,
+): Promise<void> {
+	await exec
+		.update(tasks)
+		.set({ state: "in_progress", updatedAt: now })
+		.where(
+			and(
+				eq(tasks.id, taskId),
+				// Legal from every state except blocked and in_progress itself.
+				inArray(tasks.state, ["proposed", "accepted", "hold", "review", "done"]),
+			),
+		);
+}
+
+/**
+ * Set tasks.tokens_actual_json for a task, replacing any prior value.
+ * Called when a session ends to record the tokens consumed.
+ */
+export async function setTaskTokens(
+	exec: WriteExecutor,
+	taskId: string,
+	tokensJson: string,
+	now: string,
+): Promise<void> {
+	await exec
+		.update(tasks)
+		.set({ tokensActualJson: tokensJson, updatedAt: now })
+		.where(eq(tasks.id, taskId));
 }
