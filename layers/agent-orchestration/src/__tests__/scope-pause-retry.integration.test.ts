@@ -65,12 +65,18 @@ function makeAdapter(config: { failTimes: number }) {
 	};
 }
 
-function makeAlwaysCrashAdapter(errorMessage: string) {
+function makeUniqueErrorAdapter() {
+	let call = 0;
 	return {
 		startSession: async (c: { sessionId: string }) => ({ sessionId: c.sessionId }),
 		streamEvents: () => ({
 			async *[Symbol.asyncIterator]() {
-				yield { type: "error" as const, message: errorMessage, code: "CliStderr" };
+				// Unique error per invocation so same-error-twice never fires.
+				yield {
+					type: "error" as const,
+					message: `unknown crash: run #${++call}`,
+					code: "CliStderr",
+				};
 			},
 		}),
 		stopSession: async () => ({ outcome: "completed" as const, tokenUsage: { byTier: {} } }),
@@ -283,7 +289,7 @@ describe("scope-based pause and retry", () => {
 			eventBus.on("run_failed_permanently", (e) => permanentlyFailed.push(e));
 
 			// Unknown crash → "run" kind → retries up to 3 total attempts.
-			const adapter = makeAlwaysCrashAdapter("unknown crash: internal error");
+			const adapter = makeUniqueErrorAdapter();
 
 			await seedRequest(runnerDb, "req-run-scope", "agent-run-scope", "2026-01-01T00:00:01.000Z");
 

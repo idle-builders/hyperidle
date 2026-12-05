@@ -317,43 +317,42 @@ fi`,
 
 			const runtime = await startRuntime(runnerDb, eventBus);
 			try {
-				// Wait for attempt 0 to fail and be requeued (original row terminal).
+				// startRuntime returns when the binary starts, not when it finishes.
+				// Wait for the row to reach "completed" — transitionAgentRunLifecycle
+				// sets it after the binary crashes and runSession resolves.
 				await vi.waitFor(
 					async () => {
 						const row = await requestRow(runnerDb, "cli-req-run");
-						return row?.status === "failed";
+						return row?.status === "completed";
 					},
 					{ timeout: 10_000 },
 				);
 				expect(permanentlyFailed).toHaveLength(0);
 
-				// Advance past first backoff (30 s) → attempt 1 runs.
-				await vi.advanceTimersByTimeAsync(31_000);
+				// Advance 1 s at a time so each step yields to the event loop, interleaving
+				// real binary I/O and the void session_ended handler (which inserts retry rows)
+				// with fake time advancement.  The void handler sets retryAfter = Date.now() +
+				// backoff using faked time — advancing in small steps ensures we always catch up
+				// rather than overshooting by a fixed jump.
 
-				// Wait for attempt 1 to fail.
-				await vi.waitFor(
-					async () => {
-						const rows = await runnerDb
-							.select()
-							.from(agentSessionRequests)
-							.where(eq(agentSessionRequests.agentId, "cli-run-agent"));
-						// Attempt 1 row (attemptCount=1) should now be terminal.
-						return rows.some((r) => r.attemptCount === 1 && r.status === "failed");
-					},
-					{ timeout: 10_000 },
-				);
+				// Phase 1: attempt 1 runs (30 s backoff) and fails.
+				let attempt1Terminal = false;
+				for (let i = 0; i < 200 && !attempt1Terminal; i++) {
+					await vi.advanceTimersByTimeAsync(1_000);
+					const rows = await runnerDb
+						.select()
+						.from(agentSessionRequests)
+						.where(eq(agentSessionRequests.agentId, "cli-run-agent"));
+					attempt1Terminal = rows.some((r) => r.attemptCount === 1 && r.status === "completed");
+				}
+				expect(attempt1Terminal).toBe(true);
 				expect(permanentlyFailed).toHaveLength(0);
 
-				// Advance past second backoff (120 s) → attempt 2 runs.
-				await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
-
-				// After attempt 2 (attemptCount === RUN_GIVE_UP_AFTER=2) → permanently failed.
-				await vi.waitFor(
-					async () => {
-						expect(permanentlyFailed).toHaveLength(1);
-					},
-					{ timeout: 10_000 },
-				);
+				// Phase 2: attempt 2 runs (120 s backoff) and permanently fails.
+				for (let i = 0; i < 300 && permanentlyFailed.length === 0; i++) {
+					await vi.advanceTimersByTimeAsync(1_000);
+				}
+				expect(permanentlyFailed).toHaveLength(1);
 				expect(permanentlyFailed[0]?.agentId).toBe("cli-run-agent");
 			} finally {
 				await runtime.dispose();
@@ -390,30 +389,27 @@ fi`,
 
 			const runtime = await startRuntime(runnerDb, eventBus);
 			try {
-				// Wait for attempt 0 to fail; it is requeued with previousError stored.
+				// startRuntime returns when the binary starts, not when it finishes.
+				// Wait for the row to reach "completed" after the binary crashes.
 				await vi.waitFor(
 					async () => {
 						const row = await requestRow(runnerDb, "cli-req-same");
-						return row?.status === "failed";
+						return row?.status === "completed";
 					},
 					{ timeout: 10_000 },
 				);
 				// Not yet permanently failed — same-error-twice check requires a second attempt.
 				expect(permanentlyFailed).toHaveLength(0);
 
-				// Advance past first backoff (30 s) → attempt 1 runs with the same error.
-				await vi.advanceTimersByTimeAsync(31_000);
-
-				// same-error-twice detected on attempt 1 → note fires immediately, no attempt 2.
-				await vi.waitFor(
-					async () => {
-						expect(permanentlyFailed).toHaveLength(1);
-					},
-					{ timeout: 10_000 },
-				);
+				// Advance 1 s at a time: attempt 1 runs (30 s backoff) → same error detected →
+				// permanently failed immediately, without a 3rd attempt.
+				for (let i = 0; i < 200 && permanentlyFailed.length === 0; i++) {
+					await vi.advanceTimersByTimeAsync(1_000);
+				}
+				expect(permanentlyFailed).toHaveLength(1);
 				expect(permanentlyFailed[0]?.agentId).toBe("cli-same-err-agent");
 
-				// Confirm no attempt 2 row exists (would have attemptCount=2).
+				// Confirm no attempt 2 row (same-error-twice stopped retrying after attempt 1).
 				const allRows = await runnerDb
 					.select()
 					.from(agentSessionRequests)
