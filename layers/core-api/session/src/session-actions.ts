@@ -120,14 +120,22 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 			return row;
 		});
 
-		deps.notify?.push(`user:${session.agentId}`, {
-			type: "update",
-			topic: `user:${session.agentId}`,
-		});
 		deps.notify?.push("sessions:running", {
 			type: "update",
 			topic: "sessions:running",
 		});
+		if (session.taskId) {
+			deps.notify?.push(`task:${session.taskId}`, {
+				type: "update",
+				topic: `task:${session.taskId}`,
+			});
+		}
+		if (session.threadId) {
+			deps.notify?.push(`thread:${session.threadId}`, {
+				type: "update",
+				topic: `thread:${session.threadId}`,
+			});
+		}
 
 		return { ok: true, data: session };
 	}

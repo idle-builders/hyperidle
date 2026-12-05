@@ -166,6 +166,22 @@ describe("WsConnectionHub — subscribe authorization", () => {
 		expect(await hub.subscribe(client, "conversations")).toBe("ok");
 	});
 
+	test("global topic `sessions:running` accepts any signed-in identity", async ({ db }) => {
+		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
+		const client = createMockClient();
+		hub.addClient(client, "any-signed-in-user");
+
+		expect(await hub.subscribe(client, "sessions:running")).toBe("ok");
+	});
+
+	test("global topic `sessions:running` → forbidden with no bound identity", async ({ db }) => {
+		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
+		const client = createMockClient();
+		hub.addClient(client); // no senderId
+
+		expect(await hub.subscribe(client, "sessions:running")).toBe("forbidden");
+	});
+
 	test("subscribe to a non-existent thread → forbidden", async ({ db }) => {
 		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
 		const client = createMockClient();

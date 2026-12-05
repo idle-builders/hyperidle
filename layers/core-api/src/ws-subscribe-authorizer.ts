@@ -50,8 +50,14 @@ export function createDbSubscribeAuthorizer(
 	db: HyperIdleDb,
 	deps: SubscribeAuthorizerDeps,
 ): SubscribeAuthorizer {
-	// @lore: tasks is global (any signed-in identity) — tasks have no per-row ACL; task:<id> likewise admits any authenticated identity
-	const GLOBAL_TOPICS = new Set(["conversations", "documents", "tasks", "users"]);
+	// @lore: tasks and sessions:running are global (any signed-in identity) — no per-row ACL; task:<id> likewise admits any authenticated identity
+	const GLOBAL_TOPICS = new Set([
+		"conversations",
+		"documents",
+		"tasks",
+		"users",
+		"sessions:running",
+	]);
 	async function senderInThread(senderId: string, threadId: string): Promise<boolean> {
 		const row = await deps.conversation.getThreadById(db, threadId);
 		if (!row) return false;

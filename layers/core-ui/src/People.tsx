@@ -9,6 +9,7 @@ import type {
 import { PERSON_REASONS } from "@hyperidle/domain-model";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { agentStateLabel } from "./agent-state-label";
 import { call } from "./api";
 import { disciplinesOf } from "./doc-page";
 import { Failed } from "./Failed";
@@ -491,7 +492,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const users = useAction("search_users", {}, ["users"]).data ?? NO_USERS;
 	const tasks = useTasks();
 	const agentSessions = useAction("search_sessions", { agentId: u.id, state: "running" }, [
-		`user:${u.id}`,
+		"sessions:running",
 	]);
 	const threads = useAction("search_threads", { member: u.id }, ["conversations"]);
 	const myThreads = useAction("search_threads", {}, ["conversations"]);
@@ -828,7 +829,12 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 						<div className="tbox-head">
 							<span className="tbox-name">{u.name}</span>
 							<span className="tbox-state">
-								{agent ? (paused ? "Paused" : "Idle") : isMe ? "You" : "Person"}
+								{agentStateLabel({
+									agent: Boolean(agent),
+									paused,
+									hasSessions: (agentSessions.data?.length ?? 0) > 0,
+									isMe,
+								})}
 							</span>
 						</div>
 						{(mine || !isMe) && (

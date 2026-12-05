@@ -250,8 +250,14 @@ describe("edit_session action", () => {
 });
 
 describe("edit_session wsPush", () => {
-	test("pushes user:<agentId> and sessions:running on state change", async ({ db }) => {
+	test("pushes sessions:running, task:<id>, thread:<id>; never user:<agentId>", async ({ db }) => {
 		await seedWorld(db);
+		await taskDispatchAttemptStore.insertAttempt(db, {
+			taskId: TASK_ID,
+			occasion: "accepted",
+			agentId: AGENT_ID,
+			now: NOW,
+		});
 		const pushed: { topic: string; envelope: unknown }[] = [];
 		const deps = {
 			...makeDeps(db),
@@ -267,12 +273,17 @@ describe("edit_session wsPush", () => {
 
 		await editFn!.run(makeCtx(db, AGENT_ID), {
 			id: "sess-push",
+			taskId: TASK_ID,
+			threadId: THREAD_ID,
 			state: "running",
+			attempt: 1,
 		});
 
 		const topics = pushed.map((p) => p.topic);
-		expect(topics).toContain(`user:${AGENT_ID}`);
 		expect(topics).toContain("sessions:running");
+		expect(topics).toContain(`task:${TASK_ID}`);
+		expect(topics).toContain(`thread:${THREAD_ID}`);
+		expect(topics).not.toContain(`user:${AGENT_ID}`);
 	});
 });
 
