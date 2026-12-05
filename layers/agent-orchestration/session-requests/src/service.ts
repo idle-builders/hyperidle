@@ -113,8 +113,10 @@ export async function cancelPendingForTasks(
 	return cancelled.length;
 }
 
-/** Count the pending or claimed (waiting to start) requests for an agent — used for the concurrency hold-back check. */
+/** Count the pending or claimed (waiting to start) requests for an agent — used for the concurrency hold-back check.
+ * Rows in backoff (retryAfter in the future) are excluded: they cannot be claimed yet and must not occupy a slot. */
 export async function countPendingRunsForAgent(db: RunnerDb, agentId: string): Promise<number> {
+	const now = new Date().toISOString();
 	const [row] = await db
 		.select({ count: sql<number>`count(*)` })
 		.from(agentSessionRequests)
@@ -122,6 +124,7 @@ export async function countPendingRunsForAgent(db: RunnerDb, agentId: string): P
 			and(
 				eq(agentSessionRequests.agentId, agentId),
 				inArray(agentSessionRequests.status, ["pending", "claimed"]),
+				or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
 			),
 		)
 		.limit(1);

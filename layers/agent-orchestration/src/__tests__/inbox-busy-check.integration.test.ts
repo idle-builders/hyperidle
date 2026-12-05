@@ -353,4 +353,37 @@ describe("inbox busy check", () => {
 		// Must not throw NotYet.
 		await expect(actOnInboxRow(deps, makeAgent(), taskStopRow)).resolves.toBeUndefined();
 	});
+
+	test("pending row in backoff (retryAfter in future) does not hold a session slot", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		// Simulates the state after an agent-kind failure requeued a request with 1-hour backoff.
+		// No active sessions, but one pending retry row whose retryAfter has not elapsed.
+		const retryAfter = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+		await runnerDb.insert(agentSessionRequests).values({
+			id: "pending-backoff",
+			sourceKind: "subscription",
+			sourceId: "fire-backoff",
+			streamId: "subscription:fire-backoff",
+			agentId: AGENT_ID,
+			teamId: TEAM_ID,
+			promptMode: "subscription",
+			idempotencyKey: "pending-backoff",
+			sourceCorrelationJson: JSON.stringify({ subscriptionId: "sub-backoff", teamId: TEAM_ID }),
+			payloadJson: JSON.stringify({}),
+			status: "pending",
+			retryAfter,
+			attemptCount: 1,
+			createdAt: NOW,
+			updatedAt: NOW,
+		});
+
+		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
+		// Must NOT throw NotYet — a row stuck in backoff is not "work in progress"
+		// and must not occupy a concurrency slot.
+		await actOnInboxRow(deps, makeAgent(), taskRunRow);
+		// The backoff row + 1 new request queued by the inbox row.
+		expect(await countQueuedRequests(runnerDb)).toBe(2);
+	});
 });
