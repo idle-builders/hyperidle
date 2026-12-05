@@ -435,6 +435,7 @@ export function buildCoreActions(bindings: {
 				});
 			},
 		},
+		...(bindings.wsPush ? { notify: { push: bindings.wsPush } } : {}),
 	};
 	const sessionActions = createSessionActions(sessionDeps) as readonly Action[];
 	return [

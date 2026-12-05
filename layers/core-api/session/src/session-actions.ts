@@ -66,6 +66,10 @@ export interface SessionActionsDeps {
 		/** Insert a stop row for the agent's inbox, idempotent on (userId, key). */
 		insertStopRow(db: HyperIdleDb, agentId: string, sessionId: string): Promise<void>;
 	};
+	/** Push a WS nudge so subscribed pages re-fetch. Absent in test compositions that don't need WS pushes. */
+	readonly notify?: {
+		push(topic: string, envelope: unknown): void;
+	};
 }
 
 export function createSessionActions(deps: SessionActionsDeps): readonly Action[] {
@@ -114,6 +118,15 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 			}
 
 			return row;
+		});
+
+		deps.notify?.push(`user:${session.agentId}`, {
+			type: "update",
+			topic: `user:${session.agentId}`,
+		});
+		deps.notify?.push("sessions:running", {
+			type: "update",
+			topic: "sessions:running",
 		});
 
 		return { ok: true, data: session };

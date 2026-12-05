@@ -249,6 +249,33 @@ describe("edit_session action", () => {
 	});
 });
 
+describe("edit_session wsPush", () => {
+	test("pushes user:<agentId> and sessions:running on state change", async ({ db }) => {
+		await seedWorld(db);
+		const pushed: { topic: string; envelope: unknown }[] = [];
+		const deps = {
+			...makeDeps(db),
+			notify: {
+				push: (topic: string, envelope: unknown) => {
+					pushed.push({ topic, envelope });
+				},
+			},
+		};
+		const actions = createSessionActions(deps);
+		const editFn = actions.find((a) => a.declaration.name === "edit_session");
+		expect(editFn).toBeDefined();
+
+		await editFn!.run(makeCtx(db, AGENT_ID), {
+			id: "sess-push",
+			state: "running",
+		});
+
+		const topics = pushed.map((p) => p.topic);
+		expect(topics).toContain(`user:${AGENT_ID}`);
+		expect(topics).toContain("sessions:running");
+	});
+});
+
 describe("search_sessions action", () => {
 	test("returns sessions filtered by state", async ({ db }) => {
 		await seedWorld(db);
