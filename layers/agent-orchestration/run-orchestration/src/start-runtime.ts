@@ -173,9 +173,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 		const entry = pausedScopes.get(scope);
 		if (!entry) return false;
 		if (Date.now() >= entry.retryAt) {
-			// Probe window: allow exactly ONE run through; block the rest until it resolves.
-			// @lore: probe window — entry stays alive until a run on that scope succeeds; deleting
-			// on timeout reset noticeSent and caused a new notice every backoff cycle
+			// @lore: probe window — entry stays alive until a probe succeeds; deleting on timeout would reset noticeSent and fire a new notice every backoff cycle
 			if (entry.probeInFlight) return true;
 			entry.probeInFlight = true;
 			return false;

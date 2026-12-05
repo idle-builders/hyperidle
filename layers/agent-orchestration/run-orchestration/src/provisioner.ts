@@ -1591,8 +1591,7 @@ async function runSession(
 	});
 
 	let crashed = false;
-	// @lore: crashReasonLines — collect all stderr error lines; join before classifying so a later
-	// definitive line (e.g. codex 401) is not masked by an earlier transient one (ws-connect-fail)
+	// @lore: crashReasonLines — join all stderr lines before classifying; codex 401 must not be masked by earlier ws-connect-fail
 	const crashReasonLines: string[] = [];
 	/** Accumulated tokens by tier for the session's tokensJson column. */
 	const accumulatedTokens: Partial<Record<ModelTier, { prompt: number; completion: number }>> = {};
