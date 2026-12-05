@@ -66,7 +66,7 @@ export function preMapClaudeEvent(input: unknown): Record<string, unknown> {
 			return { type: "completion", text: "" };
 		}
 		case "result": {
-			// @lore: claude result is_error — with production flags (--output-format stream-json --verbose), a signed-out or auth-failed run emits {"type":"result","is_error":true,"result":"Not logged in..."} on stdout, NOT on stderr. Without this check the event becomes a benign completion and no account pause fires.
+			// @lore: claude result is_error — signed-out errors come as stdout JSON {is_error:true}, not stderr; without this, no account pause fires.
 			if (input.is_error === true) {
 				return {
 					type: "error",

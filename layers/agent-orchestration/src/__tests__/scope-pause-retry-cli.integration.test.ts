@@ -405,8 +405,14 @@ fi`,
 
 				// Advance 1 s at a time: attempt 1 runs (30 s backoff) → same error detected →
 				// permanently failed immediately, without a 3rd attempt.
+				// The DB query inside the loop yields to the OS I/O event loop so the
+				// child process exit event can fire (same pattern as test B phase 1).
 				for (let i = 0; i < 200 && permanentlyFailed.length === 0; i++) {
 					await vi.advanceTimersByTimeAsync(1_000);
+					await runnerDb
+						.select()
+						.from(agentSessionRequests)
+						.where(eq(agentSessionRequests.agentId, "cli-same-err-agent"));
 				}
 				expect(permanentlyFailed).toHaveLength(1);
 				expect(permanentlyFailed[0]?.agentId).toBe("cli-same-err-agent");

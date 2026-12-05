@@ -380,6 +380,7 @@ async function runClaimedRequest(
 						requestId: request.id,
 						state: "completed",
 						sessionId: admitted?.sessionId,
+						...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
 					});
 				})
 				.catch(async (err) => {
