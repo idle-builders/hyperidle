@@ -193,7 +193,7 @@ export function standLine(
 	});
 	if (n.state === "hold" && after.length > 0)
 		return `Waits for ${after.join(" and ")}. It starts by itself when that is done.`;
-	if (n.state === "in_progress") return `${owner(n)} is working on this.`;
+	if (n.state === "in_progress") return `${owner(n)} started this. Nothing is running right now.`;
 	return after.length > 0 ? `Not started. It comes after ${after.join(" and ")}.` : "Not started.";
 }
 

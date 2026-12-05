@@ -121,6 +121,13 @@ describe("the stand line", () => {
 			"Stopped. The agents stopped where they were; nothing they did is undone. Start again, and they pick up from there.",
 		);
 	});
+
+	test("in_progress with no running session says nothing is running, not 'working on this'", () => {
+		const n = node("orphan", { state: "in_progress" });
+		expect(standLine(indexTree(n), n, new Set(), owner, NOW)).toBe(
+			"Builder started this. Nothing is running right now.",
+		);
+	});
 });
 
 test.each([
