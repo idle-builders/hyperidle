@@ -7,6 +7,7 @@ import { createContextAssembler } from "./context.js";
 import type { RuntimeDeps, RuntimeHandle, RuntimePorts } from "./contracts.js";
 import { createProvisioner } from "./provisioner.js";
 import { runSession } from "./runtime.js";
+import { ScopePauses } from "./scope-pauses.js";
 import { createWritebackProcessor } from "./writeback-processor.js";
 
 async function recoverRunningRequests(
@@ -141,15 +142,6 @@ const RUN_GIVE_UP_AFTER = 2;
 // @lore: NETWORK_NOTICE_AFTER_MS — network notice sent only after 2 min of continuous pause to avoid false alarms for brief blips
 const NETWORK_NOTICE_AFTER_MS = 2 * 60_000;
 
-interface ScopeEntry {
-	retryAt: number;
-	firstPausedAt: number;
-	noticeSent: boolean;
-	triggerAgentId: string;
-	/** A single probe run is in-flight after retryAt lapsed; block all others until it resolves. */
-	probeInFlight: boolean;
-}
-
 function humanReadableReason(errorCode: string | null, errorMessage: string | null): string {
 	const msg = errorMessage ?? errorCode ?? "unknown reason";
 	if (msg.length > 120) return `${msg.slice(0, 120)}…`;
@@ -167,30 +159,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 
 	// Pause state keyed by scope: "account:<harnessType>", "network:runner",
 	// "network:provider:<harnessType>", "agent:<agentId>".
-	const pausedScopes = new Map<string, ScopeEntry>();
-
-	function isScopePaused(scope: string): boolean {
-		const entry = pausedScopes.get(scope);
-		if (!entry) return false;
-		if (Date.now() >= entry.retryAt) {
-			// @lore: probe window — entry stays alive until a probe succeeds; deleting on timeout would reset noticeSent and fire a new notice every backoff cycle
-			if (entry.probeInFlight) return true;
-			entry.probeInFlight = true;
-			return false;
-		}
-		return true;
-	}
-
-	function pauseScope(scope: string, backoffMs: number, agentId: string): void {
-		const existing = pausedScopes.get(scope);
-		pausedScopes.set(scope, {
-			retryAt: Date.now() + backoffMs,
-			firstPausedAt: existing?.firstPausedAt ?? Date.now(),
-			noticeSent: existing?.noticeSent ?? false,
-			triggerAgentId: agentId,
-			probeInFlight: false, // reset probe flag on re-pause (capped backoff starts fresh wait)
-		});
-	}
+	// @lore: probe window — entry stays alive until a probe succeeds; deleting on timeout would reset noticeSent and fire a new notice every backoff cycle
+	const pausedScopes = new ScopePauses();
 
 	/** Only this drain executes request rows. */
 	async function drainAgentSessionRequests(): Promise<number> {
@@ -213,12 +183,14 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			} catch (_err) {
 				// DB unavailable: proceed without scope check rather than stalling the drain
 			}
-			const isBlocked =
-				isScopePaused(`account:${harnessType}`) ||
-				isScopePaused("network:runner") ||
-				isScopePaused(`network:provider:${harnessType}`) ||
-				isScopePaused(`agent:${request.agentId}`);
-			if (isBlocked) {
+			const requestScopes = [
+				`account:${harnessType}`,
+				"network:runner",
+				`network:provider:${harnessType}`,
+				`agent:${request.agentId}`,
+			] as const;
+			const allowed = pausedScopes.checkAndOpenProbe(requestScopes, request.id);
+			if (!allowed) {
 				// @lore: ConcurrencyLimitError — skip that agent for this pass so it never blocks others; reclaiming it here busy-spins at 100% CPU; next wake() retries
 				if (request.claimToken) {
 					await ports.sessionRequests.releaseClaim(db, request.id, request.claimToken);
@@ -237,6 +209,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				consumed += 1;
 			} catch (error) {
 				const failure = classifyAdmissionFailure(error);
+				// Admission failure: probe was opened but run never started — release so next drain can probe.
+				pausedScopes.releaseProbe(request.id);
 				// @lore: catch block — runClaimedRequest terminalizes before rethrowing; ConcurrencyLimitError → pending, others → failed; retrying would double-terminalize
 				if (failure.code === "CONCURRENCY_LIMIT") atLimit.add(request.agentId);
 			}
@@ -246,19 +220,10 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	// Retry orchestration: subscribe to session_ended and re-queue or permanently fail.
 	const unsubRetry = eventBus.on("session_ended", (event) => {
 		if (event.outcome !== "crashed" && event.outcome !== "not_returned") {
-			// Success: clear agent scope and any probed account/network scopes.
+			// Success: clear agent scope unconditionally; clear probed account/network scopes.
 			pausedScopes.delete(`agent:${event.agentId}`);
-			const ht = event.harnessType;
-			if (ht) {
-				// Clear account scope only if a probe was in-flight (i.e. this run was the probe).
-				const acctEntry = pausedScopes.get(`account:${ht}`);
-				if (acctEntry?.probeInFlight) pausedScopes.delete(`account:${ht}`);
-			}
-			// Clear network scopes whose probe just returned successfully.
-			for (const [key, entry] of pausedScopes) {
-				if (key.startsWith("network:") && entry.probeInFlight) {
-					pausedScopes.delete(key);
-				}
+			if (event.requestId) {
+				pausedScopes.probeSucceeded(event.requestId, event.harnessType ?? undefined);
 			}
 			return;
 		}
@@ -296,7 +261,9 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				const backoffMs =
 					ACCOUNT_BACKOFF_MS[Math.min(request.attemptCount, ACCOUNT_BACKOFF_MS.length - 1)] ??
 					300_000;
-				pauseScope(scope, backoffMs, agentId);
+				// pause resets the probe on this scope; release any probes on other scopes this request opened
+				pausedScopes.pause(scope, backoffMs, agentId);
+				pausedScopes.releaseProbe(requestId);
 				await ports.sessionRequests.requeueRun(db, request, { backoffMs });
 				if (kind === "account") {
 					const entry = pausedScopes.get(scope);
@@ -319,7 +286,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				const backoffMs =
 					NETWORK_BACKOFF_MS[Math.min(request.attemptCount, NETWORK_BACKOFF_MS.length - 1)] ??
 					300_000;
-				pauseScope(scope, backoffMs, agentId);
+				pausedScopes.pause(scope, backoffMs, agentId);
+				pausedScopes.releaseProbe(requestId);
 				await ports.sessionRequests.requeueRun(db, request, { backoffMs });
 				return;
 			}
@@ -327,7 +295,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			// agent — pause that agent, post one note in the conversation
 			if (kind === "agent") {
 				const scope = `agent:${agentId}`;
-				pauseScope(scope, AGENT_BACKOFF_MS, agentId);
+				pausedScopes.pause(scope, AGENT_BACKOFF_MS, agentId);
+				pausedScopes.releaseProbe(requestId);
 				await ports.sessionRequests.requeueRun(db, request, {
 					backoffMs: AGENT_BACKOFF_MS,
 				});
@@ -350,6 +319,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 
 			// not_returned — retry once, then note
 			if (kind === "not_returned") {
+				// No scope paused: release any probes this request opened
+				pausedScopes.releaseProbe(requestId);
 				if (request.attemptCount >= 1) {
 					eventBus.emit({
 						type: "run_failed_permanently",
@@ -370,6 +341,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			}
 
 			// run — same error twice in a row, context_too_large, or ≥ max attempts → note
+			// No scope paused: release any probes this request opened
+			pausedScopes.releaseProbe(requestId);
 			const prevError = request.errorMessage ?? undefined;
 			const sameErrorTwice = prevError !== undefined && prevError === resolvedErrorMessage;
 			if (
@@ -426,7 +399,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	// Send a network notice for each paused network scope after 2 min.
 	// Covers both network:runner (server unreachable) and network:provider:<ht> (provider unreachable).
 	function checkNetworkNotice(): void {
-		for (const [key, entry] of pausedScopes) {
+		for (const [key, entry] of pausedScopes.entries()) {
 			if (!key.startsWith("network:") || entry.noticeSent) continue;
 			if (Date.now() - entry.firstPausedAt < NETWORK_NOTICE_AFTER_MS) continue;
 			entry.noticeSent = true;
