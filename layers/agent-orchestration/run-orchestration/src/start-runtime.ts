@@ -10,6 +10,18 @@ import { runSession, sessionFailureReason } from "./runtime.js";
 import { ScopePauses } from "./scope-pauses.js";
 import { createWritebackProcessor } from "./writeback-processor.js";
 
+function extractCallingThreadId(payloadJson: string | null | undefined): string | null {
+	if (!payloadJson) return null;
+	try {
+		const payload = JSON.parse(payloadJson) as unknown;
+		if (!payload || typeof payload !== "object" || !("callingThreadId" in payload)) return null;
+		const v = (payload as { callingThreadId?: unknown }).callingThreadId;
+		return typeof v === "string" ? v : null;
+	} catch {
+		return null;
+	}
+}
+
 async function recoverRunningRequests(
 	db: RunnerDb,
 	eventBus: EventBus,
@@ -53,6 +65,7 @@ async function recoverRunningRequests(
 				agentId: request.agentId,
 				sessionId: request.sessionId,
 				taskId: request.taskId ?? null,
+				threadId: extractCallingThreadId(request.payloadJson),
 				state: "ended",
 				outcome: "failed",
 				failureReason: "It stopped when the app closed.",

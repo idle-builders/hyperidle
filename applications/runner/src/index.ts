@@ -17,6 +17,7 @@ import {
 	buildRunOrchestrationComposition,
 	createAgentRunner,
 	createCoreDoor,
+	type SessionReportInput,
 } from "@hyperidle/agent-orchestration";
 import { createLogger } from "@hyperidle/diagnostics";
 import type {
@@ -260,12 +261,17 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 
 	// Forward reference: keyFor is called inside tool handlers and subscribeInbox
 	// only after runner is fully initialized (activateAgent sets the key first).
-	let runner!: AgentRunner;
+	// @lore: undefined at boot — reportSession is called before runner is assigned; pending reports flush after runner.start() loads persisted keys.
+	let runner: AgentRunner | undefined;
+
+	// Reports that couldn't be sent because runner wasn't initialized yet (called during
+	// recoverRunningRequests at boot). Flushed after runner.start() loads persisted keys.
+	const pendingReports: SessionReportInput[] = [];
 
 	// Build the action catalog from domain-model declarations; tools call the door as the agent.
 	// @lore: runner action catalog — built from domain-model declarations; every action goes through the door to the server.
 	const catalog = buildActionCatalog();
-	const coreTools = actionToolsThroughDoor(catalog, door, (id) => runner.keyFor(id));
+	const coreTools = actionToolsThroughDoor(catalog, door, (id) => runner?.keyFor(id));
 
 	// Document tools call the door as the session's agent, carrying the run context header.
 	const editDocument = (
@@ -277,7 +283,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		},
 		input: unknown,
 	): Promise<ActionResult<DocumentView>> => {
-		const key = runner.keyFor(caller.actor);
+		const key = runner?.keyFor(caller.actor);
 		if (!key)
 			return Promise.resolve({
 				ok: false as const,
@@ -294,7 +300,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		caller: { readonly actor: string },
 		input: unknown,
 	): Promise<ActionResult<readonly DocumentRow[]>> => {
-		const key = runner.keyFor(caller.actor);
+		const key = runner?.keyFor(caller.actor);
 		if (!key)
 			return Promise.resolve({
 				ok: false as const,
@@ -318,7 +324,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	// posts a short note in the conversation or task so the person knows what happened.
 	eventBus.on("run_failed_permanently", (event) => {
 		const { agentId, sourceId, sourceKind, taskId, failureReason, threadId } = event;
-		const key = runner.keyFor(agentId);
+		const key = runner?.keyFor(agentId);
 		if (!key) return;
 
 		void (async () => {
@@ -349,7 +355,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 
 	eventBus.on("agent_run_admission_failed", (event) => {
 		const { agentId, threadId, taskId, sourceKind, failureCode, sourceId } = event;
-		const key = runner.keyFor(agentId);
+		const key = runner?.keyFor(agentId);
 		if (!key) return;
 
 		if (taskId !== null && sourceKind === "task") {
@@ -403,18 +409,14 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		editDocument,
 		searchDocuments,
 		reportSession: async (input) => {
-			const key = runner.keyFor(input.agentId);
-			if (!key) return;
-			const { agentId, sessionId, ...rest } = input;
-			await door.call(key, "edit_session", { id: sessionId, ...rest }).catch((err: unknown) => {
-				logger.error("edit_session report failed", {
-					agentId,
-					sessionId,
-					state: input.state,
-					errorName: err instanceof Error ? err.name : typeof err,
-					errorMessage: err instanceof Error ? err.message : String(err),
-				});
-			});
+			// runner may not be initialized yet when this is called during recoverRunningRequests
+			// at boot (before runner = createAgentRunner(...)). Queue for flush after start().
+			const key = runner?.keyFor(input.agentId);
+			if (!key) {
+				pendingReports.push(input);
+				return;
+			}
+			await sendReport(input, key);
 		},
 		onAccountTrouble: deps.notifyDesktop
 			? (agentId, reason) => {
@@ -441,7 +443,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		door,
 		personKey: () => deps.personKey,
 		subscribeInbox: (agentId, onNudge) => {
-			const key = runner.keyFor(agentId);
+			const key = runner?.keyFor(agentId);
 			if (!key) {
 				// Key not yet known — no WS subscription until next activation.
 				return (): void => undefined;
@@ -455,24 +457,57 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		},
 	});
 
+	async function sendReport(input: SessionReportInput, key: string): Promise<void> {
+		const { agentId, sessionId, ...rest } = input;
+		await door.call(key, "edit_session", { id: sessionId, ...rest }).catch((err: unknown) => {
+			logger.error("edit_session report failed", {
+				agentId,
+				sessionId,
+				state: input.state,
+				errorName: err instanceof Error ? err.name : typeof err,
+				errorMessage: err instanceof Error ? err.message : String(err),
+			});
+		});
+	}
+
+	async function flushPendingReports(): Promise<void> {
+		while (pendingReports.length > 0) {
+			const report = pendingReports.shift();
+			if (!report) break;
+			const key = runner?.keyFor(report.agentId);
+			if (!key) {
+				logger.warn("lost session report: no key available for agent", {
+					agentId: report.agentId,
+					sessionId: report.sessionId,
+				});
+				continue;
+			}
+			await sendReport(report, key);
+		}
+	}
+
 	let started = false;
 	let stopping = false;
 
 	async function doStart(): Promise<void> {
 		if (started) return;
 		started = true;
-		await runner.start();
+		await runner?.start();
+		await flushPendingReports();
 	}
 
 	return {
-		takeAgent: (agentId) => runner.takeAgent(agentId),
-		heldAgentIds: () => runner.heldAgentIds(),
-		movedAwayAgentIds: () => runner.movedAwayAgentIds(),
+		takeAgent: async (agentId) => {
+			await runner?.takeAgent(agentId);
+			await flushPendingReports();
+		},
+		heldAgentIds: () => runner?.heldAgentIds() ?? [],
+		movedAwayAgentIds: () => runner?.movedAwayAgentIds() ?? [],
 		start: doStart,
 		async stop() {
 			if (stopping) return;
 			stopping = true;
-			await runner.stop();
+			await runner?.stop();
 			await runRuntime.dispose();
 			// agentExecution is caller-owned; the caller disposes it after stop().
 			for (const off of unsubscribers.values()) off();

@@ -17,5 +17,6 @@ export type {
 	RunOrchestrationComposition,
 	RunOrchestrationHarnessRuntimeAdapter,
 	RunOrchestrationReturnStatusToolAdapter,
+	SessionReportInput,
 } from "./services/run-orchestration-composition.js";
 export { buildRunOrchestrationComposition } from "./services/run-orchestration-composition.js";
