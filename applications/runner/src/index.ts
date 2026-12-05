@@ -317,7 +317,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	// When a run permanently fails (retries exhausted or won't-fix-itself), the agent
 	// posts a short note in the conversation or task so the person knows what happened.
 	eventBus.on("run_failed_permanently", (event) => {
-		const { agentId, streamId, sourceKind, sourceId, taskId, failureReason } = event;
+		const { agentId, streamId, sourceKind, taskId, failureReason, threadId } = event;
 		const key = runner.keyFor(agentId);
 		if (!key) return;
 
@@ -327,11 +327,10 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
 				const text = `${displayName} could not finish. ${failureReason}`;
 
-				if (sourceKind === "assistant") {
-					// For thread sessions, sourceId is the threadId.
+				if (sourceKind === "assistant" && threadId !== null) {
 					await door.call(key, "send_message", {
-						threadId: sourceId,
-						clientKey: `run-failed-permanently:${streamId}:${sourceId}:${agentId}`,
+						threadId,
+						clientKey: `rfp:${streamId}:${agentId}`,
 						text,
 					});
 				} else if (sourceKind === "task" && taskId !== null) {
@@ -341,7 +340,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				logger.warn("could not post run-failed-permanently notice", {
 					agentId,
 					sourceKind,
-					sourceId,
+					threadId,
 					error: err instanceof Error ? err.message : String(err),
 				});
 			}
@@ -375,7 +374,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 					const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
 					await door.call(key, "send_message", {
 						threadId,
-						clientKey: `run-admission-failed:${streamId}:${sourceId}:${agentId}`,
+						clientKey: `raf:${streamId}:${agentId}`,
 						text: `${displayName} could not start. ${ADMISSION_FAILURE_REASON[failureCode]}`,
 					});
 				} catch (err) {

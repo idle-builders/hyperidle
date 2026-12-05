@@ -288,6 +288,8 @@ export interface RunFailedPermanentlyEvent {
 	readonly agentId: string;
 	readonly sourceKind: AgentSessionSourceKind;
 	readonly sourceId: string;
+	/** The thread the run was answering; null for a task or subscription run. */
+	readonly threadId: string | null;
 	readonly taskId: string | null;
 	/** Human-readable failure reason for the notice the agent posts. */
 	readonly failureReason: string;
