@@ -13,7 +13,7 @@ import { type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
 import { agentSessionRequests, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, vi } from "vitest";
+import { afterEach, beforeEach, describe, vi } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
 import {
 	buildRunOrchestrationComposition,
@@ -28,7 +28,17 @@ const REQUEST_ID = "request-report";
 const NOW = "2026-12-04T10:00:00.000Z";
 
 const sandboxDirs: string[] = [];
+
+// Fresh agent-spaces dir per test: prevents cross-file slot exhaustion when other
+// tests in the same worker have already taken the base "agent" directory.
+beforeEach(() => {
+	const spacesDir = fs.mkdtempSync(path.join(os.tmpdir(), "hi-spaces-reporting-"));
+	sandboxDirs.push(spacesDir);
+	vi.stubEnv("HYPERIDLE_SPACES_DIR", spacesDir);
+});
+
 afterEach(() => {
+	vi.unstubAllEnvs();
 	for (const dir of sandboxDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -199,8 +209,6 @@ describe("session reporting via sessionReporter port", () => {
 		db,
 		runnerDb,
 	}) => {
-		const tokenSpacesDir = fs.mkdtempSync(path.join(os.tmpdir(), "hyperidle-spaces-token-"));
-		vi.stubEnv("HYPERIDLE_SPACES_DIR", tokenSpacesDir);
 		await seed(db, runnerDb);
 		const eventBus = new EventBus();
 		const reports: SessionReportInput[] = [];
@@ -264,9 +272,6 @@ describe("session reporting via sessionReporter port", () => {
 			expect(tokens.input).toBe(150);
 			expect(tokens.output).toBe(50);
 		}
-
-		vi.unstubAllEnvs();
-		fs.rmSync(tokenSpacesDir, { recursive: true, force: true });
 	});
 
 	test("no reporter: session runs without error when reportSession is absent", async ({
