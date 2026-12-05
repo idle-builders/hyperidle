@@ -298,3 +298,90 @@ describe("session reporting via sessionReporter port", () => {
 		expect(row?.state).toBe("done");
 	});
 });
+
+describe("RUNTIME_LOST session at boot is reported ended to the server", () => {
+	const RECOVERY_AGENT = "agent-recovery";
+	const RECOVERY_TASK = "task-recovery";
+	const RECOVERY_REQ = "request-recovery";
+	const RECOVERY_SESSION = "session-recovery";
+	const RECOVERY_NOW = "2026-12-05T10:00:00.000Z";
+
+	test("running request at boot gets reported as ended/failed", async ({ db, runnerDb }) => {
+		// Seed the agent in the main DB
+		await db
+			.insert(teams)
+			.values({ id: "team-recovery", name: "Recovery Team", createdAt: RECOVERY_NOW });
+		await db.insert(users).values({
+			id: RECOVERY_AGENT,
+			kind: "ai",
+			name: "Recovery Agent",
+			role: "builder",
+			status: "active",
+			createdAt: RECOVERY_NOW,
+		});
+		await db.insert(userTeams).values({ userId: RECOVERY_AGENT, teamId: "team-recovery" });
+
+		// Seed a "running" session request (as if an app crash left it in this state)
+		await runnerDb.insert(agentSessionRequests).values({
+			id: RECOVERY_REQ,
+			sourceKind: "task",
+			sourceId: RECOVERY_TASK,
+			streamId: `task:${RECOVERY_TASK}`,
+			agentId: RECOVERY_AGENT,
+			teamId: "team-recovery",
+			taskId: RECOVERY_TASK,
+			promptMode: "task",
+			idempotencyKey: RECOVERY_REQ,
+			sourceCorrelationJson: JSON.stringify({ taskId: RECOVERY_TASK, teamId: "team-recovery" }),
+			payloadJson: JSON.stringify({
+				agentConfig: { kind: "ai", status: "active", role: "builder", teamId: "team-recovery" },
+			}),
+			status: "running",
+			sessionId: RECOVERY_SESSION,
+			createdAt: RECOVERY_NOW,
+			updatedAt: RECOVERY_NOW,
+		});
+
+		// Seed the matching active session row
+		await runnerDb.insert(sessions).values({
+			id: RECOVERY_SESSION,
+			agentId: RECOVERY_AGENT,
+			taskId: RECOVERY_TASK,
+			requestId: RECOVERY_REQ,
+			sourceKind: "task",
+			sourceId: RECOVERY_TASK,
+			modelTier: "workhorse",
+			startedAt: RECOVERY_NOW,
+			state: "active",
+		});
+
+		const eventBus = new EventBus();
+		const reports: SessionReportInput[] = [];
+
+		const composition = buildComposition(async (input) => {
+			reports.push(input);
+		});
+
+		// composition.startRuntime calls recoverRunningRequests at boot before returning.
+		// Provide writeback to satisfy assertStartable (no sessions will run, so it won't be called).
+		const noopDocument = {
+			editDocument: vi.fn(async () => ({ ok: false as const, problems: [] })),
+			searchDocuments: vi.fn(async () => ({ ok: false as const, problems: [] })),
+		};
+		const runtime = await composition.startRuntime({
+			db: runnerDb,
+			eventBus,
+			composition: {
+				// composition.startRuntime fills context+provisioner from its own contextPorts;
+				// only writeback is needed here to pass assertStartable.
+				writeback: { db: runnerDb, document: noopDocument },
+			},
+		} as never);
+		await runtime.dispose();
+
+		const ended = reports.find((r) => r.state === "ended" && r.sessionId === RECOVERY_SESSION);
+		expect(ended, "RUNTIME_LOST session must be reported ended to the server").toBeDefined();
+		expect(ended?.outcome).toBe("failed");
+		expect(ended?.failureReason).toBeTruthy();
+	});
+});

@@ -47,6 +47,17 @@ async function recoverRunningRequests(
 				: { claimToken: request.claimToken ?? undefined }),
 			failureCode: "RUNTIME_LOST",
 		});
+		// Report each lost session to the server so it doesn't stay "running" indefinitely.
+		if (request.sessionId) {
+			await ports.sessionReporter?.report({
+				agentId: request.agentId,
+				sessionId: request.sessionId,
+				taskId: request.taskId ?? null,
+				state: "ended",
+				outcome: "failed",
+				failureReason: "It stopped when the app closed.",
+			});
+		}
 	}
 }
 
