@@ -380,6 +380,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 						}
 						break;
 					}
+					// Process was killed by a signal — bridge is unreachable; skip gate check.
+					if (session.exitSignal !== null) break;
 					// In-process return gate: check bridge before allowing session to end.
 					if (session.returnGate) {
 						const forceMessage = await checkGate(session);
