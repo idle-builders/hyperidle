@@ -143,6 +143,55 @@ describe("send_message — thread resolution and idempotency", () => {
 		expect(divergent.body.problems?.[0]?.code).toBe("idempotency_conflict");
 	});
 
+	test("failure notes from two different turns (different sourceId keys) each post a message", async ({
+		db,
+	}) => {
+		// The runner sends failure notes with clientKey `rfp:${sourceId}:${agentId}`.
+		// sourceId is the triggering message's id — unique per turn, not per thread.
+		// Two turns that both fail permanently must produce two distinct notes,
+		// not deduplicate down to one because the thread id (old key) was the same.
+		const eventBus = new EventBus();
+		const actions = createThreadActions(threadDeps());
+		await seedTeam(db, "failure-note-team");
+		await seedHuman(db, "failure-note-human", "failure-note-team");
+		await seedAgent(db, "failure-note-agent", "failure-note-team");
+
+		// Seed the thread so both notes land in the same thread.
+		const first = await call<{ message: { id: string }; thread: { id: string } }>(
+			actions,
+			db,
+			eventBus,
+			"send_message",
+			{
+				recipients: ["failure-note-human"],
+				text: "turn 1 failure",
+				clientKey: "rfp:src-msg-1:failure-note-agent",
+			},
+			"failure-note-agent",
+		);
+		expect(first.status).toBe(200);
+		const threadId = first.body.data?.thread.id as string;
+
+		// Second turn: different sourceId → different clientKey → stored separately.
+		const second = await call<{ message: { id: string } }>(
+			actions,
+			db,
+			eventBus,
+			"send_message",
+			{
+				threadId,
+				text: "turn 2 failure",
+				clientKey: "rfp:src-msg-2:failure-note-agent",
+			},
+			"failure-note-agent",
+		);
+		expect(second.status).toBe(200);
+		expect(second.body.data?.message.id).not.toBe(first.body.data?.message.id);
+
+		const rows = await db.select().from(messages).where(eq(messages.threadId, threadId));
+		expect(rows.length).toBeGreaterThanOrEqual(2);
+	});
+
 	test("a messageId overwrites and writes a message row whose before carries the old payload", async ({
 		db,
 	}) => {

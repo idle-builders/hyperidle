@@ -21,6 +21,7 @@
 		"@hyperidle/domain-model": "*",
 		"@hyperidle/event-bus": "*",
 		"@hyperidle/policy": "*",
+		"@hyperidle/session": "*",
 		"@hyperidle/settings": "*",
 		"@hyperidle/task": "*",
 		"@hyperidle/thread": "*",

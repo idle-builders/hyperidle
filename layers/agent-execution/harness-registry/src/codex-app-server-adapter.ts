@@ -49,6 +49,8 @@ interface AppServerSession {
 	done: boolean;
 	/** Raw notification lines buffered for streamEvents. */
 	readonly notificationLines: string[];
+	/** Last stderr lines captured for error classification on non-zero exit. */
+	readonly stderrLines: string[];
 	/** Wakes up a waiting streamEvents loop. */
 	notifyStream: (() => void) | null;
 	resolveStop: ((result: SessionResult) => void) | null;
@@ -201,6 +203,20 @@ function parseNotificationToEvent(line: string): HarnessEvent | null {
 				// Streaming sub-events — benign, avoids unknown-event errors
 				return { type: "completion", text: "" };
 			}
+			case "warning": {
+				// Warnings are advisory (codex continues); do not surface as errors.
+				return { type: "completion", text: "" };
+			}
+			case "error": {
+				// @lore: codex method:error — protocol-level error from the API (willRetry:false); carry the message so classifyRunFailure can route to the right kind
+				const errObj = (params.error ?? {}) as Record<string, unknown>;
+				const message = typeof errObj.message === "string" ? errObj.message : "";
+				const willRetry = (params as Record<string, unknown>).willRetry;
+				if (message && willRetry === false) {
+					return { type: "error", message, code: "CliStderr" };
+				}
+				return { type: "completion", text: "" };
+			}
 			case "thread/tokenUsage/updated": {
 				const tokenUsage = (params.tokenUsage ?? {}) as Record<string, unknown>;
 				const last = (tokenUsage.last ?? {}) as Record<string, unknown>;
@@ -282,6 +298,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 			activeTurnId: undefined,
 			done: false,
 			notificationLines: [],
+			stderrLines: [],
 			notifyStream: null,
 			resolveStop: null,
 			stopping: null,
@@ -297,8 +314,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 
 		this.sessions.set(sessionId, session);
 		this.wireStdout(session);
-		// @lore: stderr drain — prevents pipe buffer blocking the child process; discards all stderr (same as stderrIgnorePatterns:[/.*/] on exec path)
-		child.stderr?.resume();
+		// @lore: stderr capture — drain prevents pipe blocking; last 5 lines kept for error classification on non-zero exit
+		this.wireStderr(session);
 
 		child.on("exit", (code, signal) => {
 			// Reject all pending requests so awaiting code doesn't hang
@@ -370,6 +387,18 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 				}
 
 				if (session.done) {
+					// Non-zero exit: emit captured stderr lines as error events before closing.
+					if (session.exitCode !== null && session.exitCode !== 0) {
+						for (const line of session.stderrLines) {
+							yield { type: "error", message: line, code: "CliStderr" };
+						}
+						break;
+					}
+					// Process was killed by a signal — bridge is unreachable; skip gate check.
+					if (session.exitSignal !== null) break;
+					// Stop was requested externally — process may have exited cleanly; skip gate
+					// check to avoid sending turn/start to a dead process.
+					if (session.stopping !== null) break;
 					// In-process return gate: check bridge before allowing session to end.
 					if (session.returnGate) {
 						const forceMessage = await checkGate(session);
@@ -562,6 +591,32 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 		});
 	}
 
+	private wireStderr(session: AppServerSession): void {
+		// Keep the last 5 non-empty stderr lines for error classification on non-zero exit.
+		// Draining into a buffer (instead of resume()) still prevents pipe blocking.
+		const MAX_STDERR_LINES = 5;
+		let buffer = "";
+		session.child.stderr?.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString();
+			const lines = buffer.split("\n");
+			buffer = lines.pop() ?? "";
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (trimmed.length > 0) {
+					if (session.stderrLines.length >= MAX_STDERR_LINES) session.stderrLines.shift();
+					session.stderrLines.push(trimmed);
+				}
+			}
+		});
+		session.child.stderr?.on("end", () => {
+			const trimmed = buffer.trim();
+			if (trimmed.length > 0) {
+				if (session.stderrLines.length >= MAX_STDERR_LINES) session.stderrLines.shift();
+				session.stderrLines.push(trimmed);
+			}
+		});
+	}
+
 	private processLine(line: string, session: AppServerSession): void {
 		let parsed: Record<string, unknown>;
 		try {
@@ -626,6 +681,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 	private buildResult(session: AppServerSession): SessionResult {
 		// A zero exit code or a clean turn/completed means the session completed.
 		// Non-zero exit with no signal: crashed. A signal means stopped externally.
+		// @lore: codex exits 0 even on API-level model rejection; the provisioner detects the crash from the error event streamEvents yielded, not from this result
 		let outcome: SessionResult["outcome"] = "completed";
 		if (session.exitSignal) {
 			outcome = "stopped";

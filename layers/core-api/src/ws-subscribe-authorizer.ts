@@ -44,15 +44,20 @@ export interface SubscribeAuthorizerDeps {
  *  - global topics (`conversations`, `documents`, `tasks`, `users`): any authenticated identity
  *  - `thread:<id>`: exactly who `canReadThread` admits (host-scoped threads admit any signed-in identity; direct threads admit only members)
  *  - `document:<id>`: exactly who `canReadDocument`/`open_document` would admit
- *  - `session:<id>`: any signed-in identity, no DB read
  *  - everything else: denied
  */
 export function createDbSubscribeAuthorizer(
 	db: HyperIdleDb,
 	deps: SubscribeAuthorizerDeps,
 ): SubscribeAuthorizer {
-	// @lore: tasks is global (any signed-in identity) — tasks have no per-row ACL; task:<id> likewise admits any authenticated identity (same rule as session:<id>)
-	const GLOBAL_TOPICS = new Set(["conversations", "documents", "tasks", "users"]);
+	// @lore: tasks and sessions:running are global (any signed-in identity) — no per-row ACL; task:<id> likewise admits any authenticated identity
+	const GLOBAL_TOPICS = new Set([
+		"conversations",
+		"documents",
+		"tasks",
+		"users",
+		"sessions:running",
+	]);
 	async function senderInThread(senderId: string, threadId: string): Promise<boolean> {
 		const row = await deps.conversation.getThreadById(db, threadId);
 		if (!row) return false;
@@ -84,13 +89,7 @@ export function createDbSubscribeAuthorizer(
 				if (!documentId) return Promise.resolve(false);
 				return senderCanReadDocument(senderId, documentId);
 			}
-			if (topic.startsWith("session:")) {
-				const sessionId = topic.slice("session:".length);
-				return Promise.resolve(Boolean(sessionId));
-			}
-			// A subscription's inbox nudge — admits only the identity
-			// named in the topic itself, no table read (the same "identity
-			// alone" rule `session:<id>` already uses).
+			// A subscription's inbox nudge — admits only the identity named in the topic itself, no table read.
 			if (topic.startsWith("user:")) {
 				const userId = topic.slice("user:".length);
 				return Promise.resolve(userId.length > 0 && userId === senderId);

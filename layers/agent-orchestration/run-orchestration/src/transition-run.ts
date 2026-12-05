@@ -150,6 +150,8 @@ interface SessionContext {
 	/** Correlates every observability event for this session. */
 	traceId: string;
 	readonly requestContext?: SessionLifecycleCorrelation;
+	/** Harness type (adapter meta.type) that actually ran this session. Used to key scope pauses. */
+	readonly harnessType?: string;
 }
 async function endSession(
 	db: RunnerDb,
@@ -184,6 +186,7 @@ async function endSession(
 				: {}),
 			timestamp: Date.now(),
 			outcome: terminalOutcome,
+			...(context.harnessType ? { harnessType: context.harnessType } : {}),
 			...(tokensByTier && Object.keys(tokensByTier).length > 0 ? { tokensByTier } : {}),
 		});
 	}
@@ -198,6 +201,7 @@ async function crashSession(
 	eventBus: EventBus,
 	context: SessionContext,
 	tokensByTier?: Partial<Record<ModelTier, { prompt: number; completion: number }>>,
+	errorMessage?: string,
 ): Promise<void> {
 	// 1. Try to dispose ingestion handle (may be in a bad state during crash).
 	// Port contract guarantees dispose() does not throw; try/catch is defensive for crash-path teardown.
@@ -230,6 +234,8 @@ async function crashSession(
 				: {}),
 			timestamp: Date.now(),
 			outcome: "crashed",
+			...(context.harnessType ? { harnessType: context.harnessType } : {}),
+			...(errorMessage ? { errorMessage } : {}),
 			...(tokensByTier && Object.keys(tokensByTier).length > 0 ? { tokensByTier } : {}),
 		});
 	}
@@ -276,6 +282,8 @@ export function transitionRun(
 				 * `endSession`/`crashSession`'s own comment.
 				 */
 				readonly tokensByTier?: Partial<Record<ModelTier, { prompt: number; completion: number }>>;
+				/** First harness error message captured before the crash. Forwarded onto `session_ended` so retry subscribers classify without an extra DB read. */
+				readonly errorMessage?: string;
 		  },
 ): Promise<unknown> {
 	if (spec.target === "request") {
@@ -288,7 +296,7 @@ export function transitionRun(
 	}
 	return spec.disposition === "end"
 		? endSession(deps.db, deps.eventBus, spec.context, spec.terminalOutcome, spec.tokensByTier)
-		: crashSession(deps.db, deps.eventBus, spec.context, spec.tokensByTier);
+		: crashSession(deps.db, deps.eventBus, spec.context, spec.tokensByTier, spec.errorMessage);
 }
 
 // ---------------------------------------------------------------------------

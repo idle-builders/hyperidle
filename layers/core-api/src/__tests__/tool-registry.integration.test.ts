@@ -48,7 +48,7 @@ describe("buildToolRegistry", () => {
 	// here rather than assumed. task's own three, thread's own four,
 	// document's own three (search/open/edit), platform's own two
 	// (search_plugins/edit_plugin), user's own three (search_users/open_user/
-	// edit_user) — fifteen.
+	// edit_user), session's own two (edit_session/search_sessions) — seventeen.
 	test("returns exactly the composed action tools", ({ db, eventBus, buildToolRegistry }) => {
 		const registry = buildToolRegistry(makeContext(db, eventBus), {});
 		const names = new Set(registry.definitions.map((d) => d.name));
@@ -57,7 +57,7 @@ describe("buildToolRegistry", () => {
 		// Set equality, never toContain: proves the registered set is EXACTLY
 		// the composed action list, with nothing extra and nothing missing.
 		expect(names).toEqual(composedActionNames);
-		expect(composedActionNames.size).toBe(15);
+		expect(composedActionNames.size).toBe(18);
 		expect(registry.definitions).toHaveLength(composedActionNames.size);
 	});
 

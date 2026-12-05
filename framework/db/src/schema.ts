@@ -388,7 +388,7 @@ export const inbox = pgTable(
 			.where(sql`${table.readAt} IS NULL`),
 		check(
 			"inbox_reason_ck",
-			sql`${table.reason} IN ('subscription', 'message', 'task_run', 'task_stop', 'review_answered')`,
+			sql`${table.reason} IN ('subscription', 'message', 'task_run', 'task_stop', 'review_answered', 'stop')`,
 		),
 	],
 );
@@ -583,6 +583,46 @@ export const pluginContributions = pgTable(
 		check(
 			"plugin_contributions_kind_ck",
 			sql`${table.kind} IN ('agent', 'subscription', 'document')`,
+		),
+	],
+);
+
+// --- Server-side session mirror ---
+
+/**
+ * The server's record of each runner session. The runner reports it via edit_session;
+ * the team sees handover notes and agent working status from here.
+ * Owned by @hyperidle/session.
+ */
+export const agentSessions = pgTable(
+	"agent_sessions",
+	{
+		/** The runner's own session id. */
+		id: text("id").primaryKey(),
+		agentId: text("agent_id")
+			.notNull()
+			.references(() => users.id, { onDelete: "restrict" }),
+		taskId: text("task_id").references(() => tasks.id, { onDelete: "restrict" }),
+		threadId: text("thread_id").references(() => threads.id, { onDelete: "restrict" }),
+		state: text("state").notNull(),
+		outcome: text("outcome"),
+		/** Which attempt on this task/thread this session represents. */
+		attempt: integer("attempt").notNull().default(1),
+		failureReason: text("failure_reason"),
+		handoverNotes: text("handover_notes"),
+		queuedAt: text("queued_at"),
+		startedAt: text("started_at"),
+		endedAt: text("ended_at"),
+	},
+	(table) => [
+		index("agent_sessions_agent_id_idx").on(table.agentId),
+		index("agent_sessions_task_id_idx").on(table.taskId),
+		index("agent_sessions_thread_id_idx").on(table.threadId),
+		index("agent_sessions_state_idx").on(table.state),
+		check("agent_sessions_state_ck", sql`${table.state} IN ('queued','running','ended')`),
+		check(
+			"agent_sessions_outcome_ck",
+			sql`${table.outcome} IS NULL OR ${table.outcome} IN ('completed','failed','stopped','paused')`,
 		),
 	],
 );

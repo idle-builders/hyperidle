@@ -948,6 +948,7 @@ function makeFakeChildWithStdin(): ReturnType<typeof makeFakeChild> & {
 			stdinEndSpy();
 			stdinDestroyedGetter.destroyed = true;
 		},
+		on: vi.fn(),
 		get destroyed() {
 			return stdinDestroyedGetter.destroyed;
 		},
@@ -1083,6 +1084,54 @@ describe("CliHarnessAdapter — stdin delivery (json-stream)", () => {
 
 		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
 	});
+
+	it("deliver() does not leak EPIPE as uncaught exception when child stdin is closed", async () => {
+		// Child closes its own stdin fd then prints READY so the test can confirm
+		// stdin is closed before calling deliver(). deliver() writes to the broken
+		// pipe — without the error listener that escapes as an uncaught exception.
+		const adapter = new CliHarnessAdapter({
+			binary: process.execPath,
+			args: [
+				"-e",
+				"require('fs').closeSync(0);process.stdout.write('READY\\n');setTimeout(()=>process.exit(1),1500)",
+			],
+			envMap: {},
+			eventFormat: "text",
+			envAllowlist: ["PATH"],
+			stdinDelivery: "json-stream",
+		});
+
+		const uncaughtErrors: Error[] = [];
+		const handler = (err: Error) => {
+			uncaughtErrors.push(err);
+		};
+		process.on("uncaughtException", handler);
+
+		try {
+			const handle = await adapter.startSession(makeSessionConfig({ sandboxPath: process.cwd() }));
+
+			let deliverResult: "delivered" | "unsupported" | undefined;
+			for await (const event of adapter.streamEvents(handle)) {
+				if (
+					event.type === "completion" &&
+					event.text.trim() === "READY" &&
+					deliverResult === undefined
+				) {
+					deliverResult = await adapter.deliver!(handle, "x");
+				}
+			}
+
+			// Let the event loop settle so any async EPIPE can surface.
+			await new Promise<void>((resolve) => setTimeout(resolve, 50));
+
+			expect(uncaughtErrors, "EPIPE escaped as uncaught exception").toHaveLength(0);
+			expect(deliverResult).toBe("delivered");
+			const result = await adapter.stopSession(handle);
+			expect(result.outcome).toBe("crashed");
+		} finally {
+			process.removeListener("uncaughtException", handler);
+		}
+	}, 10_000);
 });
 
 // ── process exit sweep ───────────────────────────────────────────────────────

@@ -321,15 +321,29 @@ describe("preMapClaudeEvent — claude stream-json event translation", () => {
 		expect(result.text).toBe("Task completed successfully.");
 	});
 
-	it("translates result line with no result text to empty completion", () => {
+	it("translates result with is_error:true to error event (no result text → default message)", () => {
 		const input = {
 			type: "result",
 			subtype: "error_during_execution",
 			is_error: true,
 		};
 		const result = preMapClaudeEvent(input);
-		expect(result.type).toBe("completion");
-		expect(result.text).toBe("");
+		expect(result.type).toBe("error");
+		expect(result.code).toBe("ClaudeResultError");
+		expect(result.message).toBe("Claude run failed");
+	});
+
+	it("translates result with is_error:true and result text to error event with that message (signed-out path)", () => {
+		const input = {
+			type: "result",
+			subtype: "success",
+			is_error: true,
+			result: "Not logged in · Please run /login",
+		};
+		const result = preMapClaudeEvent(input);
+		expect(result.type).toBe("error");
+		expect(result.code).toBe("ClaudeResultError");
+		expect(result.message).toBe("Not logged in · Please run /login");
 	});
 
 	it("translates system line to empty completion (no error event pollution)", () => {

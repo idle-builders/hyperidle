@@ -176,6 +176,7 @@ export const INBOX_REASONS = [
 	"task_run",
 	"task_stop",
 	"review_answered",
+	"stop",
 ] as const;
 export type InboxReason = (typeof INBOX_REASONS)[number];
 

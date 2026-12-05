@@ -40,8 +40,7 @@ function createMockClient(): WsClient & { messages: string[] } {
 
 /**
  * Real deps, mirroring `create-server.ts`'s production wiring (`boot.ts`'s
- * own `createDbSubscribeAuthorizer` call). `session:<id>` needs no port at
- * all — it admits on identity alone.
+ * own `createDbSubscribeAuthorizer` call).
  */
 const REALTIME_DEPS: SubscribeAuthorizerDeps = {
 	conversation: { getThreadById: (db: HyperIdleDb, id: string) => findThread(db, { id }) },
@@ -167,27 +166,28 @@ describe("WsConnectionHub — subscribe authorization", () => {
 		expect(await hub.subscribe(client, "conversations")).toBe("ok");
 	});
 
+	test("global topic `sessions:running` accepts any signed-in identity", async ({ db }) => {
+		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
+		const client = createMockClient();
+		hub.addClient(client, "any-signed-in-user");
+
+		expect(await hub.subscribe(client, "sessions:running")).toBe("ok");
+	});
+
+	test("global topic `sessions:running` → forbidden with no bound identity", async ({ db }) => {
+		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
+		const client = createMockClient();
+		hub.addClient(client); // no senderId
+
+		expect(await hub.subscribe(client, "sessions:running")).toBe("forbidden");
+	});
+
 	test("subscribe to a non-existent thread → forbidden", async ({ db }) => {
 		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
 		const client = createMockClient();
 		hub.addClient(client, "agent-1");
 
 		expect(await hub.subscribe(client, "thread:does-not-exist")).toBe("forbidden");
-	});
-
-	/**
-	 * The live-run stream lives and is read entirely inside
-	 * `agent-orchestration`, which only ever hands this socket a content-free
-	 * nudge, so admitting `session:<id>` here reads no orchestration table —
-	 * any signed-in identity is enough; an empty id still denies.
-	 */
-	test("session:<id> admits any signed-in identity, with no table read", async ({ db }) => {
-		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
-		const client = createMockClient();
-		hub.addClient(client, "agent-1");
-
-		expect(await hub.subscribe(client, "session:any-session")).toBe("ok");
-		expect(await hub.subscribe(client, "session:")).toBe("forbidden");
 	});
 
 	test("subscribe to malformed topic prefix → forbidden", async ({ db }) => {

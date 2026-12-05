@@ -9,6 +9,7 @@ import type {
 import { PERSON_REASONS } from "@hyperidle/domain-model";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { agentStateLabel } from "./agent-state-label";
 import { call } from "./api";
 import { disciplinesOf } from "./doc-page";
 import { Failed } from "./Failed";
@@ -189,6 +190,7 @@ export function TeamScreen({ name }: { name: string }): React.ReactElement {
 	const users = useAction("search_users", {}, ["users"]);
 	const plugins = useAction("search_plugins", {});
 	const tasks = useTasks();
+	const runningSessions = useAction("search_sessions", { state: "running" }, ["sessions:running"]);
 	const [adding, setAdding] = useState(false);
 	const [addingPlugin, setAddingPlugin] = useState(false);
 	const [runnerProblem, setRunnerProblem] = useState<string | null>(null);
@@ -215,11 +217,19 @@ export function TeamScreen({ name }: { name: string }): React.ReactElement {
 		);
 	const { crews, wholeTeam } = crewOf(everyone, team?.id ?? "", you);
 	const agents = crews.flatMap((c) => c.agents).length + wholeTeam.length;
+	const taskTitles = new Map(tasks.map((t) => [t.id, t.title]));
+	const runningByAgent = new Map<string, { title: string; startedAt: string }[]>();
+	for (const s of runningSessions.data ?? []) {
+		const title = (s.taskId && taskTitles.get(s.taskId)) || "a conversation";
+		const list = runningByAgent.get(s.agentId) ?? [];
+		list.push({ title, startedAt: s.startedAt ?? s.queuedAt ?? "" });
+		runningByAgent.set(s.agentId, list);
+	}
 	const stand = (u: UserRow) =>
 		agentStand({
 			paused: u.status === "inactive",
 			unwritten: false,
-			running: [],
+			running: runningByAgent.get(u.id) ?? [],
 			asking: tasks.filter(
 				(t) => t.ownerAgentId === u.id && (t.need === "input" || t.need === "stuck"),
 			).length,
@@ -481,6 +491,9 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 
 	const users = useAction("search_users", {}, ["users"]).data ?? NO_USERS;
 	const tasks = useTasks();
+	const agentSessions = useAction("search_sessions", { agentId: u.id, state: "running" }, [
+		"sessions:running",
+	]);
 	const threads = useAction("search_threads", { member: u.id }, ["conversations"]);
 	const myThreads = useAction("search_threads", {}, ["conversations"]);
 	const plugins = useAction("search_plugins", {});
@@ -573,11 +586,16 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const next = view.subscriptions
 		.filter((s) => s.nextRunAt && !s.paused)
 		.sort((a, b) => (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? ""))[0];
+	const taskById = new Map(tasks.map((t) => [t.id, t]));
+	const runningItems = (agentSessions.data ?? []).map((s) => ({
+		title: (s.taskId && taskById.get(s.taskId)?.title) || "a conversation",
+		startedAt: s.startedAt ?? s.queuedAt ?? "",
+	}));
 	const stand = agent
 		? agentStand({
 				paused,
 				unwritten,
-				running: [],
+				running: runningItems,
 				asking: tasks.filter(
 					(t) => t.ownerAgentId === u.id && (t.need === "input" || t.need === "stuck"),
 				).length,
@@ -811,7 +829,12 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 						<div className="tbox-head">
 							<span className="tbox-name">{u.name}</span>
 							<span className="tbox-state">
-								{agent ? (paused ? "Paused" : "Idle") : isMe ? "You" : "Person"}
+								{agentStateLabel({
+									agent: Boolean(agent),
+									paused,
+									hasSessions: (agentSessions.data?.length ?? 0) > 0,
+									isMe,
+								})}
 							</span>
 						</div>
 						{(mine || !isMe) && (

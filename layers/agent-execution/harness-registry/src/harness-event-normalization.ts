@@ -66,6 +66,14 @@ export function preMapClaudeEvent(input: unknown): Record<string, unknown> {
 			return { type: "completion", text: "" };
 		}
 		case "result": {
+			// @lore: claude result is_error — signed-out errors come as stdout JSON {is_error:true}, not stderr; without this, no account pause fires.
+			if (input.is_error === true) {
+				return {
+					type: "error",
+					code: "ClaudeResultError",
+					message: typeof input.result === "string" ? input.result : "Claude run failed",
+				};
+			}
 			return {
 				type: "completion",
 				text: typeof input.result === "string" ? input.result : "",

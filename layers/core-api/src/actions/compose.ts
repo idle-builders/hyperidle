@@ -20,8 +20,15 @@ import type {
 	TaskView,
 	ThreadView,
 } from "@hyperidle/domain-model";
+import { createSessionActions, type SessionActionsDeps } from "@hyperidle/session";
 import { createPlatformActions, markDetached, type PlatformActionsDeps } from "@hyperidle/settings";
-import { createTaskActions, type TaskActionsDeps } from "@hyperidle/task";
+import {
+	createTaskActions,
+	setTaskTokens,
+	type TaskActionsDeps,
+	taskDispatchAttemptStore,
+	transitionTaskToInProgress,
+} from "@hyperidle/task";
 import { createThreadActions, listMessages, type ThreadActionsDeps } from "@hyperidle/thread";
 import {
 	createUserActions,
@@ -393,7 +400,55 @@ export function buildCoreActions(bindings: {
 		buildPlatformActionsDeps(documentActions, bindings),
 	) as readonly Action[];
 	const userActions = createUserActions(buildUserActionsDeps(documentActions)) as readonly Action[];
-	return [...taskActions, ...threadActions, ...documentActions, ...platformActions, ...userActions];
+	const sessionDeps: SessionActionsDeps = {
+		task: {
+			transitionToInProgress: (exec, taskId, now) => transitionTaskToInProgress(exec, taskId, now),
+			mergeTokens: (exec, taskId, tokensJson, now) => setTaskTokens(exec, taskId, tokensJson, now),
+		},
+		attempt: {
+			markRunning: (exec, taskId, agentId, now) =>
+				taskDispatchAttemptStore.markRunning(exec, taskId, agentId, now),
+			markEnded: (exec, taskId, agentId, status, now) =>
+				taskDispatchAttemptStore.markEnded(exec, taskId, agentId, status, now),
+		},
+		agents: {
+			findAgent: async (db, id) => {
+				const row = await findUser(db, { id });
+				if (row?.kind !== "ai") return undefined;
+				return { ownerUserId: row.ownerUserId ?? null, teamIds: row.teamIds };
+			},
+			findActorTeamIds: async (db, actorId) => {
+				const row = await findUser(db, { id: actorId });
+				return row?.teamIds ?? [];
+			},
+		},
+		inbox: {
+			// @lore: tellUser not bare insertInboxRow — nudges the runner's WS subscriber so stop acts within seconds, not on the next 30-second sweep
+			insertStopRow: async (db, agentId, sessionId) => {
+				await tellUser(
+					db,
+					{
+						userId: agentId,
+						reason: "stop",
+						key: `stop-session:${sessionId}`,
+						objectId: sessionId,
+					},
+					new Date().toISOString(),
+					bindings.wsPush,
+				);
+			},
+		},
+		...(bindings.wsPush ? { notify: { push: bindings.wsPush } } : {}),
+	};
+	const sessionActions = createSessionActions(sessionDeps) as readonly Action[];
+	return [
+		...taskActions,
+		...threadActions,
+		...documentActions,
+		...platformActions,
+		...userActions,
+		...sessionActions,
+	];
 }
 
 /**

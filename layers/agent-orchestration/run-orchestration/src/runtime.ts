@@ -4,13 +4,14 @@ import type {
 	BakedAgentRunnableConfig,
 	BakedContextBundle,
 	BakedSessionResumeRequest,
+	ServerSessionOutcome,
 } from "@hyperidle/domain-model";
 import {
 	type AgentSessionSourceCorrelation,
 	type AgentSessionSourceKind,
 	agentSessionRequestInputSchema,
 } from "@hyperidle/domain-model";
-import type { ConversationMessage } from "@hyperidle/harness-protocol";
+import type { ConversationMessage, SessionMetrics } from "@hyperidle/harness-protocol";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
 import { createContextAssembler } from "./context.js";
@@ -25,6 +26,52 @@ import type {
 } from "./contracts.js";
 import { ConcurrencyLimitError, TargetAgentNotRunnableError } from "./errors.js";
 import { createProvisioner } from "./provisioner.js";
+
+/**
+ * Maps a session outcome and error info to a short human-readable failure reason.
+ * Used by both the server session report and the chat-note failureReason so both say the same thing.
+ * Returns null for successful outcomes (completed, stopped).
+ */
+export function sessionFailureReason(
+	outcome: string,
+	errorCode: string | null | undefined,
+	errorMessage: string | null | undefined,
+): string | null {
+	if (outcome === "completed" || outcome === "stopped") return null;
+	if (outcome === "not_returned") return "It ran but did not finish.";
+	const msg = errorMessage ?? errorCode ?? null;
+	if (!msg) return null;
+	return msg.length > 120 ? `${msg.slice(0, 120)}…` : msg;
+}
+
+function runnerOutcomeToServer(
+	outcome: "completed" | "crashed" | "stopped" | "not_returned",
+): ServerSessionOutcome {
+	if (outcome === "completed") return "completed";
+	if (outcome === "stopped") return "stopped";
+	return "failed";
+}
+
+function metricsToTokensJson(metrics: SessionMetrics | undefined): string | null {
+	if (!metrics) return null;
+	const { inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens } = metrics;
+	if (!(inputTokens || outputTokens)) return null;
+	return JSON.stringify({
+		input: inputTokens ?? 0,
+		output: outputTokens ?? 0,
+		...(cachedInputTokens ? { cachedInput: cachedInputTokens } : {}),
+		...(cacheCreationInputTokens ? { cacheCreationInput: cacheCreationInputTokens } : {}),
+	});
+}
+
+async function readSessionNotes(db: RunnerDb, sessionId: string): Promise<string | null> {
+	const [row] = await db
+		.select({ notes: sessions.notes })
+		.from(sessions)
+		.where(eq(sessions.id, sessionId))
+		.limit(1);
+	return row?.notes ?? null;
+}
 
 const logger = createLogger({ pkg: "run-orchestration.runtime" });
 
@@ -146,11 +193,16 @@ function parseBakedAgentConfig(request: AgentSessionRequest): BakedAgentRunnable
 	return (payload as { agentConfig?: BakedAgentRunnableConfig }).agentConfig;
 }
 
-function parseBakedCallingThreadId(request: AgentSessionRequest): string | undefined {
-	if (!request.payloadJson) return undefined;
-	const payload = JSON.parse(request.payloadJson) as unknown;
-	if (!payload || typeof payload !== "object" || !("callingThreadId" in payload)) return undefined;
-	return (payload as { callingThreadId?: string }).callingThreadId;
+export function extractCallingThreadId(payloadJson: string | null | undefined): string | null {
+	if (!payloadJson) return null;
+	try {
+		const payload = JSON.parse(payloadJson) as unknown;
+		if (!payload || typeof payload !== "object" || !("callingThreadId" in payload)) return null;
+		const v = (payload as { callingThreadId?: unknown }).callingThreadId;
+		return typeof v === "string" ? v : null;
+	} catch {
+		return null;
+	}
 }
 
 /** One raw transcript row — matches `@hyperidle/conversation`'s `resolveAssistantTurnRequest`'s `BakedTranscriptRow`. */
@@ -245,7 +297,7 @@ function reportPreAdmissionProvisioningFailure(
 		agentId: request.agentId,
 		sourceKind: request.sourceKind as AgentSessionSourceKind,
 		sourceId: request.sourceId,
-		threadId: parseBakedCallingThreadId(request) ?? null,
+		threadId: extractCallingThreadId(request.payloadJson),
 		taskId: request.taskId ?? null,
 		failureCode:
 			err instanceof TargetAgentNotRunnableError
@@ -263,6 +315,7 @@ async function runClaimedRequest(
 	options: Pick<Extract<RunOptions, { mode: "durable" }>, "completion">,
 ): Promise<RunResult> {
 	let admitted: AdmittedRun | null = null;
+	let reservedSessionId: string | null = null;
 	try {
 		if (
 			!(
@@ -275,11 +328,19 @@ async function runClaimedRequest(
 		) {
 			throw new Error(`Lost request custody before admission: ${request.id}`);
 		}
-		await reserveOrAdoptSession(
+		const reserved = await reserveOrAdoptSession(
 			deps.db,
 			{ requestId: request.id, claimToken: request.claimToken },
 			ports,
 		);
+		reservedSessionId = reserved.sessionId;
+		await ports.sessionReporter?.report({
+			agentId: request.agentId,
+			sessionId: reservedSessionId,
+			taskId: request.taskId ?? null,
+			threadId: extractCallingThreadId(request.payloadJson),
+			state: "queued",
+		});
 		admitted = await ports.sessionProvisioner.admitSession(deps, provisionParams);
 		await ports.sessionRequests.transitionSessionRequest(deps.db, {
 			to: "running",
@@ -287,21 +348,63 @@ async function runClaimedRequest(
 			sessionId: admitted.sessionId,
 			claimToken: request.claimToken,
 		});
+		await ports.sessionReporter?.report({
+			agentId: request.agentId,
+			sessionId: admitted.sessionId,
+			taskId: request.taskId ?? null,
+			threadId: extractCallingThreadId(request.payloadJson),
+			state: "running",
+		});
 		if (options.completion === "admit") {
+			// Captured before the detached async block so closure sees it even after the outer scope ends.
+			const detachedSessionId = admitted.sessionId;
 			let signalStarted!: () => void;
 			const started = new Promise<void>((resolve) => {
 				signalStarted = resolve;
 			});
 			void ports.sessionProvisioner
 				.runSession(deps, provisionParams, admitted, signalStarted)
-				.then(async () => {
+				.then(async (result) => {
+					const notes = await readSessionNotes(deps.db, detachedSessionId);
+					await ports.sessionReporter?.report({
+						agentId: request.agentId,
+						sessionId: detachedSessionId,
+						taskId: request.taskId ?? null,
+						threadId: extractCallingThreadId(request.payloadJson),
+						state: "ended",
+						outcome: runnerOutcomeToServer(result.outcome),
+						handoverNotes: notes,
+						tokensJson: metricsToTokensJson(result.metrics),
+						...(sessionFailureReason(result.outcome, null, result.errorMessage) !== null
+							? {
+									failureReason: sessionFailureReason(result.outcome, null, result.errorMessage),
+								}
+							: {}),
+					});
 					await ports.sessionLifecycle.transitionAgentRunLifecycle(deps.db, deps.eventBus, {
 						requestId: request.id,
 						state: "completed",
 						sessionId: admitted?.sessionId,
+						...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
 					});
 				})
 				.catch(async (err) => {
+					logger.error("Detached run failed", {
+						agentId: request.agentId,
+						requestId: request.id,
+						sessionId: detachedSessionId,
+						errorName: err instanceof Error ? err.name : typeof err,
+						errorMessage: err instanceof Error ? err.message : String(err),
+					});
+					await ports.sessionReporter?.report({
+						agentId: request.agentId,
+						sessionId: detachedSessionId,
+						taskId: request.taskId ?? null,
+						threadId: extractCallingThreadId(request.payloadJson),
+						state: "ended",
+						outcome: "failed",
+						failureReason: err instanceof Error ? err.message : String(err),
+					});
 					try {
 						if (admitted) {
 							await ports.sessionLifecycle.crashSession(
@@ -345,10 +448,25 @@ async function runClaimedRequest(
 			admitted,
 			deps.onHarnessStarted,
 		);
+		const notes = await readSessionNotes(deps.db, admitted.sessionId);
+		await ports.sessionReporter?.report({
+			agentId: request.agentId,
+			sessionId: admitted.sessionId,
+			taskId: request.taskId ?? null,
+			threadId: extractCallingThreadId(request.payloadJson),
+			state: "ended",
+			outcome: runnerOutcomeToServer(result.outcome),
+			handoverNotes: notes,
+			tokensJson: metricsToTokensJson(result.metrics),
+			...(sessionFailureReason(result.outcome, null, result.errorMessage) !== null
+				? { failureReason: sessionFailureReason(result.outcome, null, result.errorMessage) }
+				: {}),
+		});
 		await ports.sessionLifecycle.transitionAgentRunLifecycle(deps.db, deps.eventBus, {
 			requestId: request.id,
 			state: "completed",
 			sessionId: admitted.sessionId,
+			...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
 		});
 		return { mode: "completed", ...result };
 	} catch (err) {
@@ -390,6 +508,19 @@ async function runClaimedRequest(
 		if (!admitted) {
 			await endReservedSessionAfterFailedAdmission(deps.db, request.id);
 		}
+		// Report failure to server before recording the terminal state.
+		const failedSessionId = admitted?.sessionId ?? reservedSessionId;
+		if (failedSessionId) {
+			await ports.sessionReporter?.report({
+				agentId: request.agentId,
+				sessionId: failedSessionId,
+				taskId: request.taskId ?? null,
+				threadId: extractCallingThreadId(request.payloadJson),
+				state: "ended",
+				outcome: "failed",
+				failureReason: err instanceof Error ? err.message : String(err),
+			});
+		}
 		// @lore: catch precondition — admitted=set → post-admission CAS (running+sessionId); null → pre-admission CAS (claimToken); running CAS zero rows before it
 		await ports.sessionLifecycle.transitionAgentRunLifecycle(deps.db, deps.eventBus, {
 			requestId: request.id,
@@ -420,7 +551,7 @@ async function consumeAgentSessionRequest(
 	const sourceCorrelation = parseCorrelation(claimedRequest);
 	const contextBundle = parseBakedContextBundle(claimedRequest);
 	const agentConfig = parseBakedAgentConfig(claimedRequest);
-	const callingThreadId = parseBakedCallingThreadId(claimedRequest);
+	const callingThreadId = extractCallingThreadId(claimedRequest.payloadJson);
 	const rawTranscript = parseBakedTranscript(claimedRequest);
 	const transcript = rawTranscript
 		? mapTranscriptToMessages(rawTranscript, claimedRequest.agentId)
@@ -494,7 +625,13 @@ export function runSession(deps: RuntimeDeps, options: RunOptions): Promise<RunR
 		if (options.completion === "admit") {
 			void ports.sessionProvisioner
 				.runSession(runtime, options.input, admitted, runtime.onHarnessStarted)
-				.catch(() => undefined);
+				.catch((err: unknown) => {
+					logger.error("One-shot admitted run failed", {
+						sessionId: admitted.sessionId,
+						errorName: err instanceof Error ? err.name : typeof err,
+						errorMessage: err instanceof Error ? err.message : String(err),
+					});
+				});
 			return { mode: "admitted", sessionId: admitted.sessionId };
 		}
 		const result = await ports.sessionProvisioner.runSession(

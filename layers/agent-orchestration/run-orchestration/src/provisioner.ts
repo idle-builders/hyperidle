@@ -48,7 +48,7 @@ import {
 } from "./errors.js";
 import { ensureSandboxGitRepo, sanitizeBranch } from "./mounter.js";
 import type { MountingGitRunnerFactory } from "./mounter-ports.js";
-import { fetchPreviousSessionNotes } from "./session-store.js";
+import { fetchPreviousSessionNotes, writeSessionNotes } from "./session-store.js";
 import { mountSpaceFolders } from "./space-folders.js";
 import { transitionRun } from "./transition-run.js";
 import { buildVerdictMessage } from "./verdict-message.js";
@@ -997,10 +997,6 @@ async function admitSession(
 		throw new ConcurrencyLimitError(params.agentId, runConfig.maxConcurrentSessions);
 	}
 
-	// A task's `in_progress` transition fires as a `session_started` reaction
-	// (`core-api/src/services/work-session-started-reactions.ts`), after
-	// phases 4-7 below commit the session row.
-
 	// ── Phase 3.5: resolve cursor-agent handover.
 	// When cursor-agent deliver is unsupported, the held message is queued as a
 	// new thread_turn. On that next run, adopt the original sandbox so md5(cwd)
@@ -1047,12 +1043,7 @@ async function admitSession(
 
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
 	// context assembly → start watcher. If any step throws here, the session
-	// row/harness never fully launched — see the note above
-	// `SessionLifecycleWorkAccessor`'s deletion for why no task-state revert
-	// is needed: the task's `in_progress` transition itself only fires
-	// reactively on `session_started`, emitted AFTER this block succeeds, so
-	// a failure in this window never transitioned the task away from
-	// `accepted`/`blocked` in the first place.
+	// row/harness never fully launched.
 	let sessionId: string;
 	let sandboxPath: string;
 	let trustedPaths: string[] = [];
@@ -1203,6 +1194,7 @@ async function admitSession(
 		sandboxPath,
 		ingestion,
 		traceId: randomUUID(),
+		...(selectedAdapter.meta.type ? { harnessType: selectedAdapter.meta.type } : {}),
 	};
 
 	return {
@@ -1599,6 +1591,10 @@ async function runSession(
 	});
 
 	let crashed = false;
+	// @lore: crashReasonLines — join all stderr lines before classifying; codex 401 must not be masked by earlier ws-connect-fail
+	const crashReasonLines: string[] = [];
+	// @lore: grace window — after first error collect stderr for CRASH_GRACE_MS then kill; a long-lived harness (codex app-server) otherwise never exits the stream
+	const CRASH_GRACE_MS = 2_000;
 	/** Accumulated tokens by tier for the session's tokensJson column. */
 	const accumulatedTokens: Partial<Record<ModelTier, { prompt: number; completion: number }>> = {};
 
@@ -1742,6 +1738,7 @@ async function runSession(
 		onHarnessStarted?.();
 
 		// ── Phase 10: drain the event stream.
+		let gracePeriodTimer: ReturnType<typeof setTimeout> | null = null;
 		try {
 			if (harnessHandle) {
 				for await (const event of harness.streamEvents(harnessHandle)) {
@@ -1761,25 +1758,45 @@ async function runSession(
 							completion: (existing?.completion ?? 0) + event.outputTokens,
 						};
 					} else if (event.type === "tool_call") {
-						eventBus.emit({
-							type: "tool_call_recorded",
-							streamId: sessionId,
-							sessionId,
-							toolName: event.toolName,
-							argsSummary: ports.observability.summarizeToolArgs(event.args),
-							timestamp: Date.now(),
-						});
-						if (interceptToolCalls) {
-							await registry.invoke(event.toolName, event.args);
+						if (!crashed) {
+							eventBus.emit({
+								type: "tool_call_recorded",
+								streamId: sessionId,
+								sessionId,
+								toolName: event.toolName,
+								argsSummary: ports.observability.summarizeToolArgs(event.args),
+								timestamp: Date.now(),
+							});
+							if (interceptToolCalls) {
+								await registry.invoke(event.toolName, event.args);
+							}
 						}
 					} else if (event.type === "error") {
-						crashed = true;
-						break;
+						crashReasonLines.push(event.message);
+						if (!crashed) {
+							crashed = true;
+							// Start grace window: collect any remaining stderr lines, then stop
+							// the process so the for-await exits instead of hanging forever.
+							gracePeriodTimer = setTimeout(() => {
+								gracePeriodTimer = null;
+								aborted = true;
+								if (harnessHandle) {
+									void harness.stopSession(harnessHandle).catch(() => {
+										// process may already be stopped
+									});
+								}
+							}, CRASH_GRACE_MS);
+						}
 					}
 				}
 			}
 		} catch {
 			crashed = true;
+		}
+		// Clear the grace timer whether the stream ended naturally or via the kill.
+		if (gracePeriodTimer !== null) {
+			clearTimeout(gracePeriodTimer);
+			gracePeriodTimer = null;
 		}
 		// Stop the harness session.
 		if (crashed) {
@@ -1799,6 +1816,19 @@ async function runSession(
 		// release the adapter pool slot EXACTLY ONCE after the single run.
 		adapterPool.release(adapterId);
 	}
+
+	// Fallback: some harnesses (e.g. codex) don't surface metrics via stopSession;
+	// derive from token_usage events accumulated across the stream.
+	if (!metrics) {
+		const totalInput = Object.values(accumulatedTokens).reduce((s, t) => s + t.prompt, 0);
+		const totalOutput = Object.values(accumulatedTokens).reduce((s, t) => s + t.completion, 0);
+		if (totalInput > 0 || totalOutput > 0) {
+			metrics = { inputTokens: totalInput, outputTokens: totalOutput };
+		}
+	}
+
+	// Join all buffered stderr lines into one string for the classifier.
+	const crashReason = crashReasonLines.length > 0 ? crashReasonLines.join("\n") : undefined;
 
 	// The harness's own id for this session, written down before teardown drops
 	// the handle. Without it there is nothing to resume, and a verdict cannot
@@ -1856,6 +1886,22 @@ async function runSession(
 		}
 	}
 
+	// @lore: flush session notes before teardown — writeback runs async after dispose(); sync read ensures DB row is set before runtime.ts calls readSessionNotes
+	for (const relPath of ["work/session-notes.md", "work/task-notes.md"]) {
+		const fullPath = path.join(sandboxPath, relPath);
+		if (fs.existsSync(fullPath)) {
+			try {
+				const body = fs.readFileSync(fullPath, "utf-8");
+				if (body.trim().length > 0) {
+					await writeSessionNotes(db, sessionId, body);
+				}
+			} catch {
+				// Not fatal — the async writeback is still the canonical path
+			}
+			break;
+		}
+	}
+
 	if (crashed) {
 		await transitionRun(
 			{ db, eventBus, ports },
@@ -1864,6 +1910,7 @@ async function runSession(
 				context: sessionContext,
 				disposition: "crash",
 				...(params.taskId ? { tokensByTier: accumulatedTokens } : {}),
+				...(crashReason ? { errorMessage: crashReason } : {}),
 			},
 		);
 		const returnVerdict = ports.harnessRuntime.evaluateReturn(returnGate, "crashed");
@@ -1875,6 +1922,7 @@ async function runSession(
 			returnVerdict,
 			forceReturnCount: computeForceReturnCount(),
 			...(metrics ? { metrics } : {}),
+			...(crashReason ? { errorMessage: crashReason } : {}),
 		};
 	}
 
@@ -1944,7 +1992,8 @@ async function runSession(
 
 	return {
 		sessionId,
-		outcome: "completed",
+		// @lore: stopped outcome — stopRequested is the only source of truth; aborted also fires on adapter return and startup failure and must not be read as a stop
+		outcome: stopRequested ? "stopped" : "completed",
 		taskId: params.taskId,
 		returnVerdict,
 		forceReturnCount: computeForceReturnCount(),
@@ -1981,6 +2030,7 @@ async function startSessionProvision(
 						target: "session",
 						context: admitted.sessionContext,
 						disposition: "crash",
+						errorMessage: err instanceof Error ? err.message : String(err),
 					},
 				);
 			} catch (teardownErr) {

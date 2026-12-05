@@ -600,6 +600,11 @@ export class CliHarnessAdapter implements HarnessAdapter {
 
 		this.sessions.set(sessionId, session);
 
+		// @lore: stdin-epipe — without this listener, a stdin write to a fast-exit child escapes as an uncaught exception; clear stdinOpen so deliver() stops sending.
+		child.stdin?.on("error", () => {
+			session.stdinOpen = false;
+		});
+
 		// For json-stream delivery: write the first user message as a JSON line now that
 		// the session is registered. Stdin stays open for subsequent deliver() calls.
 		if (this.config.stdinDelivery === "json-stream") {

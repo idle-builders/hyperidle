@@ -47,7 +47,7 @@ The owner writes the summary: its notes while it runs, the outcome when it is do
 - **Ask for a review** — adds a "Done when" line, "A person looked at it before it counts as done", so the task cannot close without a review.
 - **Facts** — who owns it, when it started or finished, time spent in sessions, and the thread it came from.
 - **Questions**, **Reviews** and **Documents**, each in its own section. A row opens its question, review or document; one that sits on another part says which. Documents made while working on the parts are folded under "Show N more".
-- **Sessions** — the newest run; earlier ones open in place. **Peek** shows a running session's steps.
+- **Sessions** — ended runs, newest first. Each shows the agent's handover notes, or "Ended without a summary" when there are none. A failed run shows its reason. When a session is running, a banner in the conversation says so with a **Stop** button; a queued session says the agent is waiting.
 
 ---
 

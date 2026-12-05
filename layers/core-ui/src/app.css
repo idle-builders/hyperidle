@@ -209,6 +209,22 @@ button.chip--quiet:hover {
 .huddle-banner span {
 	flex: 1;
 }
+.session-banner {
+	display: flex;
+	align-items: center;
+	gap: var(--sp-3);
+	padding: var(--sp-3) var(--sp-6);
+	border-bottom: var(--line-w) solid var(--line);
+	background: var(--sunk);
+	font: var(--t-body);
+	color: var(--ink-2);
+}
+.session-banner span {
+	flex: 1;
+}
+.session-banner--waiting {
+	color: var(--ink-3);
+}
 .huddle-fold-btn {
 	display: flex;
 	align-items: center;
@@ -3255,6 +3271,30 @@ button.tv-where:hover {
 }
 .tbox .session {
 	margin-top: 0;
+}
+.tbox-session {
+	display: flex;
+	flex-direction: column;
+	gap: var(--sp-1);
+}
+.tbox-session__notes,
+.tbox-session__failure,
+.tbox-session__empty {
+	font: var(--t-meta);
+	color: var(--ink-2);
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+}
+.tbox-session__failure {
+	color: var(--diff-out-ink);
+}
+.tbox-session__empty {
+	color: var(--ink-3);
+	font-style: italic;
+}
+.tbox-session__when {
+	font: var(--t-meta);
+	color: var(--ink-3);
 }
 .fact-switch {
 	display: inline-flex;

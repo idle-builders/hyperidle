@@ -9,6 +9,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	type HyperIdleDb,
 	inbox,
@@ -19,6 +20,11 @@ import {
 	users,
 	userTeams,
 } from "@hyperidle/db";
+import {
+	agentSessionRequests,
+	applyRunnerMigrations,
+	createPgliteRunnerDb,
+} from "@hyperidle/runner-db";
 import { giveUserKey, startSubscriptionClock } from "@hyperidle/user";
 import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -30,6 +36,11 @@ import {
 	type RunnerWorld,
 	type RunScript,
 } from "./agent-runner-test-support.js";
+
+const RUNNER_MIGRATIONS_FOLDER = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"../../../../framework/runner-db/drizzle",
+);
 
 const TEAM = "team-inbox";
 const PERSON = "person-inbox";
@@ -479,6 +490,53 @@ describe("an agent acts on its inbox", () => {
 			expect(world.runs).toHaveLength(1);
 		});
 	}, 30_000);
+
+	test("agent with a pending backoff row (retryAfter in future) still answers new messages after restart", async () => {
+		// Pre-seed the runner DB with a pending row in backoff (retryAfter 1 h from now)
+		// before the runner starts. This simulates the state left after an agent-kind failure:
+		// the original request was requeued with a 1-hour backoff, and then the app restarted.
+		// Without the fix, countPendingRunsForAgent counts the backoff row and throwIfAtSessionLimit
+		// blocks all new inbox work for the agent, leaving it silent indefinitely.
+		const runnerDbDir = path.join(tempDataDir, "runner-pg");
+		await applyRunnerMigrations(runnerDbDir, RUNNER_MIGRATIONS_FOLDER);
+		const runnerDbHandle = await createPgliteRunnerDb(runnerDbDir);
+		await runnerDbHandle.db.insert(agentSessionRequests).values({
+			id: "backoff-row-inbox-test",
+			sourceKind: "subscription",
+			sourceId: "fire-backoff-inbox",
+			streamId: "subscription:fire-backoff-inbox",
+			agentId: BUILDER,
+			teamId: TEAM,
+			promptMode: "subscription",
+			idempotencyKey: "backoff-row-inbox-test",
+			sourceCorrelationJson: JSON.stringify({ subscriptionId: "sub-backoff", teamId: TEAM }),
+			payloadJson: JSON.stringify({}),
+			status: "pending",
+			retryAfter: new Date(Date.now() + 3_600_000).toISOString(),
+			attemptCount: 1,
+			createdAt: new Date().toISOString(),
+			updatedAt: new Date().toISOString(),
+		});
+		await runnerDbHandle.close();
+
+		await withWorld(answersPong, async (world, db) => {
+			await world.runner.start();
+
+			const sent = await asPerson<{ thread: { id: string } }>(world, "send_message", {
+				recipients: [BUILDER],
+				text: "@Builder ping",
+			});
+
+			// If the bug were still present, actOnInboxRow would throw NotYet here
+			// (countPendingRunsForAgent would count the backoff row as an active slot)
+			// and no reply would ever appear.
+			const [reply] = await waitFor("Builder's reply despite backoff row", async () => {
+				const found = await saidBy(db, BUILDER, "pong");
+				return found.length > 0 ? found : undefined;
+			});
+			expect(reply?.threadId).toBe(sent.thread.id);
+		});
+	}, 25_000);
 
 	test("when a thread turn is refused admission, the agent posts a notice only when humans are in the thread", async () => {
 		// Use a failing boot so every session admission fails (PROVISIONING_FAILED).

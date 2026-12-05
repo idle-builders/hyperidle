@@ -14,7 +14,7 @@ import {
 	type RunnerDb,
 	type RunnerWriteExecutor,
 } from "@hyperidle/runner-db";
-import { and, asc, eq, gt, inArray, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 
 type TerminalInput =
 	| {
@@ -113,8 +113,10 @@ export async function cancelPendingForTasks(
 	return cancelled.length;
 }
 
-/** Count the pending or claimed (waiting to start) requests for an agent — used for the concurrency hold-back check. */
+/** Count the pending or claimed (waiting to start) requests for an agent — used for the concurrency hold-back check.
+ * Rows in backoff (retryAfter in the future) are excluded: they cannot be claimed yet and must not occupy a slot. */
 export async function countPendingRunsForAgent(db: RunnerDb, agentId: string): Promise<number> {
+	const now = new Date().toISOString();
 	const [row] = await db
 		.select({ count: sql<number>`count(*)` })
 		.from(agentSessionRequests)
@@ -122,6 +124,7 @@ export async function countPendingRunsForAgent(db: RunnerDb, agentId: string): P
 			and(
 				eq(agentSessionRequests.agentId, agentId),
 				inArray(agentSessionRequests.status, ["pending", "claimed"]),
+				or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
 			),
 		)
 		.limit(1);
@@ -250,6 +253,8 @@ async function claimNextRequestInternal(
 						lt(agentSessionRequests.claimExpiresAt, now),
 					),
 				),
+				// Skip rows whose retry window has not elapsed yet.
+				or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
 				skipAgentIds.length > 0
 					? notInArray(agentSessionRequests.agentId, [...skipAgentIds])
 					: undefined,
@@ -664,6 +669,73 @@ export interface ClaimOptions {
 
 export function queueRun(db: RunnerDb, baked: BakedRunRequest, idempotencyKey: string) {
 	return queueRunInternal(db, baked, idempotencyKey);
+}
+
+/**
+ * Re-queue a failed request for a later retry attempt.
+ *
+ * Inserts a new pending row that inherits all source/agent/payload fields from the
+ * original but carries `attemptCount + 1` and a `retryAfter` timestamp so the claim
+ * loop skips it until the backoff window elapses.
+ */
+export async function requeueRun(
+	db: RunnerDb,
+	original: AgentSessionRequest,
+	options: { readonly backoffMs: number; readonly previousError?: string },
+): Promise<AgentSessionRequest> {
+	const ts = nowIso();
+	const retryAfter = new Date(Date.now() + options.backoffMs).toISOString();
+	const nextAttempt = original.attemptCount + 1;
+	const id = randomUUID();
+	const idempotencyKey = `${original.idempotencyKey}:retry:${nextAttempt}`;
+	const values = {
+		id,
+		sourceKind: original.sourceKind,
+		sourceId: original.sourceId,
+		streamId: original.streamId,
+		taskId: original.taskId,
+		agentId: original.agentId,
+		teamId: original.teamId,
+		userId: original.userId,
+		promptMode: original.promptMode,
+		payloadJson: original.payloadJson,
+		sourceCorrelationJson: original.sourceCorrelationJson,
+		idempotencyKey,
+		status: "pending",
+		attemptCount: nextAttempt,
+		retryAfter,
+		// Store the previous run's error so the next attempt can detect same-error-twice.
+		errorMessage: options.previousError ?? null,
+		createdAt: ts,
+		updatedAt: ts,
+	};
+	const inserted = await db
+		.insert(agentSessionRequests)
+		.values(values)
+		.onConflictDoNothing({
+			target: [
+				agentSessionRequests.sourceKind,
+				agentSessionRequests.sourceId,
+				agentSessionRequests.idempotencyKey,
+			],
+		})
+		.returning();
+	const row = inserted[0];
+	if (row) return row;
+	// Race: another worker already inserted this idempotency key; return that row.
+	const [existing] = await db
+		.select()
+		.from(agentSessionRequests)
+		.where(
+			and(
+				eq(agentSessionRequests.sourceKind, original.sourceKind),
+				eq(agentSessionRequests.sourceId, original.sourceId),
+				eq(agentSessionRequests.idempotencyKey, idempotencyKey),
+			),
+		)
+		.limit(1);
+	if (!existing) throw new Error("requeueRun: conflict insert produced no row");
+	return existing;
 }
 export function queueResume(
 	db: RunnerDb,

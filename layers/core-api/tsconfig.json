@@ -45,6 +45,9 @@
 			"path": "policy"
 		},
 		{
+			"path": "session"
+		},
+		{
 			"path": "settings"
 		},
 		{

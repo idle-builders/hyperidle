@@ -5,11 +5,31 @@ import type {
 	BakedContextBundle,
 	BakedSessionResumeRequest,
 	ModelTier,
+	ServerSessionOutcome,
 	SessionOutcome,
 } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import type { ConversationMessage, SessionMetrics } from "@hyperidle/harness-protocol";
 import type { AgentSessionRequest, RunnerDb } from "@hyperidle/runner-db";
+
+/** Payload a session-lifecycle reporter sends to the server for one state transition. */
+export interface SessionReportInput {
+	readonly agentId: string;
+	readonly sessionId: string;
+	readonly taskId: string | null;
+	readonly threadId?: string | null;
+	readonly state: "queued" | "running" | "ended";
+	readonly outcome?: ServerSessionOutcome;
+	readonly handoverNotes?: string | null;
+	readonly failureReason?: string | null;
+	readonly tokensJson?: string | null;
+	readonly attempt?: number;
+}
+
+/** Optional port: report session lifecycle to the server. Absent → no server-side session record. */
+export interface SessionReporter {
+	report(input: SessionReportInput): Promise<void>;
+}
 
 /** Deps `HarnessPort`'s two methods need. `TDb` is the composition root's real DB type. */
 export interface HarnessPortDeps<TDb = unknown> {
@@ -56,6 +76,8 @@ export interface HarnessRunOutput {
 	readonly returnVerdict?: "returned" | "not_returned";
 	readonly forceReturnCount: number;
 	readonly metrics?: SessionMetrics;
+	/** First error-event message from the harness stream when outcome is "crashed". */
+	readonly errorMessage?: string;
 }
 
 /** Application-injected port for "dispatch a run to some execution". */
@@ -174,10 +196,21 @@ export interface RuntimePorts {
 			| "terminal"
 		>;
 		abortSessionRun(sessionId: string, reason: "stop" | "return"): Promise<boolean>;
+		requeueRun(
+			exec: RunnerDb,
+			original: AgentSessionRequest,
+			options: { backoffMs: number; previousError?: string },
+		): Promise<AgentSessionRequest>;
 	};
 	readonly sessionLifecycle: RunOrchestrationSessionLifecycleRuntime;
 	/** Test-only execution seam; production runSession binds the internal provisioner. */
 	readonly sessionProvisioner?: RunOrchestrationSessionProvisioner;
+	/** Optional: forward session lifecycle events to the server. Absent → no server-side mirror. */
+	readonly sessionReporter?: SessionReporter;
+	/** Optional: send a desktop notice when an agent's account has trouble (signed out, quota, etc.). */
+	readonly agentNotify?: {
+		accountTrouble(agentId: string, reason: string): void;
+	};
 }
 
 export type RunResult =

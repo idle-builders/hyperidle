@@ -17,6 +17,7 @@ export {
 	persistAgentRunnerKey,
 } from "./agent-runner-keys.js";
 export { deriveWorkingFolder, ensureAgentSpace, spacesRoot } from "./agent-space.js";
+export { classifyRunFailure, type FailureKind } from "./classify-failure.js";
 export {
 	applyProvisioningPlan,
 	buildProvisioningPlan,
@@ -37,6 +38,8 @@ export type {
 	RuntimeDeps,
 	RuntimeHandle,
 	RuntimePorts,
+	SessionReporter,
+	SessionReportInput,
 } from "./contracts.js";
 export { endRunForHandoff } from "./end-run-for-handoff.js";
 export { startWatcher } from "./file-watcher.js";
@@ -59,7 +62,7 @@ export {
 	recordReviewSession,
 	recordReviewVerdict,
 } from "./review-sessions.js";
-export { runSession } from "./runtime.js";
+export { runSession, sessionFailureReason } from "./runtime.js";
 export { SANDBOX_SCAFFOLDING_PATHS } from "./scaffolding-paths.js";
 // -- `sessions`: this Service owns the table, so these are its only doors --
 export {

@@ -81,6 +81,10 @@ export interface SessionEndedEvent {
 	timestamp: number;
 	/** Final disposition of the session. */
 	outcome: SessionOutcome;
+	/** Harness type (adapter meta.type, e.g. "claude-code") that actually ran this session. Used by retry subscribers to key scope pauses to the right harness. */
+	harnessType?: string;
+	/** All harness error messages joined with "\n" when the session crashed. Used by retry subscribers for failure classification without an extra DB read. */
+	errorMessage?: string;
 	/**
 	 * Additive. Carries
 	 * `run-orchestration/provisioner.ts`'s per-model-tier accumulated token
@@ -274,6 +278,25 @@ export interface SessionRequestQueuedEvent {
 }
 
 /**
+ * Emitted when a run has permanently failed after all retry attempts are exhausted,
+ * or when the failure kind makes retry futile. The agent posts ONE short note in
+ * the conversation or task with the plain reason.
+ */
+export interface RunFailedPermanentlyEvent {
+	readonly type: "run_failed_permanently";
+	readonly streamId: string;
+	readonly agentId: string;
+	readonly sourceKind: AgentSessionSourceKind;
+	readonly sourceId: string;
+	/** The thread the run was answering; null for a task or subscription run. */
+	readonly threadId: string | null;
+	readonly taskId: string | null;
+	/** Human-readable failure reason for the notice the agent posts. */
+	readonly failureReason: string;
+	readonly timestamp: number;
+}
+
+/**
  * Discriminated union of all domain events.
  *
  * To add an event: (1) define the interface with type literal discriminant, streamId, and timestamp, (2) add it to this union, (3) emit from the route/service after the DB write. The EventBus is generic — no bus changes needed.
@@ -290,7 +313,8 @@ export type DomainEvent =
 	| PropagationAppliedEvent
 	| PropagationFailedEvent
 	| ToolCallRecordedEvent
-	| SessionRequestQueuedEvent;
+	| SessionRequestQueuedEvent
+	| RunFailedPermanentlyEvent;
 
 /** All valid event type strings. */
 export type EventType = DomainEvent["type"];
@@ -321,6 +345,7 @@ export const EVENT_TYPES = [
 	"propagation_failed",
 	"tool_call_recorded",
 	"session_request_queued",
+	"run_failed_permanently",
 ] as const satisfies readonly EventType[];
 // completeness: a new EventType not listed above is a compile error here.
 type EventTypesComplete =
