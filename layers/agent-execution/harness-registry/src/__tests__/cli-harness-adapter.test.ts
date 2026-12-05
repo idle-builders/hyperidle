@@ -948,6 +948,7 @@ function makeFakeChildWithStdin(): ReturnType<typeof makeFakeChild> & {
 			stdinEndSpy();
 			stdinDestroyedGetter.destroyed = true;
 		},
+		on: vi.fn(),
 		get destroyed() {
 			return stdinDestroyedGetter.destroyed;
 		},
@@ -1083,6 +1084,26 @@ describe("CliHarnessAdapter — stdin delivery (json-stream)", () => {
 
 		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
 	});
+
+	it("does not leak EPIPE as uncaught exception when child exits before reading stdin", async () => {
+		// Real short-lived child — exits before reading stdin; the first json-stream
+		// write to its stdin would EPIPE without the error listener.
+		const adapter = new CliHarnessAdapter({
+			binary: process.execPath,
+			args: ["-e", "process.exit(1)"],
+			envMap: {},
+			eventFormat: "text",
+			envAllowlist: ["PATH"],
+			stdinDelivery: "json-stream",
+		});
+
+		const handle = await adapter.startSession(makeSessionConfig({ sandboxPath: process.cwd() }));
+		for await (const _ of adapter.streamEvents(handle)) {
+			// drain
+		}
+		const result = await adapter.stopSession(handle);
+		expect(result.outcome).toBe("crashed");
+	}, 10_000);
 });
 
 // ── process exit sweep ───────────────────────────────────────────────────────
