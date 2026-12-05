@@ -51,7 +51,7 @@ export interface RunFailureResult {
  * (e) run — unknown crash, program crashed at start, context too large.
  *     Retry up to 3 attempts; context-too-large means 0 retries.
  * (f) not_returned — agent ran but did not answer.
- *     Retry once with a reminder, then one note.
+ *     Retry once after 30 s, then one note.
  */
 export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 	if (input.outcome === "not_returned") return { kind: "not_returned" };

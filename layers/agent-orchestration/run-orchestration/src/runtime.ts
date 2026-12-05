@@ -193,11 +193,16 @@ function parseBakedAgentConfig(request: AgentSessionRequest): BakedAgentRunnable
 	return (payload as { agentConfig?: BakedAgentRunnableConfig }).agentConfig;
 }
 
-function parseBakedCallingThreadId(request: AgentSessionRequest): string | undefined {
-	if (!request.payloadJson) return undefined;
-	const payload = JSON.parse(request.payloadJson) as unknown;
-	if (!payload || typeof payload !== "object" || !("callingThreadId" in payload)) return undefined;
-	return (payload as { callingThreadId?: string }).callingThreadId;
+export function extractCallingThreadId(payloadJson: string | null | undefined): string | null {
+	if (!payloadJson) return null;
+	try {
+		const payload = JSON.parse(payloadJson) as unknown;
+		if (!payload || typeof payload !== "object" || !("callingThreadId" in payload)) return null;
+		const v = (payload as { callingThreadId?: unknown }).callingThreadId;
+		return typeof v === "string" ? v : null;
+	} catch {
+		return null;
+	}
 }
 
 /** One raw transcript row — matches `@hyperidle/conversation`'s `resolveAssistantTurnRequest`'s `BakedTranscriptRow`. */
@@ -292,7 +297,7 @@ function reportPreAdmissionProvisioningFailure(
 		agentId: request.agentId,
 		sourceKind: request.sourceKind as AgentSessionSourceKind,
 		sourceId: request.sourceId,
-		threadId: parseBakedCallingThreadId(request) ?? null,
+		threadId: extractCallingThreadId(request.payloadJson),
 		taskId: request.taskId ?? null,
 		failureCode:
 			err instanceof TargetAgentNotRunnableError
@@ -333,7 +338,7 @@ async function runClaimedRequest(
 			agentId: request.agentId,
 			sessionId: reservedSessionId,
 			taskId: request.taskId ?? null,
-			threadId: parseBakedCallingThreadId(request) ?? null,
+			threadId: extractCallingThreadId(request.payloadJson),
 			state: "queued",
 		});
 		admitted = await ports.sessionProvisioner.admitSession(deps, provisionParams);
@@ -347,7 +352,7 @@ async function runClaimedRequest(
 			agentId: request.agentId,
 			sessionId: admitted.sessionId,
 			taskId: request.taskId ?? null,
-			threadId: parseBakedCallingThreadId(request) ?? null,
+			threadId: extractCallingThreadId(request.payloadJson),
 			state: "running",
 		});
 		if (options.completion === "admit") {
@@ -365,7 +370,7 @@ async function runClaimedRequest(
 						agentId: request.agentId,
 						sessionId: detachedSessionId,
 						taskId: request.taskId ?? null,
-						threadId: parseBakedCallingThreadId(request) ?? null,
+						threadId: extractCallingThreadId(request.payloadJson),
 						state: "ended",
 						outcome: runnerOutcomeToServer(result.outcome),
 						handoverNotes: notes,
@@ -395,7 +400,7 @@ async function runClaimedRequest(
 						agentId: request.agentId,
 						sessionId: detachedSessionId,
 						taskId: request.taskId ?? null,
-						threadId: parseBakedCallingThreadId(request) ?? null,
+						threadId: extractCallingThreadId(request.payloadJson),
 						state: "ended",
 						outcome: "failed",
 						failureReason: err instanceof Error ? err.message : String(err),
@@ -448,7 +453,7 @@ async function runClaimedRequest(
 			agentId: request.agentId,
 			sessionId: admitted.sessionId,
 			taskId: request.taskId ?? null,
-			threadId: parseBakedCallingThreadId(request) ?? null,
+			threadId: extractCallingThreadId(request.payloadJson),
 			state: "ended",
 			outcome: runnerOutcomeToServer(result.outcome),
 			handoverNotes: notes,
@@ -510,7 +515,7 @@ async function runClaimedRequest(
 				agentId: request.agentId,
 				sessionId: failedSessionId,
 				taskId: request.taskId ?? null,
-				threadId: parseBakedCallingThreadId(request) ?? null,
+				threadId: extractCallingThreadId(request.payloadJson),
 				state: "ended",
 				outcome: "failed",
 				failureReason: err instanceof Error ? err.message : String(err),
@@ -546,7 +551,7 @@ async function consumeAgentSessionRequest(
 	const sourceCorrelation = parseCorrelation(claimedRequest);
 	const contextBundle = parseBakedContextBundle(claimedRequest);
 	const agentConfig = parseBakedAgentConfig(claimedRequest);
-	const callingThreadId = parseBakedCallingThreadId(claimedRequest);
+	const callingThreadId = extractCallingThreadId(claimedRequest.payloadJson);
 	const rawTranscript = parseBakedTranscript(claimedRequest);
 	const transcript = rawTranscript
 		? mapTranscriptToMessages(rawTranscript, claimedRequest.agentId)

@@ -6,21 +6,9 @@ import { classifyRunFailure, isRunNoRetry } from "./classify-failure.js";
 import { createContextAssembler } from "./context.js";
 import type { RuntimeDeps, RuntimeHandle, RuntimePorts } from "./contracts.js";
 import { createProvisioner } from "./provisioner.js";
-import { runSession, sessionFailureReason } from "./runtime.js";
+import { extractCallingThreadId, runSession, sessionFailureReason } from "./runtime.js";
 import { ScopePauses } from "./scope-pauses.js";
 import { createWritebackProcessor } from "./writeback-processor.js";
-
-function extractCallingThreadId(payloadJson: string | null | undefined): string | null {
-	if (!payloadJson) return null;
-	try {
-		const payload = JSON.parse(payloadJson) as unknown;
-		if (!payload || typeof payload !== "object" || !("callingThreadId" in payload)) return null;
-		const v = (payload as { callingThreadId?: unknown }).callingThreadId;
-		return typeof v === "string" ? v : null;
-	} catch {
-		return null;
-	}
-}
 
 async function recoverRunningRequests(
 	db: RunnerDb,
