@@ -1817,6 +1817,16 @@ async function runSession(
 		adapterPool.release(adapterId);
 	}
 
+	// Fallback: some harnesses (e.g. codex) don't surface metrics via stopSession;
+	// derive from token_usage events accumulated across the stream.
+	if (!metrics) {
+		const totalInput = Object.values(accumulatedTokens).reduce((s, t) => s + t.prompt, 0);
+		const totalOutput = Object.values(accumulatedTokens).reduce((s, t) => s + t.completion, 0);
+		if (totalInput > 0 || totalOutput > 0) {
+			metrics = { inputTokens: totalInput, outputTokens: totalOutput };
+		}
+	}
+
 	// Join all buffered stderr lines into one string for the classifier.
 	const crashReason = crashReasonLines.length > 0 ? crashReasonLines.join("\n") : undefined;
 

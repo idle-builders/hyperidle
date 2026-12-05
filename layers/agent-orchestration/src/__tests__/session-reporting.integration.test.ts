@@ -195,6 +195,80 @@ describe("session reporting via sessionReporter port", () => {
 		expect(ended?.outcome).toBe("failed");
 	});
 
+	test("tokensJson is non-null when harness emits token_usage events but stopSession has no metrics", async ({
+		db,
+		runnerDb,
+	}) => {
+		const tokenSpacesDir = fs.mkdtempSync(path.join(os.tmpdir(), "hyperidle-spaces-token-"));
+		vi.stubEnv("HYPERIDLE_SPACES_DIR", tokenSpacesDir);
+		await seed(db, runnerDb);
+		const eventBus = new EventBus();
+		const reports: SessionReportInput[] = [];
+
+		const composition = buildComposition(async (input) => {
+			reports.push(input);
+		});
+
+		const [request] = await runnerDb
+			.select()
+			.from(agentSessionRequests)
+			.where(eq(agentSessionRequests.id, REQUEST_ID));
+		expect(request).toBeDefined();
+
+		// Harness yields a token_usage event but stopSession returns no metrics.
+		const tokenDeps: ProvisionSessionDeps = {
+			...buildDeps(runnerDb, eventBus),
+			adapterPool: {
+				select: () => ({
+					id: "fake-token-adapter",
+					adapter: {
+						startSession: async (config: { sessionId: string }) => ({
+							sessionId: config.sessionId,
+						}),
+						streamEvents: () => ({
+							async *[Symbol.asyncIterator]() {
+								yield {
+									type: "token_usage" as const,
+									inputTokens: 150,
+									outputTokens: 50,
+									tier: "workhorse" as const,
+								};
+							},
+						}),
+						stopSession: async () => ({ outcome: "completed", tokenUsage: { byTier: {} } }),
+						getCapabilities: () => ({
+							preCompactionTrigger: false,
+							subAgents: false,
+							modelProviders: [],
+							mcpSupport: false,
+							returnEnforcement: "none",
+						}),
+					},
+					meta: { name: "FakeToken", modelProviders: [], maxConcurrent: 5 },
+				}),
+				release: () => {},
+				describeSelectFailure: () => "test pool selected nothing",
+			},
+		} as unknown as ProvisionSessionDeps;
+
+		await composition.runSession(tokenDeps, {
+			mode: "durable",
+			request: request!,
+		});
+
+		const ended = reports.find((r) => r.state === "ended");
+		expect(ended, "a report with state=ended must exist").toBeDefined();
+		expect(ended?.tokensJson).not.toBeNull();
+		if (ended?.tokensJson) {
+			const tokens = JSON.parse(ended.tokensJson) as { input: number; output: number };
+			expect(tokens.input).toBe(150);
+			expect(tokens.output).toBe(50);
+		}
+
+		vi.unstubAllEnvs();
+		fs.rmSync(tokenSpacesDir, { recursive: true, force: true });
+	});
+
 	test("no reporter: session runs without error when reportSession is absent", async ({
 		db,
 		runnerDb,
