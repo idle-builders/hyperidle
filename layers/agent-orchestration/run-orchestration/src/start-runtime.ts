@@ -1,7 +1,8 @@
 import { EventBus } from "@hyperidle/event-bus";
 import { type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
-import { classifyRunFailure } from "./classify-failure.js";
+import { readAgentRunConfig } from "./agent-run-config-store.js";
+import { classifyRunFailure, isRunNoRetry } from "./classify-failure.js";
 import { createContextAssembler } from "./context.js";
 import type { RuntimeDeps, RuntimeHandle, RuntimePorts } from "./contracts.js";
 import { createProvisioner } from "./provisioner.js";
@@ -61,36 +62,6 @@ function assertStartable(deps: RuntimeDeps): asserts deps is RuntimeDeps & {
 } {
 	if (!(deps.ports && deps.composition.provisioner && deps.composition.writeback)) {
 		throw new Error("startRuntime requires ports, provisioner, and writeback composition");
-	}
-}
-
-/** Only this drain executes request rows. */
-async function drainAgentSessionRequests(deps: RuntimeDeps): Promise<number> {
-	assertStartable(deps);
-	if (!deps.runtime) return 0;
-	let consumed = 0;
-	const atLimit = new Set<string>();
-	for (;;) {
-		const request = await deps.ports.sessionRequests.claimSessionRequest(
-			deps.db,
-			{ next: true, skipAgentIds: [...atLimit] },
-			{ workerId: "agent-layer", now: new Date(), leaseMs: 30_000 },
-		);
-		if (!request) return consumed;
-		try {
-			await runSession(deps, {
-				mode: "durable",
-				request,
-				modelTier: "workhorse",
-				completion: "admit",
-			});
-			consumed += 1;
-		} catch (error) {
-			const failure = classifyAdmissionFailure(error);
-			// @lore: catch block — runClaimedRequest terminalizes before rethrowing; ConcurrencyLimitError → pending, others → failed; retrying would double-terminalize
-			// @lore: ConcurrencyLimitError — skip that agent for this pass so it never blocks others; reclaiming it here busy-spins at 100% CPU; next wake() retries
-			if (failure.code === "CONCURRENCY_LIMIT") atLimit.add(request.agentId);
-		}
 	}
 }
 
@@ -158,12 +129,24 @@ interface AgentLayerHandle {
 	readonly join: () => Promise<void>;
 }
 
-/** Backoff ladder in milliseconds for retryable failures (indexed by attempt number, capped). */
-const RETRY_BACKOFF_MS = [30_000, 120_000, 600_000] as const;
-/** Maximum total attempts before a run is declared permanently failed. */
-const MAX_ATTEMPTS = 3;
-/** Account-trouble backoff ladder (longer, capped at 5 min). */
-const ACCOUNT_TROUBLE_BACKOFF_MS = [30_000, 120_000, 300_000] as const;
+/** Backoff ladders (ms, indexed by attempt count; last entry caps). */
+const ACCOUNT_BACKOFF_MS = [30_000, 120_000, 300_000] as const;
+const NETWORK_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000] as const;
+const RUN_BACKOFF_MS = [30_000, 120_000, 600_000] as const;
+const NOT_RETURNED_BACKOFF_MS = 30_000;
+// @lore: AGENT_BACKOFF_MS — 1-hour retry for harness-not-installed / agent-deactivated; long enough that a human can fix the setup
+const AGENT_BACKOFF_MS = 60 * 60_000;
+// @lore: RUN_GIVE_UP_AFTER — 3 total attempts (attempt 0, 1, 2); give up when attemptCount reaches this
+const RUN_GIVE_UP_AFTER = 2;
+// @lore: NETWORK_NOTICE_AFTER_MS — network notice sent only after 2 min of continuous pause to avoid false alarms for brief blips
+const NETWORK_NOTICE_AFTER_MS = 2 * 60_000;
+
+interface ScopeEntry {
+	retryAt: number;
+	firstPausedAt: number;
+	noticeSent: boolean;
+	triggerAgentId: string;
+}
 
 function humanReadableReason(errorCode: string | null, errorMessage: string | null): string {
 	const msg = errorMessage ?? errorCode ?? "unknown reason";
@@ -174,18 +157,90 @@ function humanReadableReason(errorCode: string | null, errorMessage: string | nu
 async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	assertStartable(deps);
 	const runtime = deps.runtime;
+	const db = deps.db;
+	const ports = deps.ports;
 	const eventBus = resolveEventBus(deps);
-	await recoverRunningRequests(deps.db, eventBus, deps.ports);
-	await deps.ports.sessionLifecycle.recoverRequestedTerminations(deps.db, eventBus);
+	await recoverRunningRequests(db, eventBus, ports);
+	await ports.sessionLifecycle.recoverRequestedTerminations(db, eventBus);
 
-	// Track agents currently in account-trouble state to deduplicate desktop notices.
-	const accountTroubleAgents = new Set<string>();
+	// Pause state keyed by scope: "account:<harnessType>", "network:runner", "agent:<agentId>".
+	const pausedScopes = new Map<string, ScopeEntry>();
+
+	function isScopePaused(scope: string): boolean {
+		const entry = pausedScopes.get(scope);
+		if (!entry) return false;
+		if (Date.now() >= entry.retryAt) {
+			pausedScopes.delete(scope);
+			return false;
+		}
+		return true;
+	}
+
+	function pauseScope(scope: string, backoffMs: number, agentId: string): void {
+		const existing = pausedScopes.get(scope);
+		pausedScopes.set(scope, {
+			retryAt: Date.now() + backoffMs,
+			firstPausedAt: existing?.firstPausedAt ?? Date.now(),
+			noticeSent: existing?.noticeSent ?? false,
+			triggerAgentId: agentId,
+		});
+	}
+
+	/** Only this drain executes request rows. */
+	async function drainAgentSessionRequests(): Promise<number> {
+		if (!runtime) return 0;
+		let consumed = 0;
+		const atLimit = new Set<string>();
+		for (;;) {
+			const request = await ports.sessionRequests.claimSessionRequest(
+				db,
+				{ next: true, skipAgentIds: [...atLimit] },
+				{ workerId: "agent-layer", now: new Date(), leaseMs: 30_000 },
+			);
+			if (!request) return consumed;
+
+			// Block the run if its harness account, network, or agent scope is paused.
+			let harnessType = "unknown";
+			try {
+				const runConfig = await readAgentRunConfig(db, request.agentId);
+				harnessType = runConfig.harnessType ?? "unknown";
+			} catch (_err) {
+				// DB unavailable: proceed without scope check rather than stalling the drain
+			}
+			const isBlocked =
+				isScopePaused(`account:${harnessType}`) ||
+				isScopePaused("network:runner") ||
+				isScopePaused(`agent:${request.agentId}`);
+			if (isBlocked) {
+				// @lore: ConcurrencyLimitError — skip that agent for this pass so it never blocks others; reclaiming it here busy-spins at 100% CPU; next wake() retries
+				if (request.claimToken) {
+					await ports.sessionRequests.releaseClaim(db, request.id, request.claimToken);
+				}
+				atLimit.add(request.agentId);
+				continue;
+			}
+
+			try {
+				await runSession(deps, {
+					mode: "durable",
+					request,
+					modelTier: "workhorse",
+					completion: "admit",
+				});
+				consumed += 1;
+			} catch (error) {
+				const failure = classifyAdmissionFailure(error);
+				// @lore: catch block — runClaimedRequest terminalizes before rethrowing; ConcurrencyLimitError → pending, others → failed; retrying would double-terminalize
+				if (failure.code === "CONCURRENCY_LIMIT") atLimit.add(request.agentId);
+			}
+		}
+	}
 
 	// Retry orchestration: subscribe to session_ended and re-queue or permanently fail.
 	const unsubRetry = eventBus.on("session_ended", (event) => {
 		if (event.outcome !== "crashed" && event.outcome !== "not_returned") {
-			// Successful or stopped: clear any account-trouble flag for this agent.
-			accountTroubleAgents.delete(event.agentId);
+			// Success: clear any agent-scope pause for this agent.
+			pausedScopes.delete(`agent:${event.agentId}`);
 			return;
 		}
 		if (!event.requestId) return;
@@ -193,34 +248,77 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 		if (!(sourceKind && sourceId)) return;
 
 		void (async () => {
-			const request = await deps.ports.sessionRequests.findSessionRequest(deps.db, {
+			const request = await ports.sessionRequests.findSessionRequest(db, {
 				by: "id",
 				requestId,
 			});
 			if (!request) return;
 
-			const kind = classifyRunFailure({
+			const { kind } = classifyRunFailure({
 				outcome: event.outcome as "crashed" | "not_returned",
 				errorName: request.errorCode ?? undefined,
 				errorMessage: request.errorMessage ?? undefined,
 			});
 
-			// (c) Permanent failure — no retry.
-			if (kind === "wont_fix_itself") {
-				eventBus.emit({
-					type: "run_failed_permanently",
-					streamId,
-					agentId,
-					sourceKind,
-					sourceId,
-					taskId: taskId ?? null,
-					failureReason: humanReadableReason(request.errorCode, request.errorMessage),
-					timestamp: Date.now(),
-				});
+			// account or rate_limit — pause the account scope, never give up
+			if (kind === "account" || kind === "rate_limit") {
+				const runConfig = await readAgentRunConfig(db, agentId);
+				const harnessType = runConfig.harnessType ?? "unknown";
+				const scope = `account:${harnessType}`;
+				const backoffMs =
+					ACCOUNT_BACKOFF_MS[Math.min(request.attemptCount, ACCOUNT_BACKOFF_MS.length - 1)] ??
+					300_000;
+				pauseScope(scope, backoffMs, agentId);
+				await ports.sessionRequests.requeueRun(db, request, { backoffMs });
+				if (kind === "account") {
+					const entry = pausedScopes.get(scope);
+					if (entry && !entry.noticeSent) {
+						entry.noticeSent = true;
+						ports.agentNotify?.accountTrouble(
+							agentId,
+							humanReadableReason(request.errorCode, request.errorMessage),
+						);
+					}
+				}
 				return;
 			}
 
-			// (d) Not returned — retry once, then give up.
+			// network — pause the runner, never give up
+			if (kind === "network") {
+				const scope = "network:runner";
+				const backoffMs =
+					NETWORK_BACKOFF_MS[Math.min(request.attemptCount, NETWORK_BACKOFF_MS.length - 1)] ??
+					300_000;
+				pauseScope(scope, backoffMs, agentId);
+				await ports.sessionRequests.requeueRun(db, request, { backoffMs });
+				return;
+			}
+
+			// agent — pause that agent, post one note in the conversation
+			if (kind === "agent") {
+				const scope = `agent:${agentId}`;
+				pauseScope(scope, AGENT_BACKOFF_MS, agentId);
+				await ports.sessionRequests.requeueRun(db, request, {
+					backoffMs: AGENT_BACKOFF_MS,
+				});
+				const entry = pausedScopes.get(scope);
+				if (entry && !entry.noticeSent) {
+					entry.noticeSent = true;
+					eventBus.emit({
+						type: "run_failed_permanently",
+						streamId,
+						agentId,
+						sourceKind,
+						sourceId,
+						taskId: taskId ?? null,
+						failureReason: humanReadableReason(request.errorCode, request.errorMessage),
+						timestamp: Date.now(),
+					});
+				}
+				return;
+			}
+
+			// not_returned — retry once, then note
 			if (kind === "not_returned") {
 				if (request.attemptCount >= 1) {
 					eventBus.emit({
@@ -235,40 +333,17 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 					});
 					return;
 				}
-				await deps.ports.sessionRequests.requeueRun(deps.db, request, { backoffMs: 30_000 });
+				await ports.sessionRequests.requeueRun(db, request, {
+					backoffMs: NOT_RETURNED_BACKOFF_MS,
+				});
 				return;
 			}
 
-			// (a) Account trouble — pause with growing backoff; send one desktop notice.
-			if (kind === "account_trouble") {
-				if (request.attemptCount >= MAX_ATTEMPTS - 1) {
-					eventBus.emit({
-						type: "run_failed_permanently",
-						streamId,
-						agentId,
-						sourceKind,
-						sourceId,
-						taskId: taskId ?? null,
-						failureReason: humanReadableReason(request.errorCode, request.errorMessage),
-						timestamp: Date.now(),
-					});
-					accountTroubleAgents.delete(agentId);
-					return;
-				}
-				const backoffMs = ACCOUNT_TROUBLE_BACKOFF_MS[request.attemptCount] ?? 300_000;
-				await deps.ports.sessionRequests.requeueRun(deps.db, request, { backoffMs });
-				if (!accountTroubleAgents.has(agentId)) {
-					accountTroubleAgents.add(agentId);
-					deps.ports.agentNotify?.accountTrouble(
-						agentId,
-						humanReadableReason(request.errorCode, request.errorMessage),
-					);
-				}
-				return;
-			}
-
-			// (b) Likely temporary — retry up to MAX_ATTEMPTS total.
-			if (request.attemptCount >= MAX_ATTEMPTS - 1) {
+			// run — retry up to 3 total attempts, then note; context_too_large → no retries
+			if (
+				isRunNoRetry(request.errorMessage ?? undefined) ||
+				request.attemptCount >= RUN_GIVE_UP_AFTER
+			) {
 				eventBus.emit({
 					type: "run_failed_permanently",
 					streamId,
@@ -281,8 +356,9 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				});
 				return;
 			}
-			const backoffMs = RETRY_BACKOFF_MS[request.attemptCount] ?? 600_000;
-			await deps.ports.sessionRequests.requeueRun(deps.db, request, { backoffMs });
+			const backoffMs =
+				RUN_BACKOFF_MS[Math.min(request.attemptCount, RUN_BACKOFF_MS.length - 1)] ?? 600_000;
+			await ports.sessionRequests.requeueRun(db, request, { backoffMs });
 		})();
 	});
 
@@ -295,7 +371,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 		if (stopping) return Promise.resolve();
 		if (active) return active;
 		const observed = (async () => {
-			if (runtime) await drainAgentSessionRequests(deps);
+			if (runtime) await drainAgentSessionRequests();
 		})();
 		active = observed;
 		void observed.then(
@@ -310,8 +386,25 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 		return observed;
 	};
 	await wake();
+
+	// Send a network notice if the network:runner scope has been paused for over 2 min.
+	function checkNetworkNotice(): void {
+		const entry = pausedScopes.get("network:runner");
+		if (!entry || entry.noticeSent) return;
+		if (Date.now() - entry.firstPausedAt >= NETWORK_NOTICE_AFTER_MS) {
+			entry.noticeSent = true;
+			ports.agentNotify?.accountTrouble(
+				entry.triggerAgentId,
+				"The server is unreachable. Agent runs are paused and will resume when the connection is restored.",
+			);
+		}
+	}
+
 	// The 1-second poll is the drain trigger and covers process-death recovery.
-	const timer = setInterval(() => void wake(), 1_000);
+	const timer = setInterval(() => {
+		checkNetworkNotice();
+		void wake();
+	}, 1_000);
 	timer.unref();
 	const stop = (): void => {
 		if (stopping) return;
