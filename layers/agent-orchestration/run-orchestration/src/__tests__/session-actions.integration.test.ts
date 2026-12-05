@@ -444,3 +444,86 @@ describe("provisioner — an adapter's own return action is not a user stop", ()
 		expect(emitted[0]).toMatchObject({ sessionId: admitted.sessionId, outcome: "completed" });
 	});
 });
+
+// ---------------------------------------------------------------------------
+// session notes — synchronous flush before teardown
+// ---------------------------------------------------------------------------
+
+describe("provisioner — session notes written to sandbox are in the DB when run returns", () => {
+	const notesSandboxDirs: string[] = [];
+	afterEach(() => {
+		for (const dir of notesSandboxDirs.splice(0)) {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("work/session-notes.md content is in sessions.notes after provisioner.run resolves", async ({
+		db,
+		runnerDb,
+	}) => {
+		await seedAgent(db, "agent-notes");
+
+		const eventBus = new EventBus();
+		const provisioner = createProvisioner(buildLivePorts());
+		const params = {
+			taskId: null,
+			agentId: "agent-notes",
+			productId: "task-free",
+			callingThreadId: "thread-notes-1",
+			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null },
+		} as ProvisionSessionParams;
+
+		// Write notes to the REAL sandbox path once it is known.
+		// onBeforeTeardown fires after the agent drains, before the notes-flush
+		// code that my fix added, so the file is present when that code runs.
+		const onBeforeTeardown = async (ctx: { sandboxPath: string }) => {
+			fs.mkdirSync(path.join(ctx.sandboxPath, "work"), { recursive: true });
+			fs.writeFileSync(
+				path.join(ctx.sandboxPath, "work", "session-notes.md"),
+				"Added the rain handover note and finished the task.",
+			);
+		};
+
+		const deps = {
+			db: runnerDb,
+			eventBus,
+			onBeforeTeardown,
+			adapterPool: {
+				select: () => ({
+					id: "fake-adapter",
+					adapter: {
+						startSession: async (config: { readonly sessionId: string }) => ({
+							sessionId: config.sessionId,
+						}),
+						streamEvents: () => ({
+							async *[Symbol.asyncIterator]() {
+								// empty: agent already finished and wrote notes to filesystem
+							},
+						}),
+						stopSession: async () => ({
+							outcome: "completed" as const,
+							tokenUsage: { byTier: {} },
+						}),
+						getCapabilities: () => ({
+							preCompactionTrigger: false,
+							subAgents: false,
+							modelProviders: [],
+							mcpSupport: false,
+							returnEnforcement: "none" as const,
+						}),
+						getNativeSessionId: () => undefined,
+					},
+					meta: { name: "Fake", type: undefined, modelProviders: [], maxConcurrent: 5 },
+				}),
+				release: () => undefined,
+				describeSelectFailure: () => "test pool selected nothing",
+			},
+		} as unknown as ProvisionSessionDeps;
+
+		const admitted = await provisioner.admit(deps, params);
+		await provisioner.run(deps, params, admitted);
+
+		const [row] = await runnerDb.select().from(sessions).where(eq(sessions.id, admitted.sessionId));
+		expect(row?.notes).toBe("Added the rain handover note and finished the task.");
+	});
+});

@@ -48,7 +48,7 @@ import {
 } from "./errors.js";
 import { ensureSandboxGitRepo, sanitizeBranch } from "./mounter.js";
 import type { MountingGitRunnerFactory } from "./mounter-ports.js";
-import { fetchPreviousSessionNotes } from "./session-store.js";
+import { fetchPreviousSessionNotes, writeSessionNotes } from "./session-store.js";
 import { mountSpaceFolders } from "./space-folders.js";
 import { transitionRun } from "./transition-run.js";
 import { buildVerdictMessage } from "./verdict-message.js";
@@ -1883,6 +1883,22 @@ async function runSession(
 					`continuing teardown:`,
 				observeErr,
 			);
+		}
+	}
+
+	// @lore: flush session notes before teardown — the writeback processor writes notes async after dispose(); reading them from the filesystem here ensures the DB row is set before runtime.ts calls readSessionNotes after runSession returns
+	for (const relPath of ["work/session-notes.md", "work/task-notes.md"]) {
+		const fullPath = path.join(sandboxPath, relPath);
+		if (fs.existsSync(fullPath)) {
+			try {
+				const body = fs.readFileSync(fullPath, "utf-8");
+				if (body.trim().length > 0) {
+					await writeSessionNotes(db, sessionId, body);
+				}
+			} catch {
+				// Not fatal — the async writeback is still the canonical path
+			}
+			break;
 		}
 	}
 
