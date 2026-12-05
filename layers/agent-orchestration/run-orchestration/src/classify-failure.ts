@@ -132,7 +132,7 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 /**
  * True when a run-kind failure should not be retried.
  * Context too large cannot be fixed by retrying; the same run will fail again.
- * Sources: Anthropic API "context_length_exceeded"; claude CLI "prompt is too long";
+ * Sources: OpenAI API "context_length_exceeded"; claude CLI "prompt is too long";
  * generic provider message "input too large".
  */
 export function isRunNoRetry(errorMessage: string | undefined): boolean {

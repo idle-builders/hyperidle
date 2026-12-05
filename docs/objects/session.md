@@ -47,7 +47,7 @@ The runner classifies every crash into one of six kinds and applies the matching
 | **run** | unknown crash, internal error | Retry up to 3 total attempts (backoff: ~30 s, 2 min, 10 min). If the error is the same two runs in a row, stop after the 2nd attempt. Post one note if retries are exhausted. |
 | **not_returned** | session ran but sent no return action | Retry once after 30 s. Post one note if the second attempt also does not return. |
 
-**Pause scope** is per harness type for account/rate-limit, per harness type for provider-unreachable network errors, per runner for runner-unreachable network errors, and per agent for the agent kind.
+**Pause scope** is per harness type for account/rate-limit, per harness type for provider-unreachable network errors, per runner for runner-unreachable network errors, and per agent for the agent kind. Agents with no fixed harness (`harnessType` null) are gated under the `account:unknown` scope and never see a real account pause.
 
 **Probe behaviour**: when a scope's backoff window expires, exactly one queued run is allowed through as a probe. All other blocked runs wait. If the probe succeeds the scope is cleared and all waiting runs resume. If the probe fails the backoff is extended (capped at ~5 min) and a new probe will fire after the next window expires.
 
