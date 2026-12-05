@@ -81,6 +81,8 @@ export interface SessionEndedEvent {
 	timestamp: number;
 	/** Final disposition of the session. */
 	outcome: SessionOutcome;
+	/** First error captured from the harness stream when the session crashed. Used by retry subscribers for failure classification without an extra DB read. */
+	errorMessage?: string;
 	/**
 	 * Additive. Carries
 	 * `run-orchestration/provisioner.ts`'s per-model-tier accumulated token

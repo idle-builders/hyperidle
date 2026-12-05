@@ -254,10 +254,14 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			});
 			if (!request) return;
 
+			// Prefer the message carried on the event (available immediately,
+			// no extra DB round-trip); fall back to the request row for
+			// pre-admission failures where the event carries no message.
+			const resolvedErrorMessage = event.errorMessage ?? request.errorMessage ?? undefined;
 			const { kind } = classifyRunFailure({
 				outcome: event.outcome as "crashed" | "not_returned",
 				errorName: request.errorCode ?? undefined,
-				errorMessage: request.errorMessage ?? undefined,
+				errorMessage: resolvedErrorMessage,
 			});
 
 			// account or rate_limit — pause the account scope, never give up
@@ -276,7 +280,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 						entry.noticeSent = true;
 						ports.agentNotify?.accountTrouble(
 							agentId,
-							humanReadableReason(request.errorCode, request.errorMessage),
+							humanReadableReason(request.errorCode, resolvedErrorMessage ?? null),
 						);
 					}
 				}
@@ -311,7 +315,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 						sourceKind,
 						sourceId,
 						taskId: taskId ?? null,
-						failureReason: humanReadableReason(request.errorCode, request.errorMessage),
+						failureReason: humanReadableReason(request.errorCode, resolvedErrorMessage ?? null),
 						timestamp: Date.now(),
 					});
 				}
@@ -341,7 +345,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 
 			// run — retry up to 3 total attempts, then note; context_too_large → no retries
 			if (
-				isRunNoRetry(request.errorMessage ?? undefined) ||
+				isRunNoRetry(resolvedErrorMessage) ||
 				request.attemptCount >= RUN_GIVE_UP_AFTER
 			) {
 				eventBus.emit({
@@ -351,7 +355,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 					sourceKind,
 					sourceId,
 					taskId: taskId ?? null,
-					failureReason: humanReadableReason(request.errorCode, request.errorMessage),
+					failureReason: humanReadableReason(request.errorCode, resolvedErrorMessage ?? null),
 					timestamp: Date.now(),
 				});
 				return;

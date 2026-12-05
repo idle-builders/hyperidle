@@ -1857,6 +1857,7 @@ async function runSession(
 				context: sessionContext,
 				disposition: "crash",
 				...(params.taskId ? { tokensByTier: accumulatedTokens } : {}),
+				...(crashReason ? { errorMessage: crashReason } : {}),
 			},
 		);
 		const returnVerdict = ports.harnessRuntime.evaluateReturn(returnGate, "crashed");
@@ -1975,6 +1976,7 @@ async function startSessionProvision(
 						target: "session",
 						context: admitted.sessionContext,
 						disposition: "crash",
+						errorMessage: err instanceof Error ? err.message : String(err),
 					},
 				);
 			} catch (teardownErr) {
