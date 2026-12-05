@@ -4,7 +4,7 @@
  * A scope is a string key: "account:<harnessType>", "network:runner",
  * "network:provider:<harnessType>", or "agent:<agentId>".
  *
- * @lore: atomic probe open — checkAndOpenProbe inspects ALL scopes before opening any probe; avoids the short-circuit bug where an expired scope opened a probe while a later still-paused scope blocked the actual run
+ * @lore: atomic probe open — checks all scopes before opening any; avoids short-circuit where expired scope opens probe while later paused scope blocks the run
  */
 
 export interface ScopeEntry {

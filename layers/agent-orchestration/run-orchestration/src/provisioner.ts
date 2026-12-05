@@ -1593,7 +1593,7 @@ async function runSession(
 	let crashed = false;
 	// @lore: crashReasonLines — join all stderr lines before classifying; codex 401 must not be masked by earlier ws-connect-fail
 	const crashReasonLines: string[] = [];
-	// @lore: grace window — after the first error, collect additional stderr lines for CRASH_GRACE_MS then kill the process; without it a long-lived harness (codex app-server) never exits the stream and the session hangs
+	// @lore: grace window — after first error collect stderr for CRASH_GRACE_MS then kill; a long-lived harness (codex app-server) otherwise never exits the stream
 	const CRASH_GRACE_MS = 2_000;
 	/** Accumulated tokens by tier for the session's tokensJson column. */
 	const accumulatedTokens: Partial<Record<ModelTier, { prompt: number; completion: number }>> = {};

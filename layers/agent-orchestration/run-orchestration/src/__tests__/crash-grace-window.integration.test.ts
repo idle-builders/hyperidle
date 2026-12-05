@@ -28,7 +28,11 @@ function buildHangingErrorAdapter(): FakeHarnessAdapter {
 		startSession: async (config) => ({ sessionId: config.sessionId }),
 		streamEvents: () => ({
 			async *[Symbol.asyncIterator](): AsyncGenerator<HarnessEvent, void, undefined> {
-				yield { type: "error" as const, code: "PROCESS_EXIT", message: "process died: exit code 1" };
+				yield {
+					type: "error" as const,
+					code: "PROCESS_EXIT",
+					message: "process died: exit code 1",
+				};
 				await new Promise<void>((resolve) => {
 					resolveHang = resolve;
 				});
