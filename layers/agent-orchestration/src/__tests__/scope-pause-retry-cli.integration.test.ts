@@ -34,8 +34,9 @@ import {
 	type ProvisionSessionDeps,
 } from "../services/run-orchestration-composition.js";
 
-// Real error text captured from the claude harness binary (harness-errors/claude.ts fixture).
-const CLAUDE_NOT_LOGGED_IN = "Not logged in · Please run /login";
+// Real error text from harness-errors/claude.ts fixture — the `result` field from the
+// stdout JSON event the production binary emits with --output-format stream-json --verbose.
+const CLAUDE_NOT_LOGGED_IN = "Not logged in. Please run /login to authenticate.";
 
 // Error used for same-error-twice test: same text every invocation.
 const SAME_RUN_ERROR = "unknown crash: internal error (always the same)";
@@ -207,6 +208,7 @@ describe("scope-based pause and retry — real CLI adapter", () => {
 			const homeDir = mktemp("fake-claude-home-");
 
 			// Fail on first invocation (creates flag), succeed on subsequent (flag exists).
+			// Production flags: signed-out error arrives as stdout JSON, not stderr text.
 			writeFakeClaude(
 				binDir,
 				`FLAG="$HOME/.fake-claude-fail-once"
@@ -214,7 +216,7 @@ if [ -f "$FLAG" ]; then
   exit 0
 else
   touch "$FLAG"
-  echo "${CLAUDE_NOT_LOGGED_IN}" >&2
+  echo '{"type":"result","subtype":"success","is_error":true,"result":"${CLAUDE_NOT_LOGGED_IN}"}'
   exit 1
 fi`,
 			);
