@@ -10,8 +10,8 @@ import {
 	CLAUDE_NOT_LOGGED_IN,
 } from "../__testing__/harness-errors/claude.js";
 import {
+	CODEX_API_MODEL_NOT_SUPPORTED,
 	CODEX_AUTH_REJECTED,
-	CODEX_MODEL_NOT_FOUND,
 	CODEX_WS_CONNECT_FAIL,
 } from "../__testing__/harness-errors/codex.js";
 import {
@@ -56,10 +56,11 @@ describe("classifyRunFailure", () => {
 			).toBe("agent");
 		});
 
-		// codex: model metadata not found — bad model never self-corrects (harness-errors/codex.ts)
-		test("codex model-metadata-not-found warning → agent", () => {
+		// codex: API rejects unsupported model — bad model never self-corrects (harness-errors/codex.ts)
+		test("codex API model-not-supported error → agent", () => {
 			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: CODEX_MODEL_NOT_FOUND }).kind,
+				classifyRunFailure({ outcome: "crashed", errorMessage: CODEX_API_MODEL_NOT_SUPPORTED })
+					.kind,
 			).toBe("agent");
 		});
 	});

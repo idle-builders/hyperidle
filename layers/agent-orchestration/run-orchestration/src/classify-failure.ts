@@ -60,13 +60,13 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 	const msg = (input.errorMessage ?? "").toLowerCase();
 
 	// (d) agent — no harness adapter or program not installed, agent deactivated
-	//   also: bad model — codex model-metadata-not-found (harness-errors/codex.ts);
+	//   also: bad model — API rejects an unsupported model (harness-errors/codex.ts);
 	//   a bad model never self-corrects, so no retry
 	if (
 		name === "NoAvailableHarnessError" ||
 		name === "NoEligibleHarnessError" ||
 		name === "TargetAgentNotRunnableError" ||
-		msg.includes("model metadata for")
+		msg.includes("is not supported when using codex")
 	) {
 		return { kind: "agent" };
 	}

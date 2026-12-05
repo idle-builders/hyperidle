@@ -28,13 +28,16 @@ export const CODEX_AUTH_REJECTED =
 	"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header";
 
 /**
- * Warning notification message codex emits when the requested model is not in
- * its local model metadata registry.  Codex checks model metadata before any
- * API call, so this fires even without authentication.
+ * Error notification message codex emits via method:"error" when the OpenAI API
+ * rejects the requested model at the ChatGPT-account login tier.
  *
- * Captured 2026-12-05 in a temp CODEX_HOME (empty auth) using:
- *   mkdir -p /tmp/probe/.codex && HOME=/tmp/probe codex app-server --stdio
- *   then thread/start with model: "gpt-nonexistent-model-x"
+ * Captured 2026-12-05 through the real CodexAppServerAdapter with a live ChatGPT
+ * login.  Session was started with model:"gpt-nonexistent-model-x" using the
+ * codex-bad-model.integration.test.ts harness-lane test; the raw notification line
+ * {"method":"error","params":{"error":{"message":"The 'gpt-nonexistent-model-x'
+ * model is not supported when using Codex with a ChatGPT account.",
+ * "codexErrorInfo":"modelNotFound",...},"willRetry":false,...}} appeared in
+ * session.notificationLines after streamEvents completed.
  */
-export const CODEX_MODEL_NOT_FOUND =
-	"Model metadata for `gpt-nonexistent-model-x` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.";
+export const CODEX_API_MODEL_NOT_SUPPORTED =
+	"The 'gpt-nonexistent-model-x' model is not supported when using Codex with a ChatGPT account.";

@@ -68,8 +68,6 @@ interface AppServerSession {
 	readonly returnGate?: ReturnGate;
 	/** Count of forced follow-up turns started by the gate in this session. */
 	gateForceCount: number;
-	/** Set by processLine when a model-metadata-not-found warning is received. */
-	modelNotFoundWarning?: true;
 }
 
 /** Injectable dependencies and overridable behaviors (for unit tests). */
@@ -206,12 +204,15 @@ function parseNotificationToEvent(line: string): HarnessEvent | null {
 				return { type: "completion", text: "" };
 			}
 			case "warning": {
-				const message = typeof params.message === "string" ? params.message : "";
-				// @lore: model-metadata-not-found — local registry check; fires before any API call; surfaces as error so classifier routes to "agent" (no retry)
-				if (
-					message.toLowerCase().includes("model metadata for") &&
-					message.toLowerCase().includes("not found")
-				) {
+				// Warnings are advisory (codex continues); do not surface as errors.
+				return { type: "completion", text: "" };
+			}
+			case "error": {
+				// @lore: codex method:error — protocol-level error from the API (willRetry:false); carry the message so classifyRunFailure can route to the right kind
+				const errObj = (params.error ?? {}) as Record<string, unknown>;
+				const message = typeof errObj.message === "string" ? errObj.message : "";
+				const willRetry = (params as Record<string, unknown>).willRetry;
+				if (message && willRetry === false) {
 					return { type: "error", message, code: "CliStderr" };
 				}
 				return { type: "completion", text: "" };
@@ -669,12 +670,6 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 				}
 			} else if (method === "turn/completed") {
 				session.done = true;
-			} else if (method === "warning") {
-				const p = (parsed.params ?? {}) as Record<string, unknown>;
-				const warnMsg = typeof p.message === "string" ? p.message.toLowerCase() : "";
-				if (warnMsg.includes("model metadata for") && warnMsg.includes("not found")) {
-					session.modelNotFoundWarning = true;
-				}
 			}
 
 			// Buffer all notifications for streamEvents
@@ -686,13 +681,11 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 	private buildResult(session: AppServerSession): SessionResult {
 		// A zero exit code or a clean turn/completed means the session completed.
 		// Non-zero exit with no signal: crashed. A signal means stopped externally.
-		// @lore: modelNotFoundWarning crash — codex exits 0 even when the model is bad; override to crashed so the classifier can route to "agent" kind (no retry)
+		// @lore: codex exits 0 even on API-level model rejection; the provisioner detects the crash from the error event streamEvents yielded, not from this result
 		let outcome: SessionResult["outcome"] = "completed";
 		if (session.exitSignal) {
 			outcome = "stopped";
 		} else if (session.exitCode !== null && session.exitCode !== 0) {
-			outcome = "crashed";
-		} else if (session.modelNotFoundWarning) {
 			outcome = "crashed";
 		}
 		return { outcome, tokenUsage: { byTier: {} } };
