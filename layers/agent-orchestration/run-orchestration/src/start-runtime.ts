@@ -146,6 +146,8 @@ interface ScopeEntry {
 	firstPausedAt: number;
 	noticeSent: boolean;
 	triggerAgentId: string;
+	/** A single probe run is in-flight after retryAt lapsed; block all others until it resolves. */
+	probeInFlight: boolean;
 }
 
 function humanReadableReason(errorCode: string | null, errorMessage: string | null): string {
@@ -163,14 +165,19 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	await recoverRunningRequests(db, eventBus, ports);
 	await ports.sessionLifecycle.recoverRequestedTerminations(db, eventBus);
 
-	// Pause state keyed by scope: "account:<harnessType>", "network:runner", "agent:<agentId>".
+	// Pause state keyed by scope: "account:<harnessType>", "network:runner",
+	// "network:provider:<harnessType>", "agent:<agentId>".
 	const pausedScopes = new Map<string, ScopeEntry>();
 
 	function isScopePaused(scope: string): boolean {
 		const entry = pausedScopes.get(scope);
 		if (!entry) return false;
 		if (Date.now() >= entry.retryAt) {
-			pausedScopes.delete(scope);
+			// Probe window: allow exactly ONE run through; block the rest until it resolves.
+			// @lore: probe window — entry stays alive until a run on that scope succeeds; deleting
+			// on timeout reset noticeSent and caused a new notice every backoff cycle
+			if (entry.probeInFlight) return true;
+			entry.probeInFlight = true;
 			return false;
 		}
 		return true;
@@ -183,6 +190,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			firstPausedAt: existing?.firstPausedAt ?? Date.now(),
 			noticeSent: existing?.noticeSent ?? false,
 			triggerAgentId: agentId,
+			probeInFlight: false, // reset probe flag on re-pause (capped backoff starts fresh wait)
 		});
 	}
 
@@ -210,6 +218,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			const isBlocked =
 				isScopePaused(`account:${harnessType}`) ||
 				isScopePaused("network:runner") ||
+				isScopePaused(`network:provider:${harnessType}`) ||
 				isScopePaused(`agent:${request.agentId}`);
 			if (isBlocked) {
 				// @lore: ConcurrencyLimitError — skip that agent for this pass so it never blocks others; reclaiming it here busy-spins at 100% CPU; next wake() retries
@@ -239,8 +248,20 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	// Retry orchestration: subscribe to session_ended and re-queue or permanently fail.
 	const unsubRetry = eventBus.on("session_ended", (event) => {
 		if (event.outcome !== "crashed" && event.outcome !== "not_returned") {
-			// Success: clear any agent-scope pause for this agent.
+			// Success: clear agent scope and any probed account/network scopes.
 			pausedScopes.delete(`agent:${event.agentId}`);
+			const ht = event.harnessType;
+			if (ht) {
+				// Clear account scope only if a probe was in-flight (i.e. this run was the probe).
+				const acctEntry = pausedScopes.get(`account:${ht}`);
+				if (acctEntry?.probeInFlight) pausedScopes.delete(`account:${ht}`);
+			}
+			// Clear network scopes whose probe just returned successfully.
+			for (const [key, entry] of pausedScopes) {
+				if (key.startsWith("network:") && entry.probeInFlight) {
+					pausedScopes.delete(key);
+				}
+			}
 			return;
 		}
 		if (!event.requestId) return;
@@ -258,7 +279,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			// no extra DB round-trip); fall back to the request row for
 			// pre-admission failures where the event carries no message.
 			const resolvedErrorMessage = event.errorMessage ?? request.errorMessage ?? undefined;
-			const { kind } = classifyRunFailure({
+			const { kind, networkSubkind } = classifyRunFailure({
 				outcome: event.outcome as "crashed" | "not_returned",
 				errorName: request.errorCode ?? undefined,
 				errorMessage: resolvedErrorMessage,
@@ -266,9 +287,14 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 
 			// account or rate_limit — pause the account scope, never give up
 			if (kind === "account" || kind === "rate_limit") {
-				const runConfig = await readAgentRunConfig(db, agentId);
-				const harnessType = runConfig.harnessType ?? "unknown";
-				const scope = `account:${harnessType}`;
+				// Use the actual harness that ran (from event); fall back to configured harness.
+				const ht =
+					event.harnessType ??
+					(await readAgentRunConfig(db, agentId).then(
+						(c) => c.harnessType ?? "unknown",
+						() => "unknown",
+					));
+				const scope = `account:${ht}`;
 				const backoffMs =
 					ACCOUNT_BACKOFF_MS[Math.min(request.attemptCount, ACCOUNT_BACKOFF_MS.length - 1)] ??
 					300_000;
@@ -287,9 +313,11 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				return;
 			}
 
-			// network — pause the runner, never give up
+			// network — pause runner or provider scope, never give up
 			if (kind === "network") {
-				const scope = "network:runner";
+				const ht = event.harnessType;
+				const scope =
+					networkSubkind === "provider" && ht ? `network:provider:${ht}` : "network:runner";
 				const backoffMs =
 					NETWORK_BACKOFF_MS[Math.min(request.attemptCount, NETWORK_BACKOFF_MS.length - 1)] ??
 					300_000;
@@ -343,8 +371,14 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				return;
 			}
 
-			// run — retry up to 3 total attempts, then note; context_too_large → no retries
-			if (isRunNoRetry(resolvedErrorMessage) || request.attemptCount >= RUN_GIVE_UP_AFTER) {
+			// run — same error twice in a row, context_too_large, or ≥ max attempts → note
+			const prevError = request.errorMessage ?? undefined;
+			const sameErrorTwice = prevError !== undefined && prevError === resolvedErrorMessage;
+			if (
+				sameErrorTwice ||
+				isRunNoRetry(resolvedErrorMessage) ||
+				request.attemptCount >= RUN_GIVE_UP_AFTER
+			) {
 				eventBus.emit({
 					type: "run_failed_permanently",
 					streamId,
@@ -359,7 +393,10 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			}
 			const backoffMs =
 				RUN_BACKOFF_MS[Math.min(request.attemptCount, RUN_BACKOFF_MS.length - 1)] ?? 600_000;
-			await ports.sessionRequests.requeueRun(db, request, { backoffMs });
+			await ports.sessionRequests.requeueRun(db, request, {
+				backoffMs,
+				previousError: resolvedErrorMessage,
+			});
 		})();
 	});
 
@@ -388,16 +425,17 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	};
 	await wake();
 
-	// Send a network notice if the network:runner scope has been paused for over 2 min.
+	// Send a network notice for each paused network scope after 2 min.
+	// Covers both network:runner (server unreachable) and network:provider:<ht> (provider unreachable).
 	function checkNetworkNotice(): void {
-		const entry = pausedScopes.get("network:runner");
-		if (!entry || entry.noticeSent) return;
-		if (Date.now() - entry.firstPausedAt >= NETWORK_NOTICE_AFTER_MS) {
+		for (const [key, entry] of pausedScopes) {
+			if (!key.startsWith("network:") || entry.noticeSent) continue;
+			if (Date.now() - entry.firstPausedAt < NETWORK_NOTICE_AFTER_MS) continue;
 			entry.noticeSent = true;
-			ports.agentNotify?.accountTrouble(
-				entry.triggerAgentId,
-				"The server is unreachable. Agent runs are paused and will resume when the connection is restored.",
-			);
+			const notice = key.startsWith("network:provider:")
+				? "The AI provider is unreachable. Agent runs are paused and will resume when the provider is restored."
+				: "The server is unreachable. Agent runs are paused and will resume when the connection is restored.";
+			ports.agentNotify?.accountTrouble(entry.triggerAgentId, notice);
 		}
 	}
 
