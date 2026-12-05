@@ -35,14 +35,18 @@ Set only when state is `ended`. Four values:
 
 ## Retry on failure
 
-The runner classifies every failure:
+The runner classifies every crash into one of six kinds and applies the matching policy:
 
-- **Account trouble** (not signed in, quota exceeded, rate-limited): pause all runs for that agent and notify the desktop. Resume when a retry succeeds.
-- **Likely temporary** (network, 5xx, timeout, program crash at start, unknown): retry up to 3 total attempts with growing waits (~30 s, 2 min, 10 min).
-- **Won't fix itself** (no harness or model available, request too large, same error twice): no retry.
-- **Not returned** (agent ran but did not answer): retry once with a short reminder, then treat as won't-fix-itself.
+| Kind | Examples | Policy |
+|---|---|---|
+| **account** | not signed in, invalid API key | Pause all runs on that harness type. Never give up. Send one desktop notice. |
+| **rate_limit** | rate-limited, quota exceeded | Same pause-and-wait as account; no desktop notice. |
+| **network** | connection refused, DNS failure, 5xx gateway | Pause all runs on the runner. Never give up. Notice only after 2 min of continuous pause. |
+| **agent** | harness not installed, agent deactivated | Pause that agent for 1 hour. Post one note in the conversation. |
+| **run** | unknown crash, internal error | Retry up to 3 total attempts (backoff: ~30 s, 2 min, 10 min). Post one note if all fail. |
+| **not_returned** | session ran but sent no return action | Retry once after 30 s. Post one note if the second attempt also does not return. |
 
-When retries are exhausted, the agent posts one short note in the task or conversation with the plain reason.
+Pause scope is per **harness type** for account/rate-limit, per **runner** for network, and per **agent** for the agent kind. Each scope expires independently; runs blocked by a paused scope resume automatically when the backoff lapses.
 
 ## Lifecycle source
 
