@@ -270,11 +270,15 @@ describe("stopSessionRun — a live runtime entry (the abort path)", () => {
 		expect(duringRow?.state).toBe("active");
 		expect(emitted).toHaveLength(0);
 
-		await runPromise;
+		const runResult = await runPromise;
 
 		// The adapter tolerated a second `stopSession` call (registry, then
 		// the provisioner's own post-drain teardown).
 		expect(stopSessionCalls.length).toBe(2);
+
+		// provisioner.run must return outcome "stopped" so runtime.ts sends
+		// the correct outcome to the server-side session reporter
+		expect(runResult.outcome).toBe("stopped");
 
 		const [finalRow] = await runnerDb
 			.select()

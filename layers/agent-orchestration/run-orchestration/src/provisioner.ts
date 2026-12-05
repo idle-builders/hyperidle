@@ -1976,7 +1976,8 @@ async function runSession(
 
 	return {
 		sessionId,
-		outcome: "completed",
+		// @lore: stopped outcome — stopRequested is the only source of truth; aborted also fires on adapter return and startup failure and must not be read as a stop
+		outcome: stopRequested ? "stopped" : "completed",
 		taskId: params.taskId,
 		returnVerdict,
 		forceReturnCount: computeForceReturnCount(),
