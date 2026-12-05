@@ -311,7 +311,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				return;
 			}
 
-			// @lore: request.streamId not streamId — the session_ended event's streamId is the session UUID; request.streamId is the thread's stream id the runner posts notes to
+			// @lore: request.streamId not streamId — session_ended event's streamId is the session UUID; request.streamId is the thread stream id the runner posts notes to
 			const requestStreamId = request.streamId;
 			const requestThreadId = requestStreamId.startsWith("thread:")
 				? requestStreamId.slice("thread:".length)

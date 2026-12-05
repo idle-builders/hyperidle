@@ -9,7 +9,11 @@ import {
 	CLAUDE_INVALID_API_KEY,
 	CLAUDE_NOT_LOGGED_IN,
 } from "../__testing__/harness-errors/claude.js";
-import { CODEX_AUTH_REJECTED, CODEX_WS_CONNECT_FAIL } from "../__testing__/harness-errors/codex.js";
+import {
+	CODEX_AUTH_REJECTED,
+	CODEX_MODEL_NOT_FOUND,
+	CODEX_WS_CONNECT_FAIL,
+} from "../__testing__/harness-errors/codex.js";
 import {
 	CURSOR_INVALID_API_KEY,
 	CURSOR_UNREACHABLE,
@@ -49,6 +53,13 @@ describe("classifyRunFailure", () => {
 		test("TargetAgentNotRunnableError → agent", () => {
 			expect(
 				classifyRunFailure({ outcome: "crashed", errorName: "TargetAgentNotRunnableError" }).kind,
+			).toBe("agent");
+		});
+
+		// codex: model metadata not found — bad model never self-corrects (harness-errors/codex.ts)
+		test("codex model-metadata-not-found warning → agent", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: CODEX_MODEL_NOT_FOUND }).kind,
 			).toBe("agent");
 		});
 	});

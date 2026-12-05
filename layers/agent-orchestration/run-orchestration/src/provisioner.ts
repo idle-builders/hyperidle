@@ -1886,7 +1886,7 @@ async function runSession(
 		}
 	}
 
-	// @lore: flush session notes before teardown — the writeback processor writes notes async after dispose(); reading them from the filesystem here ensures the DB row is set before runtime.ts calls readSessionNotes after runSession returns
+	// @lore: flush session notes before teardown — writeback runs async after dispose(); sync read ensures DB row is set before runtime.ts calls readSessionNotes
 	for (const relPath of ["work/session-notes.md", "work/task-notes.md"]) {
 		const fullPath = path.join(sandboxPath, relPath);
 		if (fs.existsSync(fullPath)) {
