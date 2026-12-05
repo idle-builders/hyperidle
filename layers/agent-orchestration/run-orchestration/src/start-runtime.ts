@@ -344,10 +344,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			}
 
 			// run — retry up to 3 total attempts, then note; context_too_large → no retries
-			if (
-				isRunNoRetry(resolvedErrorMessage) ||
-				request.attemptCount >= RUN_GIVE_UP_AFTER
-			) {
+			if (isRunNoRetry(resolvedErrorMessage) || request.attemptCount >= RUN_GIVE_UP_AFTER) {
 				eventBus.emit({
 					type: "run_failed_permanently",
 					streamId,
