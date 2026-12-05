@@ -1,152 +1,199 @@
 /**
  * classifyRunFailure — pure function that buckets every failed run into one of
- * four retry kinds. Test names cite the actual error name or message string the
+ * six retry kinds. Test names cite the actual error name or message string the
  * harness adapters produce so the mapping stays grounded in real behavior.
  */
 
 import { describe, expect, test } from "vitest";
-import { classifyRunFailure } from "../classify-failure.js";
+import {
+	CLAUDE_INVALID_API_KEY,
+	CLAUDE_NOT_LOGGED_IN,
+} from "../__testing__/harness-errors/claude.js";
+import { CODEX_AUTH_REJECTED, CODEX_WS_CONNECT_FAIL } from "../__testing__/harness-errors/codex.js";
+import {
+	CURSOR_INVALID_API_KEY,
+	CURSOR_UNREACHABLE,
+} from "../__testing__/harness-errors/cursor-agent.js";
+import { OPENCODE_USER_NOT_FOUND } from "../__testing__/harness-errors/opencode.js";
+import { classifyRunFailure, isRunNoRetry } from "../classify-failure.js";
 
 describe("classifyRunFailure", () => {
-	describe("(d) not_returned", () => {
+	describe("not_returned", () => {
 		test("outcome not_returned → not_returned kind", () => {
-			expect(classifyRunFailure({ outcome: "not_returned" })).toBe("not_returned");
+			expect(classifyRunFailure({ outcome: "not_returned" }).kind).toBe("not_returned");
 		});
 
 		test("not_returned overrides any error name", () => {
 			expect(
-				classifyRunFailure({ outcome: "not_returned", errorName: "NoAvailableHarnessError" }),
+				classifyRunFailure({ outcome: "not_returned", errorName: "NoAvailableHarnessError" }).kind,
 			).toBe("not_returned");
 		});
 	});
 
-	describe("(c) wont_fix_itself", () => {
-		// NoAvailableHarnessError — provisioner.ts:972 — no harness adapters registered
-		test("NoAvailableHarnessError → wont_fix_itself", () => {
-			expect(classifyRunFailure({ outcome: "crashed", errorName: "NoAvailableHarnessError" })).toBe(
-				"wont_fix_itself",
-			);
-		});
-
-		// NoEligibleHarnessError — provisioner.ts:970 — agent's harnessType has no matching adapter
-		test("NoEligibleHarnessError → wont_fix_itself", () => {
-			expect(classifyRunFailure({ outcome: "crashed", errorName: "NoEligibleHarnessError" })).toBe(
-				"wont_fix_itself",
-			);
-		});
-
-		// TargetAgentNotRunnableError — provisioner.ts:933,941 — agent deactivated before run
-		test("TargetAgentNotRunnableError → wont_fix_itself", () => {
+	describe("agent — harness not installed or agent deactivated", () => {
+		// NoAvailableHarnessError — provisioner.ts — no harness adapters registered
+		test("NoAvailableHarnessError → agent", () => {
 			expect(
-				classifyRunFailure({ outcome: "crashed", errorName: "TargetAgentNotRunnableError" }),
-			).toBe("wont_fix_itself");
+				classifyRunFailure({ outcome: "crashed", errorName: "NoAvailableHarnessError" }).kind,
+			).toBe("agent");
 		});
 
-		// context_length_exceeded — Anthropic API error type for prompt too large
-		test("context_length_exceeded in message → wont_fix_itself", () => {
+		// NoEligibleHarnessError — provisioner.ts — agent's harnessType has no matching adapter
+		test("NoEligibleHarnessError → agent", () => {
 			expect(
-				classifyRunFailure({
-					outcome: "crashed",
-					errorMessage: "prompt is too long: context_length_exceeded",
-				}),
-			).toBe("wont_fix_itself");
+				classifyRunFailure({ outcome: "crashed", errorName: "NoEligibleHarnessError" }).kind,
+			).toBe("agent");
 		});
 
-		// "prompt is too long" — Anthropic API human-readable variant
-		test("'prompt is too long' in message → wont_fix_itself", () => {
+		// TargetAgentNotRunnableError — provisioner.ts — agent deactivated before run
+		test("TargetAgentNotRunnableError → agent", () => {
 			expect(
-				classifyRunFailure({
-					outcome: "crashed",
-					errorMessage: "prompt is too long (142000 > 100000)",
-				}),
-			).toBe("wont_fix_itself");
-		});
-
-		// "input too large" — opencode / openrouter phrasing
-		test("'input too large' in message → wont_fix_itself", () => {
-			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: "input too large for this model" }),
-			).toBe("wont_fix_itself");
+				classifyRunFailure({ outcome: "crashed", errorName: "TargetAgentNotRunnableError" }).kind,
+			).toBe("agent");
 		});
 	});
 
-	describe("(a) account_trouble", () => {
-		// "not logged in" — claude binary stderr when unauthenticated
-		test("'not logged in' in message → account_trouble", () => {
-			expect(classifyRunFailure({ outcome: "crashed", errorMessage: "Error: not logged in" })).toBe(
-				"account_trouble",
-			);
-		});
-
-		// "Authentication" — common auth prefix from API SDKs
-		test("'authentication' in message → account_trouble", () => {
+	describe("account — signed out or key invalid (real harness captures)", () => {
+		// claude binary: "Not logged in · Please run /login"
+		test("claude not-logged-in stderr → account", () => {
 			expect(
-				classifyRunFailure({
-					outcome: "crashed",
-					errorMessage: "AuthenticationError: invalid authentication credentials",
-				}),
-			).toBe("account_trouble");
+				classifyRunFailure({ outcome: "crashed", errorMessage: CLAUDE_NOT_LOGGED_IN }).kind,
+			).toBe("account");
 		});
 
-		// "invalid api key" — API gateway error
-		test("'invalid api key' in message → account_trouble", () => {
+		// claude binary: "Invalid API key · Fix external API key"
+		test("claude invalid-api-key stderr → account", () => {
 			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: "Invalid API Key provided" }),
-			).toBe("account_trouble");
+				classifyRunFailure({ outcome: "crashed", errorMessage: CLAUDE_INVALID_API_KEY }).kind,
+			).toBe("account");
 		});
 
-		// "rate_limit_error" — Anthropic API error type
-		test("'rate_limit_error' in message → account_trouble", () => {
+		// cursor-agent: "Warning: The provided API key is invalid."
+		test("cursor-agent invalid-api-key stderr → account", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: CURSOR_INVALID_API_KEY }).kind,
+			).toBe("account");
+		});
+
+		// opencode: "User not found." via session.error
+		test("opencode user-not-found session.error → account", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: OPENCODE_USER_NOT_FOUND }).kind,
+			).toBe("account");
+		});
+
+		// codex: "401 Unauthorized"
+		test("codex 401-unauthorized stderr → account", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: CODEX_AUTH_REJECTED }).kind,
+			).toBe("account");
+		});
+	});
+
+	describe("rate_limit — temporary throttle or overloaded", () => {
+		// Anthropic API error type for rate limiting
+		test("'rate_limit_error' in message → rate_limit", () => {
 			expect(
 				classifyRunFailure({
 					outcome: "crashed",
 					errorMessage: "rate_limit_error: too many requests",
-				}),
-			).toBe("account_trouble");
+				}).kind,
+			).toBe("rate_limit");
 		});
 
-		// "overloaded_error" — Anthropic API error type for overloaded
-		test("'overloaded_error' in message → account_trouble", () => {
+		// Anthropic API error type for overloaded
+		test("'overloaded_error' in message → rate_limit", () => {
 			expect(
 				classifyRunFailure({
 					outcome: "crashed",
 					errorMessage: "overloaded_error: API overloaded",
-				}),
-			).toBe("account_trouble");
+				}).kind,
+			).toBe("rate_limit");
 		});
 
-		// "quota" — out of credits / quota exceeded
-		test("'quota' in message → account_trouble", () => {
+		test("'too many requests' in message → rate_limit", () => {
 			expect(
 				classifyRunFailure({
 					outcome: "crashed",
-					errorMessage: "insufficient_quota: account quota exceeded",
-				}),
-			).toBe("account_trouble");
+					errorMessage: "HTTP 429: too many requests",
+				}).kind,
+			).toBe("rate_limit");
 		});
 	});
 
-	describe("(b) likely_temporary", () => {
-		test("crashed with no error info → likely_temporary", () => {
-			expect(classifyRunFailure({ outcome: "crashed" })).toBe("likely_temporary");
-		});
-
-		test("crashed with unknown error name → likely_temporary", () => {
-			expect(classifyRunFailure({ outcome: "crashed", errorName: "ECONNRESET" })).toBe(
-				"likely_temporary",
-			);
-		});
-
-		test("crashed with network error → likely_temporary", () => {
+	describe("network — runner or provider unreachable (real harness captures)", () => {
+		// codex: "failed to connect to Responses WebSocket stage=Unknown"
+		test("codex ws-connect-fail stderr → network", () => {
 			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: "fetch failed: ECONNREFUSED" }),
-			).toBe("likely_temporary");
+				classifyRunFailure({ outcome: "crashed", errorMessage: CODEX_WS_CONNECT_FAIL }).kind,
+			).toBe("network");
 		});
 
-		test("crashed with 500 error → likely_temporary", () => {
-			expect(classifyRunFailure({ outcome: "crashed", errorMessage: "server error 500" })).toBe(
-				"likely_temporary",
-			);
+		// cursor-agent: "Failed to reach the Cursor API..."
+		test("cursor-agent unreachable stderr → network", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: CURSOR_UNREACHABLE }).kind,
+			).toBe("network");
+		});
+
+		test("ECONNREFUSED → network", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: "fetch failed: ECONNREFUSED" }).kind,
+			).toBe("network");
+		});
+
+		test("ECONNRESET → network", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: "socket error: ECONNRESET" }).kind,
+			).toBe("network");
+		});
+	});
+
+	describe("run — unknown crash or context too large", () => {
+		test("crashed with no error info → run", () => {
+			expect(classifyRunFailure({ outcome: "crashed" }).kind).toBe("run");
+		});
+
+		test("crashed with unknown error name → run", () => {
+			expect(classifyRunFailure({ outcome: "crashed", errorName: "ENOENT" }).kind).toBe("run");
+		});
+
+		test("crashed with 500 error → run", () => {
+			expect(
+				classifyRunFailure({ outcome: "crashed", errorMessage: "server error 500" }).kind,
+			).toBe("run");
+		});
+
+		// context_length_exceeded is a run failure, not an agent one
+		test("context_length_exceeded in message → run", () => {
+			expect(
+				classifyRunFailure({
+					outcome: "crashed",
+					errorMessage: "prompt is too long: context_length_exceeded",
+				}).kind,
+			).toBe("run");
+		});
+	});
+
+	describe("isRunNoRetry — context too large means no retries", () => {
+		test("context_length_exceeded → no retry", () => {
+			expect(isRunNoRetry("prompt is too long: context_length_exceeded")).toBe(true);
+		});
+
+		test("'prompt is too long' → no retry", () => {
+			expect(isRunNoRetry("prompt is too long (142000 > 100000)")).toBe(true);
+		});
+
+		test("'input too large' → no retry", () => {
+			expect(isRunNoRetry("input too large for this model")).toBe(true);
+		});
+
+		test("unknown crash → retry allowed", () => {
+			expect(isRunNoRetry("some unknown error")).toBe(false);
+		});
+
+		test("undefined → retry allowed", () => {
+			expect(isRunNoRetry(undefined)).toBe(false);
 		});
 	});
 });
