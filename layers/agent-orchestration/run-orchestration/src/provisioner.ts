@@ -1593,6 +1593,8 @@ async function runSession(
 	let crashed = false;
 	// @lore: crashReasonLines — join all stderr lines before classifying; codex 401 must not be masked by earlier ws-connect-fail
 	const crashReasonLines: string[] = [];
+	// @lore: grace window — after the first error, collect additional stderr lines for CRASH_GRACE_MS then kill the process; without it a long-lived harness (codex app-server) never exits the stream and the session hangs
+	const CRASH_GRACE_MS = 2_000;
 	/** Accumulated tokens by tier for the session's tokensJson column. */
 	const accumulatedTokens: Partial<Record<ModelTier, { prompt: number; completion: number }>> = {};
 
@@ -1736,6 +1738,7 @@ async function runSession(
 		onHarnessStarted?.();
 
 		// ── Phase 10: drain the event stream.
+		let gracePeriodTimer: ReturnType<typeof setTimeout> | null = null;
 		try {
 			if (harnessHandle) {
 				for await (const event of harness.streamEvents(harnessHandle)) {
@@ -1770,13 +1773,30 @@ async function runSession(
 						}
 					} else if (event.type === "error") {
 						crashReasonLines.push(event.message);
-						crashed = true;
-						// Don't break — drain remaining events so all stderr lines are collected.
+						if (!crashed) {
+							crashed = true;
+							// Start grace window: collect any remaining stderr lines, then stop
+							// the process so the for-await exits instead of hanging forever.
+							gracePeriodTimer = setTimeout(() => {
+								gracePeriodTimer = null;
+								aborted = true;
+								if (harnessHandle) {
+									void harness.stopSession(harnessHandle).catch(() => {
+										// process may already be stopped
+									});
+								}
+							}, CRASH_GRACE_MS);
+						}
 					}
 				}
 			}
 		} catch {
 			crashed = true;
+		}
+		// Clear the grace timer whether the stream ended naturally or via the kill.
+		if (gracePeriodTimer !== null) {
+			clearTimeout(gracePeriodTimer);
+			gracePeriodTimer = null;
 		}
 		// Stop the harness session.
 		if (crashed) {
