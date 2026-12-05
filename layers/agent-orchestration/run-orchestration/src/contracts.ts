@@ -17,6 +17,7 @@ export interface SessionReportInput {
 	readonly agentId: string;
 	readonly sessionId: string;
 	readonly taskId: string | null;
+	readonly threadId?: string | null;
 	readonly state: "queued" | "running" | "ended";
 	readonly outcome?: ServerSessionOutcome;
 	readonly handoverNotes?: string | null;

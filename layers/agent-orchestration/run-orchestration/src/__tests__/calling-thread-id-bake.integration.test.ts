@@ -11,6 +11,7 @@ import { EventBus } from "@hyperidle/event-bus";
 import { agentSessionRequests, type RunnerDb } from "@hyperidle/runner-db";
 import { describe, vi } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
+import type { SessionReportInput } from "../contracts.js";
 import { runSession } from "../runtime.js";
 import { buildTestPorts } from "./test-ports.js";
 
@@ -168,5 +169,96 @@ describe("consumeAgentSessionRequest — callingThreadId bake", () => {
 		const [, params] = vi.mocked(ports.sessionProvisioner!.admitSession).mock.calls[0] ?? [];
 		expect(params).toBeDefined();
 		expect((params as { callingThreadId?: string }).callingThreadId).toBeUndefined();
+	});
+});
+
+describe("consumeAgentSessionRequest — threadId on sessionReporter.report", () => {
+	test("report receives callingThreadId as threadId for thread sessions", async ({
+		db,
+		runnerDb,
+	}) => {
+		await seedTaskFixture(db);
+
+		const reportedInputs: SessionReportInput[] = [];
+		const basePorts = buildTestPorts();
+		const ports = Object.assign(basePorts, {
+			sessionReporter: {
+				report: async (input: SessionReportInput) => {
+					reportedInputs.push(input);
+				},
+			},
+		});
+		vi.mocked(ports.sessionProvisioner!.admitSession).mockImplementation(async (_deps, params) => ({
+			sessionId: "session-reporter-thread-1",
+			sessionContext: { taskId: params.taskId },
+		}));
+		vi.mocked(ports.sessionProvisioner!.runSession).mockImplementation(async () => ({
+			sessionId: "session-reporter-thread-1",
+			outcome: "completed",
+			taskId: "task-1",
+			forceReturnCount: 0,
+		}));
+
+		const request = await createRequestForTest(runnerDb, {
+			idempotencyKey: "task:task-1:reporter-thread",
+			payloadJson: JSON.stringify({ callingThreadId: "thread-reporter-1" }),
+		});
+
+		await runSession(
+			{
+				db: runnerDb,
+				eventBus: new EventBus(),
+				ports,
+			} as unknown as import("../contracts.js").RuntimeDeps,
+			{ mode: "durable", request },
+		);
+
+		const endedReport = reportedInputs.find((r) => r.state === "ended");
+		expect(endedReport, "a report with state=ended must exist").toBeDefined();
+		expect(endedReport?.threadId).toBe("thread-reporter-1");
+	});
+
+	test("report receives null threadId when payload carries no callingThreadId", async ({
+		db,
+		runnerDb,
+	}) => {
+		await seedTaskFixture(db);
+
+		const reportedInputs: SessionReportInput[] = [];
+		const basePorts2 = buildTestPorts();
+		const ports = Object.assign(basePorts2, {
+			sessionReporter: {
+				report: async (input: SessionReportInput) => {
+					reportedInputs.push(input);
+				},
+			},
+		});
+		vi.mocked(ports.sessionProvisioner!.admitSession).mockImplementation(async (_deps, params) => ({
+			sessionId: "session-reporter-no-thread",
+			sessionContext: { taskId: params.taskId },
+		}));
+		vi.mocked(ports.sessionProvisioner!.runSession).mockImplementation(async () => ({
+			sessionId: "session-reporter-no-thread",
+			outcome: "completed",
+			taskId: "task-1",
+			forceReturnCount: 0,
+		}));
+
+		const request = await createRequestForTest(runnerDb, {
+			idempotencyKey: "task:task-1:reporter-no-thread",
+		});
+
+		await runSession(
+			{
+				db: runnerDb,
+				eventBus: new EventBus(),
+				ports,
+			} as unknown as import("../contracts.js").RuntimeDeps,
+			{ mode: "durable", request },
+		);
+
+		const endedReport = reportedInputs.find((r) => r.state === "ended");
+		expect(endedReport, "a report with state=ended must exist").toBeDefined();
+		expect(endedReport?.threadId).toBeNull();
 	});
 });

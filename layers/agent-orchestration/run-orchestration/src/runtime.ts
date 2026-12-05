@@ -316,6 +316,7 @@ async function runClaimedRequest(
 			agentId: request.agentId,
 			sessionId: reservedSessionId,
 			taskId: request.taskId ?? null,
+			threadId: parseBakedCallingThreadId(request) ?? null,
 			state: "queued",
 		});
 		admitted = await ports.sessionProvisioner.admitSession(deps, provisionParams);
@@ -329,6 +330,7 @@ async function runClaimedRequest(
 			agentId: request.agentId,
 			sessionId: admitted.sessionId,
 			taskId: request.taskId ?? null,
+			threadId: parseBakedCallingThreadId(request) ?? null,
 			state: "running",
 		});
 		if (options.completion === "admit") {
@@ -346,10 +348,19 @@ async function runClaimedRequest(
 						agentId: request.agentId,
 						sessionId: detachedSessionId,
 						taskId: request.taskId ?? null,
+						threadId: parseBakedCallingThreadId(request) ?? null,
 						state: "ended",
 						outcome: runnerOutcomeToServer(result.outcome),
 						handoverNotes: notes,
 						tokensJson: metricsToTokensJson(result.metrics),
+						...(result.outcome !== "completed"
+							? {
+									failureReason:
+										result.outcome === "not_returned"
+											? "It ran but did not finish."
+											: (result.errorMessage ?? null),
+								}
+							: {}),
 					});
 					await ports.sessionLifecycle.transitionAgentRunLifecycle(deps.db, deps.eventBus, {
 						requestId: request.id,
@@ -369,6 +380,7 @@ async function runClaimedRequest(
 						agentId: request.agentId,
 						sessionId: detachedSessionId,
 						taskId: request.taskId ?? null,
+						threadId: parseBakedCallingThreadId(request) ?? null,
 						state: "ended",
 						outcome: "failed",
 						failureReason: err instanceof Error ? err.message : String(err),
@@ -421,10 +433,19 @@ async function runClaimedRequest(
 			agentId: request.agentId,
 			sessionId: admitted.sessionId,
 			taskId: request.taskId ?? null,
+			threadId: parseBakedCallingThreadId(request) ?? null,
 			state: "ended",
 			outcome: runnerOutcomeToServer(result.outcome),
 			handoverNotes: notes,
 			tokensJson: metricsToTokensJson(result.metrics),
+			...(result.outcome !== "completed"
+				? {
+						failureReason:
+							result.outcome === "not_returned"
+								? "It ran but did not finish."
+								: (result.errorMessage ?? null),
+					}
+				: {}),
 		});
 		await ports.sessionLifecycle.transitionAgentRunLifecycle(deps.db, deps.eventBus, {
 			requestId: request.id,
@@ -479,6 +500,7 @@ async function runClaimedRequest(
 				agentId: request.agentId,
 				sessionId: failedSessionId,
 				taskId: request.taskId ?? null,
+				threadId: parseBakedCallingThreadId(request) ?? null,
 				state: "ended",
 				outcome: "failed",
 				failureReason: err instanceof Error ? err.message : String(err),
