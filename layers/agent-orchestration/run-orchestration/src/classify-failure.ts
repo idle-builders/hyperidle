@@ -69,7 +69,7 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 	}
 
 	// (a) account — signed out or authentication rejected
-	// Sources: claude="Not logged in. Please run /login…" via stdout result is_error (harness-errors/claude.ts),
+	// Sources: claude="Not logged in · Please run /login" via stdout result is_error (harness-errors/claude.ts),
 	//   cursor-agent="Warning: The provided API key is invalid." (harness-errors/cursor-agent.ts),
 	//   opencode="User not found." (harness-errors/opencode.ts),
 	//   codex="unexpected status 401 Unauthorized" (harness-errors/codex.ts),

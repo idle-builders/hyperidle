@@ -338,12 +338,12 @@ describe("preMapClaudeEvent — claude stream-json event translation", () => {
 			type: "result",
 			subtype: "success",
 			is_error: true,
-			result: "Not logged in. Please run /login to authenticate.",
+			result: "Not logged in · Please run /login",
 		};
 		const result = preMapClaudeEvent(input);
 		expect(result.type).toBe("error");
 		expect(result.code).toBe("ClaudeResultError");
-		expect(result.message).toBe("Not logged in. Please run /login to authenticate.");
+		expect(result.message).toBe("Not logged in · Please run /login");
 	});
 
 	it("translates system line to empty completion (no error event pollution)", () => {

@@ -36,7 +36,7 @@ import {
 
 // Real error text from harness-errors/claude.ts fixture — the `result` field from the
 // stdout JSON event the production binary emits with --output-format stream-json --verbose.
-const CLAUDE_NOT_LOGGED_IN = "Not logged in. Please run /login to authenticate.";
+const CLAUDE_NOT_LOGGED_IN = "Not logged in · Please run /login";
 
 // Error used for same-error-twice test: same text every invocation.
 const SAME_RUN_ERROR = "unknown crash: internal error (always the same)";
