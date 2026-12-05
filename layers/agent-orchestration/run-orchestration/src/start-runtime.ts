@@ -6,7 +6,7 @@ import { classifyRunFailure, isRunNoRetry } from "./classify-failure.js";
 import { createContextAssembler } from "./context.js";
 import type { RuntimeDeps, RuntimeHandle, RuntimePorts } from "./contracts.js";
 import { createProvisioner } from "./provisioner.js";
-import { runSession } from "./runtime.js";
+import { runSession, sessionFailureReason } from "./runtime.js";
 import { ScopePauses } from "./scope-pauses.js";
 import { createWritebackProcessor } from "./writeback-processor.js";
 
@@ -142,12 +142,6 @@ const RUN_GIVE_UP_AFTER = 2;
 // @lore: NETWORK_NOTICE_AFTER_MS — network notice sent only after 2 min of continuous pause to avoid false alarms for brief blips
 const NETWORK_NOTICE_AFTER_MS = 2 * 60_000;
 
-function humanReadableReason(errorCode: string | null, errorMessage: string | null): string {
-	const msg = errorMessage ?? errorCode ?? "unknown reason";
-	if (msg.length > 120) return `${msg.slice(0, 120)}…`;
-	return msg;
-}
-
 async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	assertStartable(deps);
 	const runtime = deps.runtime;
@@ -271,7 +265,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 						entry.noticeSent = true;
 						ports.agentNotify?.accountTrouble(
 							agentId,
-							humanReadableReason(request.errorCode, resolvedErrorMessage ?? null),
+							sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
+								"unknown reason",
 						);
 					}
 				}
@@ -311,7 +306,9 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 						sourceId,
 						threadId: streamId.startsWith("thread:") ? streamId.slice("thread:".length) : null,
 						taskId: taskId ?? null,
-						failureReason: humanReadableReason(request.errorCode, resolvedErrorMessage ?? null),
+						failureReason:
+							sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
+							"unknown reason",
 						timestamp: Date.now(),
 					});
 				}
@@ -360,7 +357,9 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 					sourceId,
 					threadId: streamId.startsWith("thread:") ? streamId.slice("thread:".length) : null,
 					taskId: taskId ?? null,
-					failureReason: humanReadableReason(request.errorCode, resolvedErrorMessage ?? null),
+					failureReason:
+						sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
+						"unknown reason",
 					timestamp: Date.now(),
 				});
 				return;

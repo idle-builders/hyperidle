@@ -62,7 +62,7 @@ export {
 	recordReviewSession,
 	recordReviewVerdict,
 } from "./review-sessions.js";
-export { runSession } from "./runtime.js";
+export { runSession, sessionFailureReason } from "./runtime.js";
 export { SANDBOX_SCAFFOLDING_PATHS } from "./scaffolding-paths.js";
 // -- `sessions`: this Service owns the table, so these are its only doors --
 export {

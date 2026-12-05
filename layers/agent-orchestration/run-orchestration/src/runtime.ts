@@ -27,6 +27,23 @@ import type {
 import { ConcurrencyLimitError, TargetAgentNotRunnableError } from "./errors.js";
 import { createProvisioner } from "./provisioner.js";
 
+/**
+ * Maps a session outcome and error info to a short human-readable failure reason.
+ * Used by both the server session report and the chat-note failureReason so both say the same thing.
+ * Returns null for successful outcomes (completed, stopped).
+ */
+export function sessionFailureReason(
+	outcome: string,
+	errorCode: string | null | undefined,
+	errorMessage: string | null | undefined,
+): string | null {
+	if (outcome === "completed" || outcome === "stopped") return null;
+	if (outcome === "not_returned") return "It ran but did not finish.";
+	const msg = errorMessage ?? errorCode ?? null;
+	if (!msg) return null;
+	return msg.length > 120 ? `${msg.slice(0, 120)}…` : msg;
+}
+
 function runnerOutcomeToServer(
 	outcome: "completed" | "crashed" | "stopped" | "not_returned",
 ): ServerSessionOutcome {
@@ -353,12 +370,9 @@ async function runClaimedRequest(
 						outcome: runnerOutcomeToServer(result.outcome),
 						handoverNotes: notes,
 						tokensJson: metricsToTokensJson(result.metrics),
-						...(result.outcome !== "completed"
+						...(sessionFailureReason(result.outcome, null, result.errorMessage) !== null
 							? {
-									failureReason:
-										result.outcome === "not_returned"
-											? "It ran but did not finish."
-											: (result.errorMessage ?? null),
+									failureReason: sessionFailureReason(result.outcome, null, result.errorMessage),
 								}
 							: {}),
 					});
@@ -438,13 +452,8 @@ async function runClaimedRequest(
 			outcome: runnerOutcomeToServer(result.outcome),
 			handoverNotes: notes,
 			tokensJson: metricsToTokensJson(result.metrics),
-			...(result.outcome !== "completed"
-				? {
-						failureReason:
-							result.outcome === "not_returned"
-								? "It ran but did not finish."
-								: (result.errorMessage ?? null),
-					}
+			...(sessionFailureReason(result.outcome, null, result.errorMessage) !== null
+				? { failureReason: sessionFailureReason(result.outcome, null, result.errorMessage) }
 				: {}),
 		});
 		await ports.sessionLifecycle.transitionAgentRunLifecycle(deps.db, deps.eventBus, {
