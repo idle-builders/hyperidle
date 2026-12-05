@@ -246,7 +246,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			return;
 		}
 		if (!event.requestId) return;
-		const { requestId, agentId, streamId, sourceKind, sourceId, taskId } = event;
+		const { requestId, agentId, sourceKind, sourceId, taskId } = event;
 		if (!(sourceKind && sourceId)) return;
 
 		void (async () => {
@@ -311,6 +311,12 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				return;
 			}
 
+			// @lore: request.streamId not streamId — the session_ended event's streamId is the session UUID; request.streamId is the thread's stream id the runner posts notes to
+			const requestStreamId = request.streamId;
+			const requestThreadId = requestStreamId.startsWith("thread:")
+				? requestStreamId.slice("thread:".length)
+				: null;
+
 			// agent — pause that agent, post one note in the conversation
 			if (kind === "agent") {
 				const scope = `agent:${agentId}`;
@@ -324,11 +330,11 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 					entry.noticeSent = true;
 					eventBus.emit({
 						type: "run_failed_permanently",
-						streamId,
+						streamId: requestStreamId,
 						agentId,
 						sourceKind,
 						sourceId,
-						threadId: streamId.startsWith("thread:") ? streamId.slice("thread:".length) : null,
+						threadId: requestThreadId,
 						taskId: taskId ?? null,
 						failureReason:
 							sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
@@ -346,11 +352,11 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				if (request.attemptCount >= 1) {
 					eventBus.emit({
 						type: "run_failed_permanently",
-						streamId,
+						streamId: requestStreamId,
 						agentId,
 						sourceKind,
 						sourceId,
-						threadId: streamId.startsWith("thread:") ? streamId.slice("thread:".length) : null,
+						threadId: requestThreadId,
 						taskId: taskId ?? null,
 						failureReason: "It ran but did not finish. I stopped retrying.",
 						timestamp: Date.now(),
@@ -375,11 +381,11 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			) {
 				eventBus.emit({
 					type: "run_failed_permanently",
-					streamId,
+					streamId: requestStreamId,
 					agentId,
 					sourceKind,
 					sourceId,
-					threadId: streamId.startsWith("thread:") ? streamId.slice("thread:".length) : null,
+					threadId: requestThreadId,
 					taskId: taskId ?? null,
 					failureReason:
 						sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
