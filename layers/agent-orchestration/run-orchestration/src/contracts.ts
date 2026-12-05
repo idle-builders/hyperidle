@@ -198,7 +198,7 @@ export interface RuntimePorts {
 		requeueRun(
 			exec: RunnerDb,
 			original: AgentSessionRequest,
-			options: { backoffMs: number },
+			options: { backoffMs: number; previousError?: string },
 		): Promise<AgentSessionRequest>;
 	};
 	readonly sessionLifecycle: RunOrchestrationSessionLifecycleRuntime;

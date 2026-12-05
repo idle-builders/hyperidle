@@ -678,7 +678,7 @@ export function queueRun(db: RunnerDb, baked: BakedRunRequest, idempotencyKey: s
 export async function requeueRun(
 	db: RunnerDb,
 	original: AgentSessionRequest,
-	options: { readonly backoffMs: number },
+	options: { readonly backoffMs: number; readonly previousError?: string },
 ): Promise<AgentSessionRequest> {
 	const ts = nowIso();
 	const retryAfter = new Date(Date.now() + options.backoffMs).toISOString();
@@ -701,6 +701,8 @@ export async function requeueRun(
 		status: "pending",
 		attemptCount: nextAttempt,
 		retryAfter,
+		// Store the previous run's error so the next attempt can detect same-error-twice.
+		errorMessage: options.previousError ?? null,
 		createdAt: ts,
 		updatedAt: ts,
 	};
