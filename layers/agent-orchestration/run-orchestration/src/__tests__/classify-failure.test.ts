@@ -122,30 +122,52 @@ describe("classifyRunFailure", () => {
 	});
 
 	describe("network — runner or provider unreachable (real harness captures)", () => {
-		// codex: "failed to connect to Responses WebSocket stage=Unknown"
-		test("codex ws-connect-fail stderr → network", () => {
-			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: CODEX_WS_CONNECT_FAIL }).kind,
-			).toBe("network");
+		// codex: ws-fail alone is a provider network error (no auth info yet)
+		test("codex ws-connect-fail stderr alone → network/provider", () => {
+			const r = classifyRunFailure({ outcome: "crashed", errorMessage: CODEX_WS_CONNECT_FAIL });
+			expect(r.kind).toBe("network");
+			expect(r.networkSubkind).toBe("provider");
 		});
 
-		// cursor-agent: "Failed to reach the Cursor API..."
-		test("cursor-agent unreachable stderr → network", () => {
-			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: CURSOR_UNREACHABLE }).kind,
-			).toBe("network");
+		// codex signed-out: ws-fail prints FIRST, 401 prints LATER.
+		// Provisioner now joins all buffered stderr lines; account must win over network.
+		test("codex signed-out sequence (ws-fail \\n 401) → account", () => {
+			const joined = `${CODEX_WS_CONNECT_FAIL}\n${CODEX_AUTH_REJECTED}`;
+			expect(classifyRunFailure({ outcome: "crashed", errorMessage: joined }).kind).toBe("account");
 		});
 
-		test("ECONNREFUSED → network", () => {
-			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: "fetch failed: ECONNREFUSED" }).kind,
-			).toBe("network");
+		// cursor-agent: "Failed to reach the Cursor API..." → provider scope
+		test("cursor-agent unreachable stderr → network/provider", () => {
+			const r = classifyRunFailure({ outcome: "crashed", errorMessage: CURSOR_UNREACHABLE });
+			expect(r.kind).toBe("network");
+			expect(r.networkSubkind).toBe("provider");
 		});
 
-		test("ECONNRESET → network", () => {
-			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: "socket error: ECONNRESET" }).kind,
-			).toBe("network");
+		test("ECONNREFUSED → network/runner", () => {
+			const r = classifyRunFailure({
+				outcome: "crashed",
+				errorMessage: "fetch failed: ECONNREFUSED",
+			});
+			expect(r.kind).toBe("network");
+			expect(r.networkSubkind).toBe("runner");
+		});
+
+		test("ECONNRESET → network/runner", () => {
+			const r = classifyRunFailure({
+				outcome: "crashed",
+				errorMessage: "socket error: ECONNRESET",
+			});
+			expect(r.kind).toBe("network");
+			expect(r.networkSubkind).toBe("runner");
+		});
+
+		test("ENOTFOUND → network/runner", () => {
+			const r = classifyRunFailure({
+				outcome: "crashed",
+				errorMessage: "getaddrinfo ENOTFOUND api.example.com",
+			});
+			expect(r.kind).toBe("network");
+			expect(r.networkSubkind).toBe("runner");
 		});
 	});
 

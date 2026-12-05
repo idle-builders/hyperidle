@@ -10,17 +10,31 @@
 
 export type FailureKind = "account" | "rate_limit" | "network" | "agent" | "run" | "not_returned";
 
+/**
+ * When kind is "network", whether the failure is at the provider (Cursor API, OpenAI WS, …)
+ * or at the runner's connection to the HyperIdle server.
+ * Absent when kind is not "network".
+ */
+export type NetworkSubkind = "runner" | "provider";
+
 export interface RunFailureInput {
 	/** The session outcome from the harness adapter or the provisioner. */
 	readonly outcome: "crashed" | "not_returned";
 	/** Error.name from an admission-time thrown error (e.g. "NoAvailableHarnessError"). */
 	readonly errorName?: string;
-	/** Error.message or first harness-stream error message captured at retry decision time. */
+	/**
+	 * All harness-stream error messages joined with "\n", captured before the
+	 * retry decision. Joining all lines (not just the first) prevents the first
+	 * transient line (e.g. a WebSocket connect failure) from masking a later
+	 * definitive line (e.g. 401 Unauthorized).
+	 */
 	readonly errorMessage?: string;
 }
 
 export interface RunFailureResult {
 	readonly kind: FailureKind;
+	/** Populated only when kind === "network". */
+	readonly networkSubkind?: NetworkSubkind;
 }
 
 /**
@@ -55,8 +69,11 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 	}
 
 	// (a) account — signed out or authentication rejected
-	// Real captures: claude="Not logged in", cursor-agent="api key is invalid"
-	// opencode="user not found", codex="401 unauthorized"
+	// Sources: claude="Not logged in · Please run /login" (harness-errors/claude.ts),
+	//   cursor-agent="Warning: The provided API key is invalid." (harness-errors/cursor-agent.ts),
+	//   opencode="User not found." (harness-errors/opencode.ts),
+	//   codex="unexpected status 401 Unauthorized" (harness-errors/codex.ts),
+	//   Anthropic API: insufficient_quota / out_of_credits
 	if (
 		msg.includes("not logged in") ||
 		msg.includes("not signed in") ||
@@ -64,7 +81,6 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 		msg.includes("api key is invalid") ||
 		msg.includes("user not found") ||
 		msg.includes("unauthorized") ||
-		msg.includes("authentication") ||
 		msg.includes("insufficient_quota") ||
 		msg.includes("out of credit")
 	) {
@@ -72,11 +88,13 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 	}
 
 	// (b) rate_limit — temporary throttle or overloaded
+	// Sources: Anthropic API error types https://docs.anthropic.com/en/api/errors —
+	//   "rate_limit_error", "overloaded_error"; generic HTTP 429 text; Retry-After header
+	//   value embedded in provider error responses.
 	if (
 		msg.includes("rate_limit_error") ||
 		msg.includes("rate limit") ||
 		msg.includes("overloaded_error") ||
-		msg.includes("overloaded") ||
 		msg.includes("retry-after") ||
 		msg.includes("too many requests")
 	) {
@@ -84,22 +102,27 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 	}
 
 	// (c) network — runner or provider unreachable
-	// Real captures: codex="failed to connect to responses websocket"
-	// cursor-agent="failed to reach the cursor api"
+	// Provider-specific patterns → networkSubkind "provider" (pauses that harness's scope):
+	//   codex: "failed to connect to Responses WebSocket" (harness-errors/codex.ts)
+	//   cursor-agent: "Failed to reach the Cursor API" (harness-errors/cursor-agent.ts)
+	// Generic node.js/fetch errors → networkSubkind "runner" (pauses the whole runner):
+	//   ECONNREFUSED, ECONNRESET, ETIMEDOUT, EHOSTUNREACH, fetch failed, socket hang up,
+	//   ENOTFOUND (DNS lookup failure — node.js code, more specific than bare "dns")
+	if (msg.includes("failed to connect") || msg.includes("failed to reach")) {
+		return { kind: "network", networkSubkind: "provider" };
+	}
 	if (
 		msg.includes("econnrefused") ||
 		msg.includes("econnreset") ||
 		msg.includes("etimedout") ||
 		msg.includes("ehostunreach") ||
+		msg.includes("enotfound") ||
 		msg.includes("fetch failed") ||
-		msg.includes("failed to connect") ||
-		msg.includes("failed to reach") ||
 		msg.includes("connection refused") ||
 		msg.includes("network error") ||
-		msg.includes("dns") ||
 		msg.includes("socket hang up")
 	) {
-		return { kind: "network" };
+		return { kind: "network", networkSubkind: "runner" };
 	}
 
 	// (e) run — unknown crash, timeout, context too large
@@ -109,6 +132,8 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 /**
  * True when a run-kind failure should not be retried.
  * Context too large cannot be fixed by retrying; the same run will fail again.
+ * Sources: Anthropic API "context_length_exceeded"; claude CLI "prompt is too long";
+ * generic provider message "input too large".
  */
 export function isRunNoRetry(errorMessage: string | undefined): boolean {
 	const msg = (errorMessage ?? "").toLowerCase();
