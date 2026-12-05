@@ -81,7 +81,9 @@ export interface SessionEndedEvent {
 	timestamp: number;
 	/** Final disposition of the session. */
 	outcome: SessionOutcome;
-	/** First error captured from the harness stream when the session crashed. Used by retry subscribers for failure classification without an extra DB read. */
+	/** Harness type (adapter meta.type, e.g. "claude-code") that actually ran this session. Used by retry subscribers to key scope pauses to the right harness. */
+	harnessType?: string;
+	/** All harness error messages joined with "\n" when the session crashed. Used by retry subscribers for failure classification without an extra DB read. */
 	errorMessage?: string;
 	/**
 	 * Additive. Carries

@@ -1194,6 +1194,7 @@ async function admitSession(
 		sandboxPath,
 		ingestion,
 		traceId: randomUUID(),
+		...(selectedAdapter.meta.type ? { harnessType: selectedAdapter.meta.type } : {}),
 	};
 
 	return {
@@ -1590,7 +1591,9 @@ async function runSession(
 	});
 
 	let crashed = false;
-	let crashReason: string | undefined;
+	// @lore: crashReasonLines — collect all stderr error lines; join before classifying so a later
+	// definitive line (e.g. codex 401) is not masked by an earlier transient one (ws-connect-fail)
+	const crashReasonLines: string[] = [];
 	/** Accumulated tokens by tier for the session's tokensJson column. */
 	const accumulatedTokens: Partial<Record<ModelTier, { prompt: number; completion: number }>> = {};
 
@@ -1753,21 +1756,23 @@ async function runSession(
 							completion: (existing?.completion ?? 0) + event.outputTokens,
 						};
 					} else if (event.type === "tool_call") {
-						eventBus.emit({
-							type: "tool_call_recorded",
-							streamId: sessionId,
-							sessionId,
-							toolName: event.toolName,
-							argsSummary: ports.observability.summarizeToolArgs(event.args),
-							timestamp: Date.now(),
-						});
-						if (interceptToolCalls) {
-							await registry.invoke(event.toolName, event.args);
+						if (!crashed) {
+							eventBus.emit({
+								type: "tool_call_recorded",
+								streamId: sessionId,
+								sessionId,
+								toolName: event.toolName,
+								argsSummary: ports.observability.summarizeToolArgs(event.args),
+								timestamp: Date.now(),
+							});
+							if (interceptToolCalls) {
+								await registry.invoke(event.toolName, event.args);
+							}
 						}
 					} else if (event.type === "error") {
-						crashReason ??= event.message;
+						crashReasonLines.push(event.message);
 						crashed = true;
-						break;
+						// Don't break — drain remaining events so all stderr lines are collected.
 					}
 				}
 			}
@@ -1792,6 +1797,9 @@ async function runSession(
 		// release the adapter pool slot EXACTLY ONCE after the single run.
 		adapterPool.release(adapterId);
 	}
+
+	// Join all buffered stderr lines into one string for the classifier.
+	const crashReason = crashReasonLines.length > 0 ? crashReasonLines.join("\n") : undefined;
 
 	// The harness's own id for this session, written down before teardown drops
 	// the handle. Without it there is nothing to resume, and a verdict cannot

@@ -150,6 +150,8 @@ interface SessionContext {
 	/** Correlates every observability event for this session. */
 	traceId: string;
 	readonly requestContext?: SessionLifecycleCorrelation;
+	/** Harness type (adapter meta.type) that actually ran this session. Used to key scope pauses. */
+	readonly harnessType?: string;
 }
 async function endSession(
 	db: RunnerDb,
@@ -184,6 +186,7 @@ async function endSession(
 				: {}),
 			timestamp: Date.now(),
 			outcome: terminalOutcome,
+			...(context.harnessType ? { harnessType: context.harnessType } : {}),
 			...(tokensByTier && Object.keys(tokensByTier).length > 0 ? { tokensByTier } : {}),
 		});
 	}
@@ -231,6 +234,7 @@ async function crashSession(
 				: {}),
 			timestamp: Date.now(),
 			outcome: "crashed",
+			...(context.harnessType ? { harnessType: context.harnessType } : {}),
 			...(errorMessage ? { errorMessage } : {}),
 			...(tokensByTier && Object.keys(tokensByTier).length > 0 ? { tokensByTier } : {}),
 		});
