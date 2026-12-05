@@ -524,11 +524,5 @@ export async function actOnInboxRow(
 		}
 	} catch (error) {
 		if (!(error instanceof NothingToDo)) throw error;
-		logger.info("inbox row needs nothing", {
-			agentId: agent.self.user?.id,
-			rowId: row.id,
-			reason: row.reason,
-			why: error.message,
-		});
 	}
 }

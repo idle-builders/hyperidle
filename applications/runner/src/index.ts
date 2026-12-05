@@ -162,6 +162,8 @@ function createWsSubscribeInbox(
 							if (sock.readyState === WebSocket.OPEN) sock.ping();
 						}, 30_000);
 						if (pingTimer.unref) pingTimer.unref();
+						// @lore: catch-up drain — activateAgent polls before the WS is open; any row that arrived while connecting is missed until the 30 s sweep without this nudge.
+						onNudge();
 					});
 					sock.on("message", (data) => {
 						try {
