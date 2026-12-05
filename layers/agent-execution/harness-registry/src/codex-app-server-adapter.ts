@@ -49,6 +49,8 @@ interface AppServerSession {
 	done: boolean;
 	/** Raw notification lines buffered for streamEvents. */
 	readonly notificationLines: string[];
+	/** Last stderr lines captured for error classification on non-zero exit. */
+	readonly stderrLines: string[];
 	/** Wakes up a waiting streamEvents loop. */
 	notifyStream: (() => void) | null;
 	resolveStop: ((result: SessionResult) => void) | null;
@@ -282,6 +284,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 			activeTurnId: undefined,
 			done: false,
 			notificationLines: [],
+			stderrLines: [],
 			notifyStream: null,
 			resolveStop: null,
 			stopping: null,
@@ -297,8 +300,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 
 		this.sessions.set(sessionId, session);
 		this.wireStdout(session);
-		// @lore: stderr drain — prevents pipe buffer blocking the child process; discards all stderr (same as stderrIgnorePatterns:[/.*/] on exec path)
-		child.stderr?.resume();
+		// @lore: stderr capture — drain prevents pipe blocking; last 5 lines kept for error classification on non-zero exit
+		this.wireStderr(session);
 
 		child.on("exit", (code, signal) => {
 			// Reject all pending requests so awaiting code doesn't hang
@@ -370,6 +373,13 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 				}
 
 				if (session.done) {
+					// Non-zero exit: emit captured stderr lines as error events before closing.
+					if (session.exitCode !== null && session.exitCode !== 0) {
+						for (const line of session.stderrLines) {
+							yield { type: "error", message: line, code: "CliStderr" };
+						}
+						break;
+					}
 					// In-process return gate: check bridge before allowing session to end.
 					if (session.returnGate) {
 						const forceMessage = await checkGate(session);
@@ -558,6 +568,32 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 			buffer = lines.pop() ?? "";
 			for (const line of lines) {
 				if (line.trim()) this.processLine(line, session);
+			}
+		});
+	}
+
+	private wireStderr(session: AppServerSession): void {
+		// Keep the last 5 non-empty stderr lines for error classification on non-zero exit.
+		// Draining into a buffer (instead of resume()) still prevents pipe blocking.
+		const MAX_STDERR_LINES = 5;
+		let buffer = "";
+		session.child.stderr?.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString();
+			const lines = buffer.split("\n");
+			buffer = lines.pop() ?? "";
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (trimmed.length > 0) {
+					if (session.stderrLines.length >= MAX_STDERR_LINES) session.stderrLines.shift();
+					session.stderrLines.push(trimmed);
+				}
+			}
+		});
+		session.child.stderr?.on("end", () => {
+			const trimmed = buffer.trim();
+			if (trimmed.length > 0) {
+				if (session.stderrLines.length >= MAX_STDERR_LINES) session.stderrLines.shift();
+				session.stderrLines.push(trimmed);
 			}
 		});
 	}

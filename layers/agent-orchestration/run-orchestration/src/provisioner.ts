@@ -1590,6 +1590,7 @@ async function runSession(
 	});
 
 	let crashed = false;
+	let crashReason: string | undefined;
 	/** Accumulated tokens by tier for the session's tokensJson column. */
 	const accumulatedTokens: Partial<Record<ModelTier, { prompt: number; completion: number }>> = {};
 
@@ -1764,6 +1765,7 @@ async function runSession(
 							await registry.invoke(event.toolName, event.args);
 						}
 					} else if (event.type === "error") {
+						crashReason ??= event.message;
 						crashed = true;
 						break;
 					}
@@ -1866,6 +1868,7 @@ async function runSession(
 			returnVerdict,
 			forceReturnCount: computeForceReturnCount(),
 			...(metrics ? { metrics } : {}),
+			...(crashReason ? { errorMessage: crashReason } : {}),
 		};
 	}
 

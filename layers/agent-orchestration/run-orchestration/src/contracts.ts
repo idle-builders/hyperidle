@@ -75,6 +75,8 @@ export interface HarnessRunOutput {
 	readonly returnVerdict?: "returned" | "not_returned";
 	readonly forceReturnCount: number;
 	readonly metrics?: SessionMetrics;
+	/** First error-event message from the harness stream when outcome is "crashed". */
+	readonly errorMessage?: string;
 }
 
 /** Application-injected port for "dispatch a run to some execution". */
