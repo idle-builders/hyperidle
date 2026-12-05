@@ -37,7 +37,6 @@ import {
 	getSubscription,
 	getTeam,
 	type InboxTell,
-	insertInboxRow,
 	insertSubscription,
 	insertUserIfAbsent,
 	isRunnableAgent,
@@ -424,15 +423,19 @@ export function buildCoreActions(bindings: {
 			},
 		},
 		inbox: {
+			// @lore: tellUser not bare insertInboxRow — nudges the runner's WS subscriber so stop acts within seconds, not on the next 30-second sweep
 			insertStopRow: async (db, agentId, sessionId) => {
-				await insertInboxRow(db, {
-					id: crypto.randomUUID(),
-					userId: agentId,
-					reason: "stop",
-					key: `stop-session:${sessionId}`,
-					objectId: sessionId,
-					createdAt: new Date().toISOString(),
-				});
+				await tellUser(
+					db,
+					{
+						userId: agentId,
+						reason: "stop",
+						key: `stop-session:${sessionId}`,
+						objectId: sessionId,
+					},
+					new Date().toISOString(),
+					bindings.wsPush,
+				);
 			},
 		},
 		...(bindings.wsPush ? { notify: { push: bindings.wsPush } } : {}),
