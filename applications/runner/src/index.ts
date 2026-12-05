@@ -317,7 +317,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	// When a run permanently fails (retries exhausted or won't-fix-itself), the agent
 	// posts a short note in the conversation or task so the person knows what happened.
 	eventBus.on("run_failed_permanently", (event) => {
-		const { agentId, streamId, sourceKind, taskId, failureReason, threadId } = event;
+		const { agentId, sourceId, sourceKind, taskId, failureReason, threadId } = event;
 		const key = runner.keyFor(agentId);
 		if (!key) return;
 
@@ -330,7 +330,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				if (sourceKind === "assistant" && threadId !== null) {
 					await door.call(key, "send_message", {
 						threadId,
-						clientKey: `rfp:${streamId}:${agentId}`,
+						clientKey: `rfp:${sourceId}:${agentId}`,
 						text,
 					});
 				} else if (sourceKind === "task" && taskId !== null) {
@@ -348,7 +348,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	});
 
 	eventBus.on("agent_run_admission_failed", (event) => {
-		const { agentId, threadId, taskId, sourceKind, failureCode, streamId, sourceId } = event;
+		const { agentId, threadId, taskId, sourceKind, failureCode, sourceId } = event;
 		const key = runner.keyFor(agentId);
 		if (!key) return;
 
@@ -374,7 +374,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 					const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
 					await door.call(key, "send_message", {
 						threadId,
-						clientKey: `raf:${streamId}:${agentId}`,
+						clientKey: `raf:${sourceId}:${agentId}`,
 						text: `${displayName} could not start. ${ADMISSION_FAILURE_REASON[failureCode]}`,
 					});
 				} catch (err) {
