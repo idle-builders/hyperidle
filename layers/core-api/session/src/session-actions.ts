@@ -111,10 +111,13 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 				const attemptStatus: "completed" | "failed" | "cancelled" =
 					outcome === "completed" ? "completed" : outcome === "stopped" ? "cancelled" : "failed";
 				await deps.attempt.markEnded(tx, taskId, ctx.actor, attemptStatus, ctx.now);
-				const tokensJson = input.tokensJson ?? null;
-				if (tokensJson && tokensJson !== "null") {
-					await deps.task.mergeTokens(tx, taskId, tokensJson, ctx.now);
-				}
+			}
+
+			// Merge tokens on any state if provided — retried attempts report their usage
+			// on queued so the task accumulates tokens across all attempts, not only the last.
+			const tokensJson = input.tokensJson ?? null;
+			if (taskId && tokensJson && tokensJson !== "null") {
+				await deps.task.mergeTokens(tx, taskId, tokensJson, ctx.now);
 			}
 
 			return row;

@@ -17,7 +17,7 @@ import {
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import type { EventBus } from "@hyperidle/event-bus";
 import {
-	setTaskTokens,
+	addTaskTokens,
 	taskDispatchAttemptStore,
 	transitionTaskToInProgress,
 } from "@hyperidle/task";
@@ -89,7 +89,7 @@ function makeDeps(_db: HyperIdleDb) {
 			transitionToInProgress: (exec: HyperIdleDb, taskId: string, now: string) =>
 				transitionTaskToInProgress(exec, taskId, now),
 			mergeTokens: (exec: HyperIdleDb, taskId: string, tokensJson: string, now: string) =>
-				setTaskTokens(exec, taskId, tokensJson, now),
+				addTaskTokens(exec, taskId, tokensJson, now),
 		},
 		attempt: {
 			markRunning: (exec: HyperIdleDb, taskId: string, agentId: string, now: string) =>
@@ -246,6 +246,45 @@ describe("edit_session action", () => {
 		if (!result.ok) {
 			expect(result.problems[0]?.code).toBe("forbidden");
 		}
+	});
+});
+
+describe("edit_session token accumulation", () => {
+	test("queued report with tokensJson adds to task; ended report adds again", async ({ db }) => {
+		await seedWorld(db);
+		await taskDispatchAttemptStore.insertAttempt(db, {
+			taskId: TASK_ID,
+			occasion: "accepted",
+			agentId: AGENT_ID,
+			now: NOW,
+		});
+		await taskDispatchAttemptStore.markRunning(db, TASK_ID, AGENT_ID, NOW);
+		const actions = createSessionActions(makeDeps(db));
+		const editFn = actions.find((a) => a.declaration.name === "edit_session");
+		expect(editFn).toBeDefined();
+
+		// Failed attempt: reports queued with tokens
+		await editFn!.run(makeCtx(db, AGENT_ID), {
+			id: "sess-tok-accum",
+			taskId: TASK_ID,
+			state: "queued",
+			attempt: 1,
+			tokensJson: JSON.stringify({ input: 100, output: 50 }),
+		});
+		const [afterQueued] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
+		expect(JSON.parse(afterQueued?.tokensActualJson ?? "null")).toEqual({ input: 100, output: 50 });
+
+		// Successful final attempt: reports ended with its own tokens
+		await editFn!.run(makeCtx(db, AGENT_ID), {
+			id: "sess-tok-accum",
+			taskId: TASK_ID,
+			state: "ended",
+			outcome: "completed",
+			attempt: 2,
+			tokensJson: JSON.stringify({ input: 200, output: 80 }),
+		});
+		const [afterEnded] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
+		expect(JSON.parse(afterEnded?.tokensActualJson ?? "null")).toEqual({ input: 300, output: 130 });
 	});
 });
 

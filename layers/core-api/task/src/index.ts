@@ -28,6 +28,7 @@ export type {
 	WorkFilter,
 } from "./task-service.js";
 export {
+	addTaskTokens,
 	countTeamTasksInProgress,
 	create,
 	get,
