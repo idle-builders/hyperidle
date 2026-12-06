@@ -3,9 +3,7 @@
  * vite run on their own ports so a `npm run dev` beside it is never the one under test, and
  * each run seeds a new database in a temp folder. Local only.
  *
- * First start needs a fresh install: a second server on an empty database, run the way the
- * desktop app runs it — looking for the agent programs on this computer, so at least one of
- * them must be installed and signed in here.
+ * First start uses a second server on an empty database so it can create the first user.
  */
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
