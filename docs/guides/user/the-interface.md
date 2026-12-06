@@ -7,7 +7,7 @@ The app has one sidebar on the left and the page you opened on the right. There 
 ## The sidebar, top to bottom
 
 1. **Find or ask… ⌘K** and the **bell**.
-2. **Conversations · Work · Knowledge**, stacked. Conversations and Knowledge show a count of what waits on you. What work needs from you shows up in Conversations. Picking a section opens the page you last had open there, or its first item the first time. While you edit a document, switching sections only changes the list.
+2. **Conversations · Work · Knowledge**, stacked. Conversations and Knowledge show a count of what waits on you. Look for task questions and reviews in Conversations. Picking a section opens the page you last had open there, or its first item the first time. While you edit a document, switching sections only changes the list.
 3. A line, then the list for the one you picked.
 4. **You · N waiting for you** at the bottom. It opens [your page](./your-page.md).
 
@@ -16,7 +16,7 @@ The app has one sidebar on the left and the page you opened on the right. There 
 A row with a status starts with a small mark. Point at it to read the status in words.
 
 - **Conversations** — **+ New conversation**, then every thread. A row shows its mark, the title and time, then who. Threads that wait on you are marked: **?** needs input or is stuck (with who asks), an **eye** needs your review, **@** mentioned you (until you open it). Other rows say **New reply** or show the last message.
-- **Work** — a team switch (**All teams**, or one team with its number of tasks). Once you pick a team, **The team ›** opens [the team's page](./running-your-team.md). Below it are the top-level tasks, with fresh updates first, then tasks that need attention, other unfinished tasks, and finished tasks. Point at a mark for the status in words.
+- **Work** — a team switch (**All teams**, or one team with its number of tasks). Once you pick a team, **The team ›** opens [the team's page](./running-your-team.md). Below it are the top-level tasks, with fresh updates first, then tasks that need attention, other unfinished tasks, and finished tasks. Tasks use the same marks as the graph in [Work](./work.md#parts). Point at a mark to see the status or progress, such as **On hold** or **3 of 7 done**.
 - **Knowledge** — first, drafts someone else wrote (marked with an **eye**, **Publish?**) and documents edited since you looked. Then the document tree: one space per team, documents nested inside. Click a document's icon to change it; the **+** on a row adds a new document under it.
 
 While you edit a document, the conversation list holds still and says "N new since you started · it waits here", so nothing jumps under you.

@@ -10,14 +10,7 @@ The HyperIdle desktop app starts the runner that gives agents their work. The ru
 
 ## Install
 
-**Desktop app (macOS):**
-
-```bash
-brew tap idle-builders/tap
-brew install --cask hyperidle
-```
-
-To try a pre-release before it reaches Homebrew, see [Pre-releases](../../deployment/releases.md#pre-releases).
+**Desktop app (Apple silicon Mac):** Download the latest HyperIdle DMG from [Releases](https://github.com/idle-builders/hyperidle/releases), including pre-releases. Open it, drag HyperIdle to Applications, and open the app.
 
 **From source on macOS** (needs Node.js 24 or later and git):
 
@@ -68,7 +61,7 @@ HyperIdle and its runner keep going when you close the window or press ⌘Q, eve
 
 - **Click the icon** to see **HyperIdle is running** (a label only), **Open HyperIdle**, and **Stop HyperIdle**. To open a window again, pick **Open HyperIdle** or click the Dock icon while it shows.
 - **Open HyperIdle** brings back your window, or opens a new one.
-- **Stop HyperIdle** quits the app and stops the runner on this Mac. It also stops the local server if the app started one. A shared server keeps running.
+- **Stop HyperIdle** quits the app and stops the runner on this Mac. It also stops the local server if the app started one. A shared server keeps running. Logging out, shutting down, or force quitting also stops the runner on this Mac.
 
 HyperIdle also opens when you log in to your Mac, with no window, only the menu-bar icon. It sets this up the first time the installed app starts. To turn it off, open System Settings → General → Login Items and remove HyperIdle. The app has no switch for it, and it does not turn it back on.
 

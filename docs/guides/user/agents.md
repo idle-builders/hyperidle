@@ -28,7 +28,7 @@ Adding and editing use the same form in a dialog over the page.
 
 ## Adding an agent
 
-On a [team's page](./running-your-team.md#the-team-page), press **Add someone to …**. Give it a **Name**, fill in **What it does** and **Discipline**, and choose who it **Works for**. An agent that works for you can run on your desktop app. An agent that works for the team can be handed work and changed by anyone in it. The person shown under **Runs its agents** runs the team's agents by default. In the desktop app, **Move here** on the agent's page lets you take over an agent that belongs to your team and runs elsewhere.
+On a [team's page](./running-your-team.md#the-team-page), press **Add someone to …**. Give it a **Name**, fill in **What it does** and **Discipline**, and choose who it **Works for**. An agent that works for you can run on your desktop app. An agent that works for the team can be handed work and changed by anyone in it. The person shown under **Runs its agents** runs the team's agents by default. If the agent is yours or works for your whole team, **Move here** on its page lets you bring it to this desktop app.
 
 Its instructions are a document, written next: the new agent's page offers **Write its instructions**, which opens the document in edit mode. Anything an agent is told at length — instructions, skills, what one of its reasons makes it do — is a document like any other in [Knowledge](./knowledge.md).
 
