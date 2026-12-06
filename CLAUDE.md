@@ -87,7 +87,13 @@ You can only say that something is done if you looked at the actual output of yo
 
 ## Reviews
 
-Every PR is reviewed by a fresh agent launched through the Codex CLI, never by the agent that did the work: `codex exec -C <worktree> -s workspace-write --ephemeral -o <report-file> "<brief>"`. The brief carries the task's goal and acceptance criteria. The reviewer judges the change against them and **fixes what it finds directly** in the worktree — failing test first, then the fix — leaving its changes uncommitted with a short report. The original agent then checks every change: keeps it, adjusts it, or reverts it with a reason, and only then commits and merges.
+Launch a fresh agent for each PR review using the Codex CLI — never the agent that did the work.
+
+```sh
+codex exec -C "<worktree>" -s workspace-write --ephemeral -o "<report-file>" "<review brief>"
+```
+
+The brief carries the task's goal and acceptance criteria. The reviewer **fixes issues directly** in the worktree, within the task's scope, and leaves them uncommitted; anything broader it reports instead of building. The original agent checks the fixes and accepts or adjusts them, then commits.
 
 ---
 
