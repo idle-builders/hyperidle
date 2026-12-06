@@ -85,6 +85,16 @@ Harness-facing integration test rules (real binary, `requireHarness`, all four, 
 
 You can only say that something is done if you looked at the actual output of your change. That means looking at the rendered and painted output from the browser and visual verifiying, through images or Visual testing. Or looking at the produced data from an API or interface via a test or env that checks input > output.
 
+## Reviews
+
+Launch a fresh agent for each PR review using the Codex CLI — never the agent that did the work.
+
+```sh
+codex exec -C "<worktree>" -s workspace-write --ephemeral -o "<report-file>" "<review brief>"
+```
+
+The brief carries the task's goal and acceptance criteria. The reviewer **fixes issues directly** in the worktree, within the task's scope, and leaves them uncommitted; anything broader it reports instead of building. The original agent checks the fixes and accepts or adjusts them, then commits.
+
 ---
 
 ## Capture Lore
