@@ -617,23 +617,6 @@ export async function transitionTaskToInProgress(
 }
 
 /**
- * Set tasks.tokens_actual_json for a task, replacing any prior value.
- * Called when a session ends to record the tokens consumed.
- */
-export async function setTaskTokens(
-	exec: WriteExecutor,
-	taskId: string,
-	tokensJson: string,
-	now: string,
-): Promise<void> {
-	await exec
-		.update(tasks)
-		.set({ tokensActualJson: tokensJson, updatedAt: now })
-		.where(eq(tasks.id, taskId));
-}
-
-/**
- * Accumulate tokens into tasks.tokens_actual_json for a task.
  * @lore: additive merge — retried-attempt tokens arrive on queued reports; each call adds to what is already there so no attempt's usage is lost.
  */
 export async function addTaskTokens(
