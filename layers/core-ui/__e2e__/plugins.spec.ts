@@ -3,16 +3,18 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 
 const RELEASE_NOTES = fileURLToPath(new URL("./__fixtures__/release-notes", import.meta.url));
+const OLSEN_LABS = "/teams/Olsen%20Labs";
 const pluginBox = (page: Page, name: string) =>
 	page.getByRole("complementary", { name: `The plugin ${name}` });
-const teamBox = (page: Page) => page.getByRole("complementary", { name: "How Product is set up" });
+const teamBox = (page: Page, team = "Product") =>
+	page.getByRole("complementary", { name: `How ${team} is set up` });
 
 async function openTeamHabits(page: Page): Promise<void> {
-	await page.goto("/teams/Product");
-	await teamBox(page)
+	await page.goto(OLSEN_LABS);
+	await teamBox(page, "Olsen Labs")
 		.getByRole("button", { name: /^Team habits/ })
 		.click();
-	await expect(page).toHaveURL(/\/plugins\/team-habits\?team=Product$/);
+	await expect(page).toHaveURL("/plugins/team-habits%40demo-team-olsen-labs?team=Olsen%20Labs");
 	await expect(page.getByRole("heading", { name: "Team habits", level: 1 })).toBeVisible();
 }
 
@@ -86,17 +88,18 @@ test("removing Team habits goes to the team page, and Undo brings it back as it 
 }) => {
 	await openTeamHabits(page);
 	await pluginBox(page, "Team habits").getByRole("button", { name: "Remove" }).click();
-	await expect(page).toHaveURL(/\/teams\/Product$/);
-	await expect(teamBox(page)).toContainText("Team habits is removed.");
-	await expect(teamBox(page).getByRole("button", { name: /^Team habits/ })).toHaveCount(0);
+	await expect(page).toHaveURL(OLSEN_LABS);
+	const box = teamBox(page, "Olsen Labs");
+	await expect(box).toContainText("Team habits is removed.");
+	await expect(box.getByRole("button", { name: /^Team habits/ })).toHaveCount(0);
 
-	await teamBox(page).getByRole("button", { name: "Undo" }).click();
-	await expect(teamBox(page)).not.toContainText("is removed");
-	await expect(teamBox(page).getByRole("button", { name: /^Team habits On/ })).toBeVisible();
+	await box.getByRole("button", { name: "Undo" }).click();
+	await expect(box).not.toContainText("is removed");
+	await expect(box.getByRole("button", { name: /^Team habits On/ })).toBeVisible();
 	await page.reload();
-	await expect(teamBox(page).getByRole("button", { name: /^Team habits On/ })).toBeVisible();
+	await expect(box.getByRole("button", { name: /^Team habits On/ })).toBeVisible();
 	await expect(
-		page.getByRole("region", { name: "Works for every team" }).getByRole("button", {
+		page.getByRole("region", { name: "Works for the whole team" }).getByRole("button", {
 			name: /^FA Facilitation/,
 		}),
 	).toBeVisible();

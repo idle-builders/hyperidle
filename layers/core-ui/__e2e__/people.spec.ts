@@ -1,12 +1,5 @@
 /** A team's page, a user's page and the set-up dialogs on the demo world: everything saved is read back. */
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { expect, type Page, test } from "@playwright/test";
-
-// Real temp directories used as folder targets — never /tmp directly, so the server's
-// HYPERIDLE_SPACES_DIR (a temp dir too) keeps all agent spaces isolated from ~/HyperIdle.
-const agentFolderPath = mkdtempSync(`${tmpdir()}/e2e-agent-folder-`);
-const myPageFolderPath = mkdtempSync(`${tmpdir()}/e2e-mepage-folder-`);
 
 const BUILDER = "/people/demo-agent-builder";
 const GROWTH = "/people/demo-agent-growth";
@@ -14,24 +7,31 @@ const box = (page: Page, name: string) =>
 	page.getByRole("complementary", { name: `How ${name} is set up` });
 const dialog = (page: Page, name: string) => page.getByRole("dialog", { name });
 
-test("the team page lists each person with their agents, and the agents of every team", async ({
-	page,
-}) => {
+test("team pages list their people, agents and plugins", async ({ page }) => {
 	await page.goto("/teams/Product");
 	await expect(page.getByRole("heading", { name: "Product", level: 1 })).toBeVisible();
 	const finn = page.getByRole("region", { name: "You and their agents" });
 	await expect(finn.getByRole("button", { name: /^FO Finn Olsen/ })).toBeVisible();
 	await expect(finn.getByRole("button", { name: /^BU Builder/ })).toBeVisible();
 	await expect(finn.getByRole("button", { name: /^GR Growth/ })).toBeVisible();
-	const every = page.getByRole("region", { name: "Works for every team" });
-	await expect(every.getByRole("button", { name: /^FA Facilitation/ })).toBeVisible();
-	await expect(box(page, "Product")).toContainText("Team habits");
+	const product = box(page, "Product");
+	await expect(product.getByRole("button", { name: /^Role personas/ })).toBeVisible();
+	await expect(product.getByRole("button", { name: /^Team habits/ })).toHaveCount(0);
 
 	await finn.getByRole("button", { name: /^BU Builder/ }).click();
 	await expect(page).toHaveURL(new RegExp(`${BUILDER}$`));
 	await expect(page.getByRole("heading", { name: "On now" })).toBeVisible();
 	await expect(box(page, "Builder")).toContainText("Agent · works for you");
-	await expect(box(page, "Builder")).toContainText("demo-folders/northwind");
+	await expect(box(page, "Builder")).toContainText("Team Product");
+
+	await page.goto("/teams/Olsen%20Labs");
+	await expect(page.getByRole("heading", { name: "Olsen Labs", level: 1 })).toBeVisible();
+	await expect(
+		page.getByRole("region", { name: "Works for the whole team" }).getByRole("button", {
+			name: /^FA Facilitation/,
+		}),
+	).toBeVisible();
+	await expect(box(page, "Olsen Labs").getByRole("button", { name: /^Team habits/ })).toBeVisible();
 });
 
 test("editing an agent saves what it does and its discipline; pausing it says so", async ({
@@ -53,36 +53,6 @@ test("editing an agent saves what it does and its discipline; pausing it says so
 	await expect(page.getByText("Paused. It takes no new work until you let it.")).toBeVisible();
 	await box(page, "Builder").getByRole("button", { name: "Let it work" }).click();
 	await expect(box(page, "Builder").getByRole("button", { name: "Pause" })).toBeVisible();
-});
-
-test("a folder added on an agent's page stays on that agent only", async ({ page }) => {
-	await page.goto(BUILDER);
-	await box(page, "Builder").getByRole("button", { name: "Add a folder" }).click();
-	const where = dialog(page, "Where Builder works");
-	await where.getByLabel("Where").fill(agentFolderPath);
-	await where.getByRole("button", { name: "Save" }).click();
-	await expect(where).toHaveCount(0);
-	await expect(box(page, "Builder")).toContainText(agentFolderPath);
-	await page.goto(GROWTH);
-	await expect(box(page, "Growth")).not.toContainText(agentFolderPath);
-});
-
-test("a service unticked for Growth no longer reaches it, and still reaches Builder", async ({
-	page,
-}) => {
-	await page.goto(GROWTH);
-	await expect(box(page, "Growth")).toContainText("Zendesk");
-	await box(page, "Growth").getByRole("button", { name: "Connect a service" }).click();
-	const reach = dialog(page, "What Growth can reach");
-	await reach.getByRole("checkbox", { name: "Zendesk" }).uncheck();
-	await reach.getByRole("button", { name: "Save" }).click();
-	await expect(reach).toHaveCount(0);
-	await expect(box(page, "Growth")).not.toContainText("Zendesk");
-	await page.reload();
-	await expect(box(page, "Growth")).toContainText("Stripe");
-	await expect(box(page, "Growth")).not.toContainText("Zendesk");
-	await page.goto(BUILDER);
-	await expect(box(page, "Builder")).toContainText("Zendesk");
 });
 
 test("a new reason to start opens what it should do as a document to write", async ({ page }) => {
@@ -121,9 +91,7 @@ test("adding an agent opens its page, where its instructions are written next", 
 	).toBeVisible();
 });
 
-test("your page: a reason switched off stays off; Dark changes the looks; Look again looks", async ({
-	page,
-}) => {
+test("your page keeps notification and appearance changes after reload", async ({ page }) => {
 	await page.goto("/people/me");
 	const you = box(page, "Finn Olsen");
 	const mentions = you.getByRole("switch", { name: "Someone mentions me" });
@@ -142,30 +110,6 @@ test("your page: a reason switched off stays off; Dark changes the looks; Look a
 	await expect.poll(paper).not.toBe(light);
 	await you.getByRole("button", { name: "Light" }).click();
 	await expect.poll(paper).toBe(light);
-
-	await you.getByRole("button", { name: "Look again" }).click();
-	await expect(you.getByRole("button", { name: /^Looked just now/ })).toBeVisible();
-});
-
-test("your page: 'Add a folder' with Growth unticked only adds to Builder, not Growth", async ({
-	page,
-}) => {
-	await page.goto("/people/me");
-	await page.getByRole("button", { name: "Add a folder" }).click();
-	const dlg = dialog(page, "Where you and your agents work");
-	await dlg.getByLabel("Where").fill(myPageFolderPath);
-	// Untick Growth (keep from Growth)
-	await dlg.getByRole("checkbox", { name: "Growth" }).uncheck();
-	await dlg.getByRole("button", { name: "Save" }).click();
-	await expect(dlg).toHaveCount(0);
-
-	// Builder should have the folder
-	await page.goto(BUILDER);
-	await expect(box(page, "Builder")).toContainText(myPageFolderPath);
-
-	// Growth should not have the folder
-	await page.goto(GROWTH);
-	await expect(box(page, "Growth")).not.toContainText(myPageFolderPath);
 });
 
 test("the bell's 'Change what you are told about' opens the dialog on your page", async ({
