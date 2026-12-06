@@ -7,19 +7,19 @@ The app has one sidebar on the left and the page you opened on the right. There 
 ## The sidebar, top to bottom
 
 1. **Find or ask… ⌘K** and the **bell**.
-2. **Conversations · Work · Knowledge**, stacked. Conversations and Knowledge show a count of what waits on you. Work never does: agents own the work, and what they need from you shows up in Conversations. Picking one opens the page you last had open there, or its first item the first time.
+2. **Conversations · Work · Knowledge**, stacked. Conversations and Knowledge show a count of what waits on you. Look for task questions and reviews in Conversations. Picking a section opens the page you last had open there, or its first item the first time. Once you start writing in a document, switching sections leaves the document open and changes the list.
 3. A line, then the list for the one you picked.
 4. **You · N waiting for you** at the bottom. It opens [your page](./your-page.md).
 
 ### The lists
 
-Each list is in order of what matters to you: what you owe first, then what is new, then the rest. A row with a status starts with a small mark; point at it to read the status in words.
+A row with a status starts with a small mark. Point at it to read the status in words.
 
 - **Conversations** — **+ New conversation**, then every thread. A row shows its mark, the title and time, then who. Threads that wait on you are marked: **?** needs input or is stuck (with who asks), an **eye** needs your review, **@** mentioned you (until you open it). Other rows say **New reply** or show the last message.
-- **Work** — a team switch (**All teams**, or one team with its number of tasks). Once you pick a team, **The team ›** opens [the team's page](./running-your-team.md). Below it are the top-level tasks, each marked the way its graph is: ○ queued, ◐ under way, ✓ done, ■ stopped, **?** or an **eye** where a person is needed. Point at the mark for the words ("3 of 7 done", On hold).
+- **Work** — a team switch (**All teams**, or one team with its number of tasks). Once you pick a team, **The team ›** opens [the team's page](./running-your-team.md). Below it are the top-level tasks, with fresh updates first, then tasks that need attention, other unfinished tasks, and finished tasks. Tasks use the same marks as the graph in [Work](./work.md#parts). Point at a mark to see the status or progress, such as **On hold** or **3 of 7 done**.
 - **Knowledge** — first, drafts someone else wrote (marked with an **eye**, **Publish?**) and documents edited since you looked. Then the document tree: one space per team, documents nested inside. Click a document's icon to change it; the **+** on a row adds a new document under it.
 
-While you edit a document, the conversation list holds still and says "N new since you started · it waits here", so nothing jumps under you.
+While you write in a document, the conversation list holds still. If new messages come in, it says "N new since you started · it waits here".
 
 ---
 
@@ -27,8 +27,8 @@ While you edit a document, the conversation list holds still and says "N new sin
 
 One box, two uses. **Tab** switches between them and keeps what you typed.
 
-- **Find** lists matching documents, conversations and tasks, with the matching text shown beside the list. Use ↑↓ to move and ↵ to open.
-- **Ask** sends your question to an agent. By default that is the agent you have had longest; pick another under "Ask" before you send. The answer appears in the box as the agent writes it, with its sources. The question is saved as a conversation: ↵ asks a follow-up, ⌘↵ opens the thread.
+- **Find** lists matching documents, conversations, tasks and apps. Matching text appears beside the list when available. Use ↑↓ to move and ↵ to open.
+- **Ask** saves your question in a conversation with an agent. It looks at your own agents first, starting with the one you have had longest. You can pick another before you send. The agent needs its desktop runner to answer. Its answer appears in the box, with any sources it names. Press ↵ to send a follow-up or ⌘↵ to open the thread.
 
 **esc** or a click outside closes it.
 

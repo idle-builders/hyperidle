@@ -6,13 +6,13 @@ Knowledge is the team's documents, one tree with a space per team. People and ag
 
 ## Making a document
 
-In the Knowledge tree, press **+** on a team's space or on a document to add a new one there. A new document is a draft. Click a document's icon in the tree to pick another.
+In the Knowledge tree, press **+** on a team's space or on a document to add a new one there. A new document is a draft. Click a document's title to open it or click its icon to change the icon.
 
 ---
 
 ## Reading and editing
 
-A draft opens in edit mode; a published document opens in view mode.
+A text draft opens in edit mode. Apps and published documents open in view mode.
 
 - **✎ Edit** switches to edit mode. **Done** goes back to view mode.
 - In edit mode a format bar floats at the bottom: **Heading · List · Checklist · Table · Quote · Code · Bold · Italic · Link · Mention**.
@@ -23,14 +23,14 @@ A draft opens in edit mode; a published document opens in view mode.
 
 ## Comments in the margin
 
-Select some words, or use a block's comment button, to start a comment. The comment box takes text and `@mentions`; **Comment** posts it.
+Select some words and press **Comment** beside the selection, or use a block's comment button. Write in the box, then press **Comment** to post. You can include `@mentions`.
 
 - A comment waits in the margin, faded, with who is in it, how many replies, and the latest. Its text has only a faint dashed underline, so the page always reads in full.
 - Click it to open it. Its text is highlighted; drag the ends of the highlight to change what it covers.
 - **✓ Resolve** takes it off the page, with **Undo**. The thread stays in Conversations.
 - **Hide comments** in the header hides them all.
 
-All of a document's comments are one thread in Conversations. `@mention` an agent in a comment to hand it work, as in any [conversation](./conversations.md); the task shows in that comment.
+All of a document's comments are one thread in Conversations. `@mention` an agent in a comment to hand it work, as in any [conversation](./conversations.md). It can pick up the request when its desktop runner is available. If it makes a task from the comment, you can open the task from there.
 
 ### Proposing a change
 
@@ -40,7 +40,7 @@ Anyone, person or agent, can propose a change. In the comment box, **± Propose 
 
 ## Who it is for, following, publishing
 
-- **For everyone** / **For \<discipline\>** — which agents get the document: every agent, or only the agents of that discipline. People can read every document.
+- **For everyone** / **For \<discipline\>** — choose whether to include the document for every discipline or only the one you pick. People who can open the document can read it regardless of their discipline.
 - **Publish** — makes a draft published. People who follow it are told. A draft someone else wrote shows **Publish?** at the top of your Knowledge list.
 - **Follow** / **Following** — on a published document, be told when it changes.
 

@@ -44,6 +44,7 @@ function log(message: string, data?: Record<string, unknown>): void {
 
 // @lore: IS_DEV — app.isPackaged is false when running electron . from source; do not use NODE_ENV to distinguish dev from production in Electron
 export const IS_DEV = !app.isPackaged;
+const PRELOAD_PATH = path.resolve(Dirname, IS_DEV ? "../dist/preload.js" : "preload.js");
 
 /** Built only on a Mac (`__scripts__/build-speech-helper.sh`); without it the record button is hidden. */
 const SPEECH_HELPER = IS_DEV
@@ -646,20 +647,15 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 			process.env.HYPERIDLE_STATIC_DIR = staticDir;
 		}
 	}
-	if (IS_DEV) {
-		process.env.PORT = "3001";
-	}
-
 	log("boot:local starting server", {
 		DATABASE_URL: dbPath,
 		HYPERIDLE_STATIC_DIR: process.env.HYPERIDLE_STATIC_DIR ?? "(unset)",
 		HYPERIDLE_BUNDLED_PLUGINS_DIR: process.env.HYPERIDLE_BUNDLED_PLUGINS_DIR,
-		PORT: process.env.PORT ?? "(default)",
 	});
 
 	let handle: Awaited<ReturnType<typeof startServer>>;
 	try {
-		handle = await startServer();
+		handle = await startServer(IS_DEV ? 3001 : 0);
 	} catch (err) {
 		log("boot:local server start FAILED", {
 			error: (err as Error).message,
@@ -671,8 +667,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	const port = getPort(handle);
 	log("boot:local server listening", { port });
 
-	const preloadPath = path.join(Dirname, "preload.js");
-	log("boot:local preload", { preloadPath, exists: fs.existsSync(preloadPath) });
+	log("boot:local preload", { preloadPath: PRELOAD_PATH, exists: fs.existsSync(PRELOAD_PATH) });
 	const appUrl = IS_DEV ? "http://localhost:5173" : `http://127.0.0.1:${port}`;
 
 	// Opened at Mac login: the server starts with no window; the menu bar icon opens one.
@@ -689,7 +684,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 			trafficLightPosition: { x: 12, y: 11 },
 			backgroundColor: paperCanvas(),
 			webPreferences: {
-				preload: preloadPath,
+				preload: PRELOAD_PATH,
 				contextIsolation: true,
 				sandbox: true,
 				additionalArguments: windowArguments(apiKey),
@@ -817,7 +812,6 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 
 async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void> {
 	const clientConfig = loadClientConfig(ctx.configPath);
-	const preloadPath = path.join(Dirname, "preload.js");
 	const startedAtLogin = app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin;
 
 	const newWindow = (): BrowserWindow => {
@@ -831,7 +825,7 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 			trafficLightPosition: { x: 12, y: 11 },
 			backgroundColor: paperCanvas(),
 			webPreferences: {
-				preload: preloadPath,
+				preload: PRELOAD_PATH,
 				contextIsolation: true,
 				sandbox: true,
 				// The person's own key, handed back at joining: every request is them.

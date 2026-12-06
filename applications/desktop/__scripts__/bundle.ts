@@ -7,7 +7,6 @@
  *
  * @lore: desktop: node target is node24 — Electron 42 ships Node 24.x (ABI 137); node22 prevents Node 24 API use
  *
- * @lore: desktop: preload.js not .cjs — main.ts path.join reference resolves in dev (tsx .js→.ts) and production (esbuild outputs preload.js)
  */
 
 import * as fs from "node:fs";
@@ -94,8 +93,7 @@ await esbuild.build({
 	platform: "node",
 	target: "node22",
 	format: "cjs",
-	// Output as preload.js (not preload.cjs) so main.ts's existing reference to
-	// "preload.js" works in both dev mode (tsx resolves .js→.ts) and production
+	// The dev script also builds dist/preload.js, which both modes load.
 	outfile: path.join(DIST_DIR, "preload.js"),
 	external: ["electron"],
 	sourcemap: false,

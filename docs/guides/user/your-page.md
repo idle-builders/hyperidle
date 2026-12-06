@@ -10,17 +10,12 @@ There is no settings screen. Your own page holds your settings. Open it with **Y
 
 ## The box
 
-- **Edit** — your name, your discipline (your craft, such as Design or Support), and a link to **About you**.
-- **Folders** — **Add a folder** to pick which of your agents get it. Folders live in each agent's space; the agent page shows what it works in. See [Folders and services](./connections.md).
-- **Can reach** — your services, and who each one is given to; the first five, then **Show all**. **Connect a service** opens the dialog.
-- **Notifications** — switches for what you are told about. **Change what you are told about** adds more: a task is created or changes, a thread starts or gets a message, a document is created or changes, someone joins the team. To be told about one task or document, press **Follow** on its page; this section lists what you follow.
+- **Edit** — your name, **What you do**, your discipline (your craft, such as Design or Support), and a link to **About you**.
+- **Notifications** — switches for what you are told about. **Change what you are told about** adds more: a task is created or changes, a thread starts or gets a message, a document is created or changes, someone joins the team. To be told about one task or document, press **Follow** on its page. This section shows how many you follow.
 - **About** — a document with what agents should know when they work with you. **Write what agents should know about you** starts it.
 - **This app** — where your work lives: **Lives on this computer** (only the people on it see this work) or **Lives on a shared server** (everyone sees the same work).
-- **Agent programs on this computer** — each program found, whether it is signed in, its version, and which of your agents run on it. Each one signs in on its own, in a terminal. After you install or sign in to one, press **Look again**.
 - **Looks** — **Light**, **Dark** or **Like this computer**. This choice is kept in this browser only.
-
-Changing anything opens a dialog over the page.
 
 ---
 
-Next: [Folders and services](./connections.md)
+Next: [Running your team](./running-your-team.md)

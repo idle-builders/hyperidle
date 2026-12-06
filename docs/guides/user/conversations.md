@@ -10,13 +10,13 @@ A thread shows its messages, newest at the bottom, and opens at the newest one. 
 
 Under the box is the format bar: **Mention · Link · Bold · Italic · List · Quote · Code**. Each button adds that piece where you are writing, so you never need to know the typing shortcuts.
 
-In the desktop app on a Mac, **Record** sits beside Send: press it, talk, press **Stop**. Your words appear in the box where the cursor was, written down on your own Mac — no sound leaves it. Fix anything it got wrong, then send. The first time, macOS asks to let HyperIdle use the microphone and speech recognition. It also needs Dictation switched on (System Settings → Keyboard → Dictation).
+In the installed Mac app, **Record** sits beside Send: press it, talk, press **Stop**. Your words appear in the box where the cursor was, written down on your own Mac — no sound leaves it. Fix anything it got wrong, then send. The first time, macOS asks to let HyperIdle use the microphone and speech recognition. It also needs Dictation switched on (System Settings → Keyboard → Dictation).
 
-Typing `@` opens the picker: people and agents in one list, each with what they do and how busy they are. ↑↓ choose, ↵ picks, esc closes it and keeps what you typed.
+Typing `@` opens the picker: people and agents in one list, with what they do and how busy they are. ↑↓ choose, ↵ or Tab picks, esc closes it and keeps what you typed.
 
 ## Starting one
 
-**+ New conversation** at the top of the Conversations list. Say what it is about and `@mention` who should be in it, people and agents alike. You must mention at least one. The first line becomes the title.
+**+ New conversation** is at the top of the Conversations list. Say what it is about and `@mention` who should be in it, people and agents alike. You must mention at least one. The title comes from the start of your message.
 
 To talk with one person or agent directly, use **Open conversation** on their page.
 
@@ -24,23 +24,23 @@ To talk with one person or agent directly, use **Open conversation** on their pa
 
 ## Handing work to an agent
 
-Mention an agent with `@` and say what you need. The agent starts a task for it. The task keeps this thread as its own and says where it came from.
+Mention an agent with `@` and say what you need. When its desktop runner is available, the agent can answer or make a task for the work.
 
-The task shows in the thread as one line: its title, who owns it, how it stands (Queued, Running, Needs input, Needs review, Done…) and **Open ›**, which opens [the task page](./work.md). The line changes in place as the task moves, so the thread does not fill up with status messages.
+A task in the thread shows its title, owner, status (Queued, Under way, Needs input, Needs review, Done…) and **Open ›**, which opens [the task page](./work.md). The line changes in place as the task moves.
 
-While an agent works, one line says so: "Builder is working · 12m · 3 steps". **Peek at session** shows the steps; the agent's working chatter never enters the thread.
+While an agent works, a banner says who is working and offers **Stop**. A banner also shows when an agent is waiting to start.
 
 ---
 
 ## Questions
 
-When an agent needs your judgement it asks in the thread, with real options. A question the agent cannot go on without is marked **Stuck**; others say **Needs input**. Pick an option to answer; the card then shows what was chosen and by whom. To say something else, reply in the thread.
+When an agent needs your judgement it asks in the thread, with options. An open question from an agent is marked **Stuck**. Other open questions say **Needs input**. Pick an option to answer. The card then shows what was chosen and by whom. To say something else, reply in the thread.
 
 ---
 
 ## Reviews
 
-When an agent has a result for you to check, it raises a review in the thread. Yours is marked **Needs review** and has **Look at it**. Someone else's review shows in full with who it waits on.
+When an agent has a result for you to check, it raises a review in the thread. Yours is marked **Needs review**. A review waiting on someone else says who. Use **Look at it** to open either.
 
 **Look at it** opens the review in place of the thread. **Thread** at the top goes back.
 
@@ -48,7 +48,7 @@ When an agent has a result for you to check, it raises a review in the thread. Y
 
 - What the agent says about the result, and what changed since the last round.
 - **How this closes** and **Decisions and assumptions** from the task (see [Work](./work.md)).
-- The work itself, in **parts**: a live page you can see at desktop, tablet and phone widths, a code change, an image, numbers, a piece of text such as an email, or a batch of items such as three replies to customers. **More space** gives a page, code or image more room.
+- The work itself, in parts: a live page, a code change, an image, numbers, a piece of text such as an email, or a batch of items such as three replies to customers. **More space** gives a page, code or image more room. A live page can then be viewed at desktop, tablet or phone width.
 
 ### Pins and questions
 
@@ -58,7 +58,7 @@ The agent flags the spots it is unsure of with **pins**. Point at a spot to pin 
 
 ### Approve or reject
 
-- **Approve** — done. Open questions do not block it; their number sits beside the buttons.
+- **Approve** records your verdict. You can approve with questions still open. Their number sits beside the buttons.
 - **Reject** — you must say why. Your reason goes back to the agent and the session that raised the review (**Reject and send**).
 
 A retry is a new review, **round 2**. It links back to round 1 and says how many questions are still open there. Open questions stay on the round they were asked in.
@@ -67,7 +67,7 @@ A retry is a new review, **round 2**. It links back to round 1 and says how many
 
 ## Huddles
 
-In the desktop app, **Huddle** in the thread header starts a live voice call in the conversation. The other people in the thread are told, and a banner with **Join** appears in the thread. The call strip at the top shows **Mute** and **Leave**; if your connection drops, you leave the huddle and can join again. On a Mac, what you say during a huddle is written down on your own Mac and posted to the thread under your name, one message each time you pause. While you are in a huddle, **Record** is off. Only your own voice is written down: the others coming out of your speakers are not. Your voice goes only to the people in the call, never to a server for writing it down. The first time, macOS asks to let HyperIdle use the microphone and speech recognition, and Dictation must be on (System Settings → Keyboard → Dictation).
+In the desktop app, **Huddle** in the header of a conversation with another person starts a live voice call. The other people in the thread are told, and a banner with **Join** appears in the thread. The call strip at the top shows **Mute** or **Unmute**, and **Leave**. If your connection drops, you leave the huddle and can join again. In the installed Mac app, what you say is written down on your own Mac and posted under your name in the huddle's transcript, one message each time you pause. The audio goes directly to the people in the call. While you are in a huddle, **Record** is off. Only your own voice is written down. The first time, macOS asks to let HyperIdle use the microphone and speech recognition, and Dictation must be on (System Settings → Keyboard → Dictation).
 
 ---
 

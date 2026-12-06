@@ -37,7 +37,6 @@ export const DOCS_NAV: readonly DocNavSection[] = [
 			{ id: "guides/user/knowledge", title: "Knowledge" },
 			{ id: "guides/user/agents", title: "People and agents" },
 			{ id: "guides/user/your-page", title: "Your page" },
-			{ id: "guides/user/connections", title: "Folders and services" },
 			{ id: "guides/user/running-your-team", title: "Running your team" },
 		],
 	},

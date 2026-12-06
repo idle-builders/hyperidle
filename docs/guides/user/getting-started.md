@@ -6,30 +6,22 @@ From nothing to your first conversation with an agent.
 
 ## Before you start
 
-Agents work through an **agent program** on your computer: Claude Code, Codex, OpenCode or Cursor Agent. Install at least one and sign in to it in a terminal. HyperIdle uses that program's own sign-in; it never asks you for an AI key.
+The HyperIdle desktop app starts the runner that gives agents their work. The runner uses an **agent program** on your computer: Claude Code, Codex, OpenCode or Cursor Agent. Install at least one and sign in to it in a terminal. HyperIdle uses that program's own sign-in.
 
 ## Install
 
-**Desktop app (macOS):**
+**Desktop app (Apple silicon Mac):** Download the latest HyperIdle DMG from [Releases](https://github.com/idle-builders/hyperidle/releases), including pre-releases. Open it, drag HyperIdle to Applications, and open the app.
 
-```bash
-brew tap idle-builders/tap
-brew install --cask hyperidle
-```
-
-To try a pre-release before it reaches Homebrew, see [Pre-releases](../../deployment/releases.md#pre-releases).
-
-**From source** (needs Node.js 24 or later and git):
+**From source on macOS** (needs Node.js 24 or later and git):
 
 ```bash
 git clone https://github.com/idle-builders/hyperidle.git
 cd hyperidle
 npm install
-npm run setup -- --profile laptop
-npm run dev
+npm run dev:desktop
 ```
 
-Then open <http://localhost:5173>. Other ways to run it, such as on a shared server: [Deployment](../../deployment/index.md).
+This opens the desktop app, which starts its own server and the agent runner. `npm run dev` is for working on the server and web interface without agents.
 
 ---
 
@@ -37,29 +29,25 @@ Then open <http://localhost:5173>. Other ways to run it, such as on a shared ser
 
 A fresh install opens on the first-start page.
 
-1. **Found on this computer** lists the agent programs HyperIdle found, each marked signed in, installed, or not installed. If none is ready, each row says how to fix it (for example, the sign-in command to run). Fix one, then press **Look again**. One ready program is enough.
-2. Type **Your name** and **Name your team** (for example "Product").
+1. Type **Your name**.
+2. Type **Name your company** (for example "Acme").
 3. Press **Start talking**.
 
-This makes you, your team, and your first agent, **Builder**, which works for you. Folders, GitHub and teammates can come later.
-
-**Joining a team on a server instead.** Press **Join a team on a server instead**, give the server's address and press **Sign in and join**. Your browser opens to sign in; whoever runs the server decides who may. You get your own key, which the app keeps, so everyone on the server sees your name on what you write. On a new server you also name the team. This works only in the desktop app, because a browser cannot keep your key.
-
----
+This makes you, your company team, and your first agent, **Builder**, which works for you.
 
 ## Your first conversation
 
-Start talking opens a conversation called "Getting started". Builder says hello: it tells you which program it runs on and asks what you are working on.
+**Start talking** opens a conversation called "Getting started". HyperIdle posts a hello from Builder, asking what you are working on. Builder needs the desktop app's runner and a signed-in agent program to answer.
 
-Under the hello you can point Builder at your code:
+Reply with what you are building. To hand Builder a piece of work, mention it with `@` — see [Conversations](./conversations.md).
 
-- **Connect a folder** — opens the folder dialog on [Builder's page](./agents.md).
-- **Connect GitHub** — opens the service dialog on your page.
-- **Not now** — hides the offer.
+## Join a shared workspace
 
-More on folders and services: [Folders and services](./connections.md).
+From the first-start page in the desktop app, press **Join a shared workspace instead**. Fill in **Server address** and press **Sign in and join**. Your browser opens to sign in. Whoever runs the server decides who may join. The desktop app keeps your key, so everyone sees your name on what you write. On a new server, you'll also fill in **Name your company**.
 
-Now just reply. To give Builder a piece of work, mention it with `@` — see [Conversations](./conversations.md).
+A shared server only coordinates work. Each agent runs on the computer where it lives, in a runner started by the desktop app. To try an agent on your own computer, [add one to your team](./agents.md#adding-an-agent), choose **You** under **Works for**, and press **Add**. On its page, press **Open conversation** and send it a message.
+
+For server setup, see [Self-hosting](../../deployment/self-hosting.md).
 
 ---
 
@@ -69,15 +57,13 @@ The desktop app has no settings menu; [your page](./your-page.md) holds your set
 
 ## Closing, quitting, and the menu-bar icon
 
-On your own computer, HyperIdle keeps running when you close the window or press ⌘Q. Your agents keep working. The Dock icon goes away and a small icon stays in the macOS menu bar.
+HyperIdle and its runner keep going when you close the window or press ⌘Q, even when you're using a shared server. Pressing ⌘Q hides the Dock icon. A small icon stays in the macOS menu bar.
 
 - **Click the icon** to see **HyperIdle is running** (a label only), **Open HyperIdle**, and **Stop HyperIdle**. To open a window again, pick **Open HyperIdle** or click the Dock icon while it shows.
 - **Open HyperIdle** brings back your window, or opens a new one.
-- **Stop HyperIdle** is the way to really stop it (logging out, shutting down or Force Quit also end it). It shuts down the server and every running agent.
+- **Stop HyperIdle** quits the app and stops the runner on this Mac. It also stops the local server if the app started one. A shared server keeps running. Logging out, shutting down, or force quitting also stops the runner on this Mac.
 
 HyperIdle also opens when you log in to your Mac, with no window, only the menu-bar icon. It sets this up the first time the installed app starts. To turn it off, open System Settings → General → Login Items and remove HyperIdle. The app has no switch for it, and it does not turn it back on.
-
-When you join a shared server, HyperIdle turns open-at-login off. A joined app has no menu-bar icon, and closing the window or pressing ⌘Q quits it.
 
 ---
 
