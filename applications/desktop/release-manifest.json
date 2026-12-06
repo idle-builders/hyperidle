@@ -1,6 +1,6 @@
 {
-	"version": "1.0.0-rc.6",
+	"version": "1.0.0-rc.7",
 	"arch": "arm64",
-	"dmgName": "HyperIdle-1.0.0-rc.6-arm64.dmg",
-	"sha256": "6047e9620b602f6613171ad2882d3986ac6331dfbf5f6ec95ba58952cec356ba"
+	"dmgName": "HyperIdle-1.0.0-rc.7-arm64.dmg",
+	"sha256": "8bb18e01f2c44a5f9c8a58e62b6474b14b50695f27b8d44ddb7290124adc1219"
 }
