@@ -232,6 +232,77 @@ async function requestRow(db: RunnerDb, id: string) {
 }
 
 describe("scope-based pause and retry", () => {
+	test("retries a recorded first failure and gives up after the same error twice", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		const agentId = "agent-repeated-error";
+		const requestId = "req-repeated-error";
+		const sourceId = `fire-${requestId}`;
+		const errorMessage = "unexpected runner crash";
+		const permanentlyFailed: RunFailedPermanentlyEvent[] = [];
+		eventBus.on("run_failed_permanently", (event) => permanentlyFailed.push(event));
+
+		function recordFailure(id: string) {
+			return runnerDb
+				.update(agentSessionRequests)
+				.set({ status: "failed", errorMessage })
+				.where(eq(agentSessionRequests.id, id));
+		}
+
+		function emitFailure(id: string) {
+			const sessionId = `session-${id}`;
+			eventBus.emit({
+				type: "session_ended",
+				streamId: sessionId,
+				sessionId,
+				agentId,
+				taskId: null,
+				requestId: id,
+				sourceKind: "subscription",
+				sourceId,
+				outcome: "crashed",
+				errorMessage,
+				timestamp: Date.now(),
+			});
+		}
+
+		await seedRequest(runnerDb, requestId, agentId, new Date().toISOString());
+		await recordFailure(requestId);
+		const runtime = await startRuntime(runnerDb, eventBus, undefined);
+		try {
+			emitFailure(requestId);
+
+			const retry = await vi.waitFor(async () => {
+				expect(permanentlyFailed).toHaveLength(0);
+				const [row] = await runnerDb
+					.select()
+					.from(agentSessionRequests)
+					.where(eq(agentSessionRequests.attemptCount, 1));
+				if (!row) throw new Error("retry was not queued");
+				return row;
+			});
+			expect(retry).toMatchObject({
+				sourceId,
+				status: "pending",
+				errorMessage: null,
+				previousError: errorMessage,
+			});
+
+			await recordFailure(retry.id);
+			emitFailure(retry.id);
+			await vi.waitFor(() => expect(permanentlyFailed).toHaveLength(1));
+			expect(permanentlyFailed[0]).toMatchObject({ sourceId, agentId });
+			const attempts = await runnerDb
+				.select()
+				.from(agentSessionRequests)
+				.where(eq(agentSessionRequests.sourceId, sourceId));
+			expect(attempts).toHaveLength(2);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
 	test("account scope pause: second agent blocked, one notice, no chat note, both resume", async ({
 		db,
 		runnerDb,

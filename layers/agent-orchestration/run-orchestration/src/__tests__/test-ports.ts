@@ -67,9 +67,7 @@ const realSessionLifecyclePort: RunOrchestrationSessionLifecycleRuntime = {
 			},
 		);
 	},
-	crashSession: vi.fn(async () => {
-		/* no-op */
-	}),
+	crashSession: vi.fn(async () => false),
 };
 
 export function buildTestPorts(): RuntimePorts {

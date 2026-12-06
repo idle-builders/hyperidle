@@ -14,7 +14,7 @@ const NOW = "2026-12-06T10:00:00.000Z";
 const AGENT_ID = "agent-stop-retry";
 const SHARED_SESSION_ID = "session-attempt1-uuid";
 
-async function seedRunning(db: RunnerDb, id: string, sessionId: string) {
+async function seedRunning(db: RunnerDb, id: string, sessionId: string, serverSessionId?: string) {
 	await db.insert(agentSessionRequests).values({
 		id,
 		sourceKind: "task",
@@ -27,7 +27,8 @@ async function seedRunning(db: RunnerDb, id: string, sessionId: string) {
 		promptMode: "task",
 		status: "running",
 		sessionId,
-		attemptCount: 0,
+		serverSessionId,
+		attemptCount: serverSessionId ? 1 : 0,
 		createdAt: NOW,
 		updatedAt: NOW,
 	});
@@ -61,30 +62,33 @@ describe("stopRetryForSession", () => {
 	test("cancels pending retry and marks running row with terminationReason", async ({
 		runnerDb,
 	}) => {
-		await seedRunning(runnerDb, "req-attempt1", SHARED_SESSION_ID);
-		await seedPendingRetry(runnerDb, "req-attempt2", SHARED_SESSION_ID, 1);
+		await seedRunning(runnerDb, "req-attempt2", "local-retry-session", SHARED_SESSION_ID);
+		await seedPendingRetry(runnerDb, "req-attempt3", SHARED_SESSION_ID, 2);
 
-		const result = await stopRetryForSession(runnerDb, AGENT_ID, SHARED_SESSION_ID, NOW);
+		const { runningRow } = await stopRetryForSession(runnerDb, AGENT_ID, SHARED_SESSION_ID, NOW);
 
 		// Returns the running row so the caller can abort the in-flight harness
-		expect(result?.id).toBe("req-attempt1");
-		expect(result?.terminationReason).toBe("user_done");
+		expect(runningRow).toMatchObject({
+			id: "req-attempt2",
+			sessionId: "local-retry-session",
+			terminationReason: "user_done",
+		});
 
 		// Pending retry is cancelled
-		const [attempt2] = await runnerDb
+		const [attempt3] = await runnerDb
 			.select()
 			.from(agentSessionRequests)
-			.where(eq(agentSessionRequests.id, "req-attempt2"));
-		expect(attempt2?.status).toBe("cancelled");
+			.where(eq(agentSessionRequests.id, "req-attempt3"));
+		expect(attempt3?.status).toBe("cancelled");
 	});
 
 	test("handles no pending retries (only running row matched)", async ({ runnerDb }) => {
 		await seedRunning(runnerDb, "req-only-running", SHARED_SESSION_ID);
 
-		const result = await stopRetryForSession(runnerDb, AGENT_ID, SHARED_SESSION_ID, NOW);
+		const { runningRow } = await stopRetryForSession(runnerDb, AGENT_ID, SHARED_SESSION_ID, NOW);
 
 		// Returns the running row
-		expect(result?.id).toBe("req-only-running");
+		expect(runningRow?.id).toBe("req-only-running");
 
 		const [row] = await runnerDb
 			.select()
@@ -115,8 +119,8 @@ describe("stopRetryForSession", () => {
 			updatedAt: NOW,
 		});
 		// Match by sessionId (not serverSessionId): pass sessionId as the serverSessionId arg
-		const result = await stopRetryForSession(runnerDb, AGENT_ID, "first-session-uuid", NOW);
-		expect(result).toBeDefined();
+		const { runningRow } = await stopRetryForSession(runnerDb, AGENT_ID, "first-session-uuid", NOW);
+		expect(runningRow?.id).toBe("req-first-attempt");
 		const [row] = await runnerDb
 			.select()
 			.from(agentSessionRequests)

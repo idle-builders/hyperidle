@@ -65,6 +65,7 @@ export const agentSessionRequests = pgTable(
 		terminationRequestedBy: text("termination_requested_by"),
 		errorCode: text("error_code"),
 		errorMessage: text("error_message"),
+		previousError: text("previous_error"),
 		/** How many times this request has been attempted (0 = first attempt). */
 		attemptCount: integer("attempt_count").notNull().default(0),
 		/** ISO timestamp after which the runner may claim this row again (NULL = ready now). */

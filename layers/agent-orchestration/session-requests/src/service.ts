@@ -156,25 +156,13 @@ export async function cancelAllPendingForAgent(
 		.returning({ id: agentSessionRequests.id });
 	return cancelled.length;
 }
-/**
- * Stop a session run that may already be retrying.
- *
- * Matches all rows for the agent that share the given serverSessionId — either via the
- * serverSessionId column (retry rows) or via the sessionId column (the first attempt, which
- * has no serverSessionId set). In a single transaction:
- *   1. Marks any "running" row with terminationReason: "user_done" and returns it so the
- *      caller can signal the in-flight harness using the actual session UUID.
- *   2. Cancels every "pending" or "claimed" row so no further retry is claimed.
- *
- * Returns the running row (with its actual sessionId), or undefined when nothing matched
- * (the session was already terminal or no row existed).
- */
+/** Cancel queued retries and find the local attempt that can still stop its harness. */
 export function stopRetryForSession(
 	db: RunnerDb,
 	agentId: string,
 	serverSessionId: string,
 	now: string,
-): Promise<AgentSessionRequest | undefined> {
+): Promise<{ runningRow?: AgentSessionRequest; cancelledRetry?: AgentSessionRequest }> {
 	const filter = and(
 		eq(agentSessionRequests.agentId, agentId),
 		or(
@@ -182,19 +170,10 @@ export function stopRetryForSession(
 			eq(agentSessionRequests.sessionId, serverSessionId),
 		),
 	);
+	const runningFilter = and(filter, eq(agentSessionRequests.status, "running"));
 	return db.transaction(async (tx) => {
-		const [runningRow] = await tx
-			.update(agentSessionRequests)
-			.set({ terminationReason: "user_done", terminationRequestedAt: now, updatedAt: now })
-			.where(
-				and(
-					filter,
-					eq(agentSessionRequests.status, "running"),
-					isNull(agentSessionRequests.terminationReason),
-				),
-			)
-			.returning();
-		await tx
+		// If a claim becomes running before cancellation wins, the update below can still stop it.
+		const cancelled = await tx
 			.update(agentSessionRequests)
 			.set({
 				status: "cancelled",
@@ -204,8 +183,23 @@ export function stopRetryForSession(
 				claimedAt: null,
 				updatedAt: now,
 			})
-			.where(and(filter, inArray(agentSessionRequests.status, ["pending", "claimed"])));
-		return runningRow;
+			.where(and(filter, inArray(agentSessionRequests.status, ["pending", "claimed"])))
+			.returning();
+		const cancelledRetry = cancelled.find((row) => row.serverSessionId === serverSessionId);
+		const [runningRow] = await tx
+			.update(agentSessionRequests)
+			.set({ terminationReason: "user_done", terminationRequestedAt: now, updatedAt: now })
+			.where(and(runningFilter, isNull(agentSessionRequests.terminationReason)))
+			.returning();
+		if (runningRow || !cancelledRetry) return { runningRow, cancelledRetry };
+
+		// An already stopping attempt still owns the final server report.
+		const [stoppingRow] = await tx
+			.select()
+			.from(agentSessionRequests)
+			.where(runningFilter)
+			.limit(1);
+		return { runningRow: stoppingRow, cancelledRetry };
 	});
 }
 
@@ -758,7 +752,7 @@ export async function requeueRun(
 		attemptCount: nextAttempt,
 		retryAfter,
 		// Store the previous run's error so the next attempt can detect same-error-twice.
-		errorMessage: options.previousError ?? null,
+		previousError: options.previousError ?? null,
 		// @lore: serverSessionId carry — first attempt's runner session UUID so later attempts report to the same server session.
 		serverSessionId: original.serverSessionId ?? original.sessionId,
 		createdAt: ts,

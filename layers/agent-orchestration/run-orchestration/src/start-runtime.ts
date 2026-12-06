@@ -380,7 +380,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			// run — same error twice in a row, context_too_large, or ≥ max attempts → note
 			// No scope paused: release any probes this request opened
 			pausedScopes.releaseProbe(requestId);
-			const prevError = request.errorMessage ?? undefined;
+			const prevError = request.previousError ?? undefined;
 			const sameErrorTwice = prevError !== undefined && prevError === resolvedErrorMessage;
 			if (
 				sameErrorTwice ||

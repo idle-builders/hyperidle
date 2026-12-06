@@ -409,12 +409,13 @@ async function runClaimedRequest(
 					});
 				})
 				.catch(async (err) => {
+					const errorMessage = err instanceof Error ? err.message : String(err);
 					logger.error("Detached run failed", {
 						agentId: request.agentId,
 						requestId: request.id,
 						sessionId: admitted?.sessionId,
 						errorName: err instanceof Error ? err.name : typeof err,
-						errorMessage: err instanceof Error ? err.message : String(err),
+						errorMessage,
 					});
 					// Leave session in "queued"; event listener reports "ended" on give-up.
 					await ports.sessionReporter?.report({
@@ -424,14 +425,14 @@ async function runClaimedRequest(
 						threadId: extractCallingThreadId(request.payloadJson),
 						state: "queued",
 					});
+					let crashEmitted = false;
 					try {
-						if (admitted) {
-							await ports.sessionLifecycle.crashSession(
-								deps.db,
-								deps.eventBus,
-								admitted.sessionContext,
-							);
-						}
+						crashEmitted = await ports.sessionLifecycle.crashSession(
+							deps.db,
+							deps.eventBus,
+							capturedAdmitted.sessionContext,
+							errorMessage,
+						);
 					} catch {
 						// best-effort last-resort teardown
 					}
@@ -442,7 +443,7 @@ async function runClaimedRequest(
 							state: "failed",
 							sessionId: admitted?.sessionId,
 							failureCode: err instanceof Error ? err.name : "Error",
-							errorMessage: err instanceof Error ? err.message : String(err),
+							errorMessage,
 						});
 					} catch (transitionErr) {
 						// Say so rather than swallowing it: the run already failed, and this
@@ -454,23 +455,21 @@ async function runClaimedRequest(
 							transitionErr,
 						);
 					}
-					// @lore: session-ended fallback emit — if crashSession CAS failed (provisioner
-					// already ended the session), session_ended was not emitted from this path;
-					// emit unconditionally so the retry/give-up handler in start-runtime.ts always
-					// fires. requeueRun is idempotent so a double-emit is harmless.
-					deps.eventBus.emit({
-						type: "session_ended",
-						streamId: admitted?.sessionId ?? request.id,
-						sessionId: admitted?.sessionId ?? request.id,
-						agentId: request.agentId,
-						taskId: request.taskId ?? null,
-						requestId: request.id,
-						sourceKind: request.sourceKind as AgentSessionSourceKind,
-						sourceId: request.sourceId,
-						timestamp: Date.now(),
-						outcome: "crashed",
-						...(err instanceof Error && err.message ? { errorMessage: err.message } : {}),
-					});
+					if (!crashEmitted) {
+						deps.eventBus.emit({
+							type: "session_ended",
+							streamId: capturedAdmitted.sessionId,
+							sessionId: capturedAdmitted.sessionId,
+							agentId: request.agentId,
+							taskId: request.taskId ?? null,
+							requestId: request.id,
+							sourceKind: request.sourceKind as AgentSessionSourceKind,
+							sourceId: request.sourceId,
+							timestamp: Date.now(),
+							outcome: "crashed",
+							...(errorMessage ? { errorMessage } : {}),
+						});
+					}
 				})
 				.finally(() => {
 					signalStarted();

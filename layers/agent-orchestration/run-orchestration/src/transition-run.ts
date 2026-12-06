@@ -202,7 +202,7 @@ async function crashSession(
 	context: SessionContext,
 	tokensByTier?: Partial<Record<ModelTier, { prompt: number; completion: number }>>,
 	errorMessage?: string,
-): Promise<void> {
+): Promise<boolean> {
 	// 1. Try to dispose ingestion handle (may be in a bad state during crash).
 	// Port contract guarantees dispose() does not throw; try/catch is defensive for crash-path teardown.
 	try {
@@ -242,6 +242,7 @@ async function crashSession(
 
 	// Note: Do NOT delete workspace on crash -- knowledge is preserved in DB
 	// and workspace may be needed for debugging
+	return updated;
 }
 
 /** Single public transition operation for durable requests and admitted sessions. */
