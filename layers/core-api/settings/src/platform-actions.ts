@@ -168,6 +168,7 @@ export interface PlatformActionsDeps {
 	/** The plugins that ship inside the app, one folder each. Never `pluginsBaseDir`
 	 * (install removes its destination first). Absent → no available rows. */
 	readonly bundledPluginsDir?: string;
+	readonly sharedServer?: boolean;
 	/** Every team the viewer is in. */
 	readonly viewerTeamIds: (db: HyperIdleDb, actorId: string) => Promise<readonly string[]>;
 	/** Whether a team exists, asked of the module that owns teams. */
@@ -587,6 +588,9 @@ async function installRun(
 	deps: PlatformActionsDeps,
 	source: EditPluginSource,
 ): Promise<ActionResult<PluginView>> {
+	if (deps.sharedServer && source.kind !== "bundled") {
+		return problem("install_failed", "On a shared server only bundled plugins can be installed.");
+	}
 	// @lore: install folder is <name>@<teamId>; a non-existent teamId could escape the install root via remove-and-copy, so refused before any write
 	if (!(await deps.teams.exists(ctx.db, source.scope.teamId))) {
 		return problem(

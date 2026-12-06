@@ -103,6 +103,8 @@ interface AppOptions {
 	 * installs one by name. Never `pluginsBaseDir`. Absent → no available rows.
 	 */
 	bundledPluginsDir?: string;
+	/** Apply shared-server plugin install rules. */
+	sharedServer?: boolean;
 }
 
 const APP_DISPOSERS = new WeakMap<Hono, Array<() => void>>();
@@ -142,13 +144,14 @@ export function registerCoreApiPreAuthRoutes(
  * `buildCoreActions`'s bindings, assembled once here rather than inline in
  * `createCoreApiApp` — that function's own cognitive-complexity budget is
  * already spent, and the optional pass-throughs (`pluginsBaseDir`,
- * `bundledPluginsDir`, `wsHub`) are a flat, ungated read of `options`, nothing this function
+ * `bundledPluginsDir`, `sharedServer`, `wsHub`) are a flat, ungated read of `options`, nothing this function
  * needs any of `createCoreApiApp`'s own state to compute.
  */
 function buildCoreActionsBindings(options: AppOptions): Parameters<typeof buildCoreActions>[0] {
 	return {
 		...(options.pluginsBaseDir ? { pluginsBaseDir: options.pluginsBaseDir } : {}),
 		...(options.bundledPluginsDir ? { bundledPluginsDir: options.bundledPluginsDir } : {}),
+		sharedServer: options.sharedServer,
 		...(options.wsHub
 			? {
 					wsPush: (topic: string, envelope: unknown) =>

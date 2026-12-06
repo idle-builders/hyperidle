@@ -282,7 +282,7 @@ function buildDocumentActionsDeps(
  */
 function buildPlatformActionsDeps(
 	documentActions: readonly Action[],
-	dirs: { readonly pluginsBaseDir?: string; readonly bundledPluginsDir?: string },
+	options: Pick<PlatformActionsDeps, "pluginsBaseDir" | "bundledPluginsDir" | "sharedServer">,
 ): PlatformActionsDeps {
 	return {
 		teams: { exists: async (exec, teamId) => (await getTeam(exec, { id: teamId })) !== undefined },
@@ -338,8 +338,9 @@ function buildPlatformActionsDeps(
 			documentActions,
 			"search_documents",
 		),
-		...(dirs.pluginsBaseDir ? { pluginsBaseDir: dirs.pluginsBaseDir } : {}),
-		...(dirs.bundledPluginsDir ? { bundledPluginsDir: dirs.bundledPluginsDir } : {}),
+		...(options.pluginsBaseDir ? { pluginsBaseDir: options.pluginsBaseDir } : {}),
+		...(options.bundledPluginsDir ? { bundledPluginsDir: options.bundledPluginsDir } : {}),
+		sharedServer: options.sharedServer,
 	};
 }
 
@@ -378,6 +379,7 @@ export function buildCoreActions(bindings: {
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 	readonly pluginsBaseDir?: string;
 	readonly bundledPluginsDir?: string;
+	readonly sharedServer?: boolean;
 }): readonly Action[] {
 	let documentActions: readonly Action[] = [];
 	let taskActionsForThread: readonly Action[] = [];

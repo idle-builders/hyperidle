@@ -431,6 +431,27 @@ describe("createPlatformActions", () => {
 			if (result.ok) throw new Error("expected refusal");
 			expect(result.problems[0]?.code).toBe("install_failed");
 		});
+
+		test("on a shared server, folder/zip/git sources are refused", async ({ db }) => {
+			await seedFounder(db);
+			const { edit } = typedActions(buildDeps({ sharedServer: true }));
+			const refused = [
+				{ kind: "folder", path: "/some/path", scope: { kind: "team", teamId: T } },
+				{ kind: "zip", path: "/some/plugin.zip", scope: { kind: "team", teamId: T } },
+				{
+					kind: "git",
+					url: "https://github.com/example/plugin",
+					scope: { kind: "team", teamId: T },
+				},
+			] as const;
+			for (const source of refused) {
+				const result = await edit.run(ctxFor(db), { source });
+				expect(result, `${source.kind} should be refused`).toMatchObject({
+					ok: false,
+					problems: [{ code: "install_failed", message: expect.stringMatching(/shared server/i) }],
+				});
+			}
+		});
 	});
 
 	describe("edit_plugin — enable/disable", () => {
