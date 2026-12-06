@@ -123,7 +123,8 @@ interface RunOrchestrationSessionLifecycleRuntime {
 		db: RunnerDb,
 		eventBus: EventBus,
 		context: RunOrchestrationSessionContext,
-	): Promise<void>;
+		errorMessage?: string,
+	): Promise<boolean>;
 }
 
 type RunOrchestrationSessionProvisioner = HarnessPort<RunnerDb>;

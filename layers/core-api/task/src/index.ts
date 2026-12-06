@@ -28,6 +28,7 @@ export type {
 	WorkFilter,
 } from "./task-service.js";
 export {
+	addTaskTokens,
 	countTeamTasksInProgress,
 	create,
 	get,
@@ -36,7 +37,6 @@ export {
 	listSubtreeIds,
 	MAX_TASK_DEPTH,
 	maxSiblingPosition,
-	setTaskTokens,
 	taskDispatchAttemptStore,
 	transition,
 	transitionTaskToInProgress,

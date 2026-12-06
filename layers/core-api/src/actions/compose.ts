@@ -23,8 +23,8 @@ import type {
 import { createSessionActions, type SessionActionsDeps } from "@hyperidle/session";
 import { createPlatformActions, markDetached, type PlatformActionsDeps } from "@hyperidle/settings";
 import {
+	addTaskTokens,
 	createTaskActions,
-	setTaskTokens,
 	type TaskActionsDeps,
 	taskDispatchAttemptStore,
 	transitionTaskToInProgress,
@@ -403,7 +403,7 @@ export function buildCoreActions(bindings: {
 	const sessionDeps: SessionActionsDeps = {
 		task: {
 			transitionToInProgress: (exec, taskId, now) => transitionTaskToInProgress(exec, taskId, now),
-			mergeTokens: (exec, taskId, tokensJson, now) => setTaskTokens(exec, taskId, tokensJson, now),
+			mergeTokens: (exec, taskId, tokensJson, now) => addTaskTokens(exec, taskId, tokensJson, now),
 		},
 		attempt: {
 			markRunning: (exec, taskId, agentId, now) =>

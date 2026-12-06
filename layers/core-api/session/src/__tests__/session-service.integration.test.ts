@@ -17,7 +17,7 @@ import {
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import type { EventBus } from "@hyperidle/event-bus";
 import {
-	setTaskTokens,
+	addTaskTokens,
 	taskDispatchAttemptStore,
 	transitionTaskToInProgress,
 } from "@hyperidle/task";
@@ -89,7 +89,7 @@ function makeDeps(_db: HyperIdleDb) {
 			transitionToInProgress: (exec: HyperIdleDb, taskId: string, now: string) =>
 				transitionTaskToInProgress(exec, taskId, now),
 			mergeTokens: (exec: HyperIdleDb, taskId: string, tokensJson: string, now: string) =>
-				setTaskTokens(exec, taskId, tokensJson, now),
+				addTaskTokens(exec, taskId, tokensJson, now),
 		},
 		attempt: {
 			markRunning: (exec: HyperIdleDb, taskId: string, agentId: string, now: string) =>
@@ -249,6 +249,45 @@ describe("edit_session action", () => {
 	});
 });
 
+describe("edit_session token accumulation", () => {
+	test("queued report with tokensJson adds to task; ended report adds again", async ({ db }) => {
+		await seedWorld(db);
+		await taskDispatchAttemptStore.insertAttempt(db, {
+			taskId: TASK_ID,
+			occasion: "accepted",
+			agentId: AGENT_ID,
+			now: NOW,
+		});
+		await taskDispatchAttemptStore.markRunning(db, TASK_ID, AGENT_ID, NOW);
+		const actions = createSessionActions(makeDeps(db));
+		const editFn = actions.find((a) => a.declaration.name === "edit_session");
+		expect(editFn).toBeDefined();
+
+		// Failed attempt: reports queued with tokens
+		await editFn!.run(makeCtx(db, AGENT_ID), {
+			id: "sess-tok-accum",
+			taskId: TASK_ID,
+			state: "queued",
+			attempt: 1,
+			tokensJson: JSON.stringify({ input: 100, output: 50 }),
+		});
+		const [afterQueued] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
+		expect(JSON.parse(afterQueued?.tokensActualJson ?? "null")).toEqual({ input: 100, output: 50 });
+
+		// Successful final attempt: reports ended with its own tokens
+		await editFn!.run(makeCtx(db, AGENT_ID), {
+			id: "sess-tok-accum",
+			taskId: TASK_ID,
+			state: "ended",
+			outcome: "completed",
+			attempt: 2,
+			tokensJson: JSON.stringify({ input: 200, output: 80 }),
+		});
+		const [afterEnded] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
+		expect(JSON.parse(afterEnded?.tokensActualJson ?? "null")).toEqual({ input: 300, output: 130 });
+	});
+});
+
 describe("edit_session wsPush", () => {
 	test("pushes sessions:running, task:<id>, thread:<id>; never user:<agentId>", async ({ db }) => {
 		await seedWorld(db);
@@ -284,6 +323,90 @@ describe("edit_session wsPush", () => {
 		expect(topics).toContain(`task:${TASK_ID}`);
 		expect(topics).toContain(`thread:${THREAD_ID}`);
 		expect(topics).not.toContain(`user:${AGENT_ID}`);
+	});
+});
+
+describe("upsertSession ended-state guard", () => {
+	test("queued upsert after ended does not reopen session", async ({ db }) => {
+		await seedWorld(db);
+		await sessionDb.upsertSession(db, {
+			id: "sess-guard",
+			agentId: AGENT_ID,
+			state: "ended",
+			outcome: "failed",
+			failureReason: "crash",
+		});
+
+		// Late queued report (simulates runner's detached .then racing with retry's give-up)
+		await sessionDb.upsertSession(db, {
+			id: "sess-guard",
+			agentId: AGENT_ID,
+			state: "queued",
+		});
+
+		const session = await sessionDb.getSession(db, "sess-guard");
+		expect(session?.state).toBe("ended");
+		expect(session?.outcome).toBe("failed");
+		expect(session?.failureReason).toBe("crash");
+	});
+
+	test("ended session tokens still accumulate when late queued report arrives", async ({ db }) => {
+		await seedWorld(db);
+		await taskDispatchAttemptStore.insertAttempt(db, {
+			taskId: TASK_ID,
+			occasion: "accepted",
+			agentId: AGENT_ID,
+			now: NOW,
+		});
+		await taskDispatchAttemptStore.markRunning(db, TASK_ID, AGENT_ID, NOW);
+		const actions = createSessionActions(makeDeps(db));
+		const editFn = actions.find((a) => a.declaration.name === "edit_session");
+		expect(editFn).toBeDefined();
+
+		// First: ended/failed report with tokens
+		await editFn!.run(makeCtx(db, AGENT_ID), {
+			id: "sess-guard-tok",
+			taskId: TASK_ID,
+			state: "ended",
+			outcome: "failed",
+			failureReason: "crash",
+			tokensJson: JSON.stringify({ input: 100 }),
+		});
+
+		// Late arriving queued report with its own tokens (should not reopen session)
+		await editFn!.run(makeCtx(db, AGENT_ID), {
+			id: "sess-guard-tok",
+			taskId: TASK_ID,
+			state: "queued",
+			tokensJson: JSON.stringify({ input: 50 }),
+		});
+
+		const session = await sessionDb.getSession(db, "sess-guard-tok");
+		expect(session?.state).toBe("ended");
+		expect(session?.outcome).toBe("failed");
+		expect(session?.failureReason).toBe("crash");
+
+		const [task] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
+		expect(JSON.parse(task?.tokensActualJson ?? "null")).toEqual({ input: 150 });
+	});
+});
+
+describe("addTaskTokens concurrent accumulation", () => {
+	test("two concurrent token reports both accumulate on the task", async ({ db }) => {
+		await seedWorld(db);
+
+		// Two concurrent calls; both must land — neither may overwrite the other.
+		await Promise.all([
+			db.transaction(async (tx) => {
+				await addTaskTokens(tx, TASK_ID, JSON.stringify({ input: 100 }), NOW);
+			}),
+			db.transaction(async (tx) => {
+				await addTaskTokens(tx, TASK_ID, JSON.stringify({ input: 200 }), NOW);
+			}),
+		]);
+
+		const [task] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
+		expect(JSON.parse(task?.tokensActualJson ?? "null")).toEqual({ input: 300 });
 	});
 });
 

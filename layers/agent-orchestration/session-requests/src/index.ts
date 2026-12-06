@@ -15,6 +15,7 @@ export {
 	renewClaim,
 	requeueRun,
 	type SessionRequestTransition,
+	stopRetryForSession,
 	transitionSessionRequest,
 } from "./service.js";
 export { type SessionAbortReason, sessionRunRegistry } from "./session-run-registry.js";

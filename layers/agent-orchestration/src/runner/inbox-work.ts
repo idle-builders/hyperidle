@@ -16,10 +16,12 @@ import type { EventBus } from "@hyperidle/event-bus";
 import {
 	buildVerdictMessage,
 	endRunForHandoff,
+	extractCallingThreadId,
 	listSessions,
 	readAgentRunConfig,
 	recordReviewVerdict,
 	requestRunStopForTasks,
+	type SessionReporter,
 	stopSessionRun,
 } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
@@ -31,6 +33,7 @@ import {
 	queueResume,
 	queueRun,
 	sessionRunRegistry,
+	stopRetryForSession,
 } from "@hyperidle/session-requests";
 import type { CoreDoor } from "./core-door.js";
 
@@ -43,6 +46,7 @@ export interface InboxWorkDeps {
 	readonly db: RunnerDb;
 	readonly eventBus: EventBus;
 	readonly door: CoreDoor;
+	readonly sessionReporter?: SessionReporter;
 }
 
 /** One agent as its runner holds it: its key, and itself as it reads itself through the door. */
@@ -455,13 +459,29 @@ async function actOnTaskStop(
 	);
 }
 
-/**
- * Stop the specific session named in the inbox row's objectId.
- */
-async function actOnStop(deps: InboxWorkDeps, _agent: HeldAgent, row: InboxRowView): Promise<void> {
-	const sessionId = row.objectId;
-	if (!sessionId) throw new NothingToDo("the row names no session");
-	await stopSessionRun(deps.db, deps.eventBus, sessionId, (id) =>
+/** The inbox names the shared server session, whose active retry can have a different local ID. */
+async function actOnStop(deps: InboxWorkDeps, agent: HeldAgent, row: InboxRowView): Promise<void> {
+	const me = selfRow(agent);
+	const sharedSessionId = row.objectId;
+	if (!sharedSessionId) throw new NothingToDo("the row names no session");
+	const { runningRow, cancelledRetry } = await stopRetryForSession(
+		deps.db,
+		me.id,
+		sharedSessionId,
+		new Date().toISOString(),
+	);
+	if (!runningRow && cancelledRetry) {
+		await deps.sessionReporter?.report({
+			agentId: me.id,
+			sessionId: sharedSessionId,
+			taskId: cancelledRetry.taskId ?? null,
+			threadId: extractCallingThreadId(cancelledRetry.payloadJson),
+			state: "ended",
+			outcome: "stopped",
+		});
+		return;
+	}
+	await stopSessionRun(deps.db, deps.eventBus, runningRow?.sessionId ?? sharedSessionId, (id) =>
 		sessionRunRegistry.abort(id, "stop"),
 	);
 }

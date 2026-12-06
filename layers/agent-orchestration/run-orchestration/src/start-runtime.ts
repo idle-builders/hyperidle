@@ -1,5 +1,5 @@
 import { EventBus } from "@hyperidle/event-bus";
-import { type RunnerDb, sessions } from "@hyperidle/runner-db";
+import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
 import { readAgentRunConfig } from "./agent-run-config-store.js";
 import { classifyRunFailure, isRunNoRetry } from "./classify-failure.js";
@@ -9,6 +9,25 @@ import { createProvisioner } from "./provisioner.js";
 import { extractCallingThreadId, runSession, sessionFailureReason } from "./runtime.js";
 import { ScopePauses } from "./scope-pauses.js";
 import { createWritebackProcessor } from "./writeback-processor.js";
+
+/** Report give-up to the original server session so the team sees one session per run end as failed. */
+async function reportGiveUp(
+	ports: RuntimePorts,
+	request: AgentSessionRequest,
+	failureReason: string,
+): Promise<void> {
+	const sessionId = request.serverSessionId ?? request.sessionId;
+	if (!sessionId) return;
+	await ports.sessionReporter?.report({
+		agentId: request.agentId,
+		sessionId,
+		taskId: request.taskId ?? null,
+		threadId: extractCallingThreadId(request.payloadJson),
+		state: "ended",
+		outcome: "failed",
+		failureReason,
+	});
+}
 
 async function recoverRunningRequests(
 	db: RunnerDb,
@@ -47,11 +66,11 @@ async function recoverRunningRequests(
 				: { claimToken: request.claimToken ?? undefined }),
 			failureCode: "RUNTIME_LOST",
 		});
-		// Report each lost session to the server so it doesn't stay "running" indefinitely.
-		if (request.sessionId) {
+		const recoverySessionId = request.serverSessionId ?? request.sessionId;
+		if (recoverySessionId) {
 			await ports.sessionReporter?.report({
 				agentId: request.agentId,
-				sessionId: request.sessionId,
+				sessionId: recoverySessionId,
 				taskId: request.taskId ?? null,
 				threadId: extractCallingThreadId(request.payloadJson),
 				state: "ended",
@@ -338,6 +357,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				// No scope paused: release any probes this request opened
 				pausedScopes.releaseProbe(requestId);
 				if (request.attemptCount >= 1) {
+					await reportGiveUp(ports, request, "It ran but did not finish. I stopped retrying.");
 					eventBus.emit({
 						type: "run_failed_permanently",
 						streamId: requestStreamId,
@@ -360,13 +380,19 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			// run — same error twice in a row, context_too_large, or ≥ max attempts → note
 			// No scope paused: release any probes this request opened
 			pausedScopes.releaseProbe(requestId);
-			const prevError = request.errorMessage ?? undefined;
+			const prevError = request.previousError ?? undefined;
 			const sameErrorTwice = prevError !== undefined && prevError === resolvedErrorMessage;
 			if (
 				sameErrorTwice ||
 				isRunNoRetry(resolvedErrorMessage) ||
 				request.attemptCount >= RUN_GIVE_UP_AFTER
 			) {
+				await reportGiveUp(
+					ports,
+					request,
+					sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
+						"unknown reason",
+				);
 				eventBus.emit({
 					type: "run_failed_permanently",
 					streamId: requestStreamId,
