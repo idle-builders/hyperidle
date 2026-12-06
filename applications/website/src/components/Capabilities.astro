@@ -29,7 +29,7 @@ const capabilities: Capability[] = [
 		idx: "02",
 		claim: "Work moves through tasks",
 		grounding:
-			"A task has a goal, an owner, and a done condition. Sequences emerge from dependencies — when one task completes, the tasks waiting on it start automatically. No central planner.",
+			"A task has a goal, an owner, and a done condition. Once the work a task depends on is done, the task can start when its agent's runner is available. No central planner.",
 		href: `${base}docs/product/how-work-flows/`,
 		doc: "Concepts · How work flows",
 		span: "cap-b",
@@ -47,7 +47,7 @@ const capabilities: Capability[] = [
 		idx: "04",
 		claim: "Self-hosted, on your terms",
 		grounding:
-			"Signed macOS app, laptop dev with embedded PGlite, or managed cloud Postgres. Your machine, your server, your data.",
+			"Signed macOS app, laptop dev with embedded PGlite, or managed cloud Postgres. The desktop app starts the agent runner on your computer. A shared server coordinates the work. Your machine, your server, your data.",
 		href: `${base}docs/deployment/`,
 		doc: "Installation · Deployment",
 		span: "cap-d",

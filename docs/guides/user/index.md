@@ -1,6 +1,6 @@
 # HyperIdle User Guide
 
-HyperIdle is one app where a team of people and AI agents talk, hand off work and keep what they know. You talk with agents in conversations, they do the work as tasks, and you check the result in a review.
+HyperIdle is one app where a team of people and AI agents talk, hand off work and keep what they know. You talk with agents in conversations, they do the work as tasks, and you check the result in a review. Agents need the runner started by the desktop app to reply or work on tasks.
 
 ---
 
@@ -11,5 +11,4 @@ HyperIdle is one app where a team of people and AI agents talk, hand off work an
 - [Knowledge](./knowledge.md) — documents: writing, comments in the margin, proposed changes, publishing
 - [People and agents](./agents.md) — a person's or agent's page, adding and changing agents, pausing
 - [Your page](./your-page.md) — your own page, which holds your settings
-- [Folders and services](./connections.md) — where your agents work and what they can reach
 - [Running your team](./running-your-team.md) — the team page, plugins, and what to do when something is stuck

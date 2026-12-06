@@ -1,6 +1,6 @@
 # Work
 
-Work is the tasks agents do. An agent owns each task; you never do. What a task needs from you — an answer or a review — reaches you in Conversations. The Work list shows top-level tasks only; open one to see its page.
+Work is where you see tasks. Agents can own tasks and run them when their desktop runner is available. What a task needs from you — an answer or a review — reaches you in Conversations. The Work list shows top-level tasks only. Open one to see its page.
 
 ---
 
@@ -8,12 +8,14 @@ Work is the tasks agents do. An agent owns each task; you never do. What a task 
 
 From top to bottom:
 
-1. **Title, where it stands, and what it is about.**
+1. The title, status and what the task is about.
 2. **Parts** — the task's parts drawn as a graph.
 3. **Decisions and assumptions.**
 4. **Done when.**
-5. **The owner's summary.**
-6. **The conversation** of the task or part you are looking at.
+5. **Summary** — the owner's notes.
+6. **Conversation** — the thread for the task or part you are looking at.
+
+Sections with nothing to show can be left out.
 
 A box on the right holds everything attached and the things you can do.
 
@@ -35,7 +37,7 @@ Each line says what has to be true, and how it closes: **Checks itself** (with i
 
 ### Summary and conversation
 
-The owner writes the summary: its notes while it runs, the outcome when it is done. Below it is the conversation. To steer the work, write there; the agent reads it.
+The owner can write notes while it runs and record the outcome when done. Below the summary is the conversation. To steer the work, write there.
 
 ---
 
@@ -43,11 +45,11 @@ The owner writes the summary: its notes while it runs, the outcome when it is do
 
 - **Follow** / **Following** — be told when this task changes (see [Notifications](./the-interface.md#notifications-the-bell)).
 - **Put on hold** — the agents finish what they are doing, then wait. **Take off hold** lets them go on.
-- **Stop** — the agents stop where they are; nothing they did is undone. **Start again** picks up from there.
+- **Stop task** stops the work and keeps what the agents already did. **Start again** lets the agents pick the work back up.
 - **Ask for a review** — adds a "Done when" line, "A person looked at it before it counts as done", so the task cannot close without a review.
-- **Facts** — who owns it, when it started or finished, time spent in sessions, and the thread it came from.
+- The box shows who owns the task, when it started or finished, and the thread it came from.
 - **Questions**, **Reviews** and **Documents**, each in its own section. A row opens its question, review or document; one that sits on another part says which. Documents made while working on the parts are folded under "Show N more".
-- **Sessions** — ended runs, newest first. Each shows the agent's handover notes, or "Ended without a summary" when there are none. A failed run shows its reason. When a session is running, a banner in the conversation says so with a **Stop** button; a queued session says the agent is waiting.
+- **Sessions** — ended runs, newest first. Each shows the agent's handover notes, or "Ended without a summary" when there are none. A failed run shows its reason. Use **Stop session** in the box to stop an active session.
 
 ---
 

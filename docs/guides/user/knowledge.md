@@ -6,7 +6,7 @@ Knowledge is the team's documents, one tree with a space per team. People and ag
 
 ## Making a document
 
-In the Knowledge tree, press **+** on a team's space or on a document to add a new one there. A new document is a draft. Click a document's icon in the tree to pick another.
+In the Knowledge tree, press **+** on a team's space or on a document to add a new one there. A new document is a draft. Click a document's title to open it.
 
 ---
 
@@ -23,7 +23,7 @@ A draft opens in edit mode; a published document opens in view mode.
 
 ## Comments in the margin
 
-Select some words, or use a block's comment button, to start a comment. The comment box takes text and `@mentions`; **Comment** posts it.
+Select some words and press **Comment** beside the selection, or use a block's comment button. Write in the box, then press **Comment** to post. You can include `@mentions`.
 
 - A comment waits in the margin, faded, with who is in it, how many replies, and the latest. Its text has only a faint dashed underline, so the page always reads in full.
 - Click it to open it. Its text is highlighted; drag the ends of the highlight to change what it covers.

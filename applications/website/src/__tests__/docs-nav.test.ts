@@ -49,7 +49,6 @@ describe("DOCS_NAV", () => {
 			"guides/user/knowledge",
 			"guides/user/agents",
 			"guides/user/your-page",
-			"guides/user/connections",
 			"guides/user/running-your-team",
 		]);
 	});
