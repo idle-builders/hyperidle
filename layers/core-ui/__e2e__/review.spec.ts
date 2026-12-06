@@ -109,7 +109,7 @@ test("a reject needs a reason, and goes back with it", async ({ page }) => {
 	).toBeVisible();
 });
 
-test("opening a review stops the conversation asking; Approve shows the open count and works", async ({
+test("approval shows unanswered comments and reports closure once the task finishes", async ({
 	page,
 }) => {
 	await page.goto(ROUND_2);
@@ -121,13 +121,31 @@ test("opening a review stops the conversation asking; Approve shows the open cou
 
 	await verdict(page).getByRole("button", { name: "Approve" }).click();
 	await expect(verdict(page)).toHaveText("Approved · 1 unanswered comment");
+	await page.reload();
+	await expect(
+		page.getByText("Builder · Explain what happens when a trial ends", { exact: true }),
+	).toBeVisible();
+	await expect(verdict(page)).toHaveText("Approved · 1 unanswered comment");
 	await expect(page.getByRole("button", { name: "Pin C on the warning email" })).toBeVisible();
+
+	// The demo server runs without agents, so record the task's later completion through the API.
+	const completion = await page.request.post("/api/actions/edit_task", {
+		headers: { "X-API-Key": "hyperidle-dev-local" },
+		data: { id: "demo-task-explain-trial-end", state: "done" },
+	});
+	await expect(completion).toBeOK();
+	await page.reload();
+	await expect(verdict(page)).toHaveText("Approved · work item closed · 1 unanswered comment");
+
+	await page.goto(HAND_OFF);
+	await expect(
+		page.getByRole("button", { name: /^Explain what happens when a trial ends/ }),
+	).toContainText("Done");
 });
 
 test("Use it lets clicks reach the page; Comment intercepts them as pins; Escape returns to Use it", async ({
 	page,
 }) => {
-	// Serve an interactive page with a button whose text changes on click.
 	await page.route("**/review-switch-test.html", (route) =>
 		route.fulfill({
 			contentType: "text/html; charset=utf-8",
@@ -137,7 +155,6 @@ test("Use it lets clicks reach the page; Comment intercepts them as pins; Escape
 		}),
 	);
 
-	// Create a review with that page and navigate to it.
 	await page.goto(HAND_OFF);
 	const id = await page.evaluate(async () => {
 		const res = await fetch("/api/actions/send_message", {
@@ -164,7 +181,6 @@ test("Use it lets clicks reach the page; Comment intercepts them as pins; Escape
 	});
 	await page.goto(`${HAND_OFF}?review=${id}`);
 
-	// Default mode is Use it: the overlay is absent and the switch shows it as active.
 	await expect(page.getByRole("button", { name: "Use it" })).toHaveAttribute(
 		"aria-pressed",
 		"true",
@@ -173,20 +189,16 @@ test("Use it lets clicks reach the page; Comment intercepts them as pins; Escape
 		page.getByRole("button", { name: "Point at something on the page" }),
 	).not.toBeVisible();
 
-	// Click the button inside the iframe — the click reaches the page. The page runs in its own
-	// process, and until HyperIdle has drawn it Chrome hands a click there to the iframe element in
-	// HyperIdle instead: wait for two drawn frames, as a person would see the button before clicking it.
 	const iframe = page.frameLocator('iframe[title="Live preview"]');
 	await iframe.locator("#b").waitFor();
+	// Chrome can send clicks to the iframe element itself until the iframe paints.
 	await page.evaluate(
 		() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))),
 	);
 	await iframe.locator("#b").click();
 	await expect(iframe.locator("#b")).toHaveText("Clicked!");
-	// No pin was created.
 	await expect(page.getByRole("region", { name: "Questions on this review" })).not.toBeVisible();
 
-	// Switch to Comment mode — the pointer layer appears.
 	await page.getByRole("button", { name: "Comment" }).click();
 	await expect(page.getByRole("button", { name: "Comment" })).toHaveAttribute(
 		"aria-pressed",
@@ -194,12 +206,12 @@ test("Use it lets clicks reach the page; Comment intercepts them as pins; Escape
 	);
 	await expect(page.getByRole("button", { name: "Point at something on the page" })).toBeVisible();
 
-	// Click the page — the pointer layer intercepts and opens a comment box.
+	// Force the click through the locator's hit-test so the pointer layer receives it.
 	await iframe.locator("#b").click({ force: true });
 	const comment = page.getByRole("textbox", { name: "Comment", exact: true });
 	await expect(comment).toBeFocused();
 
-	// HyperIdle cannot see inside this page, so the comment is on the whole page, pinned in its corner below the bar.
+	// The isolated preview only supports pins on the whole page.
 	await comment.fill("Whole page note");
 	await comment.press("Enter");
 	const pin = page.getByRole("button", { name: "Pin 1 on the page" });
@@ -208,7 +220,6 @@ test("Use it lets clicks reach the page; Comment intercepts them as pins; Escape
 	const at = await pin.boundingBox();
 	expect(at && bar && at.y > bar.y + bar.height).toBe(true);
 
-	// Escape returns to Use it and hides the overlay.
 	await page.keyboard.press("Escape");
 	await expect(page.getByRole("button", { name: "Use it" })).toHaveAttribute(
 		"aria-pressed",

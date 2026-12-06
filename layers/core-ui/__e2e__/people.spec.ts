@@ -17,6 +17,7 @@ test("team pages list their people, agents and plugins", async ({ page }) => {
 	const product = box(page, "Product");
 	await expect(product.getByRole("button", { name: /^Role personas/ })).toBeVisible();
 	await expect(product.getByRole("button", { name: /^Team habits/ })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: /^FA Facilitation/ })).toHaveCount(0);
 
 	await finn.getByRole("button", { name: /^BU Builder/ }).click();
 	await expect(page).toHaveURL(new RegExp(`${BUILDER}$`));
