@@ -67,7 +67,7 @@ A retry is a new review, **round 2**. It links back to round 1 and says how many
 
 ## Huddles
 
-In the desktop app, **Huddle** in the header of a conversation with another person starts a live voice call. The other people in the thread are told, and a banner with **Join** appears in the thread. The call strip at the top shows **Mute** or **Unmute**, and **Leave**. If your connection drops, you leave the huddle and can join again. In the installed Mac app, what you say is written down on your own Mac and posted under your name in the huddle's transcript, one message each time you pause. While you are in a huddle, **Record** is off. Only your own voice is written down. The first time, macOS asks to let HyperIdle use the microphone and speech recognition, and Dictation must be on (System Settings → Keyboard → Dictation).
+In the desktop app, **Huddle** in the header of a conversation with another person starts a live voice call. The other people in the thread are told, and a banner with **Join** appears in the thread. The call strip at the top shows **Mute** or **Unmute**, and **Leave**. If your connection drops, you leave the huddle and can join again. In the installed Mac app, what you say is written down on your own Mac and posted under your name in the huddle's transcript, one message each time you pause. The audio goes directly to the people in the call. While you are in a huddle, **Record** is off. Only your own voice is written down. The first time, macOS asks to let HyperIdle use the microphone and speech recognition, and Dictation must be on (System Settings → Keyboard → Dictation).
 
 ---
 

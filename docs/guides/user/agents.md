@@ -28,7 +28,7 @@ Adding and editing use the same form in a dialog over the page.
 
 ## Adding an agent
 
-On a [team's page](./running-your-team.md#the-team-page), press **Add someone to …**. Give it a **Name**, fill in **What it does** and **Discipline**, and choose who it **Works for**. An agent that works for you can run on your desktop app. An agent that works for the team can be handed work and changed by anyone in it. The person shown under **Runs its agents** runs the team's agents by default. If the agent is yours or works for your whole team, **Move here** on its page lets you bring it to this desktop app.
+On a [team's page](./running-your-team.md#the-team-page), press **Add someone to …**. Give it a **Name** and choose who it **Works for**. **What it does** and **Discipline** are optional. An agent that works for you can run on your desktop app. An agent that works for the team can be handed work and changed by anyone in it. The person shown under **Runs its agents** runs the team's agents by default. If an agent that works for you or your team lives elsewhere, open its page in the desktop app and press **Move here** to bring it to this computer.
 
 Its instructions are a document, written next: the new agent's page offers **Write its instructions**, which opens the document in edit mode. Anything an agent is told at length — instructions, skills, what one of its reasons makes it do — is a document like any other in [Knowledge](./knowledge.md).
 
@@ -43,7 +43,7 @@ Mention an agent with `@` to call it into a thread, or hand it a task. It can st
 - **At a time** — for example every week on Monday at 08:00.
 - **When something happens** — a task is created or changes, a thread starts or gets a message, a document is created or changes, someone joins the team.
 
-Name what these reasons make it do. That name becomes a document you write next, which the agent reads when it runs for that reason. Each reason you add has a switch to turn it off.
+Name what these reasons make it do. That name becomes a document you write next, which the agent reads when it runs for that reason. To turn a reason off or back on, reopen **Add a time or an event**, flip its switch, and press **Save**.
 
 ---
 

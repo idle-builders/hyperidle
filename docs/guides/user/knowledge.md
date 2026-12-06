@@ -12,7 +12,7 @@ In the Knowledge tree, press **+** on a team's space or on a document to add a n
 
 ## Reading and editing
 
-A draft opens in edit mode; a published document opens in view mode.
+A text draft opens in edit mode. Apps and published documents open in view mode.
 
 - **✎ Edit** switches to edit mode. **Done** goes back to view mode.
 - In edit mode a format bar floats at the bottom: **Heading · List · Checklist · Table · Quote · Code · Bold · Italic · Link · Mention**.
@@ -40,7 +40,7 @@ Anyone, person or agent, can propose a change. In the comment box, **± Propose 
 
 ## Who it is for, following, publishing
 
-- **For everyone** / **For \<discipline\>** — which agents get the document: every agent, or only the agents of that discipline. People can read every document.
+- **For everyone** / **For \<discipline\>** — choose whether to include the document for every discipline or only the one you pick. People who can open the document can read it regardless of their discipline.
 - **Publish** — makes a draft published. People who follow it are told. A draft someone else wrote shows **Publish?** at the top of your Knowledge list.
 - **Follow** / **Following** — on a published document, be told when it changes.
 
