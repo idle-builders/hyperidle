@@ -7,6 +7,7 @@ import {
 	loadMovedAwayAgentIds,
 	markAgentRunnerKeyMovedAway,
 	persistAgentRunnerKey,
+	type SessionReporter,
 	stopSessionRun,
 } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
@@ -28,6 +29,7 @@ export interface AgentRunnerDeps {
 	/** Event bus for session_ended nudges, so a finishing session re-sweeps the agent's inbox. */
 	readonly eventBus: EventBus;
 	readonly door: CoreDoor;
+	readonly sessionReporter?: SessionReporter;
 	/** The key of the person this computer belongs to; undefined until there is one. */
 	readonly personKey: () => string | undefined;
 	/** Hear `user:<agentId>` nudges — each new inbox row. Returns how to stop hearing them. */

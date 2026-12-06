@@ -156,6 +156,53 @@ export async function cancelAllPendingForAgent(
 		.returning({ id: agentSessionRequests.id });
 	return cancelled.length;
 }
+/** Cancel queued retries and find the local attempt that can still stop its harness. */
+export function stopRetryForSession(
+	db: RunnerDb,
+	agentId: string,
+	serverSessionId: string,
+	now: string,
+): Promise<{ runningRow?: AgentSessionRequest; cancelledRetry?: AgentSessionRequest }> {
+	const filter = and(
+		eq(agentSessionRequests.agentId, agentId),
+		or(
+			eq(agentSessionRequests.serverSessionId, serverSessionId),
+			eq(agentSessionRequests.sessionId, serverSessionId),
+		),
+	);
+	const runningFilter = and(filter, eq(agentSessionRequests.status, "running"));
+	return db.transaction(async (tx) => {
+		// If a claim becomes running before cancellation wins, the update below can still stop it.
+		const cancelled = await tx
+			.update(agentSessionRequests)
+			.set({
+				status: "cancelled",
+				claimToken: null,
+				claimExpiresAt: null,
+				claimedBy: null,
+				claimedAt: null,
+				updatedAt: now,
+			})
+			.where(and(filter, inArray(agentSessionRequests.status, ["pending", "claimed"])))
+			.returning();
+		const cancelledRetry = cancelled.find((row) => row.serverSessionId === serverSessionId);
+		const [runningRow] = await tx
+			.update(agentSessionRequests)
+			.set({ terminationReason: "user_done", terminationRequestedAt: now, updatedAt: now })
+			.where(and(runningFilter, isNull(agentSessionRequests.terminationReason)))
+			.returning();
+		if (runningRow || !cancelledRetry) return { runningRow, cancelledRetry };
+
+		// An already stopping attempt still owns the final server report.
+		const [stoppingRow] = await tx
+			.select()
+			.from(agentSessionRequests)
+			.where(runningFilter)
+			.limit(1);
+		return { runningRow: stoppingRow, cancelledRetry };
+	});
+}
+
 async function hasActiveRequestClaimInternal(
 	db: RunnerDb,
 	input: { readonly requestId: string; readonly claimToken: string; readonly now: Date },
@@ -705,7 +752,9 @@ export async function requeueRun(
 		attemptCount: nextAttempt,
 		retryAfter,
 		// Store the previous run's error so the next attempt can detect same-error-twice.
-		errorMessage: options.previousError ?? null,
+		previousError: options.previousError ?? null,
+		// @lore: serverSessionId carry — first attempt's runner session UUID so later attempts report to the same server session.
+		serverSessionId: original.serverSessionId ?? original.sessionId,
 		createdAt: ts,
 		updatedAt: ts,
 	};

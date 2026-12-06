@@ -11,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	agentSessions,
 	type HyperIdleDb,
 	inbox,
 	messages,
@@ -536,6 +537,65 @@ describe("an agent acts on its inbox", () => {
 			});
 			expect(reply?.threadId).toBe(sent.thread.id);
 		});
+	}, 25_000);
+
+	test("stopping a waiting retry ends the shared session without another run or a note", async () => {
+		const sessionId = "shared-session-waiting";
+		const retryId = "request-waiting-retry";
+		const now = new Date().toISOString();
+		const runnerDbDir = path.join(tempDataDir, "runner-pg");
+		await applyRunnerMigrations(runnerDbDir, RUNNER_MIGRATIONS_FOLDER);
+		const seeded = await createPgliteRunnerDb(runnerDbDir);
+		try {
+			await seeded.db.insert(agentSessionRequests).values({
+				id: retryId,
+				sourceKind: "subscription",
+				sourceId: "waiting-fire",
+				streamId: "subscription:waiting-fire",
+				agentId: BUILDER,
+				teamId: TEAM,
+				promptMode: "subscription",
+				idempotencyKey: retryId,
+				sourceCorrelationJson: JSON.stringify({ subscriptionId: "waiting-sub", teamId: TEAM }),
+				status: "pending",
+				retryAfter: new Date(Date.now() + 3_600_000).toISOString(),
+				attemptCount: 1,
+				serverSessionId: sessionId,
+				createdAt: now,
+				updatedAt: now,
+			});
+		} finally {
+			await seeded.close();
+		}
+
+		await withWorld(answersPong, async (world, db) => {
+			await db.insert(agentSessions).values({ id: sessionId, agentId: BUILDER, state: "queued" });
+			await asPerson(world, "stop_session", { id: sessionId });
+			await world.runner.start();
+			await waitFor("stop inbox row to be read", async () =>
+				(await inboxOf(db, BUILDER)).find((row) => row.objectId === sessionId && row.readAt),
+			);
+
+			expect(await db.select().from(agentSessions)).toEqual([
+				expect.objectContaining({
+					id: sessionId,
+					state: "ended",
+					outcome: "stopped",
+					failureReason: null,
+				}),
+			]);
+			expect(world.runs).toEqual([]);
+			expect(await db.select().from(messages).where(eq(messages.senderId, BUILDER))).toEqual([]);
+		});
+
+		const stored = await createPgliteRunnerDb(runnerDbDir);
+		try {
+			expect(await stored.db.select().from(agentSessionRequests)).toEqual([
+				expect.objectContaining({ id: retryId, status: "cancelled", sessionId: null }),
+			]);
+		} finally {
+			await stored.close();
+		}
 	}, 25_000);
 
 	test("when a thread turn is refused admission, the agent posts a notice only when humans are in the thread", async () => {

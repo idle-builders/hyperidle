@@ -10,7 +10,7 @@ import type {
 	ServerSessionOutcome,
 	ServerSessionState,
 } from "@hyperidle/domain-model";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 
 export type SessionRow = typeof agentSessions.$inferSelect;
 
@@ -85,10 +85,22 @@ export async function upsertSession(
 				...(values.state === "running" ? { startedAt: now } : {}),
 				...(values.state === "ended" ? { endedAt: now } : {}),
 			},
+			// @lore: guard prevents a late detached queued/running report from reopening a session already ended by the retry give-up path.
+			setWhere: ne(agentSessions.state, "ended"),
 		})
 		.returning();
 	const row = rows[0];
-	if (!row) throw new Error(`upsertSession: no row returned for id=${values.id}`);
+	if (!row) {
+		// setWhere guard blocked the update — session is already ended. Return it unchanged.
+		const existing = await exec
+			.select()
+			.from(agentSessions)
+			.where(eq(agentSessions.id, values.id))
+			.limit(1);
+		const existingRow = existing[0];
+		if (!existingRow) throw new Error(`upsertSession: no row for id=${values.id}`);
+		return toServerSession(existingRow);
+	}
 	return toServerSession(row);
 }
 

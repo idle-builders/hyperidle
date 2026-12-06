@@ -387,3 +387,59 @@ describe("inbox busy check", () => {
 		expect(await countQueuedRequests(runnerDb)).toBe(2);
 	});
 });
+
+test("stops the shared server session when only a pending retry remains", async ({
+	runnerDb,
+	eventBus,
+}) => {
+	const sessionId = "shared-session";
+	await runnerDb.insert(agentSessionRequests).values({
+		id: "pending-retry",
+		agentId: AGENT_ID,
+		sourceKind: "task",
+		sourceId: TASK_ID,
+		taskId: TASK_ID,
+		streamId: `task:${TASK_ID}`,
+		idempotencyKey: "pending-retry",
+		sourceCorrelationJson: JSON.stringify({ taskId: TASK_ID, teamId: TEAM_ID }),
+		payloadJson: JSON.stringify({ callingThreadId: THREAD_ID }),
+		promptMode: "task",
+		status: "pending",
+		attemptCount: 1,
+		serverSessionId: sessionId,
+		createdAt: NOW,
+		updatedAt: NOW,
+	});
+	const reports: unknown[] = [];
+	const giveUpNotes: unknown[] = [];
+	eventBus.on("run_failed_permanently", (event) => giveUpNotes.push(event));
+	const deps = {
+		db: runnerDb,
+		eventBus,
+		door: makeDoor(),
+		sessionReporter: {
+			async report(input: unknown) {
+				reports.push(input);
+			},
+		},
+	};
+	const row: InboxRowView = { ...taskRunRow, reason: "stop", objectId: sessionId };
+
+	await actOnInboxRow(deps, makeAgent(), row);
+	await actOnInboxRow(deps, makeAgent(), row);
+
+	expect(await runnerDb.select().from(agentSessionRequests)).toEqual([
+		expect.objectContaining({ id: "pending-retry", status: "cancelled", sessionId: null }),
+	]);
+	expect(reports).toEqual([
+		{
+			agentId: AGENT_ID,
+			sessionId,
+			taskId: TASK_ID,
+			threadId: THREAD_ID,
+			state: "ended",
+			outcome: "stopped",
+		},
+	]);
+	expect(giveUpNotes).toEqual([]);
+});

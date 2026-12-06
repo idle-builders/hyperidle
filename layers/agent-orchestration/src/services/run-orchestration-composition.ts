@@ -232,14 +232,17 @@ const sessionLifecyclePort: SessionLifecycleRuntime = {
 			},
 		);
 	},
-	async crashSession(db: RunnerDb, eventBus: EventBus, context: SessionContextPort) {
-		await transitionRunInternal(
-			{ db, eventBus, ports: transitionPorts },
-			{
-				target: "session",
-				context: context as TransitionContext,
-				disposition: "crash",
-			},
+	async crashSession(db: RunnerDb, eventBus: EventBus, context: SessionContextPort, errorMessage) {
+		return (
+			(await transitionRunInternal(
+				{ db, eventBus, ports: transitionPorts },
+				{
+					target: "session",
+					context: context as TransitionContext,
+					disposition: "crash",
+					errorMessage,
+				},
+			)) === true
 		);
 	},
 };

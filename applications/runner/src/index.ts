@@ -427,15 +427,14 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				}
 			: undefined,
 	});
-	const runRuntime = await composition.startRuntime(
-		composition.runtimeDeps(runnerDb, eventBus, {
-			runtime: {
-				db: runnerDb,
-				eventBus,
-				adapterPool: agentExecution.adapters.pool,
-			},
-		}),
-	);
+	const runtimeDeps = composition.runtimeDeps(runnerDb, eventBus, {
+		runtime: {
+			db: runnerDb,
+			eventBus,
+			adapterPool: agentExecution.adapters.pool,
+		},
+	});
+	const runRuntime = await composition.startRuntime(runtimeDeps);
 
 	// Agent runner — forward reference: keyFor is called inside subscribeInbox which is
 	// invoked only after runner is fully initialized (activateAgent sets the key first).
@@ -443,6 +442,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		db: runnerDb,
 		eventBus,
 		door,
+		sessionReporter: runtimeDeps.ports?.sessionReporter,
 		personKey: () => deps.personKey,
 		subscribeInbox: (agentId, onNudge) => {
 			const key = runner?.keyFor(agentId);
