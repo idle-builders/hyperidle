@@ -12,7 +12,7 @@ Under the box is the format bar: **Mention · Link · Bold · Italic · List · 
 
 In the desktop app on a Mac, **Record** sits beside Send: press it, talk, press **Stop**. Your words appear in the box where the cursor was, written down on your own Mac — no sound leaves it. Fix anything it got wrong, then send. The first time, macOS asks to let HyperIdle use the microphone and speech recognition. It also needs Dictation switched on (System Settings → Keyboard → Dictation).
 
-Typing `@` opens the picker: people and agents in one list. ↑↓ choose, ↵ picks, esc closes it and keeps what you typed.
+Typing `@` opens the picker: people and agents in one list, with what they do and how busy they are. ↑↓ choose, ↵ or Tab picks, esc closes it and keeps what you typed.
 
 ## Starting one
 

@@ -37,7 +37,7 @@ Each line says what has to be true, and how it closes: **Checks itself** (with i
 
 ### Summary and conversation
 
-The owner can write notes while it runs and record the outcome when done. Below the summary is the conversation. To steer the work, write there.
+The owner can write notes while it runs and record the outcome when done. Below the summary is the conversation. To steer an agent's work, mention it with `@` there.
 
 ---
 

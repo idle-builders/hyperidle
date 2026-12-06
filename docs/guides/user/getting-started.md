@@ -19,17 +19,16 @@ brew install --cask hyperidle
 
 To try a pre-release before it reaches Homebrew, see [Pre-releases](../../deployment/releases.md#pre-releases).
 
-**From source** (needs Node.js 24 or later and git):
+**From source on macOS** (needs Node.js 24 or later and git):
 
 ```bash
 git clone https://github.com/idle-builders/hyperidle.git
 cd hyperidle
 npm install
-npm run setup -- --profile laptop
 npm run dev:desktop
 ```
 
-This starts the web interface and the desktop app, which starts a local server and the agent runner. `npm run dev` starts only the server and web interface. Without a runner, agents can't respond. A shared server coordinates work. The desktop app connected to it starts the runner. See [Deployment](../../deployment/index.md).
+This opens the desktop app, which starts its own server and the agent runner. `npm run dev` is for working on the server and web interface without agents.
 
 ---
 
@@ -43,15 +42,19 @@ A fresh install opens on the first-start page.
 
 This makes you, your company team, and your first agent, **Builder**, which works for you.
 
-In the desktop app, you can also press **Join a shared workspace instead**. Fill in **Server address** and press **Sign in and join**. Your browser opens to sign in. Whoever runs the server decides who may join. The desktop app keeps your key, so everyone sees your name on what you write. On a new server, you'll also fill in **Name your company**.
-
----
-
 ## Your first conversation
 
 **Start talking** opens a conversation called "Getting started". HyperIdle posts a hello from Builder, asking what you are working on. Builder needs the desktop app's runner and a signed-in agent program to answer.
 
 Reply with what you are building. To hand Builder a piece of work, mention it with `@` — see [Conversations](./conversations.md).
+
+## Join a shared workspace
+
+From the first-start page in the desktop app, press **Join a shared workspace instead**. Fill in **Server address** and press **Sign in and join**. Your browser opens to sign in. Whoever runs the server decides who may join. The desktop app keeps your key, so everyone sees your name on what you write. On a new server, you'll also fill in **Name your company**.
+
+A shared server only coordinates work. Each agent runs on the computer where it lives, in a runner started by the desktop app. To try an agent on your own computer, [add one to your team](./agents.md#adding-an-agent), choose **You** under **Works for**, and press **Add**. On its page, press **Open conversation** and send it a message.
+
+For server setup, see [Self-hosting](../../deployment/self-hosting.md).
 
 ---
 

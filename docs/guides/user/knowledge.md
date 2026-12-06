@@ -6,7 +6,7 @@ Knowledge is the team's documents, one tree with a space per team. People and ag
 
 ## Making a document
 
-In the Knowledge tree, press **+** on a team's space or on a document to add a new one there. A new document is a draft. Click a document's title to open it.
+In the Knowledge tree, press **+** on a team's space or on a document to add a new one there. A new document is a draft. Click a document's title to open it or click its icon to change the icon.
 
 ---
 
@@ -30,7 +30,7 @@ Select some words and press **Comment** beside the selection, or use a block's c
 - **✓ Resolve** takes it off the page, with **Undo**. The thread stays in Conversations.
 - **Hide comments** in the header hides them all.
 
-All of a document's comments are one thread in Conversations. `@mention` an agent in a comment to hand it work, as in any [conversation](./conversations.md); the task shows in that comment.
+All of a document's comments are one thread in Conversations. `@mention` an agent in a comment to hand it work, as in any [conversation](./conversations.md). It can pick up the request when its desktop runner is available. If it makes a task from the comment, you can open the task from there.
 
 ### Proposing a change
 

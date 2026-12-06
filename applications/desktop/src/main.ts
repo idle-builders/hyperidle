@@ -646,20 +646,15 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 			process.env.HYPERIDLE_STATIC_DIR = staticDir;
 		}
 	}
-	if (IS_DEV) {
-		process.env.PORT = "3001";
-	}
-
 	log("boot:local starting server", {
 		DATABASE_URL: dbPath,
 		HYPERIDLE_STATIC_DIR: process.env.HYPERIDLE_STATIC_DIR ?? "(unset)",
 		HYPERIDLE_BUNDLED_PLUGINS_DIR: process.env.HYPERIDLE_BUNDLED_PLUGINS_DIR,
-		PORT: process.env.PORT ?? "(default)",
 	});
 
 	let handle: Awaited<ReturnType<typeof startServer>>;
 	try {
-		handle = await startServer();
+		handle = await startServer(IS_DEV ? 3001 : 0);
 	} catch (err) {
 		log("boot:local server start FAILED", {
 			error: (err as Error).message,

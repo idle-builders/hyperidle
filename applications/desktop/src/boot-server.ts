@@ -5,8 +5,9 @@ export type { ServerHandle };
 // @lore: desktop server — must bind 127.0.0.1; omitting hostname listens on all interfaces and exposes the desktop API to the network
 const LOOPBACK = "127.0.0.1";
 
-export function startServer(): Promise<ServerHandle> {
-	return _createServer(0, {
+/** Port 0 picks a free port; dev passes 3001 because the web dev server proxies the API there. */
+export function startServer(port = 0): Promise<ServerHandle> {
+	return _createServer(port, {
 		hostname: LOOPBACK,
 	});
 }
