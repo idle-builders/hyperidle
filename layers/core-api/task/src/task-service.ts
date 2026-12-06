@@ -629,6 +629,7 @@ export async function addTaskTokens(
 		.select({ tokensActualJson: tasks.tokensActualJson })
 		.from(tasks)
 		.where(eq(tasks.id, taskId))
+		.for("update")
 		.limit(1);
 	const existing = row?.tokensActualJson
 		? (JSON.parse(row.tokensActualJson) as Record<string, number>)

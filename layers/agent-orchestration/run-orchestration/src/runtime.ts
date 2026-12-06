@@ -363,6 +363,7 @@ async function runClaimedRequest(
 		if (options.completion === "admit") {
 			// Captured before the detached async block so closure sees it even after the outer scope ends.
 			const capturedServerSessionId = effectiveServerSessionId;
+			const capturedAdmitted = admitted;
 			let signalStarted!: () => void;
 			const started = new Promise<void>((resolve) => {
 				signalStarted = resolve;
@@ -372,7 +373,7 @@ async function runClaimedRequest(
 				.then(async (result) => {
 					const serverOutcome = runnerOutcomeToServer(result.outcome);
 					if (serverOutcome !== "failed") {
-						const notes = await readSessionNotes(deps.db, admitted?.sessionId ?? "");
+						const notes = await readSessionNotes(deps.db, capturedAdmitted.sessionId);
 						await ports.sessionReporter?.report({
 							agentId: request.agentId,
 							sessionId: capturedServerSessionId,
