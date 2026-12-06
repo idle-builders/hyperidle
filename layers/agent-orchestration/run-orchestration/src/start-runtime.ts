@@ -47,11 +47,13 @@ async function recoverRunningRequests(
 				: { claimToken: request.claimToken ?? undefined }),
 			failureCode: "RUNTIME_LOST",
 		});
-		// Report each lost session to the server so it doesn't stay "running" indefinitely.
-		if (request.sessionId) {
+		// Report the server session as ended. Use serverSessionId when set (retry run);
+		// fall back to sessionId for the first attempt.
+		const recoverySessionId = request.serverSessionId ?? request.sessionId;
+		if (recoverySessionId) {
 			await ports.sessionReporter?.report({
 				agentId: request.agentId,
-				sessionId: request.sessionId,
+				sessionId: recoverySessionId,
 				taskId: request.taskId ?? null,
 				threadId: extractCallingThreadId(request.payloadJson),
 				state: "ended",
@@ -338,6 +340,19 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				// No scope paused: release any probes this request opened
 				pausedScopes.releaseProbe(requestId);
 				if (request.attemptCount >= 1) {
+					// @lore: serverSessionId give-up — report to the original server session so the team sees one session per run end as failed
+					const giveUpSessionId = request.serverSessionId ?? request.sessionId;
+					if (giveUpSessionId) {
+						await ports.sessionReporter?.report({
+							agentId: request.agentId,
+							sessionId: giveUpSessionId,
+							taskId: request.taskId ?? null,
+							threadId: extractCallingThreadId(request.payloadJson),
+							state: "ended",
+							outcome: "failed",
+							failureReason: "It ran but did not finish. I stopped retrying.",
+						});
+					}
 					eventBus.emit({
 						type: "run_failed_permanently",
 						streamId: requestStreamId,
@@ -367,6 +382,21 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				isRunNoRetry(resolvedErrorMessage) ||
 				request.attemptCount >= RUN_GIVE_UP_AFTER
 			) {
+				// @lore: serverSessionId give-up — report to the original server session so the team sees one session per run end as failed
+				const giveUpSessionId = request.serverSessionId ?? request.sessionId;
+				if (giveUpSessionId) {
+					await ports.sessionReporter?.report({
+						agentId: request.agentId,
+						sessionId: giveUpSessionId,
+						taskId: request.taskId ?? null,
+						threadId: extractCallingThreadId(request.payloadJson),
+						state: "ended",
+						outcome: "failed",
+						failureReason:
+							sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
+							"unknown reason",
+					});
+				}
 				eventBus.emit({
 					type: "run_failed_permanently",
 					streamId: requestStreamId,

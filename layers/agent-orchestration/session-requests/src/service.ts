@@ -706,6 +706,8 @@ export async function requeueRun(
 		retryAfter,
 		// Store the previous run's error so the next attempt can detect same-error-twice.
 		errorMessage: options.previousError ?? null,
+		// @lore: serverSessionId carry — first attempt's runner session UUID so later attempts report to the same server session.
+		serverSessionId: original.serverSessionId ?? original.sessionId,
 		createdAt: ts,
 		updatedAt: ts,
 	};

@@ -69,6 +69,11 @@ export const agentSessionRequests = pgTable(
 		attemptCount: integer("attempt_count").notNull().default(0),
 		/** ISO timestamp after which the runner may claim this row again (NULL = ready now). */
 		retryAfter: text("retry_after"),
+		/**
+		 * @lore: serverSessionId — first attempt's runner session UUID copied to all retries so the team sees one session per run.
+		 * NULL on first attempt (server session ID = that attempt's sessionId); set on retry rows.
+		 */
+		serverSessionId: text("server_session_id"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},

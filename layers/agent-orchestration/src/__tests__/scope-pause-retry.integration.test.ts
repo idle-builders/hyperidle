@@ -26,6 +26,7 @@ import { expect, test } from "../__testing__/test-fixtures.js";
 import {
 	buildRunOrchestrationComposition,
 	type ProvisionSessionDeps,
+	type SessionReportInput,
 } from "../services/run-orchestration-composition.js";
 
 // Real error text captured from the claude harness binary (claude.ts harness-errors fixture).
@@ -49,6 +50,33 @@ function makeAdapter(config: { failTimes: number }) {
 					yield {
 						type: "error" as const,
 						message: CLAUDE_NOT_LOGGED_IN,
+						code: "CliStderr",
+					};
+				}
+			},
+		}),
+		stopSession: async () => ({ outcome: "completed" as const, tokenUsage: { byTier: {} } }),
+		getCapabilities: () => ({
+			preCompactionTrigger: false,
+			subAgents: false,
+			modelProviders: [],
+			mcpSupport: false,
+			returnEnforcement: "none" as const,
+		}),
+	};
+}
+
+function makeRunFailThenSucceedAdapter(failTimes: number) {
+	let callCount = 0;
+	return {
+		startSession: async (c: { sessionId: string }) => ({ sessionId: c.sessionId }),
+		streamEvents: () => ({
+			async *[Symbol.asyncIterator]() {
+				const n = callCount++;
+				if (n < failTimes) {
+					yield {
+						type: "error" as const,
+						message: `runner crashed attempt ${n}`,
 						code: "CliStderr",
 					};
 				}
@@ -121,6 +149,7 @@ function startRuntime(
 	eventBus: EventBus,
 	adapter: unknown,
 	onAccountTrouble?: (agentId: string, reason: string) => void,
+	reportSession?: (input: SessionReportInput) => Promise<void>,
 ) {
 	const composition = buildRunOrchestrationComposition({
 		harnessRuntime: {
@@ -140,6 +169,7 @@ function startRuntime(
 		} as never,
 		returnStatusTool: { forRegistry: vi.fn(() => ({ name: "return_status" })) } as never,
 		onAccountTrouble,
+		reportSession,
 	});
 	const base = composition.runtimeDeps(db, eventBus);
 	return composition.startRuntime(
@@ -319,6 +349,242 @@ describe("scope-based pause and retry", () => {
 				// emits run_failed_permanently.
 				expect(permanentlyFailed).toHaveLength(1);
 				expect(permanentlyFailed[0]?.agentId).toBe("agent-run-scope");
+			} finally {
+				await runtime.dispose();
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("one server session per run", () => {
+	test("fail twice then succeed → all reports share one sessionId, final ended completed", async ({
+		db,
+		runnerDb,
+	}) => {
+		vi.useFakeTimers();
+		try {
+			await db.insert(teams).values({
+				id: TEAM,
+				name: "One Session",
+				createdAt: new Date().toISOString(),
+			});
+			await seedAgent(db, runnerDb, "agent-one-session-a", "claude");
+
+			const permanentlyFailed: RunFailedPermanentlyEvent[] = [];
+			const eventBus = new EventBus();
+			eventBus.on("run_failed_permanently", (e) => permanentlyFailed.push(e));
+
+			const reports: SessionReportInput[] = [];
+			// Fails 2 times with run-kind errors (different messages), then succeeds.
+			const adapter = makeRunFailThenSucceedAdapter(2);
+
+			await seedRequest(
+				runnerDb,
+				"req-one-session-a",
+				"agent-one-session-a",
+				"2026-01-01T00:00:01.000Z",
+			);
+
+			const runtime = await startRuntime(runnerDb, eventBus, adapter, undefined, async (input) => {
+				reports.push(input);
+			});
+			try {
+				// Attempt 0 runs and fails; request row becomes terminal.
+				await vi.waitFor(
+					async () => {
+						const row = await requestRow(runnerDb, "req-one-session-a");
+						return row?.status === "completed";
+					},
+					{ timeout: 5_000 },
+				);
+				expect(permanentlyFailed).toHaveLength(0);
+
+				// Advance past first backoff (30 s) → attempt 1 runs and fails.
+				await vi.advanceTimersByTimeAsync(31_000);
+				expect(permanentlyFailed).toHaveLength(0);
+
+				// Advance past second backoff (120 s) → attempt 2 runs and succeeds.
+				await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+
+				// Wait for the final ended-completed report.
+				await vi.waitFor(
+					() => {
+						expect(reports.some((r) => r.state === "ended" && r.outcome === "completed")).toBe(
+							true,
+						);
+					},
+					{ timeout: 5_000 },
+				);
+
+				// All reports must share the same sessionId (the first attempt's runner session UUID).
+				const ids = reports.map((r) => r.sessionId).filter(Boolean);
+				expect(ids.length).toBeGreaterThan(0);
+				const firstId = ids[0];
+				for (const id of ids) {
+					expect(id).toBe(firstId);
+				}
+
+				// Exactly one ended-completed.
+				const endedCompleted = reports.filter(
+					(r) => r.state === "ended" && r.outcome === "completed",
+				);
+				expect(endedCompleted).toHaveLength(1);
+
+				// No permanent failure.
+				expect(permanentlyFailed).toHaveLength(0);
+			} finally {
+				await runtime.dispose();
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("give up after retries → all reports share one sessionId, final ended failed, one note", async ({
+		db,
+		runnerDb,
+	}) => {
+		vi.useFakeTimers();
+		try {
+			await db.insert(teams).values({
+				id: TEAM,
+				name: "One Session",
+				createdAt: new Date().toISOString(),
+			});
+			await seedAgent(db, runnerDb, "agent-one-session-b", "claude");
+
+			const permanentlyFailed: RunFailedPermanentlyEvent[] = [];
+			const eventBus = new EventBus();
+			eventBus.on("run_failed_permanently", (e) => permanentlyFailed.push(e));
+
+			const reports: SessionReportInput[] = [];
+			// Always fails with unique run-kind errors.
+			const adapter = makeUniqueErrorAdapter();
+
+			await seedRequest(
+				runnerDb,
+				"req-one-session-b",
+				"agent-one-session-b",
+				"2026-01-01T00:00:01.000Z",
+			);
+
+			const runtime = await startRuntime(runnerDb, eventBus, adapter, undefined, async (input) => {
+				reports.push(input);
+			});
+			try {
+				// Attempt 0 runs and fails.
+				await vi.waitFor(
+					async () => {
+						const row = await requestRow(runnerDb, "req-one-session-b");
+						return row?.status === "completed";
+					},
+					{ timeout: 5_000 },
+				);
+				expect(permanentlyFailed).toHaveLength(0);
+
+				// Advance past first backoff → attempt 1.
+				await vi.advanceTimersByTimeAsync(31_000);
+				expect(permanentlyFailed).toHaveLength(0);
+
+				// Advance past second backoff → attempt 2 (give-up).
+				await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+
+				// Wait for the give-up event and final ended-failed report.
+				await vi.waitFor(
+					() => {
+						expect(permanentlyFailed).toHaveLength(1);
+					},
+					{ timeout: 5_000 },
+				);
+				await vi.waitFor(
+					() => {
+						expect(reports.some((r) => r.state === "ended" && r.outcome === "failed")).toBe(true);
+					},
+					{ timeout: 5_000 },
+				);
+
+				// All reports must share one sessionId.
+				const ids = reports.map((r) => r.sessionId).filter(Boolean);
+				expect(ids.length).toBeGreaterThan(0);
+				const firstId = ids[0];
+				for (const id of ids) {
+					expect(id).toBe(firstId);
+				}
+
+				// Exactly one ended-failed report (the give-up path in start-runtime.ts).
+				const endedFailed = reports.filter((r) => r.state === "ended" && r.outcome === "failed");
+				expect(endedFailed).toHaveLength(1);
+
+				// Exactly one chat note.
+				expect(permanentlyFailed).toHaveLength(1);
+			} finally {
+				await runtime.dispose();
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("account pause over backoffs → all reports share one sessionId", async ({
+		db,
+		runnerDb,
+	}) => {
+		vi.useFakeTimers();
+		try {
+			await db.insert(teams).values({
+				id: TEAM,
+				name: "One Session",
+				createdAt: new Date().toISOString(),
+			});
+			await seedAgent(db, runnerDb, "agent-one-session-c", "claude");
+
+			const eventBus = new EventBus();
+			const reports: SessionReportInput[] = [];
+			// Account error once, then succeeds.
+			const adapter = makeAdapter({ failTimes: 1 });
+
+			await seedRequest(
+				runnerDb,
+				"req-one-session-c",
+				"agent-one-session-c",
+				"2026-01-01T00:00:01.000Z",
+			);
+
+			const runtime = await startRuntime(runnerDb, eventBus, adapter, undefined, async (input) => {
+				reports.push(input);
+			});
+			try {
+				// Attempt 0 fails with account error; scope paused 30 s.
+				await vi.waitFor(
+					async () => {
+						const row = await requestRow(runnerDb, "req-one-session-c");
+						return row?.status === "completed";
+					},
+					{ timeout: 5_000 },
+				);
+
+				// Advance past account backoff → attempt 1 succeeds.
+				await vi.advanceTimersByTimeAsync(31_000);
+
+				// Wait for ended-completed on attempt 1.
+				await vi.waitFor(
+					() => {
+						expect(reports.some((r) => r.state === "ended" && r.outcome === "completed")).toBe(
+							true,
+						);
+					},
+					{ timeout: 5_000 },
+				);
+
+				// All reports must share one sessionId.
+				const ids = reports.map((r) => r.sessionId).filter(Boolean);
+				expect(ids.length).toBeGreaterThan(0);
+				const firstId = ids[0];
+				for (const id of ids) {
+					expect(id).toBe(firstId);
+				}
 			} finally {
 				await runtime.dispose();
 			}

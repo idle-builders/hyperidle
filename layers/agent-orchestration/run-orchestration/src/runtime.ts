@@ -316,6 +316,9 @@ async function runClaimedRequest(
 ): Promise<RunResult> {
 	let admitted: AdmittedRun | null = null;
 	let reservedSessionId: string | null = null;
+	// @lore: effectiveServerSessionId — first attempt uses its own runner session UUID (set after reserveOrAdoptSession);
+	// retry rows carry serverSessionId from requeueRun so all attempts report to the same server session.
+	let effectiveServerSessionId: string | null = request.serverSessionId ?? null;
 	try {
 		if (
 			!(
@@ -334,9 +337,13 @@ async function runClaimedRequest(
 			ports,
 		);
 		reservedSessionId = reserved.sessionId;
+		// First attempt has no serverSessionId; use the new runner session as the server session.
+		if (!effectiveServerSessionId) {
+			effectiveServerSessionId = reservedSessionId;
+		}
 		await ports.sessionReporter?.report({
 			agentId: request.agentId,
-			sessionId: reservedSessionId,
+			sessionId: effectiveServerSessionId,
 			taskId: request.taskId ?? null,
 			threadId: extractCallingThreadId(request.payloadJson),
 			state: "queued",
@@ -350,14 +357,14 @@ async function runClaimedRequest(
 		});
 		await ports.sessionReporter?.report({
 			agentId: request.agentId,
-			sessionId: admitted.sessionId,
+			sessionId: effectiveServerSessionId,
 			taskId: request.taskId ?? null,
 			threadId: extractCallingThreadId(request.payloadJson),
 			state: "running",
 		});
 		if (options.completion === "admit") {
 			// Captured before the detached async block so closure sees it even after the outer scope ends.
-			const detachedSessionId = admitted.sessionId;
+			const capturedServerSessionId = effectiveServerSessionId;
 			let signalStarted!: () => void;
 			const started = new Promise<void>((resolve) => {
 				signalStarted = resolve;
@@ -365,22 +372,37 @@ async function runClaimedRequest(
 			void ports.sessionProvisioner
 				.runSession(deps, provisionParams, admitted, signalStarted)
 				.then(async (result) => {
-					const notes = await readSessionNotes(deps.db, detachedSessionId);
-					await ports.sessionReporter?.report({
-						agentId: request.agentId,
-						sessionId: detachedSessionId,
-						taskId: request.taskId ?? null,
-						threadId: extractCallingThreadId(request.payloadJson),
-						state: "ended",
-						outcome: runnerOutcomeToServer(result.outcome),
-						handoverNotes: notes,
-						tokensJson: metricsToTokensJson(result.metrics),
-						...(sessionFailureReason(result.outcome, null, result.errorMessage) !== null
-							? {
-									failureReason: sessionFailureReason(result.outcome, null, result.errorMessage),
-								}
-							: {}),
-					});
+					const serverOutcome = runnerOutcomeToServer(result.outcome);
+					const isTerminal = serverOutcome !== "failed";
+					if (isTerminal) {
+						// Success or user-stop: end the server session once with final outcome and notes.
+						const notes = await readSessionNotes(deps.db, admitted?.sessionId ?? "");
+						await ports.sessionReporter?.report({
+							agentId: request.agentId,
+							sessionId: capturedServerSessionId,
+							taskId: request.taskId ?? null,
+							threadId: extractCallingThreadId(request.payloadJson),
+							state: "ended",
+							outcome: serverOutcome,
+							handoverNotes: notes,
+							tokensJson: metricsToTokensJson(result.metrics),
+							...(sessionFailureReason(result.outcome, null, result.errorMessage) !== null
+								? {
+										failureReason: sessionFailureReason(result.outcome, null, result.errorMessage),
+									}
+								: {}),
+						});
+					} else {
+						// Crash or not_returned: leave session in "queued" so the retry shows as waiting.
+						// The event listener will report "ended" when retries are exhausted (give-up).
+						await ports.sessionReporter?.report({
+							agentId: request.agentId,
+							sessionId: capturedServerSessionId,
+							taskId: request.taskId ?? null,
+							threadId: extractCallingThreadId(request.payloadJson),
+							state: "queued",
+						});
+					}
 					await ports.sessionLifecycle.transitionAgentRunLifecycle(deps.db, deps.eventBus, {
 						requestId: request.id,
 						state: "completed",
@@ -392,18 +414,17 @@ async function runClaimedRequest(
 					logger.error("Detached run failed", {
 						agentId: request.agentId,
 						requestId: request.id,
-						sessionId: detachedSessionId,
+						sessionId: admitted?.sessionId,
 						errorName: err instanceof Error ? err.name : typeof err,
 						errorMessage: err instanceof Error ? err.message : String(err),
 					});
+					// Leave session in "queued"; event listener reports "ended" on give-up.
 					await ports.sessionReporter?.report({
 						agentId: request.agentId,
-						sessionId: detachedSessionId,
+						sessionId: capturedServerSessionId,
 						taskId: request.taskId ?? null,
 						threadId: extractCallingThreadId(request.payloadJson),
-						state: "ended",
-						outcome: "failed",
-						failureReason: err instanceof Error ? err.message : String(err),
+						state: "queued",
 					});
 					try {
 						if (admitted) {
@@ -451,7 +472,7 @@ async function runClaimedRequest(
 		const notes = await readSessionNotes(deps.db, admitted.sessionId);
 		await ports.sessionReporter?.report({
 			agentId: request.agentId,
-			sessionId: admitted.sessionId,
+			sessionId: effectiveServerSessionId,
 			taskId: request.taskId ?? null,
 			threadId: extractCallingThreadId(request.payloadJson),
 			state: "ended",
@@ -508,17 +529,15 @@ async function runClaimedRequest(
 		if (!admitted) {
 			await endReservedSessionAfterFailedAdmission(deps.db, request.id);
 		}
-		// Report failure to server before recording the terminal state.
-		const failedSessionId = admitted?.sessionId ?? reservedSessionId;
-		if (failedSessionId) {
+		// Leave server session in "queued" so the retry banner shows as waiting.
+		// The event listener will report "ended" only when retries are exhausted.
+		if (effectiveServerSessionId) {
 			await ports.sessionReporter?.report({
 				agentId: request.agentId,
-				sessionId: failedSessionId,
+				sessionId: effectiveServerSessionId,
 				taskId: request.taskId ?? null,
 				threadId: extractCallingThreadId(request.payloadJson),
-				state: "ended",
-				outcome: "failed",
-				failureReason: err instanceof Error ? err.message : String(err),
+				state: "queued",
 			});
 		}
 		// @lore: catch precondition — admitted=set → post-admission CAS (running+sessionId); null → pre-admission CAS (claimToken); running CAS zero rows before it
