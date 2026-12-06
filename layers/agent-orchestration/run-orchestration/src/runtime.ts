@@ -454,6 +454,23 @@ async function runClaimedRequest(
 							transitionErr,
 						);
 					}
+					// @lore: session-ended fallback emit — if crashSession CAS failed (provisioner
+					// already ended the session), session_ended was not emitted from this path;
+					// emit unconditionally so the retry/give-up handler in start-runtime.ts always
+					// fires. requeueRun is idempotent so a double-emit is harmless.
+					deps.eventBus.emit({
+						type: "session_ended",
+						streamId: admitted?.sessionId ?? request.id,
+						sessionId: admitted?.sessionId ?? request.id,
+						agentId: request.agentId,
+						taskId: request.taskId ?? null,
+						requestId: request.id,
+						sourceKind: request.sourceKind as AgentSessionSourceKind,
+						sourceId: request.sourceId,
+						timestamp: Date.now(),
+						outcome: "crashed",
+						...(err instanceof Error && err.message ? { errorMessage: err.message } : {}),
+					});
 				})
 				.finally(() => {
 					signalStarted();

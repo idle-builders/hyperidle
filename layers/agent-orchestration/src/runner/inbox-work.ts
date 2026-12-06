@@ -31,6 +31,7 @@ import {
 	queueResume,
 	queueRun,
 	sessionRunRegistry,
+	stopRetryForSession,
 } from "@hyperidle/session-requests";
 import type { CoreDoor } from "./core-door.js";
 
@@ -457,11 +458,24 @@ async function actOnTaskStop(
 
 /**
  * Stop the specific session named in the inbox row's objectId.
+ *
+ * @lore stop-retry-mismatch: row.objectId is the shared server session ID (attempt 1's UUID);
+ * on retries the in-flight harness runs under a different session UUID. stopRetryForSession
+ * returns the running row so we can abort the correct session and cancel pending retries.
  */
-async function actOnStop(deps: InboxWorkDeps, _agent: HeldAgent, row: InboxRowView): Promise<void> {
-	const sessionId = row.objectId;
-	if (!sessionId) throw new NothingToDo("the row names no session");
-	await stopSessionRun(deps.db, deps.eventBus, sessionId, (id) =>
+async function actOnStop(deps: InboxWorkDeps, agent: HeldAgent, row: InboxRowView): Promise<void> {
+	const me = selfRow(agent);
+	const sharedSessionId = row.objectId;
+	if (!sharedSessionId) throw new NothingToDo("the row names no session");
+	const runningRow = await stopRetryForSession(
+		deps.db,
+		me.id,
+		sharedSessionId,
+		new Date().toISOString(),
+	);
+	// Use the actual running session UUID (may differ on retry attempts)
+	const actualSessionId = runningRow?.sessionId ?? sharedSessionId;
+	await stopSessionRun(deps.db, deps.eventBus, actualSessionId, (id) =>
 		sessionRunRegistry.abort(id, "stop"),
 	);
 }

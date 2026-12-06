@@ -156,6 +156,59 @@ export async function cancelAllPendingForAgent(
 		.returning({ id: agentSessionRequests.id });
 	return cancelled.length;
 }
+/**
+ * Stop a session run that may already be retrying.
+ *
+ * Matches all rows for the agent that share the given serverSessionId — either via the
+ * serverSessionId column (retry rows) or via the sessionId column (the first attempt, which
+ * has no serverSessionId set). In a single transaction:
+ *   1. Marks any "running" row with terminationReason: "user_done" and returns it so the
+ *      caller can signal the in-flight harness using the actual session UUID.
+ *   2. Cancels every "pending" or "claimed" row so no further retry is claimed.
+ *
+ * Returns the running row (with its actual sessionId), or undefined when nothing matched
+ * (the session was already terminal or no row existed).
+ */
+export function stopRetryForSession(
+	db: RunnerDb,
+	agentId: string,
+	serverSessionId: string,
+	now: string,
+): Promise<AgentSessionRequest | undefined> {
+	const filter = and(
+		eq(agentSessionRequests.agentId, agentId),
+		or(
+			eq(agentSessionRequests.serverSessionId, serverSessionId),
+			eq(agentSessionRequests.sessionId, serverSessionId),
+		),
+	);
+	return db.transaction(async (tx) => {
+		const [runningRow] = await tx
+			.update(agentSessionRequests)
+			.set({ terminationReason: "user_done", terminationRequestedAt: now, updatedAt: now })
+			.where(
+				and(
+					filter,
+					eq(agentSessionRequests.status, "running"),
+					isNull(agentSessionRequests.terminationReason),
+				),
+			)
+			.returning();
+		await tx
+			.update(agentSessionRequests)
+			.set({
+				status: "cancelled",
+				claimToken: null,
+				claimExpiresAt: null,
+				claimedBy: null,
+				claimedAt: null,
+				updatedAt: now,
+			})
+			.where(and(filter, inArray(agentSessionRequests.status, ["pending", "claimed"])));
+		return runningRow;
+	});
+}
+
 async function hasActiveRequestClaimInternal(
 	db: RunnerDb,
 	input: { readonly requestId: string; readonly claimToken: string; readonly now: Date },
