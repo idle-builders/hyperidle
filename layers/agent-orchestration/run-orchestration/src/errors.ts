@@ -32,8 +32,20 @@ export class NoEligibleHarnessError extends Error {
 }
 
 /**
+ * Thrown when the pool has at least one registered adapter matching the
+ * agent's harnessType/provider requirements, but every matching adapter is
+ * currently at capacity. Temporary — retry once a slot frees.
+ */
+export class PoolAtCapacityError extends Error {
+	constructor(reason: string) {
+		super(reason);
+		this.name = "PoolAtCapacityError";
+	}
+}
+
+/**
  * No harness could be selected for an agent that pinned none — the pool was
- * empty, paused, filtered out, or full. `reason` comes from the pool itself,
+ * empty, disabled, or filtered out. `reason` comes from the pool itself,
  * which is the only thing that can tell those apart.
  *
  * Named class (not a plain Error) so the failure gets a usable `error_code`

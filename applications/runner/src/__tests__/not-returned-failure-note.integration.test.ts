@@ -108,6 +108,7 @@ function makeNotReturnedBoot(): AgentExecutionBoot {
 				}),
 				release: vi.fn(),
 				describeSelectFailure: () => "nothing selected",
+				isAtCapacity: () => false,
 			} as never,
 			harnessRuntime: {
 				enforcementRegistry,

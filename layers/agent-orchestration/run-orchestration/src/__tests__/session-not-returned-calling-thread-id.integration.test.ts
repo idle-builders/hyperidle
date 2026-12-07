@@ -75,6 +75,7 @@ describe("session_not_returned carries callingThreadId", () => {
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 		};
 
@@ -145,6 +146,7 @@ describe("session_not_returned carries callingThreadId", () => {
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 		};
 

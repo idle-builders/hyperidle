@@ -1,0 +1,266 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
+import type { EventBus, RunFailedPermanentlyEvent } from "@hyperidle/event-bus";
+import { AdapterPool } from "@hyperidle/harness-registry";
+import { agentRunConfig, agentSessionRequests, type RunnerDb } from "@hyperidle/runner-db";
+import { eq } from "drizzle-orm";
+import { afterEach, describe, vi } from "vitest";
+import { expect, test } from "../__testing__/test-fixtures.js";
+import {
+	buildRunOrchestrationComposition,
+	type ProvisionSessionDeps,
+} from "../services/run-orchestration-composition.js";
+
+const TEAM = "team-pool-cap";
+
+const sandboxDirs: string[] = [];
+afterEach(() => {
+	vi.useRealTimers();
+	for (const dir of sandboxDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function buildDeps(
+	db: RunnerDb,
+	eventBus: EventBus,
+	sessionCompletionGate: Promise<void>,
+	maxConcurrent: number,
+): ProvisionSessionDeps {
+	const pool = new AdapterPool();
+	pool.register(
+		"test-adapter",
+		{
+			startSession: async ({ sessionId }) => ({ sessionId }),
+			// Holds the pool slot until the gate resolves, then exits cleanly.
+			streamEvents: async function* () {
+				await sessionCompletionGate;
+				yield { type: "completion", text: "Done" };
+			},
+			stopSession: async () => ({
+				outcome: "completed" as const,
+				tokenUsage: { byTier: {} },
+			}),
+			getCapabilities: () => ({
+				preCompactionTrigger: false,
+				subAgents: false,
+				modelProviders: ["anthropic"],
+				mcpSupport: false,
+				returnEnforcement: "none" as const,
+			}),
+		},
+		{ name: "Fake Adapter", type: "claude-code", modelProviders: ["anthropic"], maxConcurrent },
+	);
+	return {
+		db,
+		eventBus,
+		adapterPool: pool,
+	};
+}
+
+function startRuntime(
+	db: RunnerDb,
+	eventBus: EventBus,
+	sessionCompletionGate: Promise<void>,
+	maxConcurrent = 2,
+	provisionReturnHook = async (_input: { sandboxPath: string }) => {},
+) {
+	const composition = buildRunOrchestrationComposition({
+		harnessRuntime: {
+			enforcementRegistry: {
+				register: vi.fn(),
+				get: vi.fn(),
+				incrementForce: vi.fn(),
+				unregister: vi.fn(),
+			},
+			createReturnGate: vi.fn(() => ({ observe: () => {}, returned: false })),
+			evaluateReturn: vi.fn(() => "returned"),
+			provisionReturnHook,
+			writeCliMcpConfig: vi.fn(),
+			writePluginStdioMcpEntries: vi.fn(),
+			openMcpBridge: vi.fn(async () => ({ token: "t", url: "u" })),
+			closeMcpBridge: vi.fn(async () => {}),
+		} as never,
+		returnStatusTool: { forRegistry: vi.fn(() => ({ name: "return_status" })) } as never,
+	});
+	const base = composition.runtimeDeps(db, eventBus);
+	return composition.startRuntime(
+		composition.runtimeDeps(db, eventBus, {
+			runtime: buildDeps(db, eventBus, sessionCompletionGate, maxConcurrent),
+			composition: {
+				...base.composition,
+				writeback: { db, document: {} as never },
+			},
+		}),
+	);
+}
+
+async function seedAgent(
+	serverDb: HyperIdleDb,
+	runnerDb: RunnerDb,
+	id: string,
+	harnessType: "claude-code" | null = "claude-code",
+): Promise<string> {
+	await serverDb.insert(users).values({
+		id,
+		kind: "ai",
+		name: id,
+		role: "builder",
+		status: "active",
+		createdAt: new Date().toISOString(),
+	});
+	await serverDb.insert(userTeams).values({ userId: id, teamId: TEAM });
+	const spacePath = fs.mkdtempSync(path.join(os.tmpdir(), "pool-cap-"));
+	sandboxDirs.push(spacePath);
+	await runnerDb.insert(agentRunConfig).values({ agentUserId: id, harnessType, spacePath });
+	return spacePath;
+}
+
+async function seedRequest(
+	db: RunnerDb,
+	id: string,
+	agentId: string,
+	createdAt: string,
+): Promise<void> {
+	await db.insert(agentSessionRequests).values({
+		id,
+		sourceKind: "assistant",
+		sourceId: `pool-cap-${id}`,
+		streamId: `thread:pool-cap-${id}`,
+		agentId,
+		teamId: TEAM,
+		userId: "sender",
+		promptMode: "conversation",
+		idempotencyKey: id,
+		sourceCorrelationJson: JSON.stringify({
+			threadId: `pool-cap-${id}`,
+			messageId: id,
+			userId: "sender",
+			agentId,
+		}),
+		payloadJson: JSON.stringify({
+			callingThreadId: `pool-cap-${id}`,
+			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: TEAM },
+		}),
+		status: "pending",
+		createdAt,
+		updatedAt: createdAt,
+	});
+}
+
+async function requestRow(db: RunnerDb, id: string) {
+	const [row] = await db.select().from(agentSessionRequests).where(eq(agentSessionRequests.id, id));
+	return row;
+}
+
+describe("pool at capacity with three concurrent runs", () => {
+	test.for([
+		{ selection: "pinned harness", harnessType: "claude-code" },
+		{ selection: "automatic selection", harnessType: null },
+	] as const)(
+		"all runs complete with $selection on the third run",
+		async ({ harnessType }, { db, runnerDb, eventBus }) => {
+			vi.useFakeTimers();
+			try {
+				await db
+					.insert(teams)
+					.values({ id: TEAM, name: "Pool Cap", createdAt: new Date().toISOString() });
+				await seedAgent(db, runnerDb, "cap-alice");
+				await seedAgent(db, runnerDb, "cap-bob");
+				await seedAgent(db, runnerDb, "cap-carol", harnessType);
+
+				await seedRequest(runnerDb, "req-alice", "cap-alice", "2026-01-01T00:00:01.000Z");
+				await seedRequest(runnerDb, "req-bob", "cap-bob", "2026-01-01T00:00:02.000Z");
+				await seedRequest(runnerDb, "req-carol", "cap-carol", "2026-01-01T00:00:03.000Z");
+
+				let sessionCanComplete!: () => void;
+				const sessionCompletionGate = new Promise<void>((resolve) => {
+					sessionCanComplete = resolve;
+				});
+
+				const permanentlyFailed: RunFailedPermanentlyEvent[] = [];
+				eventBus.on("run_failed_permanently", (e) => permanentlyFailed.push(e));
+				const admissionFailures: string[] = [];
+				eventBus.on("agent_run_admission_failed", (e) => admissionFailures.push(e.streamId));
+				const queued: string[] = [];
+				eventBus.on("session_request_queued", (e) => queued.push(e.streamId));
+
+				const runtime = await startRuntime(runnerDb, eventBus, sessionCompletionGate);
+				try {
+					expect((await requestRow(runnerDb, "req-alice"))?.status).toBe("running");
+					expect((await requestRow(runnerDb, "req-bob"))?.status).toBe("running");
+					const carolNow = await requestRow(runnerDb, "req-carol");
+					expect(carolNow?.status).toBe("pending");
+					expect(carolNow?.claimToken).toBeNull();
+					expect(queued).toContain("thread:pool-cap-req-carol");
+					expect(permanentlyFailed).toHaveLength(0);
+
+					// Release alice and bob: they complete and free their pool slots.
+					sessionCanComplete();
+
+					// Advance past the 1-second poll interval so carol is drained.
+					await vi.advanceTimersByTimeAsync(1_100);
+
+					// Carol runs and completes.
+					await vi.waitFor(
+						async () => {
+							expect((await requestRow(runnerDb, "req-alice"))?.status).toBe("completed");
+							expect((await requestRow(runnerDb, "req-bob"))?.status).toBe("completed");
+							expect((await requestRow(runnerDb, "req-carol"))?.status).toBe("completed");
+						},
+						{ timeout: 10_000 },
+					);
+
+					expect(permanentlyFailed).toHaveLength(0);
+					expect(admissionFailures).toHaveLength(0);
+				} finally {
+					sessionCanComplete();
+					await runtime.dispose();
+				}
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	test("setup errors before harness start release the only slot", async ({
+		db,
+		runnerDb,
+		eventBus,
+	}) => {
+		await db
+			.insert(teams)
+			.values({ id: TEAM, name: "Pool Cap", createdAt: new Date().toISOString() });
+		const space = await seedAgent(db, runnerDb, "cap-alice");
+		const file = path.join(space, "file");
+		fs.writeFileSync(file, "");
+		await runnerDb
+			.update(agentRunConfig)
+			.set({ spacePath: file })
+			.where(eq(agentRunConfig.agentUserId, "cap-alice"));
+		await seedAgent(db, runnerDb, "cap-bob");
+		await seedAgent(db, runnerDb, "cap-carol");
+		await seedRequest(runnerDb, "req-alice", "cap-alice", "2026-01-01T00:00:01.000Z");
+		await seedRequest(runnerDb, "req-bob", "cap-bob", "2026-01-01T00:00:02.000Z");
+		await seedRequest(runnerDb, "req-carol", "cap-carol", "2026-01-01T00:00:03.000Z");
+
+		const runtime = await startRuntime(
+			runnerDb,
+			eventBus,
+			Promise.resolve(),
+			1,
+			async ({ sandboxPath }) => {
+				if (path.basename(sandboxPath) === "pool-cap-req-bob") throw new Error("Hook setup failed");
+			},
+		);
+		try {
+			await vi.waitFor(async () => {
+				expect((await requestRow(runnerDb, "req-carol"))?.status).toBe("completed");
+			});
+			expect((await requestRow(runnerDb, "req-alice"))?.status).toBe("failed");
+			expect((await requestRow(runnerDb, "req-bob"))?.errorMessage).toBe("Hook setup failed");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+});

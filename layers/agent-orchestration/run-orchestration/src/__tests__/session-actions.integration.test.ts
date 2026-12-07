@@ -235,6 +235,7 @@ describe("stopSessionRun — a live runtime entry (the abort path)", () => {
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 			workspace: {
 				spawn: async () => ({ sandboxId: "sbx-1", path: sandboxPath }),
@@ -424,6 +425,7 @@ describe("provisioner — an adapter's own return action is not a user stop", ()
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 			workspace: {
 				spawn: async () => ({ sandboxId: "sbx-1", path: sandboxPath }),
@@ -517,6 +519,7 @@ describe("provisioner — session notes written to sandbox are in the DB when ru
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 		} as unknown as ProvisionSessionDeps;
 

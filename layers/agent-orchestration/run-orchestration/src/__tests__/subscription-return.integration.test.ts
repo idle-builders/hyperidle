@@ -211,6 +211,7 @@ describe("a subscription wake's forced return is return_status, never send_messa
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 		};
 	}

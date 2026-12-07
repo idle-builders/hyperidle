@@ -98,6 +98,7 @@ function buildDeps(runnerDb: RunnerDb, eventBus: EventBus): ProvisionSessionDeps
 			}),
 			release: () => {},
 			describeSelectFailure: () => "test pool selected nothing",
+			isAtCapacity: () => false,
 		},
 		workspace: {
 			spawn: async () => {
@@ -191,6 +192,7 @@ describe("session reporting via sessionReporter port", () => {
 				select: () => null,
 				release: () => {},
 				describeSelectFailure: () => "no adapters",
+				isAtCapacity: () => false,
 			},
 		} as unknown as ProvisionSessionDeps;
 
@@ -256,6 +258,7 @@ describe("session reporting via sessionReporter port", () => {
 				}),
 				release: () => {},
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 		} as unknown as ProvisionSessionDeps;
 

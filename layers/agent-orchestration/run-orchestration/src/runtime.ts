@@ -24,7 +24,11 @@ import type {
 	RuntimeDeps,
 	RuntimePorts,
 } from "./contracts.js";
-import { ConcurrencyLimitError, TargetAgentNotRunnableError } from "./errors.js";
+import {
+	ConcurrencyLimitError,
+	PoolAtCapacityError,
+	TargetAgentNotRunnableError,
+} from "./errors.js";
 import { createProvisioner } from "./provisioner.js";
 
 /**
@@ -433,8 +437,12 @@ async function runClaimedRequest(
 							capturedAdmitted.sessionContext,
 							errorMessage,
 						);
-					} catch {
-						// best-effort last-resort teardown
+					} catch (crashErr) {
+						logger.warn("Could not mark detached session as crashed", {
+							requestId: request.id,
+							sessionId: capturedAdmitted.sessionId,
+							errorMessage: crashErr instanceof Error ? crashErr.message : String(crashErr),
+						});
 					}
 					// @lore: detached-runtime failure — single terminal writer for ONE transition (CAS + inbox); double-write loses inbox row when second CAS matches zero rows
 					try {
@@ -449,11 +457,11 @@ async function runClaimedRequest(
 						// Say so rather than swallowing it: the run already failed, and this
 						// was the attempt to record that. Losing it silently would leave the
 						// request looking un-terminated with no trace of why.
-						// biome-ignore lint/suspicious/noConsole: observability adapter not yet stood up
-						console.warn(
-							`[run-orchestration] could not record terminal failure for request ${request.id}:`,
-							transitionErr,
-						);
+						logger.warn("Could not record terminal failure", {
+							requestId: request.id,
+							errorMessage:
+								transitionErr instanceof Error ? transitionErr.message : String(transitionErr),
+						});
 					}
 					if (!crashEmitted) {
 						deps.eventBus.emit({
@@ -505,7 +513,7 @@ async function runClaimedRequest(
 		});
 		return { mode: "completed", ...result };
 	} catch (err) {
-		if (err instanceof ConcurrencyLimitError) {
+		if (err instanceof ConcurrencyLimitError || err instanceof PoolAtCapacityError) {
 			await endReservedSessionAfterFailedAdmission(deps.db, request.id);
 			if (request.claimToken) {
 				await ports.sessionRequests.releaseClaim(deps.db, request.id, request.claimToken);

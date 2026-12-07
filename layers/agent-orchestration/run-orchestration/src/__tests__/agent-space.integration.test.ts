@@ -338,6 +338,7 @@ describe("real provisioner runs: working folder isolation", () => {
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "scripted adapter always selects",
+				isAtCapacity: () => false,
 			},
 		};
 	}

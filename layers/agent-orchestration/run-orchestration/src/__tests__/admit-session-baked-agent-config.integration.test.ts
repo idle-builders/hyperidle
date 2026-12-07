@@ -44,6 +44,7 @@ function buildDeps(runnerDb: RunnerDb): ProvisionSessionDeps {
 			}),
 			release: () => undefined,
 			describeSelectFailure: () => "test pool selected nothing",
+			isAtCapacity: () => false,
 		},
 	};
 }

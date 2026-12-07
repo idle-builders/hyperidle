@@ -1,3 +1,4 @@
+import { createLogger } from "@hyperidle/diagnostics";
 import { EventBus } from "@hyperidle/event-bus";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
@@ -9,6 +10,8 @@ import { createProvisioner } from "./provisioner.js";
 import { extractCallingThreadId, runSession, sessionFailureReason } from "./runtime.js";
 import { ScopePauses } from "./scope-pauses.js";
 import { createWritebackProcessor } from "./writeback-processor.js";
+
+const logger = createLogger({ pkg: "run-orchestration.start-runtime" });
 
 /** Report give-up to the original server session so the team sees one session per run end as failed. */
 async function reportGiveUp(
@@ -111,6 +114,7 @@ function classifyAdmissionFailure(error: unknown): {
 	const name = error instanceof Error ? error.name : "Error";
 	switch (name) {
 		case "ConcurrencyLimitError":
+		case "PoolAtCapacityError":
 			return { code: "CONCURRENCY_LIMIT", status: 429 };
 		case "MissingCredentialError":
 			return { code: "MISSING_CREDENTIAL", status: 500 };
@@ -414,7 +418,13 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				backoffMs,
 				previousError: resolvedErrorMessage,
 			});
-		})();
+		})().catch((error: unknown) => {
+			logger.error("Could not record retry or give-up", {
+				requestId,
+				sessionId: event.sessionId,
+				errorMessage: error instanceof Error ? error.message : String(error),
+			});
+		});
 	});
 
 	// @lore: dispose — service lane reuses fixture DB after dispose(); stop triggers synchronously first, then join the async wake path before DB is truncated
