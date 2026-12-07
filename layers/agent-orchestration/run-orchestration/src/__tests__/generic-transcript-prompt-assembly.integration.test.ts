@@ -180,6 +180,7 @@ describe("generic transcript delivery", () => {
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 			onBeforeHarnessStart: (ctx) => {
 				captured.sessionConfig = ctx.sessionConfig;

@@ -285,6 +285,21 @@ describe("AdapterPool.describeSelectFailure", () => {
 		pool.select();
 		expect(pool.describeSelectFailure()).toMatch(/capacity/i);
 	});
+
+	it.each([
+		{ provider: "anthropic", maxConcurrent: 0, full: false, reason: /disabled/i },
+		{ provider: "anthropic", maxConcurrent: 1, full: true, reason: /capacity/i },
+		{ provider: "openai", maxConcurrent: 1, full: false, reason: /supports.*openai/i },
+	])("explains a blocked selection for $provider with limit $maxConcurrent", (row) => {
+		const pool = new AdapterPool();
+		pool.register("a", makeAdapter(), meta({ maxConcurrent: row.maxConcurrent }));
+		pool.register("other-type", makeAdapter(), meta({ type: "codex", modelProviders: ["openai"] }));
+		const requirements = { harnessType: "claude", modelProviders: [row.provider] };
+		pool.select(requirements);
+		expect(pool.select(requirements)).toBeNull();
+		expect(pool.isAtCapacity(requirements)).toBe(row.full);
+		expect(pool.describeSelectFailure(requirements)).toMatch(row.reason);
+	});
 });
 
 describe("AdapterPool.describe — capability lookup by type", () => {

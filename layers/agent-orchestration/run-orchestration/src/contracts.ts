@@ -66,6 +66,7 @@ export interface RunContextBundle {
 export interface AdmittedRun {
 	readonly sessionId: string;
 	readonly sessionContext: { readonly taskId: string | null };
+	readonly releaseSlot?: () => void;
 }
 
 /** Full mirror of `@hyperidle/session-lifecycle`'s `ProvisionSessionResult`. */

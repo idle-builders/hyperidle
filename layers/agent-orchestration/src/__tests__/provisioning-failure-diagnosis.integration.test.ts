@@ -83,6 +83,7 @@ function buildDeps(runnerDb: RunnerDb, eventBus: EventBus): ProvisionSessionDeps
 			release: () => {},
 			describeSelectFailure: () =>
 				"no harness adapters are registered — no local harness was discovered on this host, or this server runs no agents",
+			isAtCapacity: () => false,
 		},
 	} as unknown as ProvisionSessionDeps;
 }

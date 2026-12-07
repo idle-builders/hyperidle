@@ -130,6 +130,7 @@ function buildDeps(db: RunnerDb, eventBus: EventBus, adapter: unknown): Provisio
 			}),
 			release: () => {},
 			describeSelectFailure: () => "test pool selected nothing",
+			isAtCapacity: () => false,
 		},
 		workspace: {
 			spawn: async () => {

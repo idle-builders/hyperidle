@@ -98,6 +98,7 @@ function buildCliDeps(runnerDb: RunnerDb, eventBus: EventBus): ProvisionSessionD
 			}),
 			release: () => {},
 			describeSelectFailure: () => "test pool selected nothing",
+			isAtCapacity: () => false,
 		},
 		workspace: {
 			spawn: async () => {

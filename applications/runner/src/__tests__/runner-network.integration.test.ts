@@ -44,6 +44,7 @@ function makeStubExecutionBoot(): AgentExecutionBoot {
 				select: () => null,
 				release: vi.fn(),
 				describeSelectFailure: () => "stub pool: no adapters",
+				isAtCapacity: () => false,
 			} as never,
 			harnessRuntime: {
 				enforcementRegistry,

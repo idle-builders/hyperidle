@@ -65,6 +65,7 @@ function buildDeps(runnerDb: RunnerDb): ProvisionSessionDeps {
 			}),
 			release: () => undefined,
 			describeSelectFailure: () => "hang adapter always selects",
+			isAtCapacity: () => false,
 		},
 	};
 }

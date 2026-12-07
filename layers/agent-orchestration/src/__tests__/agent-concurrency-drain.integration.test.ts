@@ -50,6 +50,7 @@ function buildDeps(db: RunnerDb, eventBus: EventBus): ProvisionSessionDeps {
 			}),
 			release: () => {},
 			describeSelectFailure: () => "test pool selected nothing",
+			isAtCapacity: () => false,
 		},
 		workspace: {
 			spawn: async () => {

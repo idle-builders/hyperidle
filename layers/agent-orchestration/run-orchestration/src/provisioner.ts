@@ -44,6 +44,7 @@ import {
 	ConcurrencyLimitError,
 	NoAvailableHarnessError,
 	NoEligibleHarnessError,
+	PoolAtCapacityError,
 	TargetAgentNotRunnableError,
 } from "./errors.js";
 import { ensureSandboxGitRepo, sanitizeBranch } from "./mounter.js";
@@ -151,6 +152,7 @@ interface SessionLifecycleAdapterPool {
 	 * and the fallback message then becomes the thing everyone actually reads.
 	 */
 	describeSelectFailure(requirements?: SessionLifecycleSelectRequirements): string;
+	isAtCapacity(requirements?: SessionLifecycleSelectRequirements): boolean;
 }
 
 interface SessionLifecycleEnforcementEntry {
@@ -892,7 +894,7 @@ interface AdmittedSession {
 	readonly ingestion: IngestionHandle;
 	readonly selectedAdapter: SessionLifecycleSelectedEntry;
 	readonly harness: SessionLifecycleHarnessAdapter;
-	readonly adapterId: string;
+	readonly releaseSlot: () => void;
 	/**
 	 * Trusted paths from space-folder mounts in Phase 4.5.
 	 */
@@ -924,7 +926,7 @@ async function admitSession(
 	params: ProvisionSessionParams,
 	ports: SessionLifecyclePorts,
 ): Promise<AdmittedSession> {
-	const { db, eventBus, adapterPool } = deps;
+	const { db, adapterPool } = deps;
 
 	// ── Phase 1: consume the baked agent-CONFIG snapshot. NO live re-check.
 	const agentConfig = params.agentConfig;
@@ -940,20 +942,10 @@ async function admitSession(
 	if (agentConfig.kind !== "ai" || !["active", "idle"].includes(agentConfig.status)) {
 		throw new TargetAgentNotRunnableError(params.agentId);
 	}
-	const teamId = agentConfig.teamId ?? undefined;
-
 	// The run-config fields are read LIVE here from
 	// `agent_run_config` — orchestration's OWN table — instead of coming off the
 	// emit-time bake. An agent with no row resolves the all-null default.
 	const runConfig = await readAgentRunConfig(db, params.agentId);
-
-	// The agent's identity is the `agent_file` document bound to it,
-	// baked onto the request core-side. It cannot be read here: `documents`
-	// belongs to the document service, while `agent_run_config` — read just above
-	// — is orchestration's own.
-	const persona = agentConfig.persona ?? "";
-
-	const modelTier: ModelTier = params.modelTier ?? "workhorse";
 
 	// ── Phase 3: adapter selection + concurrency check + task transition.
 	const selectRequirements = {
@@ -966,15 +958,50 @@ async function admitSession(
 	if (!selectedAdapter) {
 		// Ask the pool WHY — `select` declines for six distinct causes; asserting one gives the wrong diagnostic.
 		const reason = adapterPool.describeSelectFailure(selectRequirements);
+		if (adapterPool.isAtCapacity(selectRequirements)) {
+			throw new PoolAtCapacityError(reason);
+		}
 		if (runConfig.harnessType) {
 			throw new NoEligibleHarnessError(runConfig.harnessType, reason);
 		}
 		throw new NoAvailableHarnessError(reason);
 	}
-	const harness = selectedAdapter.adapter;
-	const adapterId = selectedAdapter.id;
+	let slotReleased = false;
+	const releaseSlot = () => {
+		if (slotReleased) return;
+		slotReleased = true;
+		adapterPool.release(selectedAdapter.id);
+	};
+	try {
+		const prepared = await prepareSession(
+			deps,
+			params,
+			ports,
+			agentConfig,
+			runConfig,
+			selectedAdapter,
+		);
+		return { ...prepared, releaseSlot };
+	} catch (error) {
+		releaseSlot();
+		throw error;
+	}
+}
 
-	const systemPromptText = `${persona}${reviewOrientation(
+async function prepareSession(
+	deps: ProvisionSessionDeps,
+	params: ProvisionSessionParams,
+	ports: SessionLifecyclePorts,
+	agentConfig: NonNullable<ProvisionSessionParams["agentConfig"]>,
+	runConfig: Awaited<ReturnType<typeof readAgentRunConfig>>,
+	selectedAdapter: SessionLifecycleSelectedEntry,
+): Promise<Omit<AdmittedSession, "releaseSlot">> {
+	const { db, eventBus } = deps;
+	const teamId = agentConfig.teamId ?? undefined;
+	const modelTier: ModelTier = params.modelTier ?? "workhorse";
+	const harness = selectedAdapter.adapter;
+
+	const systemPromptText = `${agentConfig.persona ?? ""}${reviewOrientation(
 		literalToolNamerForAdapterType(selectedAdapter.meta.type)("send_message"),
 		literalToolNamerForAdapterType(selectedAdapter.meta.type)("create_task"),
 	)}`;
@@ -993,7 +1020,6 @@ async function admitSession(
 		.where(activeCountWhere)
 		.limit(1);
 	if ((activeCount?.count ?? 0) >= runConfig.maxConcurrentSessions) {
-		adapterPool.release(adapterId);
 		throw new ConcurrencyLimitError(params.agentId, runConfig.maxConcurrentSessions);
 	}
 
@@ -1213,7 +1239,6 @@ async function admitSession(
 		ingestion,
 		selectedAdapter,
 		harness,
-		adapterId,
 		trustedPaths,
 		...(resolvedHandover
 			? {
@@ -1265,7 +1290,19 @@ function composeTaskInstruction(params: ProvisionSessionParams): string | undefi
 	return parts.join("\n\n");
 }
 
-async function runSession(
+function runSession(
+	deps: ProvisionSessionDeps,
+	params: ProvisionSessionParams,
+	admitted: AdmittedSession,
+	ports: SessionLifecyclePorts,
+	onHarnessStarted?: () => void,
+): Promise<ProvisionSessionResult> {
+	return runAdmittedSession(deps, params, admitted, ports, onHarnessStarted).finally(
+		admitted.releaseSlot,
+	);
+}
+
+async function runAdmittedSession(
 	deps: ProvisionSessionDeps,
 	params: ProvisionSessionParams,
 	admitted: AdmittedSession,
@@ -1279,7 +1316,6 @@ async function runSession(
 	const {
 		db,
 		eventBus,
-		adapterPool,
 		mcpBridgeRegistry,
 		mcpBaseUrl,
 		serviceConnectionResolver,
@@ -1298,7 +1334,6 @@ async function runSession(
 		ingestion,
 		selectedAdapter,
 		harness,
-		adapterId,
 		trustedPaths,
 	} = admitted;
 
@@ -1591,6 +1626,7 @@ async function runSession(
 	});
 
 	let crashed = false;
+	let streamErrorMessage: string | undefined;
 	// @lore: crashReasonLines — join all stderr lines before classifying; codex 401 must not be masked by earlier ws-connect-fail
 	const crashReasonLines: string[] = [];
 	// @lore: grace window — after first error collect stderr for CRASH_GRACE_MS then kill; a long-lived harness (codex app-server) otherwise never exits the stream
@@ -1790,7 +1826,8 @@ async function runSession(
 					}
 				}
 			}
-		} catch {
+		} catch (error) {
+			streamErrorMessage = error instanceof Error ? error.message : String(error);
 			crashed = true;
 		}
 		// Clear the grace timer whether the stream ended naturally or via the kill.
@@ -1813,8 +1850,8 @@ async function runSession(
 			metrics = (await harness.stopSession(harnessHandle))?.metrics;
 		}
 	} finally {
-		// release the adapter pool slot EXACTLY ONCE after the single run.
-		adapterPool.release(adapterId);
+		// Another run can start while this one writes its results.
+		admitted.releaseSlot();
 	}
 
 	// Fallback: some harnesses (e.g. codex) don't surface metrics via stopSession;
@@ -1903,6 +1940,12 @@ async function runSession(
 	}
 
 	if (crashed) {
+		logger.error("Harness session crashed", {
+			sessionId,
+			agentId: params.agentId,
+			requestId: params.requestContext?.requestId,
+			errorMessage: streamErrorMessage ?? crashReason,
+		});
 		await transitionRun(
 			{ db, eventBus, ports },
 			{

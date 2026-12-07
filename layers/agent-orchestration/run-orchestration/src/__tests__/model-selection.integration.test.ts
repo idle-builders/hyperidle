@@ -131,6 +131,7 @@ describe("the model an agent is configured with reaches its session", () => {
 				}),
 				release: () => undefined,
 				describeSelectFailure: () => "test pool selected nothing",
+				isAtCapacity: () => false,
 			},
 			onBeforeHarnessStart: (ctx) => {
 				captured.sessionConfig = ctx.sessionConfig;

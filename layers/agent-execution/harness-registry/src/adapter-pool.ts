@@ -145,6 +145,26 @@ export class AdapterPool {
 	}
 
 	/**
+	 * Only enabled adapters can become available when a session ends.
+	 */
+	isAtCapacity(requirements?: SelectRequirements): boolean {
+		let anyMatch = false;
+		for (const entry of this.entries.values()) {
+			if (entry.meta.maxConcurrent <= 0) continue;
+			if (requirements?.harnessType && entry.meta.type !== requirements.harnessType) continue;
+			if (requirements?.modelProviders) {
+				const allMatch = requirements.modelProviders.every((p) =>
+					entry.meta.modelProviders.includes(p),
+				);
+				if (!allMatch) continue;
+			}
+			anyMatch = true;
+			if (entry.currentLoad < entry.meta.maxConcurrent) return false;
+		}
+		return anyMatch;
+	}
+
+	/**
 	 * Why `select(requirements)` would return null, in the caller's words.
 	 *
 	 * `select` has several distinct ways to reject every entry, and the pool is the
@@ -157,24 +177,27 @@ export class AdapterPool {
 		if (this.entries.size === 0) {
 			return "no harness adapters are registered — no local harness was discovered on this host";
 		}
-		const live = [...this.entries.values()];
-		const availableTypes = [...new Set(live.map((entry) => entry.meta.type ?? "untyped"))];
-		if (requirements?.harnessType) {
-			const ofType = live.filter((entry) => entry.meta.type === requirements.harnessType);
-			if (ofType.length === 0) {
-				return `no harness adapter of type "${requirements.harnessType}" is available (available: ${availableTypes.join(", ")})`;
-			}
+		const entries = [...this.entries.values()];
+		const type = requirements?.harnessType;
+		let matching = type ? entries.filter((entry) => entry.meta.type === type) : entries;
+		if (matching.length === 0) {
+			const availableTypes = [...new Set(entries.map((entry) => entry.meta.type ?? "untyped"))];
+			return `no harness adapter of type "${type}" is available (available: ${availableTypes.join(", ")})`;
 		}
-		if (requirements?.modelProviders) {
-			const required = requirements.modelProviders;
-			const matching = live.filter((entry) =>
+		const required = requirements?.modelProviders;
+		if (required) {
+			matching = matching.filter((entry) =>
 				required.every((provider) => entry.meta.modelProviders.includes(provider)),
 			);
 			if (matching.length === 0) {
-				return `no harness adapter supports the required model providers (${required.join(", ")})`;
+				const subject = type ? `harness adapter of type "${type}"` : "harness adapter";
+				return `no ${subject} supports the required model providers (${required.join(", ")})`;
 			}
 		}
-		return `all harness adapters are at capacity (${live.length} available: ${availableTypes.join(", ")})`;
+		const enabled = matching.filter((entry) => entry.meta.maxConcurrent > 0);
+		if (enabled.length === 0) return "all matching harness adapters are disabled";
+		const matchingTypes = [...new Set(enabled.map((entry) => entry.meta.type ?? "untyped"))];
+		return `all matching harness adapters are at capacity (${enabled.length} enabled: ${matchingTypes.join(", ")})`;
 	}
 
 	/**

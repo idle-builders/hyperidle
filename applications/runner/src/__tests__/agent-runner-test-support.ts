@@ -55,6 +55,7 @@ export function makeFailingBoot(): AgentExecutionBoot {
 				select: () => null,
 				release: vi.fn(),
 				describeSelectFailure: () => "no program available",
+				isAtCapacity: () => false,
 			} as never,
 			harnessRuntime: {
 				enforcementRegistry,
@@ -150,6 +151,7 @@ export function makeScriptedBoot(script: RunScript, runs: string[]): AgentExecut
 				}),
 				release: vi.fn(),
 				describeSelectFailure: () => "nothing selected",
+				isAtCapacity: () => false,
 			} as never,
 			harnessRuntime: {
 				enforcementRegistry,

@@ -73,6 +73,7 @@ function buildDeps(runnerDb: RunnerDb, nativeId: string | undefined): ProvisionS
 			}),
 			release: () => undefined,
 			describeSelectFailure: () => "test pool selected nothing",
+			isAtCapacity: () => false,
 		},
 	};
 }

@@ -94,6 +94,7 @@ function makeDeps(
 			}),
 			release: () => undefined,
 			describeSelectFailure: () => "no adapter",
+			isAtCapacity: () => false,
 		},
 	};
 }
