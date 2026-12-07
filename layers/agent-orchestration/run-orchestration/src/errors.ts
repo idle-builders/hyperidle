@@ -31,11 +31,7 @@ export class NoEligibleHarnessError extends Error {
 	}
 }
 
-/**
- * Thrown when the pool has at least one registered adapter matching the
- * agent's harnessType/provider requirements, but every matching adapter is
- * currently at capacity. Temporary — retry once a slot frees.
- */
+/** A run can retry once an eligible adapter has room. */
 export class PoolAtCapacityError extends Error {
 	constructor(reason: string) {
 		super(reason);

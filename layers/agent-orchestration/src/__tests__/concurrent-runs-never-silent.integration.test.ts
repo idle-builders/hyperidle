@@ -11,6 +11,7 @@ import { expect, test } from "../__testing__/test-fixtures.js";
 import {
 	buildRunOrchestrationComposition,
 	type ProvisionSessionDeps,
+	type SessionReportInput,
 } from "../services/run-orchestration-composition.js";
 
 const TEAM = "team-pool-cap";
@@ -32,7 +33,6 @@ function buildDeps(
 		"test-adapter",
 		{
 			startSession: async ({ sessionId }) => ({ sessionId }),
-			// Holds the pool slot until the gate resolves, then exits cleanly.
 			streamEvents: async function* () {
 				await sessionCompletionGate;
 				yield { type: "completion", text: "Done" };
@@ -64,6 +64,7 @@ function startRuntime(
 	sessionCompletionGate: Promise<void>,
 	maxConcurrent = 2,
 	provisionReturnHook = async (_input: { sandboxPath: string }) => {},
+	reportSession?: (input: SessionReportInput) => Promise<void>,
 ) {
 	const composition = buildRunOrchestrationComposition({
 		harnessRuntime: {
@@ -82,6 +83,7 @@ function startRuntime(
 			closeMcpBridge: vi.fn(async () => {}),
 		} as never,
 		returnStatusTool: { forRegistry: vi.fn(() => ({ name: "return_status" })) } as never,
+		reportSession,
 	});
 	const base = composition.runtimeDeps(db, eventBus);
 	return composition.startRuntime(
@@ -195,13 +197,10 @@ describe("pool at capacity with three concurrent runs", () => {
 					expect(queued).toContain("thread:pool-cap-req-carol");
 					expect(permanentlyFailed).toHaveLength(0);
 
-					// Release alice and bob: they complete and free their pool slots.
 					sessionCanComplete();
 
-					// Advance past the 1-second poll interval so carol is drained.
 					await vi.advanceTimersByTimeAsync(1_100);
 
-					// Carol runs and completes.
 					await vi.waitFor(
 						async () => {
 							expect((await requestRow(runnerDb, "req-alice"))?.status).toBe("completed");
@@ -263,4 +262,40 @@ describe("pool at capacity with three concurrent runs", () => {
 			await runtime.dispose();
 		}
 	});
+});
+
+test("a failed running report frees the slot before the harness starts", async ({
+	db,
+	runnerDb,
+	eventBus,
+}) => {
+	await db
+		.insert(teams)
+		.values({ id: TEAM, name: "Pool Cap", createdAt: new Date().toISOString() });
+	await seedAgent(db, runnerDb, "cap-alice");
+	await seedRequest(runnerDb, "req-alice", "cap-alice", "2026-01-01T00:00:01.000Z");
+	await seedRequest(runnerDb, "req-bob", "cap-alice", "2026-01-01T00:00:02.000Z");
+
+	let firstRunningReport = true;
+	const runtime = await startRuntime(
+		runnerDb,
+		eventBus,
+		Promise.resolve(),
+		1,
+		undefined,
+		async ({ state }) => {
+			if (state === "running" && firstRunningReport) {
+				firstRunningReport = false;
+				throw new Error("Running report failed");
+			}
+		},
+	);
+	try {
+		expect((await requestRow(runnerDb, "req-alice"))?.errorMessage).toBe("Running report failed");
+		await vi.waitFor(async () => {
+			expect((await requestRow(runnerDb, "req-bob"))?.status).toBe("completed");
+		});
+	} finally {
+		await runtime.dispose();
+	}
 });

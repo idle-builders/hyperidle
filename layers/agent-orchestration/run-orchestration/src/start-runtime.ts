@@ -240,7 +240,7 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				const failure = classifyAdmissionFailure(error);
 				// Admission failure: probe was opened but run never started — release so next drain can probe.
 				pausedScopes.releaseProbe(request.id);
-				// @lore: catch block — runClaimedRequest terminalizes before rethrowing; ConcurrencyLimitError → pending, others → failed; retrying would double-terminalize
+				// A run waiting for capacity can be claimed again on the next poll.
 				if (failure.code === "CONCURRENCY_LIMIT") atLimit.add(request.agentId);
 			}
 		}

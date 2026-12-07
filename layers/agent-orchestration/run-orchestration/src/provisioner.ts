@@ -152,10 +152,6 @@ interface SessionLifecycleAdapterPool {
 	 * and the fallback message then becomes the thing everyone actually reads.
 	 */
 	describeSelectFailure(requirements?: SessionLifecycleSelectRequirements): string;
-	/**
-	 * Returns true when matching adapters exist but all are at capacity.
-	 * Distinguishes "temporarily full" from "no matching adapter registered".
-	 */
 	isAtCapacity(requirements?: SessionLifecycleSelectRequirements): boolean;
 }
 
@@ -898,7 +894,7 @@ interface AdmittedSession {
 	readonly ingestion: IngestionHandle;
 	readonly selectedAdapter: SessionLifecycleSelectedEntry;
 	readonly harness: SessionLifecycleHarnessAdapter;
-	readonly adapterId: string;
+	readonly releaseSlot: () => void;
 	/**
 	 * Trusted paths from space-folder mounts in Phase 4.5.
 	 */
@@ -970,12 +966,26 @@ async function admitSession(
 		}
 		throw new NoAvailableHarnessError(reason);
 	}
-	return prepareSession(deps, params, ports, agentConfig, runConfig, selectedAdapter).catch(
-		(error: unknown) => {
-			adapterPool.release(selectedAdapter.id);
-			throw error;
-		},
-	);
+	let slotReleased = false;
+	const releaseSlot = () => {
+		if (slotReleased) return;
+		slotReleased = true;
+		adapterPool.release(selectedAdapter.id);
+	};
+	try {
+		const prepared = await prepareSession(
+			deps,
+			params,
+			ports,
+			agentConfig,
+			runConfig,
+			selectedAdapter,
+		);
+		return { ...prepared, releaseSlot };
+	} catch (error) {
+		releaseSlot();
+		throw error;
+	}
 }
 
 async function prepareSession(
@@ -985,12 +995,11 @@ async function prepareSession(
 	agentConfig: NonNullable<ProvisionSessionParams["agentConfig"]>,
 	runConfig: Awaited<ReturnType<typeof readAgentRunConfig>>,
 	selectedAdapter: SessionLifecycleSelectedEntry,
-): Promise<AdmittedSession> {
+): Promise<Omit<AdmittedSession, "releaseSlot">> {
 	const { db, eventBus } = deps;
 	const teamId = agentConfig.teamId ?? undefined;
 	const modelTier: ModelTier = params.modelTier ?? "workhorse";
 	const harness = selectedAdapter.adapter;
-	const adapterId = selectedAdapter.id;
 
 	const systemPromptText = `${agentConfig.persona ?? ""}${reviewOrientation(
 		literalToolNamerForAdapterType(selectedAdapter.meta.type)("send_message"),
@@ -1230,7 +1239,6 @@ async function prepareSession(
 		ingestion,
 		selectedAdapter,
 		harness,
-		adapterId,
 		trustedPaths,
 		...(resolvedHandover
 			? {
@@ -1289,14 +1297,8 @@ function runSession(
 	ports: SessionLifecyclePorts,
 	onHarnessStarted?: () => void,
 ): Promise<ProvisionSessionResult> {
-	let slotReleased = false;
-	const releaseSlot = () => {
-		if (slotReleased) return;
-		slotReleased = true;
-		deps.adapterPool.release(admitted.adapterId);
-	};
-	return runAdmittedSession(deps, params, admitted, ports, releaseSlot, onHarnessStarted).finally(
-		releaseSlot,
+	return runAdmittedSession(deps, params, admitted, ports, onHarnessStarted).finally(
+		admitted.releaseSlot,
 	);
 }
 
@@ -1305,7 +1307,6 @@ async function runAdmittedSession(
 	params: ProvisionSessionParams,
 	admitted: AdmittedSession,
 	ports: SessionLifecyclePorts,
-	releaseSlot: () => void,
 	/**
 	 * Fired exactly once right after `harness.startSession` resolves
 	 * (success OR failure). The dispatcher/await callers omit it.
@@ -1849,8 +1850,8 @@ async function runAdmittedSession(
 			metrics = (await harness.stopSession(harnessHandle))?.metrics;
 		}
 	} finally {
-		// release the adapter pool slot EXACTLY ONCE after the single run.
-		releaseSlot();
+		// Another run can start while this one writes its results.
+		admitted.releaseSlot();
 	}
 
 	// Fallback: some harnesses (e.g. codex) don't surface metrics via stopSession;

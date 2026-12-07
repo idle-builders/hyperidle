@@ -351,19 +351,25 @@ async function runClaimedRequest(
 			state: "queued",
 		});
 		admitted = await ports.sessionProvisioner.admitSession(deps, provisionParams);
-		await ports.sessionRequests.transitionSessionRequest(deps.db, {
-			to: "running",
-			requestId: request.id,
-			sessionId: admitted.sessionId,
-			claimToken: request.claimToken,
-		});
-		await ports.sessionReporter?.report({
-			agentId: request.agentId,
-			sessionId: effectiveServerSessionId,
-			taskId: request.taskId ?? null,
-			threadId: extractCallingThreadId(request.payloadJson),
-			state: "running",
-		});
+		try {
+			await ports.sessionRequests.transitionSessionRequest(deps.db, {
+				to: "running",
+				requestId: request.id,
+				sessionId: admitted.sessionId,
+				claimToken: request.claimToken,
+			});
+			await ports.sessionReporter?.report({
+				agentId: request.agentId,
+				sessionId: effectiveServerSessionId,
+				taskId: request.taskId ?? null,
+				threadId: extractCallingThreadId(request.payloadJson),
+				state: "running",
+			});
+		} catch (error) {
+			admitted.releaseSlot?.();
+			await endReservedSessionAfterFailedAdmission(deps.db, request.id);
+			throw error;
+		}
 		if (options.completion === "admit") {
 			// Captured before the detached async block so closure sees it even after the outer scope ends.
 			const capturedServerSessionId = effectiveServerSessionId;
