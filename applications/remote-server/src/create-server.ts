@@ -104,10 +104,10 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 	let dbHandle: DbHandle | null = null;
 	let db: HyperIdleDb;
 	let pluginsBaseDir: string | undefined;
+	const profile = resolveProfile(process.env);
 	if (deps.db) {
 		db = deps.db;
 	} else {
-		const profile = resolveProfile(process.env);
 		const rawDbUrl = process.env.DATABASE_URL ?? profile.dbUrlDefault;
 		const dbUrl = profile.dbDriver === "pglite" ? resolvePglitePath(rawDbUrl) : rawDbUrl;
 		if (profile.dbDriver === "pglite") {
@@ -138,6 +138,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		upgradeWebSocket,
 		...(pluginsBaseDir ? { pluginsBaseDir } : {}),
 		bundledPluginsDir: resolveBundledPluginsDir(deps),
+		sharedServer: profile.profile !== "laptop",
 		...(deps.signIn ? { signIn: deps.signIn } : {}),
 		serviceBootstrap: (ctx) => registerCoreDomainServices(ctx),
 	});
