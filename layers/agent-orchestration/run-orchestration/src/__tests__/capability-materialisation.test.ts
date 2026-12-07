@@ -200,12 +200,12 @@ describe("agent_file items are bound to a specific agent", () => {
 		expect(files).toHaveLength(0);
 	});
 
-	it("does NOT write agent_file for a different agent", async () => {
+	it("writes another person's agent_file to knowledge/people/", async () => {
 		const bundle = makeBundle("agent-beta", [
 			{
 				id: "af-1",
-				title: "agent-alpha-instructions",
-				body: "Special instructions for alpha.",
+				title: "About Alice",
+				body: "Alice prefers async communication.",
 				slot: "agent_file",
 				agentBindingId: "agent-alpha",
 			},
@@ -224,10 +224,22 @@ describe("agent_file items are bound to a specific agent", () => {
 			contextBundle: bundle,
 		});
 
+		// Must appear in knowledge/people/, not in knowledge/rules
+		const peopleDir = path.join(sandboxPath, "knowledge/people");
+		expect(fs.existsSync(peopleDir)).toBe(true);
+		const peopleFiles = fs.readdirSync(peopleDir);
+		expect(peopleFiles.length).toBeGreaterThan(0);
+		const aboutFile = peopleFiles.find(
+			(f) => f.includes("About_Alice") || f.includes("About Alice"),
+		);
+		expect(aboutFile).toBeDefined();
+		expect(fs.readFileSync(path.join(peopleDir, aboutFile!), "utf-8")).toBe(
+			"Alice prefers async communication.",
+		);
+
 		const rulesDir = path.join(sandboxPath, "knowledge/rules");
-		const files = fs.existsSync(rulesDir) ? fs.readdirSync(rulesDir) : [];
-		// The agent_file is bound to agent-alpha, not agent-beta, so it must NOT appear
-		expect(files).toHaveLength(0);
+		const rulesFiles = fs.existsSync(rulesDir) ? fs.readdirSync(rulesDir) : [];
+		expect(rulesFiles).toHaveLength(0);
 	});
 
 	// An unbound agent_file cannot exist (`doc_agent_file_parent_ck` forbids

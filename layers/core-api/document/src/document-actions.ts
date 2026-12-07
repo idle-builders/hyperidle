@@ -428,6 +428,7 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 				taskDescription: input.forSession.about,
 				agentId: ctx.actor,
 				agentDiscipline: me?.discipline ?? null,
+				...(input.forSession.people ? { personIds: input.forSession.people } : {}),
 			});
 			return {
 				ok: true,
@@ -539,8 +540,23 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 		let effectiveScopeKind: string;
 		let effectiveScopeId: string | null;
 		if (effectiveAs === "memory") {
-			effectiveScopeKind = "user";
-			effectiveScopeId = ctx.actor;
+			// A run row's memory is shared: factory-scoped when a discipline is given, team-scoped otherwise.
+			// A named agent or human keeps user/self scope (private).
+			const callerRow = isCreate ? await deps.users.getUserById(ctx.db, ctx.actor) : null;
+			const isRun = isCreate && Boolean(callerRow?.run);
+			if (isRun) {
+				if (input.discipline) {
+					effectiveScopeKind = "factory";
+					effectiveScopeId = null;
+				} else {
+					const derived = await deriveDefaultScope(ctx, deps);
+					effectiveScopeKind = derived.scopeKind;
+					effectiveScopeId = derived.scopeId;
+				}
+			} else {
+				effectiveScopeKind = "user";
+				effectiveScopeId = ctx.actor;
+			}
 		} else if (input.scopeKind !== undefined) {
 			effectiveScopeKind = input.scopeKind;
 			// A `user`-scoped write with no `scopeId` defaults to the actor. Without this a

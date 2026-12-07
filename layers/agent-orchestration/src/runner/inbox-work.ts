@@ -120,9 +120,14 @@ async function documentsFor(
 	agent: HeldAgent,
 	about: string,
 	teamId: string | undefined,
+	people?: readonly string[],
 ): Promise<BakedContextBundle["documents"]> {
 	const found = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {
-		forSession: { about, ...(teamId ? { teamId } : {}) },
+		forSession: {
+			about,
+			...(teamId ? { teamId } : {}),
+			...(people?.length ? { people: [...people] } : {}),
+		},
 	});
 	must<DocumentRow[]>(found, "documents for the session");
 	return toBakedContextDocuments(
@@ -357,7 +362,28 @@ async function actOnTaskRun(
 				})),
 				agent: { id: me.id, name: me.name, role: me.role },
 				team: { id: team.id, name: team.name },
-				documents: await documentsFor(deps, agent, task.description ?? task.title, task.teamId),
+				documents: await (async () => {
+					const threadMembers: string[] = [];
+					if (task.threadId) {
+						try {
+							const t = await openThread(deps, agent, task.threadId);
+							for (const m of t.members) {
+								if (!m.isAgent) threadMembers.push(m.id);
+							}
+						} catch {
+							// non-fatal: best-effort person About loading
+						}
+					}
+					if (me.ownerUserId) threadMembers.push(me.ownerUserId);
+					const people = [...new Set(threadMembers)];
+					return documentsFor(
+						deps,
+						agent,
+						task.description ?? task.title,
+						task.teamId,
+						people.length > 0 ? people : undefined,
+					);
+				})(),
 			}
 		: undefined;
 	await queue(
@@ -423,6 +449,7 @@ async function actOnSubscription(
 					agent,
 					prompt ?? sub.event ?? sub.schedule ?? "",
 					team?.id,
+					me.ownerUserId ? [me.ownerUserId] : undefined,
 				),
 			},
 			agentConfig: await agentConfigOf(deps, agent),
