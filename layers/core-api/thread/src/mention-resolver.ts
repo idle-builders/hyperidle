@@ -3,10 +3,13 @@ import { type InlineRef, resolveMentionsInText } from "@hyperidle/domain-model";
 
 export interface MentionResolverDeps {
 	/** Every user in the organisation — there is one, so anyone may be mentioned. */
-	readonly listEveryone: (
-		db: HyperIdleDb,
-	) => Promise<
-		ReadonlyArray<{ readonly id: string; readonly name: string; readonly role: string }>
+	readonly listEveryone: (db: HyperIdleDb) => Promise<
+		ReadonlyArray<{
+			readonly id: string;
+			readonly name: string;
+			readonly role: string;
+			readonly run?: boolean;
+		}>
 	>;
 }
 
@@ -31,8 +34,15 @@ async function buildMentionLookup(
 
 	const map = new Map<string, { identityId: string; displayName: string }>();
 	for (const row of orderedPool) {
-		const key = row.name.toLowerCase();
-		if (!map.has(key)) map.set(key, { identityId: row.id, displayName: row.name });
+		if (row.run) {
+			// Runs are excluded from the name pool (names like "Claude for X" collide across runs).
+			// They are still @-mentionable by their id: @<runId> resolves to this run.
+			const idKey = row.id.toLowerCase();
+			if (!map.has(idKey)) map.set(idKey, { identityId: row.id, displayName: row.name });
+		} else {
+			const key = row.name.toLowerCase();
+			if (!map.has(key)) map.set(key, { identityId: row.id, displayName: row.name });
+		}
 	}
 	return map;
 }

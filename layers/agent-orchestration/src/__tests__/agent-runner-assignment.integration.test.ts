@@ -149,3 +149,34 @@ describe("agent runner assignment filtering", () => {
 		await runner.stop();
 	});
 });
+
+describe("agent runner search_users passes runs:true", () => {
+	test("search_users is called with runs:true so run rows are included", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		let capturedSearchInput: unknown;
+		const baseDoor = buildDoor();
+		const capturingDoor: AgentRunnerDeps["door"] = {
+			call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+				if (action === "search_users") {
+					capturedSearchInput = input;
+					return Promise.resolve({ ok: true, data: agents as O });
+				}
+				return baseDoor.call(key, action, input);
+			},
+		};
+
+		const runner = createAgentRunner({
+			db: runnerDb,
+			eventBus,
+			door: capturingDoor,
+			personKey: () => PERSON_KEY,
+			subscribeInbox: (_agentId, _onNudge) => () => undefined,
+		});
+		await runner.start();
+		await runner.stop();
+
+		expect(capturedSearchInput).toMatchObject({ runs: true });
+	});
+});

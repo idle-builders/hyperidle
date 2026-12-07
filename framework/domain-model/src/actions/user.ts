@@ -89,6 +89,8 @@ export const UserRowSchema = z.object({
 	discipline: z.string().nullable(),
 	/** What they do, in a few words, as everyone sees it. */
 	what: z.string().nullable(),
+	/** True for a run row — one session of an agent program. */
+	run: z.boolean().optional(),
 	/** True when this agent currently has a key — meaning a runner holds it. Never the hash itself. */
 	hasKey: z.boolean().optional(),
 	teams: z.array(
@@ -131,6 +133,8 @@ export const SearchUsersInputSchema = z
 		/** Case-insensitive exact match against a user's own `discipline`. */
 		discipline: z.string().min(1).optional(),
 		limit: z.number().int().min(1).max(500).optional(), // default 500
+		/** When true, run rows are included in the results. By default runs are hidden. */
+		runs: z.boolean().optional(),
 	})
 	.strict();
 export type SearchUsersInput = z.infer<typeof SearchUsersInputSchema>;
@@ -289,6 +293,8 @@ export const EditUserInputSchema = z
 		ownerUserId: z.string().min(1).optional(),
 		/** Create-only, agents; default: owned → "individual", else "team". */
 		agentCategory: z.enum(AGENT_CATEGORIES).optional(),
+		/** Create-only, agents: marks this as a run row (one session of a program). Refused for kind 'human'. */
+		run: z.boolean().optional(),
 		/**
 		 * Who an agent is, or a person's About: their `agent_file` document. Makes it with this text
 		 * when there is none yet; never overwrites one that exists — that is edited as a document.
@@ -396,6 +402,13 @@ function createUserInvariants(input: EditUserInput): Problem[] {
 			code: "agent_fields_for_agents",
 			message: "Category belongs to an agent, not a person.",
 			path: "agentCategory",
+		});
+	}
+	if (input.kind === "human" && input.run) {
+		problems.push({
+			code: "run_for_agents",
+			message: "Only an agent can be a run.",
+			path: "run",
 		});
 	}
 	return problems;

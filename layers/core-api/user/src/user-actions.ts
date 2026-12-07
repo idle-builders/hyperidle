@@ -232,6 +232,7 @@ async function toUserRows(db: HyperIdleDb, rows: readonly UserWithTeams[]): Prom
 			health: r.health ?? null,
 			discipline: r.discipline ?? null,
 			what: r.what ?? null,
+			run: r.run ?? false,
 			hasKey: r.keyHash !== null && r.keyHash !== undefined,
 			teams,
 			edges: edgesByUser.get(r.id) ?? [],
@@ -266,7 +267,13 @@ async function searchUsersRun(
 		discipline: input.discipline,
 		...(input.teamId !== undefined ? { teamIds: [input.teamId] } : {}),
 	});
-	const listed = rows.filter((r) => r.role !== "system" || (input.ids ?? []).includes(r.id));
+	const requestedIds = input.ids ?? [];
+	const listed = rows.filter(
+		(r) =>
+			(r.role !== "system" || requestedIds.includes(r.id)) &&
+			// Run rows are hidden unless explicitly requested by id or runs:true.
+			(!r.run || input.runs === true || requestedIds.includes(r.id)),
+	);
 	const views = await toUserRows(ctx.db, listed);
 	views.sort((a, b) => a.name.localeCompare(b.name));
 	const limit = input.limit ?? 500;
@@ -576,6 +583,7 @@ async function createUserRun(
 		// Explicit only — never inherited from anything.
 		discipline: input.discipline ?? null,
 		what: input.what ?? null,
+		run: input.run === true,
 	};
 
 	const addedSubscriptions: Array<{

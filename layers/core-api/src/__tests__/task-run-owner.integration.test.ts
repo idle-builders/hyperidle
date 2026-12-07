@@ -1,0 +1,154 @@
+/**
+ * edit_task{startRun:true} — a run user is created as the task owner.
+ *
+ * A "run" is a users row with kind='ai' and run=true. When a task is created
+ * with startRun:true the server creates a fresh run row named
+ * "<Program> for <ownerFirstName>" and assigns it as ownerAgentId.
+ *
+ * Checks:
+ *   - run row exists: kind='ai', run=true, name matches, in correct team
+ *   - task.ownerAgentId points to the run row
+ *   - inbox task_run row is addressed to the run user
+ *   - assigning a human as owner is refused (owner_not_agent)
+ *   - startRun+ownerAgentId together is refused (start_run_exclusive)
+ */
+
+import { type HyperIdleDb, inbox, teams, users, userTeams } from "@hyperidle/db";
+import { and, eq } from "drizzle-orm";
+import type { Hono } from "hono";
+import { describe, expect, test } from "../__testing__/test-fixtures.js";
+
+const NOW = new Date().toISOString();
+
+function authHeaders(): Record<string, string> {
+	return { "X-API-Key": "test-key-run-owner", "Content-Type": "application/json" };
+}
+
+async function editTaskRequest(
+	app: Hono,
+	body: Record<string, unknown>,
+): Promise<{ readonly status: number; readonly json: unknown }> {
+	const res = await app.request("/api/actions/edit_task", {
+		method: "POST",
+		headers: authHeaders(),
+		body: JSON.stringify(body),
+	});
+	return { status: res.status, json: await res.json() };
+}
+
+async function seedWorld(
+	db: HyperIdleDb,
+	teamId: string,
+	asPerson: (id: string) => Promise<void>,
+): Promise<void> {
+	await db.insert(teams).values({ id: teamId, name: `Team ${teamId}`, createdAt: NOW });
+	await db
+		.insert(users)
+		.values([
+			{
+				id: "u-founder-run",
+				kind: "human",
+				name: "Anna Founder",
+				role: "founder",
+				status: "active",
+				createdAt: NOW,
+			},
+			{
+				id: "system:propagation",
+				name: "Propagation System",
+				role: "system",
+				status: "active",
+				createdAt: NOW,
+			},
+		])
+		.onConflictDoNothing();
+	await db.insert(userTeams).values({ userId: "u-founder-run", teamId }).onConflictDoNothing();
+	await asPerson("u-founder-run");
+}
+
+describe("edit_task{startRun:true} — run row creation and task ownership", () => {
+	test("creates a run user (kind=ai, run=true) and assigns it as owner", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		const teamId = "run-owner-create";
+		await seedWorld(db, teamId, asPerson);
+
+		const res = await editTaskRequest(app, {
+			teamId,
+			title: "Run-owned task",
+			startRun: true,
+			state: "accepted",
+		});
+		expect(res.status).toBe(200);
+		const task = (res.json as { data: { task: { id: string; ownerAgentId: string | null } } }).data
+			.task;
+		expect(task.ownerAgentId).toBeTruthy();
+
+		// The run user row must exist with the right shape
+		const [runUser] = await db.select().from(users).where(eq(users.id, task.ownerAgentId!));
+		expect(runUser).toBeDefined();
+		if (!runUser) throw new Error("run user missing");
+		expect(runUser.kind).toBe("ai");
+		expect(runUser.run).toBe(true);
+		expect(runUser.name).toBe("Claude for Anna");
+
+		// The run user must be in the team
+		const membership = await db
+			.select()
+			.from(userTeams)
+			.where(and(eq(userTeams.userId, task.ownerAgentId!), eq(userTeams.teamId, teamId)));
+		expect(membership).toHaveLength(1);
+
+		// An inbox task_run row must be addressed to the run user
+		const inboxRows = await db
+			.select()
+			.from(inbox)
+			.where(and(eq(inbox.userId, task.ownerAgentId!), eq(inbox.reason, "task_run")));
+		expect(inboxRows).toHaveLength(1);
+		expect(inboxRows[0]!.objectId).toBe(task.id);
+	});
+
+	test("startRun + ownerAgentId together is refused (start_run_exclusive)", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		const teamId = "run-owner-exclusive";
+		await seedWorld(db, teamId, asPerson);
+		// Also need an agent to put in ownerAgentId
+		await db.insert(users).values({
+			id: "agent-run-exclusive",
+			kind: "ai",
+			name: "Some Agent",
+			role: "builder",
+			status: "active",
+			createdAt: NOW,
+		});
+
+		const res = await editTaskRequest(app, {
+			teamId,
+			title: "Should fail",
+			startRun: true,
+			ownerAgentId: "agent-run-exclusive",
+		});
+		expect(res.status).toBe(422);
+		const json = res.json as { problems: Array<{ code: string }> };
+		expect(json.problems.some((p) => p.code === "start_run_exclusive")).toBe(true);
+	});
+
+	test("assigning a human as owner is refused (owner_not_agent)", async ({ db, app, asPerson }) => {
+		const teamId = "run-owner-human";
+		await seedWorld(db, teamId, asPerson);
+
+		const res = await editTaskRequest(app, {
+			teamId,
+			title: "Should fail",
+			ownerAgentId: "u-founder-run",
+		});
+		expect(res.status).toBe(422);
+		const json = res.json as { problems: Array<{ code: string }> };
+		expect(json.problems.some((p) => p.code === "owner_not_agent")).toBe(true);
+	});
+});

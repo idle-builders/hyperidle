@@ -5,6 +5,7 @@
  * deps to the real Services, and returns the ONE composed list every
  * projection (HTTP, MCP, UI) reads.
  */
+import { randomUUID } from "node:crypto";
 import { appendChange, listChanges } from "@hyperidle/changes";
 import type { HyperIdleDb, User, WriteExecutor } from "@hyperidle/db";
 import { createDocumentActions, type DocumentActionsDeps } from "@hyperidle/document";
@@ -38,6 +39,7 @@ import {
 	getTeam,
 	type InboxTell,
 	insertSubscription,
+	insertUser,
 	insertUserIfAbsent,
 	isRunnableAgent,
 	listSubscriptions,
@@ -46,6 +48,7 @@ import {
 	parseCron,
 	setAgentsStatus,
 	setSubscriptionsPaused,
+	setUserTeams,
 	tellUser,
 	updateSubscription,
 	updateUser,
@@ -124,7 +127,37 @@ function buildTaskActionsDeps(
 	return {
 		changes: { appendChange },
 		inbox: { tellAgent: agentInbox(wsPush), tellAgentAlways: agentInboxAlways(wsPush) },
-		users: { getUserById: (exec, id) => findUser(exec, { id }) },
+		users: {
+			getUserById: (exec, id) => findUser(exec, { id }),
+			async createRun(exec, { teamId, ownerUserId, program }) {
+				// Resolve the display name from the owner or team.
+				let ownerLabel: string;
+				if (ownerUserId) {
+					const owner = await findUser(exec, { id: ownerUserId });
+					ownerLabel = owner ? (owner.name.split(" ")[0] ?? owner.name) : "Team";
+				} else {
+					const team = await getTeam(exec, { id: teamId });
+					ownerLabel = team?.name ?? "Team";
+				}
+				const programDisplay = program.charAt(0).toUpperCase() + program.slice(1).toLowerCase();
+				const runName = `${programDisplay} for ${ownerLabel}`;
+				const runId = randomUUID();
+				const agentCategory = ownerUserId ? "individual" : "team";
+				await insertUser(exec, {
+					id: runId,
+					kind: "ai",
+					name: runName,
+					role: "agent",
+					status: "active",
+					createdAt: new Date().toISOString(),
+					run: true,
+					ownerUserId: ownerUserId ?? null,
+					agentCategory,
+				});
+				await setUserTeams(exec, runId, [teamId]);
+				return runId;
+			},
+		},
 		searchDocuments,
 		adjustThread,
 		openThread,

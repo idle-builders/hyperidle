@@ -79,7 +79,14 @@ export interface TaskActionsDeps {
 		/** Unconditional stop for any ai owner, regardless of runnable status. */
 		tellAgentAlways(db: HyperIdleDb, tell: TaskInboxTell): Promise<void>;
 	};
-	readonly users: { getUserById(exec: WriteExecutor, id: string): Promise<User | undefined> };
+	readonly users: {
+		getUserById(exec: WriteExecutor, id: string): Promise<User | undefined>;
+		/** Create a run user for one session of an agent program and return its id. */
+		createRun(
+			exec: HyperIdleDb,
+			options: { teamId: string; ownerUserId: string | null; program: string },
+		): Promise<string>;
+	};
 	/** The ONE door onto `document` — task never imports `@hyperidle/document`, never opens a document, and never calls this inside its own open transaction (a runner call inside `ctx.db.transaction` hangs PGlite). */
 	readonly searchDocuments: (
 		ctx: ActionContext,
@@ -711,7 +718,41 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			resolvedState = "hold";
 		}
 
-		const next = candidateTask(prev, input, resolvedState);
+		// -- startRun: create a run and promote it to ownerAgentId ----------------
+		let effectiveInput = input;
+		if (input.startRun) {
+			if (input.ownerAgentId !== undefined && input.ownerAgentId !== null) {
+				return {
+					ok: false,
+					problems: [
+						{
+							code: "start_run_exclusive",
+							message: "startRun and ownerAgentId cannot both be set.",
+							path: "startRun",
+						},
+					],
+				};
+			}
+			if (!teamId) {
+				return {
+					ok: false,
+					problems: [
+						{ code: "team_id_required", message: "startRun requires a team.", path: "startRun" },
+					],
+				};
+			}
+			const actorRow = await deps.users.getUserById(ctx.db, ctx.actor);
+			const ownerUserId =
+				actorRow?.kind === "human" ? actorRow.id : (actorRow?.ownerUserId ?? null);
+			const runId = await deps.users.createRun(ctx.db, {
+				teamId,
+				ownerUserId,
+				program: "claude",
+			});
+			effectiveInput = { ...input, ownerAgentId: runId };
+		}
+
+		const next = candidateTask(prev, effectiveInput, resolvedState);
 		if (teamId) next.teamId = teamId;
 		if (!prev && input.paused === undefined) next.paused = parentPaused;
 
@@ -812,6 +853,12 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				problems.push({
 					code: "owner_not_found",
 					message: "Owner does not exist.",
+					path: "ownerAgentId",
+				});
+			} else if (owner.kind !== "ai") {
+				problems.push({
+					code: "owner_not_agent",
+					message: "Only an agent or run can own a task. A person cannot be assigned a task.",
 					path: "ownerAgentId",
 				});
 			}
@@ -986,22 +1033,22 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					dispatch = { attemptId: inserted.id, ownerAgentId: next.ownerAgentId, occasion };
 				}
 			} else if (
-				input.ownerAgentId !== undefined &&
-				input.ownerAgentId !== null &&
-				input.ownerAgentId !== prev?.ownerAgentId &&
+				effectiveInput.ownerAgentId !== undefined &&
+				effectiveInput.ownerAgentId !== null &&
+				effectiveInput.ownerAgentId !== prev?.ownerAgentId &&
 				prev &&
 				(prev.state === "accepted" || prev.state === "in_progress")
 			) {
 				const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
 					taskId,
 					occasion: "owner_handoff",
-					agentId: input.ownerAgentId,
+					agentId: effectiveInput.ownerAgentId,
 					now,
 				});
 				if (inserted.id) {
 					dispatch = {
 						attemptId: inserted.id,
-						ownerAgentId: input.ownerAgentId,
+						ownerAgentId: effectiveInput.ownerAgentId,
 						occasion: "owner_handoff",
 					};
 				}

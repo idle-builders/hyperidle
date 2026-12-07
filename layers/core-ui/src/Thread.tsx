@@ -46,6 +46,7 @@ import { useAction } from "./useAction";
 interface Person {
 	readonly name: string;
 	readonly human: boolean;
+	readonly run?: boolean;
 }
 export type People = ReadonlyMap<string, Person>;
 
@@ -308,20 +309,25 @@ export function resolvingOf(messages: readonly Message[]): ReadonlyMap<string, M
 
 /** Everyone who can be in a thread, by id. */
 export function peopleOf(
-	users: readonly { readonly id: string; readonly name: string; readonly kind: string }[],
+	users: readonly {
+		readonly id: string;
+		readonly name: string;
+		readonly kind: string;
+		readonly run?: boolean;
+	}[],
 ): People {
 	return new Map([
 		[SYSTEM_ACTOR_ID, { name: SYSTEM_ACTOR_NAME, human: false }],
-		...users.map((u): [string, { name: string; human: boolean }] => [
+		...users.map((u): [string, Person] => [
 			u.id,
-			{ name: u.name, human: u.kind === "human" },
+			{ name: u.name, human: u.kind === "human", run: u.run },
 		]),
 	]);
 }
 
 export function ThreadPage({ id }: { id: string }) {
 	const me = useAction("open_user", {});
-	const users = useAction("search_users", {}, ["users"]);
+	const users = useAction("search_users", { runs: true }, ["users"]);
 	const view = useAction("open_thread", { id }, [`thread:${id}`]);
 	const inThread = useAction("search_tasks", { threadId: id }, ["tasks"]);
 	const tasks = (inThread.data ?? []).filter(

@@ -59,6 +59,8 @@ export const users = pgTable("users", {
 	email: text("email").unique(),
 	/** sha256 of the user's own key — every request carrying that key is them. An agent's runner holds the agent's. */
 	keyHash: text("key_hash").unique(),
+	/** True for a run row — one session of an agent program, hidden from listings unless requested by id or runs:true. */
+	run: boolean("run").notNull().default(false),
 });
 
 /**

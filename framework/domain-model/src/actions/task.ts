@@ -183,8 +183,10 @@ export const EditTaskInputSchema = z
 		parentTaskId: z.string().nullable().optional(),
 		/** Required when `parentTaskId` is omitted on create; inherited otherwise. */
 		teamId: z.string().optional(),
-		/** Setting this to an agent is a handoff. */
+		/** Setting this to an agent is a handoff. Mutually exclusive with startRun. */
 		ownerAgentId: z.string().nullable().optional(),
+		/** When true, the server creates a fresh run user and assigns it as owner. Mutually exclusive with ownerAgentId. */
+		startRun: z.boolean().optional(),
 		title: z.string().min(1).optional(),
 		description: z.string().nullable().optional(),
 		/** `html` makes the description an app: one whole page. Default `markdown`. */
