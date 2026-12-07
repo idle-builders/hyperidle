@@ -25,16 +25,20 @@ afterEach(() => {
 function buildDeps(
 	db: RunnerDb,
 	eventBus: EventBus,
-	sessionCompletionGate: Promise<void>,
+	waitForCompletion: (sandboxPath: string) => Promise<void>,
 	maxConcurrent: number,
 ): ProvisionSessionDeps {
 	const pool = new AdapterPool();
+	const completionGates = new Map<string, Promise<void>>();
 	pool.register(
 		"test-adapter",
 		{
-			startSession: async ({ sessionId }) => ({ sessionId }),
-			streamEvents: async function* () {
-				await sessionCompletionGate;
+			startSession: async ({ sessionId, sandboxPath }) => {
+				completionGates.set(sessionId, waitForCompletion(sandboxPath));
+				return { sessionId };
+			},
+			streamEvents: async function* ({ sessionId }) {
+				await completionGates.get(sessionId);
 				yield { type: "completion", text: "Done" };
 			},
 			stopSession: async () => ({
@@ -61,7 +65,7 @@ function buildDeps(
 function startRuntime(
 	db: RunnerDb,
 	eventBus: EventBus,
-	sessionCompletionGate: Promise<void>,
+	waitForCompletion: (sandboxPath: string) => Promise<void>,
 	maxConcurrent = 2,
 	provisionReturnHook = async (_input: { sandboxPath: string }) => {},
 	reportSession?: (input: SessionReportInput) => Promise<void>,
@@ -88,7 +92,7 @@ function startRuntime(
 	const base = composition.runtimeDeps(db, eventBus);
 	return composition.startRuntime(
 		composition.runtimeDeps(db, eventBus, {
-			runtime: buildDeps(db, eventBus, sessionCompletionGate, maxConcurrent),
+			runtime: buildDeps(db, eventBus, waitForCompletion, maxConcurrent),
 			composition: {
 				...base.composition,
 				writeback: { db, document: {} as never },
@@ -155,12 +159,20 @@ async function requestRow(db: RunnerDb, id: string) {
 	return row;
 }
 
-describe("pool at capacity with three concurrent runs", () => {
+function completionGate() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
+describe("pool at capacity", () => {
 	test.for([
 		{ selection: "pinned harness", harnessType: "claude-code" },
 		{ selection: "automatic selection", harnessType: null },
 	] as const)(
-		"all runs complete with $selection on the third run",
+		"each released slot admits one waiting run with $selection on the third run",
 		async ({ harnessType }, { db, runnerDb, eventBus }) => {
 			vi.useFakeTimers();
 			try {
@@ -170,15 +182,15 @@ describe("pool at capacity with three concurrent runs", () => {
 				await seedAgent(db, runnerDb, "cap-alice");
 				await seedAgent(db, runnerDb, "cap-bob");
 				await seedAgent(db, runnerDb, "cap-carol", harnessType);
+				await seedAgent(db, runnerDb, "cap-dave");
 
 				await seedRequest(runnerDb, "req-alice", "cap-alice", "2026-01-01T00:00:01.000Z");
 				await seedRequest(runnerDb, "req-bob", "cap-bob", "2026-01-01T00:00:02.000Z");
 				await seedRequest(runnerDb, "req-carol", "cap-carol", "2026-01-01T00:00:03.000Z");
+				await seedRequest(runnerDb, "req-dave", "cap-dave", "2026-01-01T00:00:04.000Z");
 
-				let sessionCanComplete!: () => void;
-				const sessionCompletionGate = new Promise<void>((resolve) => {
-					sessionCanComplete = resolve;
-				});
+				const alice = completionGate();
+				const others = completionGate();
 
 				const permanentlyFailed: RunFailedPermanentlyEvent[] = [];
 				eventBus.on("run_failed_permanently", (e) => permanentlyFailed.push(e));
@@ -187,7 +199,9 @@ describe("pool at capacity with three concurrent runs", () => {
 				const queued: string[] = [];
 				eventBus.on("session_request_queued", (e) => queued.push(e.streamId));
 
-				const runtime = await startRuntime(runnerDb, eventBus, sessionCompletionGate);
+				const runtime = await startRuntime(runnerDb, eventBus, (sandboxPath) =>
+					path.basename(sandboxPath) === "pool-cap-req-alice" ? alice.promise : others.promise,
+				);
 				try {
 					expect((await requestRow(runnerDb, "req-alice"))?.status).toBe("running");
 					expect((await requestRow(runnerDb, "req-bob"))?.status).toBe("running");
@@ -195,17 +209,29 @@ describe("pool at capacity with three concurrent runs", () => {
 					expect(carolNow?.status).toBe("pending");
 					expect(carolNow?.claimToken).toBeNull();
 					expect(queued).toContain("thread:pool-cap-req-carol");
+					expect(queued).toContain("thread:pool-cap-req-dave");
 					expect(permanentlyFailed).toHaveLength(0);
 
-					sessionCanComplete();
+					queued.length = 0;
+					alice.resolve();
+					await vi.waitFor(
+						async () => {
+							expect((await requestRow(runnerDb, "req-alice"))?.status).toBe("completed");
+							expect((await requestRow(runnerDb, "req-carol"))?.status).toBe("running");
+							expect(queued).toContain("thread:pool-cap-req-dave");
+						},
+						{ timeout: 10_000 },
+					);
+					expect((await requestRow(runnerDb, "req-bob"))?.status).toBe("running");
+					expect((await requestRow(runnerDb, "req-dave"))?.status).toBe("pending");
 
-					await vi.advanceTimersByTimeAsync(1_100);
-
+					others.resolve();
 					await vi.waitFor(
 						async () => {
 							expect((await requestRow(runnerDb, "req-alice"))?.status).toBe("completed");
 							expect((await requestRow(runnerDb, "req-bob"))?.status).toBe("completed");
 							expect((await requestRow(runnerDb, "req-carol"))?.status).toBe("completed");
+							expect((await requestRow(runnerDb, "req-dave"))?.status).toBe("completed");
 						},
 						{ timeout: 10_000 },
 					);
@@ -213,7 +239,8 @@ describe("pool at capacity with three concurrent runs", () => {
 					expect(permanentlyFailed).toHaveLength(0);
 					expect(admissionFailures).toHaveLength(0);
 				} finally {
-					sessionCanComplete();
+					alice.resolve();
+					others.resolve();
 					await runtime.dispose();
 				}
 			} finally {
@@ -246,7 +273,7 @@ describe("pool at capacity with three concurrent runs", () => {
 		const runtime = await startRuntime(
 			runnerDb,
 			eventBus,
-			Promise.resolve(),
+			() => Promise.resolve(),
 			1,
 			async ({ sandboxPath }) => {
 				if (path.basename(sandboxPath) === "pool-cap-req-bob") throw new Error("Hook setup failed");
@@ -280,7 +307,7 @@ test("a failed running report frees the slot before the harness starts", async (
 	const runtime = await startRuntime(
 		runnerDb,
 		eventBus,
-		Promise.resolve(),
+		() => Promise.resolve(),
 		1,
 		undefined,
 		async ({ state }) => {

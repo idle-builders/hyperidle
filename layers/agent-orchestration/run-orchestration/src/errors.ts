@@ -40,12 +40,8 @@ export class PoolAtCapacityError extends Error {
 }
 
 /**
- * No harness could be selected for an agent that pinned none — the pool was
- * empty, disabled, or filtered out. `reason` comes from the pool itself,
- * which is the only thing that can tell those apart.
- *
- * Named class (not a plain Error) so the failure gets a usable `error_code`
- * — the durable record derives it from `err.name`.
+ * The pool supplies the reason so automatic selection can distinguish missing,
+ * disabled, and incompatible adapters in the durable failure record.
  */
 export class NoAvailableHarnessError extends Error {
 	constructor(public readonly reason: string) {
