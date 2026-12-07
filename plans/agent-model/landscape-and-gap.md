@@ -99,7 +99,8 @@ products bolt this on; here it is the core.
 3. **2026-12-07 — Owner (person or team) is a separate axis from named or
    not, and it decides where the work runs.** A personal agent, or a run you
    requested, runs on your machine. A team agent, or a team run, runs on the
-   shared runner. So: person × team, crossed with named agent × plain run.
+   shared runner — and a local computer can act as that shared runner. So:
+   person × team, crossed with named agent × plain run.
 4. **2026-12-07 — Spawning goes through the task tree.** Starting another
    session always needs a task: the coordinator adds a part, a fresh run takes
    it and reports back through the record. Helpers the agent program spawns
@@ -159,7 +160,7 @@ products bolt this on; here it is the core.
 
 **Owner** — every run and named agent belongs to a person or a team. Owner
 decides where it runs: a person's on their machine, a team's on the shared
-runner.
+runner — which can be any local computer acting as it.
 
 **Starting** — `@claude` / `@codex` in a thread or comment, or Start on a task,
 starts a plain run. `@<name>` starts a run of a named agent.
@@ -191,8 +192,8 @@ role-personas becomes discipline skill packs.
 - **Runner:** many runs per named agent; runs without an agent; one worktree +
   branch per writing run; handover notes read from the server, not the
   runner's local DB.
-- **Shared team runner:** new — today team agents run on whichever teammate's
-  desktop is on.
+- **Shared team runner:** no change. A local computer can act as the team's
+  shared runner (founder, 2026-12-07).
 - **Agents page (People.tsx):** lists named agents only (may be empty); runs
   shown on tasks and threads, not as people.
 - **Memory:** person memory layer (new); discipline layer for memory, not only
