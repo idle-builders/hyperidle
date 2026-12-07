@@ -276,7 +276,7 @@ async function searchUsersRun(
 	);
 	const views = await toUserRows(ctx.db, listed);
 	views.sort((a, b) => a.name.localeCompare(b.name));
-	const limit = input.limit ?? 500;
+	const limit = input.limit ?? (input.runs ? views.length : 500);
 	return { ok: true, data: views.slice(0, limit) };
 }
 

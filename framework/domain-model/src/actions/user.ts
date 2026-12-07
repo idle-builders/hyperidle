@@ -132,7 +132,8 @@ export const SearchUsersInputSchema = z
 		status: z.enum(USER_STATUSES).optional(),
 		/** Case-insensitive exact match against a user's own `discipline`. */
 		discipline: z.string().min(1).optional(),
-		limit: z.number().int().min(1).max(500).optional(), // default 500
+		/** Defaults to 500 for the directory. Run-inclusive discovery returns all matches unless limited. */
+		limit: z.number().int().min(1).max(500).optional(),
 		/** When true, run rows are included in the results. By default runs are hidden. */
 		runs: z.boolean().optional(),
 	})

@@ -81,11 +81,11 @@ export interface TaskActionsDeps {
 	};
 	readonly users: {
 		getUserById(exec: WriteExecutor, id: string): Promise<User | undefined>;
-		/** Create a run user for one session of an agent program and return its id. */
+		/** Create the user row for one session of an agent program. */
 		createRun(
-			exec: HyperIdleDb,
-			options: { teamId: string; ownerUserId: string | null; program: string },
-		): Promise<string>;
+			exec: WriteExecutor,
+			options: { id: string; teamId: string; actorId: string; program: string; now: string },
+		): Promise<void>;
 	};
 	/** The ONE door onto `document` — task never imports `@hyperidle/document`, never opens a document, and never calls this inside its own open transaction (a runner call inside `ctx.db.transaction` hangs PGlite). */
 	readonly searchDocuments: (
@@ -718,10 +718,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			resolvedState = "hold";
 		}
 
-		// -- startRun: create a run and promote it to ownerAgentId ----------------
-		let effectiveInput = input;
 		if (input.startRun) {
-			if (input.ownerAgentId !== undefined && input.ownerAgentId !== null) {
+			if (input.ownerAgentId !== undefined) {
 				return {
 					ok: false,
 					problems: [
@@ -741,18 +739,11 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					],
 				};
 			}
-			const actorRow = await deps.users.getUserById(ctx.db, ctx.actor);
-			const ownerUserId =
-				actorRow?.kind === "human" ? actorRow.id : (actorRow?.ownerUserId ?? null);
-			const runId = await deps.users.createRun(ctx.db, {
-				teamId,
-				ownerUserId,
-				program: "claude",
-			});
-			effectiveInput = { ...input, ownerAgentId: runId };
 		}
 
-		const next = candidateTask(prev, effectiveInput, resolvedState);
+		const runId = input.startRun ? randomUUID() : undefined;
+		const ownerAgentId = runId ?? input.ownerAgentId;
+		const next = candidateTask(prev, { ...input, ownerAgentId }, resolvedState);
 		if (teamId) next.teamId = teamId;
 		if (!prev && input.paused === undefined) next.paused = parentPaused;
 
@@ -869,39 +860,33 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		}
 
 		// -- 3b. resolve the task's thread -------------------------------------
-		let resolvedThreadId = prev?.threadId;
-		if (!prev) {
-			if (input.threadId) {
-				resolvedThreadId = input.threadId;
-				// @lore: adjust_thread.members is full replacement (locked) not union — owner appended; other members dropped; read first, skip if already member
-				if (next.ownerAgentId) {
-					const opened = await deps.openThread(ctx, { id: input.threadId });
-					if (!opened.ok) {
-						return { ok: false, problems: opened.problems };
-					}
-					const currentMemberIds = opened.data.members.map((m) => m.id);
-					if (!currentMemberIds.includes(next.ownerAgentId)) {
-						const addOwner = await deps.adjustThread(ctx, {
-							id: input.threadId,
-							members: [...currentMemberIds, next.ownerAgentId],
-						});
-						if (!addOwner.ok) {
-							return { ok: false, problems: addOwner.problems };
-						}
-					}
-				}
-			} else {
-				const created = await deps.adjustThread(ctx, {
-					host: { kind: "team", id: next.teamId },
-					members: [ctx.actor, ...(next.ownerAgentId ? [next.ownerAgentId] : [])],
-				});
-				if (!created.ok) {
-					return { ok: false, problems: created.problems };
-				}
-				resolvedThreadId = created.data.thread.id;
+		let threadId = prev?.threadId ?? input.threadId ?? "";
+		if (threadId && next.ownerAgentId && (!prev || runId)) {
+			// @lore: adjust_thread.members is full replacement (locked) not union — owner appended; other members dropped; read first, skip if already member
+			const opened = await deps.openThread(ctx, { id: threadId });
+			if (!opened.ok) {
+				return { ok: false, problems: opened.problems };
 			}
+			const currentMemberIds = opened.data.members.map((m) => m.id);
+			if (!currentMemberIds.includes(next.ownerAgentId)) {
+				const addOwner = await deps.adjustThread(ctx, {
+					id: threadId,
+					members: [...currentMemberIds, next.ownerAgentId],
+				});
+				if (!addOwner.ok) {
+					return { ok: false, problems: addOwner.problems };
+				}
+			}
+		} else if (!(prev || threadId)) {
+			const created = await deps.adjustThread(ctx, {
+				host: { kind: "team", id: next.teamId },
+				members: [ctx.actor, ...(next.ownerAgentId ? [next.ownerAgentId] : [])],
+			});
+			if (!created.ok) {
+				return { ok: false, problems: created.problems };
+			}
+			threadId = created.data.thread.id;
 		}
-		const threadId = resolvedThreadId ?? "";
 
 		// -- 4. inside one transaction --------------------------------------------
 		const now = ctx.now;
@@ -923,6 +908,15 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 
 		await ctx.db.transaction(async (tx) => {
 			const taskId = prev?.id ?? next.id;
+			if (runId) {
+				await deps.users.createRun(tx, {
+					id: runId,
+					teamId: next.teamId,
+					actorId: ctx.actor,
+					program: "claude",
+					now,
+				});
+			}
 
 			const patch: Record<string, unknown> = {
 				parentTaskId: next.parentTaskId,
@@ -1033,22 +1027,21 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					dispatch = { attemptId: inserted.id, ownerAgentId: next.ownerAgentId, occasion };
 				}
 			} else if (
-				effectiveInput.ownerAgentId !== undefined &&
-				effectiveInput.ownerAgentId !== null &&
-				effectiveInput.ownerAgentId !== prev?.ownerAgentId &&
+				ownerAgentId &&
+				ownerAgentId !== prev?.ownerAgentId &&
 				prev &&
 				(prev.state === "accepted" || prev.state === "in_progress")
 			) {
 				const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
 					taskId,
 					occasion: "owner_handoff",
-					agentId: effectiveInput.ownerAgentId,
+					agentId: ownerAgentId,
 					now,
 				});
 				if (inserted.id) {
 					dispatch = {
 						attemptId: inserted.id,
-						ownerAgentId: effectiveInput.ownerAgentId,
+						ownerAgentId,
 						occasion: "owner_handoff",
 					};
 				}

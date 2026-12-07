@@ -5,7 +5,6 @@
  * deps to the real Services, and returns the ONE composed list every
  * projection (HTTP, MCP, UI) reads.
  */
-import { randomUUID } from "node:crypto";
 import { appendChange, listChanges } from "@hyperidle/changes";
 import type { HyperIdleDb, User, WriteExecutor } from "@hyperidle/db";
 import { createDocumentActions, type DocumentActionsDeps } from "@hyperidle/document";
@@ -129,33 +128,30 @@ function buildTaskActionsDeps(
 		inbox: { tellAgent: agentInbox(wsPush), tellAgentAlways: agentInboxAlways(wsPush) },
 		users: {
 			getUserById: (exec, id) => findUser(exec, { id }),
-			async createRun(exec, { teamId, ownerUserId, program }) {
-				// Resolve the display name from the owner or team.
-				let ownerLabel: string;
-				if (ownerUserId) {
-					const owner = await findUser(exec, { id: ownerUserId });
-					ownerLabel = owner ? (owner.name.split(" ")[0] ?? owner.name) : "Team";
-				} else {
-					const team = await getTeam(exec, { id: teamId });
-					ownerLabel = team?.name ?? "Team";
-				}
+			async createRun(exec, { id, teamId, actorId, program, now }) {
+				const actor = await findUser(exec, { id: actorId });
+				const owner =
+					actor?.kind === "human"
+						? actor
+						: actor?.ownerUserId
+							? await findUser(exec, { id: actor.ownerUserId })
+							: undefined;
+				const ownerLabel = owner
+					? owner.name.trim().split(/\s+/)[0]
+					: (await getTeam(exec, { id: teamId }))?.name;
 				const programDisplay = program.charAt(0).toUpperCase() + program.slice(1).toLowerCase();
-				const runName = `${programDisplay} for ${ownerLabel}`;
-				const runId = randomUUID();
-				const agentCategory = ownerUserId ? "individual" : "team";
 				await insertUser(exec, {
-					id: runId,
+					id,
 					kind: "ai",
-					name: runName,
+					name: `${programDisplay} for ${ownerLabel || "Team"}`,
 					role: "agent",
 					status: "active",
-					createdAt: new Date().toISOString(),
+					createdAt: now,
 					run: true,
-					ownerUserId: ownerUserId ?? null,
-					agentCategory,
+					ownerUserId: owner?.id ?? null,
+					agentCategory: owner ? "individual" : "team",
 				});
-				await setUserTeams(exec, runId, [teamId]);
-				return runId;
+				await setUserTeams(exec, id, [teamId]);
 			},
 		},
 		searchDocuments,

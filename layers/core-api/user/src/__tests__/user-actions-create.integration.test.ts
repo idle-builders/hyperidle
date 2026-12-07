@@ -4,7 +4,7 @@
  * Real PGlite via `{ db }`; `searchDocuments`/`editDocument` are the real
  * `@hyperidle/document` actions.
  */
-import { changes, type HyperIdleDb } from "@hyperidle/db";
+import { changes, type HyperIdleDb, users } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import type {
 	EditUserInput,
@@ -94,6 +94,32 @@ describe("edit_user — creates a person with a team", () => {
 });
 
 describe("search_users — run row visibility", () => {
+	test("run-inclusive discovery keeps named agents and new runs after 500 runs", async ({ db }) => {
+		await seedFounder(db);
+		const { searchUsers } = actionsFor(buildDeps());
+		const oldRuns = Array.from({ length: 500 }, (_, i) => ({
+			id: `older-run-${i}`,
+			kind: "ai",
+			role: "agent",
+			status: "active",
+			name: "Claude for Ada",
+			run: true,
+			createdAt: NOW,
+		}));
+		await db
+			.insert(users)
+			.values([
+				...oldRuns,
+				{ ...oldRuns[0]!, id: "new-run", name: "Claude for Zoe" },
+				{ ...oldRuns[0]!, id: "named", name: "Writer", run: false },
+			]);
+
+		const result = await searchUsers(ctxFor(db, "u-founder"), { kind: "ai", runs: true });
+		if (!result.ok) throw new Error("User search failed");
+		const ids = new Set((result.data as Array<{ id: string }>).map((user) => user.id));
+		expect([ids.has("new-run"), ids.has("named")]).toEqual([true, true]);
+	});
+
 	test("search_users{} never returns a run row", async ({ db }) => {
 		await seedFounder(db);
 		const deps = buildDeps();

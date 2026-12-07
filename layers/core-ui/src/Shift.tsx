@@ -161,7 +161,7 @@ function TaskScreen({
 	const root = tree.root;
 	const sel = (part && tree.byId.get(part)) || root;
 	const around = useAround(view);
-	const users = useAction("search_users", { runs: true }, ["users"]);
+	const users = useAction("search_users", { runs: true }, ["users", `task:${root.id}`]);
 	const me = useAction("open_user", {});
 	const taskSessions = useAction("search_sessions", { taskId: root.id }, [`task:${root.id}`]);
 	const runningSessions = useAction("search_sessions", { state: "running" }, ["sessions:running"]);

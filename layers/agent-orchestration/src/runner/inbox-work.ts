@@ -23,6 +23,7 @@ import {
 	requestRunStopForTasks,
 	type SessionReporter,
 	stopSessionRun,
+	writeAgentRunConfig,
 } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
 import {
@@ -92,6 +93,9 @@ async function agentConfigOf(
 	agent: HeldAgent,
 ): Promise<BakedAgentRunnableConfig> {
 	const me = selfRow(agent);
+	if (me.run && !(await readAgentRunConfig(deps.db, me.id)).harnessType) {
+		await writeAgentRunConfig(deps.db, me.id, { harnessType: "claude-code" });
+	}
 	const identity = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {
 		parent: { kind: "agent", id: me.id },
 		slot: "agent_file",

@@ -13,7 +13,7 @@
  *   - startRun+ownerAgentId together is refused (start_run_exclusive)
  */
 
-import { type HyperIdleDb, inbox, teams, users, userTeams } from "@hyperidle/db";
+import { type HyperIdleDb, inbox, teams, threads, users, userTeams } from "@hyperidle/db";
 import { and, eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { describe, expect, test } from "../__testing__/test-fixtures.js";
@@ -86,13 +86,13 @@ describe("edit_task{startRun:true} — run row creation and task ownership", () 
 			.task;
 		expect(task.ownerAgentId).toBeTruthy();
 
-		// The run user row must exist with the right shape
 		const [runUser] = await db.select().from(users).where(eq(users.id, task.ownerAgentId!));
-		expect(runUser).toBeDefined();
-		if (!runUser) throw new Error("run user missing");
-		expect(runUser.kind).toBe("ai");
-		expect(runUser.run).toBe(true);
-		expect(runUser.name).toBe("Claude for Anna");
+		expect(runUser).toMatchObject({
+			kind: "ai",
+			run: true,
+			name: "Claude for Anna",
+			ownerUserId: "u-founder-run",
+		});
 
 		// The run user must be in the team
 		const membership = await db
@@ -108,6 +108,72 @@ describe("edit_task{startRun:true} — run row creation and task ownership", () 
 			.where(and(eq(inbox.userId, task.ownerAgentId!), eq(inbox.reason, "task_run")));
 		expect(inboxRows).toHaveLength(1);
 		expect(inboxRows[0]!.objectId).toBe(task.id);
+	});
+
+	for (const [name, input, code] of [
+		["invalid title", { title: " " }, "title_required"],
+		["missing thread", { title: "Run-owned task", threadId: "missing" }, "not_found"],
+	] as const) {
+		test(`a refused start leaves no run behind (${name})`, async ({ db, app, asPerson }) => {
+			const teamId = "run-owner-refused";
+			await seedWorld(db, teamId, asPerson);
+
+			const result = await editTaskRequest(app, { teamId, startRun: true, ...input });
+
+			expect(result.json).toMatchObject({ problems: [expect.objectContaining({ code })] });
+			expect(await db.select().from(users).where(eq(users.run, true))).toEqual([]);
+		});
+	}
+
+	test("hands a named agent's task and its private thread to a run", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		const teamId = "run-owner-handoff";
+		await seedWorld(db, teamId, asPerson);
+		const threadId = "run-owner-private-thread";
+		await db.insert(users).values({
+			id: "named-agent",
+			kind: "ai",
+			name: "Writer",
+			role: "agent",
+			status: "active",
+			createdAt: NOW,
+		});
+		await db.insert(threads).values({
+			id: threadId,
+			hostKind: "user",
+			hostId: "u-founder-run",
+			initiatorId: "u-founder-run",
+			participants: JSON.stringify(["u-founder-run", "named-agent"]),
+			createdAt: NOW,
+			lastActiveAt: NOW,
+		});
+		const created = await editTaskRequest(app, {
+			teamId,
+			threadId,
+			title: "Task to hand over",
+			state: "accepted",
+			ownerAgentId: "named-agent",
+		});
+		expect(created.status).toBe(200);
+		const { id } = (created.json as { data: { task: { id: string } } }).data.task;
+		const handedOff = await editTaskRequest(app, { id, startRun: true });
+		expect(handedOff.status).toBe(200);
+		const { ownerAgentId } = (handedOff.json as { data: { task: { ownerAgentId: string } } }).data
+			.task;
+		const [thread] = await db.select().from(threads).where(eq(threads.id, threadId));
+		expect(JSON.parse(thread!.participants)).toEqual([
+			"u-founder-run",
+			"named-agent",
+			ownerAgentId,
+		]);
+		const wakes = await db
+			.select()
+			.from(inbox)
+			.where(and(eq(inbox.objectId, id), eq(inbox.reason, "task_run")));
+		expect(new Set(wakes.map((row) => row.userId))).toEqual(new Set(["named-agent", ownerAgentId]));
 	});
 
 	test("startRun + ownerAgentId together is refused (start_run_exclusive)", async ({
