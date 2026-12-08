@@ -6,6 +6,7 @@ import {
 	type NewThread,
 	type Thread,
 	threads,
+	type WriteExecutor,
 } from "@hyperidle/db";
 import { huddlePayloadSchema } from "@hyperidle/domain-model";
 import { and, asc, desc, eq, gte, inArray, isNull, like, type SQL, sql } from "drizzle-orm";
@@ -71,7 +72,7 @@ export async function insertDirectThread(
 }
 
 export async function updateThread(
-	exec: HyperIdleDb,
+	exec: WriteExecutor,
 	id: string,
 	patch: Partial<NewThread>,
 ): Promise<void> {
@@ -143,7 +144,7 @@ export async function findThread(exec: HyperIdleDb, q: ThreadFilter): Promise<Th
 
 // @lore: findThreadForUpdate — SELECT FOR UPDATE; read inside tx before membership change; lock serialises concurrent posts; takes id or directKey
 export async function findThreadForUpdate(
-	exec: HyperIdleDb,
+	exec: WriteExecutor,
 	q: Pick<ThreadFilter, "id" | "directKey">,
 ): Promise<Thread | undefined> {
 	const w = buildWhere(buildThreadConds(q));

@@ -15,7 +15,7 @@ import { resolveMentionsForMessage } from "../mention-resolver.js";
 const fakeDb = {} as HyperIdleDb;
 
 function depsFor(
-	rows: ReadonlyArray<{ id: string; name: string; role?: string }>,
+	rows: ReadonlyArray<{ id: string; name: string; role?: string; run?: boolean }>,
 ): MentionResolverDeps {
 	return { listEveryone: async () => rows.map((r) => ({ role: "member", ...r })) };
 }
@@ -148,5 +148,40 @@ describe("resolveMentionsForMessage", () => {
 			]),
 		);
 		expect(result.mentionedIds).toEqual([]);
+	});
+});
+
+describe("run rows in mention resolution", () => {
+	test("a run user is not mentionable by name — name collisions excluded from pool", async () => {
+		// Two users share the name "Claude for Anna"; one is a run row.
+		// The run row should be excluded from the name pool entirely.
+		const result = await resolveMentionsForMessage(
+			fakeDb,
+			"@Claude for Anna please help",
+			[],
+			["human-1"],
+			"human-1",
+			depsFor([
+				{ id: "human-1", name: "human-1" },
+				{ id: "run-id-123", name: "Claude for Anna", run: true },
+			]),
+		);
+		// Run row excluded from name pool → not resolvable by name
+		expect(result.mentionedIds).toEqual([]);
+	});
+
+	test("a run user is resolvable by id (@<runId>)", async () => {
+		const result = await resolveMentionsForMessage(
+			fakeDb,
+			"@run-id-123 what is the status",
+			[],
+			["human-1"],
+			"human-1",
+			depsFor([
+				{ id: "human-1", name: "human-1" },
+				{ id: "run-id-123", name: "Claude for Anna", run: true },
+			]),
+		);
+		expect(result.mentionedIds).toContain("run-id-123");
 	});
 });

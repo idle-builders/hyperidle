@@ -5,7 +5,9 @@
  */
 
 import type { EventBus } from "@hyperidle/event-bus";
+import { readAgentRunConfig } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
+import { listPendingByStream } from "@hyperidle/session-requests";
 import { describe } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
 import { type AgentRunnerDeps, createAgentRunner } from "../runner/agent-runner.js";
@@ -147,5 +149,70 @@ describe("agent runner assignment filtering", () => {
 		expect(held).not.toContain("agent-team-nondefault");
 
 		await runner.stop();
+	});
+});
+
+describe("task run assignment", () => {
+	test("takes a person's run key and queues the task under the run ID", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		const runId = "run-own";
+		const runKey = "key-for-run-own";
+		const run = { ...agents[0], id: runId, name: "Claude for Person", run: true };
+		const taskId = "task-for-run";
+		const baseDoor = buildDoor();
+		const door: AgentRunnerDeps["door"] = {
+			call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+				if (action === "search_users") {
+					const { runs } = input as { runs?: boolean };
+					return Promise.resolve({ ok: true, data: (runs ? [run] : []) as O });
+				}
+				if (action === "open_user" && key === runKey) {
+					const data = {
+						user: run,
+						subscriptions: [],
+						documentIds: [],
+						inbox: [{ id: "run-inbox", reason: "task_run", objectId: taskId }],
+					};
+					return Promise.resolve({ ok: true, data: data as O });
+				}
+				if (action === "open_task" && key === runKey) {
+					const data = {
+						task: {
+							id: taskId,
+							state: "accepted",
+							paused: null,
+							ownerAgentId: runId,
+							teamId: "team-1",
+							threadId: "run-thread",
+						},
+						ancestors: [],
+					};
+					return Promise.resolve({ ok: true, data: data as O });
+				}
+				return baseDoor.call(key, action, input);
+			},
+		};
+
+		const runner = createAgentRunner({
+			db: runnerDb,
+			eventBus,
+			door,
+			personKey: () => PERSON_KEY,
+			subscribeInbox: (_agentId, _onNudge) => () => undefined,
+		});
+		try {
+			await runner.start();
+			expect(runner.keyFor(runId)).toBe(runKey);
+			expect(await listPendingByStream(runnerDb, `task:${taskId}`)).toMatchObject([
+				{ agentId: runId, taskId },
+			]);
+			expect(await readAgentRunConfig(runnerDb, runId)).toMatchObject({
+				harnessType: "claude-code",
+			});
+		} finally {
+			await runner.stop();
+		}
 	});
 });

@@ -178,7 +178,10 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 		if (!(me.ok && me.data.user)) return;
 		const personId = me.data.user.id;
 		const personTeamIds = new Set<string>(me.data.user.teams.map((t) => t.id));
-		const agents = await deps.door.call<UserRow[]>(personKey, "search_users", { kind: "ai" });
+		const agents = await deps.door.call<UserRow[]>(personKey, "search_users", {
+			kind: "ai",
+			runs: true,
+		});
 		if (!agents.ok) return;
 		for (const agent of agents.data) {
 			if (stopped) return;

@@ -161,7 +161,7 @@ function TaskScreen({
 	const root = tree.root;
 	const sel = (part && tree.byId.get(part)) || root;
 	const around = useAround(view);
-	const users = useAction("search_users", {}, ["users"]);
+	const users = useAction("search_users", { runs: true }, ["users", `task:${root.id}`]);
 	const me = useAction("open_user", {});
 	const taskSessions = useAction("search_sessions", { taskId: root.id }, [`task:${root.id}`]);
 	const runningSessions = useAction("search_sessions", { state: "running" }, ["sessions:running"]);
@@ -171,8 +171,13 @@ function TaskScreen({
 
 	const people = peopleOf(users.data ?? []);
 	const you = me.data?.user?.id ?? "";
-	const owner = (t: Task) =>
-		t.ownerAgentId ? (people.get(t.ownerAgentId)?.name.split(" ")[0] ?? "") : "Nobody";
+	const owner = (t: Task) => {
+		if (!t.ownerAgentId) return "Nobody";
+		const u = people.get(t.ownerAgentId);
+		if (!u) return "";
+		// A run user has a full descriptive name ("Claude for X"); show it in full.
+		return u.run ? u.name : u.name.split(" ")[0];
+	};
 	const pick = (id: string) => {
 		setFocus(null);
 		onPick(id);

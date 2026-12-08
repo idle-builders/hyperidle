@@ -24,6 +24,15 @@ test("the system sender reads as HyperIdle even though no user list returns it",
 	expect(namesOf([]).get(SYSTEM_ACTOR_ID)).toBe("HyperIdle");
 });
 
+test("a person goes by their first name, a run by its whole name", () => {
+	const names = namesOf([
+		{ id: "tess", name: "Tess Lane" },
+		{ id: "run", name: "Claude for Tess", run: true },
+	]);
+	expect(names.get("tess")).toBe("Tess");
+	expect(names.get("run")).toBe("Claude for Tess");
+});
+
 test.each([
 	["Maya Chen", "MC"],
 	["Builder", "BU"],

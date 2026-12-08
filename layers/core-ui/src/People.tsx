@@ -41,7 +41,7 @@ import {
 } from "./people-page";
 import { pluginLine } from "./plugin-page";
 import { StartDialog, UserDialog } from "./Setup";
-import { age, initials, teamsOf } from "./sidebar-lists";
+import { age, initials, shortName, teamsOf } from "./sidebar-lists";
 import { useNow } from "./Thread";
 import { useAction } from "./useAction";
 
@@ -489,7 +489,9 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const mine = isMe || (agent && (u.ownerUserId === you || u.ownerUserId === null));
 	const paused = u.status === "inactive";
 
-	const users = useAction("search_users", {}, ["users"]).data ?? NO_USERS;
+	// A new run owner arrives with a task update.
+	const named = useAction("search_users", { runs: true }, ["users", "tasks"]).data ?? NO_USERS;
+	const users = named.filter((x) => !x.run);
 	const tasks = useTasks();
 	const agentSessions = useAction("search_sessions", { agentId: u.id, state: "running" }, [
 		"sessions:running",
@@ -546,8 +548,8 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 				})
 			: null;
 
-	const byId = new Map(users.map((x) => [x.id, x]));
-	const firstNames = new Map(users.map((x) => [x.id, x.name.split(" ")[0] ?? x.name]));
+	const byId = new Map(named.map((x) => [x.id, x]));
+	const firstNames = new Map(named.map((x) => [x.id, shortName(x)]));
 	const nameOf = (uid: string) => (uid === you ? "you" : (byId.get(uid)?.name ?? "someone"));
 	const docById = new Map<string, DocumentRow>((files.data ?? []).map((d) => [d.id, d]));
 	const titles = new Map((files.data ?? []).map((d) => [d.id, d.title]));

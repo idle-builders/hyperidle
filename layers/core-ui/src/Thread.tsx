@@ -34,7 +34,7 @@ import { listen } from "./live";
 import { Avatar, Event, Msg } from "./Msg";
 import { useSealedPage } from "./ReviewPart";
 import { RichText } from "./RichText";
-import { initials } from "./sidebar-lists";
+import { initials, shortName } from "./sidebar-lists";
 import { clock, huddleLabel, timeline, titleFrom, workState } from "./thread-timeline";
 import { useAction } from "./useAction";
 
@@ -46,6 +46,7 @@ import { useAction } from "./useAction";
 interface Person {
 	readonly name: string;
 	readonly human: boolean;
+	readonly run?: boolean;
 }
 export type People = ReadonlyMap<string, Person>;
 
@@ -308,20 +309,25 @@ export function resolvingOf(messages: readonly Message[]): ReadonlyMap<string, M
 
 /** Everyone who can be in a thread, by id. */
 export function peopleOf(
-	users: readonly { readonly id: string; readonly name: string; readonly kind: string }[],
+	users: readonly {
+		readonly id: string;
+		readonly name: string;
+		readonly kind: string;
+		readonly run?: boolean;
+	}[],
 ): People {
 	return new Map([
 		[SYSTEM_ACTOR_ID, { name: SYSTEM_ACTOR_NAME, human: false }],
-		...users.map((u): [string, { name: string; human: boolean }] => [
+		...users.map((u): [string, Person] => [
 			u.id,
-			{ name: u.name, human: u.kind === "human" },
+			{ name: u.name, human: u.kind === "human", run: u.run },
 		]),
 	]);
 }
 
 export function ThreadPage({ id }: { id: string }) {
 	const me = useAction("open_user", {});
-	const users = useAction("search_users", {}, ["users"]);
+	const users = useAction("search_users", { runs: true }, ["users", `thread:${id}`]);
 	const view = useAction("open_thread", { id }, [`thread:${id}`]);
 	const inThread = useAction("search_tasks", { threadId: id }, ["tasks"]);
 	const tasks = (inThread.data ?? []).filter(
@@ -343,8 +349,10 @@ export function ThreadPage({ id }: { id: string }) {
 
 	const you = me.data?.user?.id ?? "";
 	const people = peopleOf(users.data ?? []);
-	const firstName = (uid: string) =>
-		uid === you ? "You" : (people.get(uid)?.name.split(" ")[0] ?? "Someone");
+	const firstName = (uid: string) => {
+		const person = people.get(uid);
+		return uid === you ? "You" : person ? shortName(person) : "Someone";
+	};
 
 	const sessions = activeSessions.data ?? [];
 	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");

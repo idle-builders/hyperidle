@@ -93,12 +93,18 @@ export function initials(name: string): string {
 	return letters.slice(0, 2).toUpperCase();
 }
 
-/** A list row names people by their first name, as people do. */
-export function namesOf(users: readonly UserRow[]): Map<string, string> {
+/** A run's full name identifies the program and the person it works for. */
+export function shortName(u: { readonly name: string; readonly run?: boolean }): string {
+	return u.run ? u.name : (u.name.split(" ")[0] ?? u.name);
+}
+
+export function namesOf(
+	users: readonly Pick<UserRow, "id" | "name" | "run">[],
+): Map<string, string> {
 	// The system sender is hidden from the user list, yet its notices are read in threads.
 	return new Map([
 		[SYSTEM_ACTOR_ID, SYSTEM_ACTOR_NAME],
-		...users.map((u): [string, string] => [u.id, u.name.split(" ")[0] ?? u.name]),
+		...users.map((u): [string, string] => [u.id, shortName(u)]),
 	]);
 }
 
