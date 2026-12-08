@@ -73,7 +73,10 @@ export async function createMcpSession<TDb = unknown>(
 			},
 			async (args: unknown) => {
 				const result = await registry.invoke(def.name, args);
-				options.onToolCall?.({ toolName: def.name, args });
+				// @lore: onToolCall — the return gate treats this callback as proof the action succeeded
+				if (result.success) {
+					options.onToolCall?.({ toolName: def.name, args });
+				}
 				return formatToolResult(result);
 			},
 		);

@@ -26,6 +26,7 @@ import {
 	type SessionHandle,
 	type SessionMetrics,
 	type SessionResult,
+	type ToolResult,
 } from "@hyperidle/harness-protocol";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { and, desc, eq, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
@@ -266,7 +267,7 @@ interface SessionLifecycleToolContext {
 }
 
 interface SessionLifecycleToolRegistry {
-	invoke(name: string, rawArgs: unknown): Promise<unknown>;
+	invoke(name: string, rawArgs: unknown): Promise<ToolResult>;
 }
 
 interface SessionLifecycleToolProvider {
@@ -1778,9 +1779,6 @@ async function runAdmittedSession(
 		try {
 			if (harnessHandle) {
 				for await (const event of harness.streamEvents(harnessHandle)) {
-					// Observe every event FIRST — the gate is read-only.
-					returnGate.observe(event);
-
 					// @lore: verdict dir preservation — reviewed session is waiting; resume needs original cwd; harness hangs silently if cwd is gone and verdict reaches nobody
 
 					if (aborted) {
@@ -1803,8 +1801,12 @@ async function runAdmittedSession(
 								argsSummary: ports.observability.summarizeToolArgs(event.args),
 								timestamp: Date.now(),
 							});
+							// @lore: return gate — stream calls show intent; the bridge confirms MCP success.
 							if (interceptToolCalls) {
-								await registry.invoke(event.toolName, event.args);
+								const invokeResult = await registry.invoke(event.toolName, event.args);
+								if (invokeResult.success) {
+									returnGate.observe(event);
+								}
 							}
 						}
 					} else if (event.type === "error") {
