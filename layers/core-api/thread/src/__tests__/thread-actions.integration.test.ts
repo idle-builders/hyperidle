@@ -1744,6 +1744,41 @@ describe("comments on a document's text, and the changes they propose", () => {
 // ============================================================================
 
 describe("the review need", () => {
+	test("a review names its reviewer by user id; a name is refused with how to fix it", async ({
+		db,
+	}) => {
+		const eventBus = new EventBus();
+		const actions = createThreadActions(threadDeps());
+		await seedTeam(db, "rv-team");
+		await seedHuman(db, "rv-pat", "rv-team");
+		await seedAgent(db, "rv-agent", "rv-team");
+		await seedThreadRow(db, "rv-thread", {
+			hostKind: "user",
+			hostId: FOUNDER_ID,
+			initiatorId: FOUNDER_ID,
+			members: [FOUNDER_ID, "rv-pat", "rv-agent"],
+		});
+		const send = (reviewer: string) =>
+			call(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{ threadId: "rv-thread", review: { title: "Ship it?", reasoning: ["x"], reviewer } },
+				"rv-agent",
+			);
+
+		const byName = await send("Pat Prover");
+		expect(byName.body.problems?.[0]).toMatchObject({
+			code: "reviewer_not_found",
+			path: "review.reviewer",
+		});
+		expect(byName.body.problems?.[0]?.message).toContain("user id");
+
+		const byId = await send("rv-pat");
+		expect(byId.body.ok).toBe(true);
+	});
+
 	test("a review keeps waiting for its reviewer until they approve it", async ({ db }) => {
 		const eventBus = new EventBus();
 		const actions = createThreadActions(threadDeps());

@@ -219,6 +219,30 @@ describe("production MCP bridge stateful session-capability", () => {
 		}
 	}, 30_000);
 
+	test("a second client process can initialize the same bridge and call its tools", async () => {
+		// A resumed or reconnected program is a new MCP client: it must get a fresh session
+		// on the run's bridge, not "Server already initialized".
+		const mcpUrl = `${testServer.url}/api/mcp/${testServer.bridge.token}`;
+		const first = new Client({ name: "first-process", version: "1.0" }, { capabilities: {} });
+		await first.connect(new StreamableHTTPClientTransport(new URL(mcpUrl)));
+		const second = new Client({ name: "second-process", version: "1.0" }, { capabilities: {} });
+		try {
+			await second.connect(new StreamableHTTPClientTransport(new URL(mcpUrl)));
+			const tools = await second.listTools();
+			expect(tools.tools.map((t) => t.name)).toContain("commit_file");
+			await second.callTool({
+				name: "commit_file",
+				arguments: { path: "second.txt", content: "from-second-process" },
+			});
+			expect(fs.readFileSync(path.join(sandboxPath, "second.txt"), "utf-8")).toBe(
+				"from-second-process",
+			);
+		} finally {
+			await second.close();
+			await first.close();
+		}
+	}, 30_000);
+
 	test("POST without mcp-session-id header after initialize is rejected with 400 or 404", async () => {
 		// This sanity-break proves the session gate is real, not a no-op.
 		//

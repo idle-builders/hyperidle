@@ -12,13 +12,14 @@ function asMcpInputSchema(schema: unknown): McpAnySchema {
 
 /**
  * A live MCP bridge instance for a single agent session.
- * One McpServer + transport per session; 64-char hex path-token = auth + routing key.
+ * 64-char hex path-token = auth + routing key. Each client that initializes gets its own
+ * McpServer + transport, routed afterwards by the `mcp-session-id` header.
  */
 interface McpSession {
 	readonly token: string;
 	readonly sessionId: string;
-	readonly mcpServer: McpServer;
-	readonly transport: WebStandardStreamableHTTPServerTransport;
+	handleRequest(request: Request): Promise<Response>;
+	close(): Promise<void>;
 }
 
 interface CreateMcpSessionOptions<TDb = unknown> {
@@ -47,18 +48,60 @@ function formatToolResult(result: ToolResult): CallToolResult {
 }
 
 // @lore: createMcpSession transport — stateful (sessionIdGenerator) required; CLI clients use separate HTTP requests per call; stateless throws "cannot reuse"
+// @lore: createMcpSession per-client — a resumed program re-initializes on the same token; one shared transport refuses it and the run loses its tools
 // @lore: createMcpSession double-validation — MCP SDK validates (Zod); registry.invoke() validates and enforces auth (FORBIDDEN cross-role); bypass skips auth
-export async function createMcpSession<TDb = unknown>(
-	options: CreateMcpSessionOptions<TDb>,
-): Promise<McpSession> {
-	const { sessionId, registry } = options;
+export function createMcpSession<TDb = unknown>(options: CreateMcpSessionOptions<TDb>): McpSession {
+	const { sessionId } = options;
 
 	const token = crypto.randomBytes(32).toString("hex");
+	const clients = new Map<string, McpServer>();
+	const transports = new Map<string, WebStandardStreamableHTTPServerTransport>();
 
-	const transport = new WebStandardStreamableHTTPServerTransport({
-		sessionIdGenerator: () => crypto.randomUUID(),
-	});
+	async function connectClient(): Promise<WebStandardStreamableHTTPServerTransport> {
+		const mcpServer = buildMcpServer(options);
+		const transport = new WebStandardStreamableHTTPServerTransport({
+			sessionIdGenerator: () => crypto.randomUUID(),
+			onsessioninitialized: (id) => {
+				clients.set(id, mcpServer);
+				transports.set(id, transport);
+			},
+			onsessionclosed: (id) => {
+				clients.delete(id);
+				transports.delete(id);
+			},
+		});
+		await mcpServer.connect(transport);
+		return transport;
+	}
 
+	return {
+		token,
+		sessionId,
+		async handleRequest(request) {
+			const clientId = request.headers.get("mcp-session-id");
+			if (clientId) {
+				const transport = transports.get(clientId);
+				if (transport) return transport.handleRequest(request);
+				return Response.json(
+					{ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null },
+					{ status: 404 },
+				);
+			}
+			// No client id: an initialize from a new client (anything else is refused by the fresh transport).
+			const transport = await connectClient();
+			return transport.handleRequest(request);
+		},
+		async close() {
+			const servers = [...clients.values()];
+			clients.clear();
+			transports.clear();
+			await Promise.allSettled(servers.map((server) => server.close()));
+		},
+	};
+}
+
+function buildMcpServer<TDb>(options: CreateMcpSessionOptions<TDb>): McpServer {
+	const { registry } = options;
 	const mcpServer = new McpServer(
 		{ name: "hyperidle", version: "0.0.1" },
 		{ capabilities: { tools: {} } },
@@ -81,8 +124,5 @@ export async function createMcpSession<TDb = unknown>(
 			},
 		);
 	}
-
-	await mcpServer.connect(transport);
-
-	return { token, sessionId, mcpServer, transport };
+	return mcpServer;
 }

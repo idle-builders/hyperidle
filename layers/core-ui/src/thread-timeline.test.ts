@@ -5,6 +5,7 @@ import {
 	clock,
 	duration,
 	huddleLabel,
+	runBanner,
 	stepFrom,
 	timeline,
 	titleFrom,
@@ -293,5 +294,36 @@ describe("stepFrom", () => {
 		["mcp__hyperidle__send_message", '{"threadId":"t"}', "send_message"],
 	])("%s %s → %s", (tool, args, words) => {
 		expect(stepFrom(tool, args)).toBe(words);
+	});
+});
+
+describe("the banner of a run in the thread", () => {
+	const who = (id: string) => (id === "me" ? "You" : id === "pat" ? "Pat" : "Claude");
+	const review = (reviewer?: string) =>
+		msg("r", "agent", "10:00", "review", { title: "Ship?", reasoning: [], reviewer });
+	test.each([
+		["no ask", [], "Claude is working on this"],
+		["an open review for anyone", [review()], "Claude is waiting for your review"],
+		["an open review for you", [review("me")], "Claude is waiting for your review"],
+		["an open review for someone else", [review("pat")], "Claude is waiting for Pat's review"],
+		[
+			"an open question",
+			[
+				msg("q", "agent", "10:00", "questionnaire", {
+					title: "Which?",
+					question: "?",
+					options: [],
+				}),
+			],
+			"Claude is waiting for an answer",
+		],
+		["an answered review", [{ ...review(), resolvedAt: at("10:05") }], "Claude is working on this"],
+		[
+			"someone else's open review",
+			[msg("r", "pat", "10:00", "review", { title: "x", reasoning: [] })],
+			"Claude is working on this",
+		],
+	] as const)("%s", (_label, messages, text) => {
+		expect(runBanner("agent", messages, who, "me")).toBe(text);
 	});
 });

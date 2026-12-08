@@ -7,7 +7,11 @@
  * LOCAL-ONLY LANE — needs real codex binary + ChatGPT subscription auth.
  */
 
-import type { HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
+import {
+	type HarnessEvent,
+	mcpNamespacedToolName,
+	type SessionConfig,
+} from "@hyperidle/harness-protocol";
 import { ensureSandboxGitRepo } from "@hyperidle/run-orchestration";
 import { describe, expect, test } from "vitest";
 import { CodexAppServerAdapter } from "../codex-app-server-adapter.js";
@@ -94,6 +98,11 @@ describe("CodexAppServerAdapter deliver (real binary)", () => {
 					selectedModel: HARNESS_TEST_MODELS.codex.model,
 				},
 				track,
+				connect: async ({ url, token }) => ({
+					mcpConnectionInfo: { url, token },
+					mcpTokenEnv: { HYPERIDLE_MCP_TOKEN: token },
+				}),
+				toolName: mcpNamespacedToolName,
 			});
 			expect(waitingRunBreaks(seen)).toEqual([]);
 		} finally {

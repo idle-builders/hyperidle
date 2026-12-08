@@ -209,12 +209,16 @@ export function buildForceReturnMessage(
 				: RETURN_ACTION_HINTS[key];
 		return hint ? `${label} (${hint})` : label;
 	});
+	// A run that meant to ask a person often posts plain text instead, which never waits.
+	const askHint = required.includes("edit_task")
+		? ` If you need a person's review or answer first, call \`${literalToolName("send_message")}\` with a \`review\` (or a \`questionnaire\` for a question) and wait for the reply; a plain message does not wait for an answer.`
+		: "";
 	if (described.length === 1) {
-		return `You have not yet returned your work to HyperIdle. Before this turn can end you must call ${described[0]}. Call it now.`;
+		return `You have not yet returned your work to HyperIdle. Before this turn can end you must call ${described[0]}. Call it now.${askHint}`;
 	}
 	const last = described[described.length - 1];
 	const joined = `${described.slice(0, -1).join(", ")}, or ${last}`;
-	return `You have not yet returned your work to HyperIdle. Before this turn can end you must call exactly one of: ${joined}. Choose the one that fits and call it now.`;
+	return `You have not yet returned your work to HyperIdle. Before this turn can end you must call exactly one of: ${joined}. Choose the one that fits and call it now.${askHint}`;
 }
 
 /**

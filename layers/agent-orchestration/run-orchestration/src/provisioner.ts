@@ -862,15 +862,19 @@ export function reviewOrientation(sendMessageToolName: string, createTaskToolNam
 	return `
 
 ## When work needs a person
-Nothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling \`${sendMessageToolName}\` with a \`review\`: a \`title\`, short \`reasoning\` points — what you have done, what you want to do next and why — the \`parts\` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and \`flags\` on the spots you decided without asking, are not sure about, or that touch customers. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an \`anchor\` — reply with the same anchor. After a reject, send the next round as a new review with \`previousReviewId\` and what \`changed\`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call \`${createTaskToolName}\` first and do the work on it before sending a review.`;
+Nothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling \`${sendMessageToolName}\` with a \`review\`: a \`title\`, short \`reasoning\` points — what you have done, what you want to do next and why — the \`parts\` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and \`flags\` on the spots you decided without asking, are not sure about, or that touch customers. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a \`review\` (or a \`questionnaire\` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an \`anchor\` — reply with the same anchor. After a reject, send the next round as a new review with \`previousReviewId\` and what \`changed\`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call \`${createTaskToolName}\` first and do the work on it before sending a review.`;
 }
 
 /** How a run on a task finishes: it owns the task until it hands it over. */
-function handOverOrientation(editTaskToolName: string, taskId: string): string {
+function handOverOrientation(
+	editTaskToolName: string,
+	sendMessageToolName: string,
+	taskId: string,
+): string {
 	return `
 
 ## Finishing your task
-The task you are working on (\`${taskId}\`) is yours until you hand it over. When it is finished, call \`${editTaskToolName}\` with \`id: "${taskId}"\` and \`state: "done"\`, or set its \`ownerAgentId\` to whoever carries it on. A message alone does not hand it over.`;
+The task you are working on (\`${taskId}\`) is yours until you hand it over. When it is finished, call \`${editTaskToolName}\` with \`id: "${taskId}"\` and \`state: "done"\`, or set its \`ownerAgentId\` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call \`${sendMessageToolName}\` with a \`review\` (or a \`questionnaire\`) — your run waits for their reply. A plain message does not wait for an answer.`;
 }
 
 /**
@@ -1030,7 +1034,7 @@ async function prepareSession(
 	const systemPromptText = `${agentConfig.persona ?? ""}${reviewOrientation(
 		toolName("send_message"),
 		toolName("create_task"),
-	)}${params.taskId ? handOverOrientation(toolName("edit_task"), params.taskId) : ""}`;
+	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}`;
 
 	// @lore: concurrency check — exclude the request's own correlated session; request-mediated admission already reserved it before this check runs
 	const activeCountWhere = params.requestContext

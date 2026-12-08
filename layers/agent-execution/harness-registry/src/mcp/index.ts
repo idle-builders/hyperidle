@@ -20,9 +20,9 @@ export interface McpToolBridge {
 export function createMcpToolBridge(
 	options: { readonly enforcement?: EnforcementRegistry; readonly baseUrl?: string } = {},
 ): McpToolBridge {
-	const active = new Map<string, Awaited<ReturnType<typeof createMcpSession>>>();
+	const active = new Map<string, ReturnType<typeof createMcpSession>>();
 	const sessions: McpSessionRegistry & {
-		register(instance: Awaited<ReturnType<typeof createMcpSession>>): void;
+		register(instance: ReturnType<typeof createMcpSession>): void;
 		unregister(token: string): Promise<void>;
 	} = {
 		register(instance) {
@@ -35,27 +35,23 @@ export function createMcpToolBridge(
 			const instance = active.get(token);
 			if (!instance) return;
 			active.delete(token);
-			try {
-				await instance.mcpServer.close();
-			} catch {
-				// Custody already removed; teardown failure is safe to ignore.
-			}
+			await instance.close();
 		},
 		handleRequest(token, request) {
 			const instance = active.get(token);
 			return instance
-				? instance.transport.handleRequest(request)
+				? instance.handleRequest(request)
 				: Promise.resolve(new Response("Unauthorized", { status: 401 }));
 		},
 	};
 	const { baseUrl = "" } = options;
 	return {
 		router: createMcpRouter(sessions, options.enforcement),
-		async open(session) {
-			const instance = await createMcpSession(session);
+		open(session) {
+			const instance = createMcpSession(session);
 			sessions.register(instance);
 			const token = instance.token;
-			return { token, url: `${baseUrl}/api/mcp/${token}` };
+			return Promise.resolve({ token, url: `${baseUrl}/api/mcp/${token}` });
 		},
 		close(token) {
 			return sessions.unregister(token);

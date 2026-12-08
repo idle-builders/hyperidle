@@ -7,6 +7,7 @@ import {
 	isAsk,
 	isRequiredReturnAction,
 	isReturnAction,
+	mcpNamespacedToolName,
 	shouldForceReturn,
 } from "../return-actions.js";
 
@@ -44,5 +45,17 @@ describe("the push to hand over names the run's own task", () => {
 		const message = shouldForceReturn({ returned: false }, 0, ["edit_task"], undefined, "task-9");
 		expect(message).toContain("task-9");
 		expect(message).toContain("done");
+	});
+
+	it("tells the run how to ask for a review, since a plain message does not wait", () => {
+		const message = shouldForceReturn(
+			{ returned: false },
+			0,
+			["edit_task"],
+			mcpNamespacedToolName,
+			"task-9",
+		);
+		expect(message).toContain("mcp__hyperidle__send_message` with a `review`");
+		expect(message).toContain("a plain message does not wait");
 	});
 });

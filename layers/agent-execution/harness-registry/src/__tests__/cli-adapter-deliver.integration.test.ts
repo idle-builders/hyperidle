@@ -8,7 +8,13 @@
  * LOCAL-ONLY LANE — needs real claude binary + auth.
  */
 
-import type { HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+	type HarnessEvent,
+	mcpNamespacedToolName,
+	type SessionConfig,
+} from "@hyperidle/harness-protocol";
 import { describe, expect, test } from "vitest";
 import { CliHarnessAdapter } from "../cli-harness-adapter.js";
 import {
@@ -100,6 +106,14 @@ describe("CLI adapter deliver (real binary, claude only)", () => {
 					selectedModel: HARNESS_TEST_MODELS.claude.model,
 				},
 				track,
+				connect: async ({ url }) => {
+					writeFileSync(
+						join(sandbox.path, ".mcp.json"),
+						JSON.stringify({ mcpServers: { hyperidle: { type: "http", url } } }),
+					);
+					return {};
+				},
+				toolName: mcpNamespacedToolName,
 			});
 			expect(waitingRunBreaks(seen)).toEqual([]);
 		} finally {

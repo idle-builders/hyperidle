@@ -35,7 +35,7 @@ import { Avatar, Event, Msg } from "./Msg";
 import { useSealedPage } from "./ReviewPart";
 import { RichText } from "./RichText";
 import { initials, shortName } from "./sidebar-lists";
-import { clock, huddleLabel, timeline, titleFrom, workState } from "./thread-timeline";
+import { clock, huddleLabel, runBanner, timeline, titleFrom, workState } from "./thread-timeline";
 import { useAction } from "./useAction";
 
 /**
@@ -533,7 +533,7 @@ export function ThreadPage({ id }: { id: string }) {
 
 			{runningSession && (
 				<div className="session-banner">
-					<span>{firstName(runningSession.agentId)} is working on this</span>
+					<span>{runBanner(runningSession.agentId, messages, firstName, you)}</span>
 					<button type="button" className="btn" onClick={() => void stopRunningSession()}>
 						Stop
 					</button>
