@@ -4,7 +4,7 @@
  * the person's teams). Agents assigned to another person or to no one run nowhere.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { composeApiApplication } from "@hyperidle/core-api";
@@ -241,14 +241,14 @@ function dataFrom<T>(result: DoorResult<T>): T {
 	return result.data;
 }
 
-test("a team task run loads a thread member's About and writes edits back to it", async ({
+test("a team task run writes About edits back before and after moving the file", async ({
 	db,
 	runnerDb,
 	eventBus,
 }) => {
 	const teamId = "about-team";
 	const ownerId = "about-owner";
-	const reviewerId = "about-reviewer";
+	const reviewerId = "b9bbd583-1111-4000-8000-000000000001";
 	const about = "Send me a short summary when asking for review.";
 	const revised = `${about}\nInclude a link to the draft.`;
 	await db.insert(teams).values({ id: teamId, name: "Product", createdAt: NOW });
@@ -346,28 +346,58 @@ test("a team task run loads a thread member's About and writes edits back to it"
 				sourceCorrelation: null,
 				...(contextBundle ? { contextBundle } : {}),
 			});
-			const relativePath = `knowledge/people/About_Pat_${aboutId.slice(0, 8)}.md`;
+			const relativePath = "knowledge/people/About_Pat_b9bbd583.md";
 			const fullPath = join(sandboxPath, relativePath);
 			expect(await readFile(fullPath, "utf8")).toBe(about);
 
 			await writeFile(fullPath, revised);
-			const written = await createWritebackProcessor().process(
-				{
-					db: runnerDb,
-					sandboxPath,
-					sessionId,
-					manifestPath,
-					actor: runId,
-					parent: { kind: "task", id: task.id },
-					document: {
-						editDocument: ({ sessionId, taskId, threadId }, input) =>
-							door.call(runKey, "edit_document", input, { sessionId, taskId, threadId }),
-						searchDocuments: (_caller, input) => door.call(runKey, "search_documents", input),
-					},
+			const processor = createWritebackProcessor();
+			const config: Parameters<typeof processor.process>[0] = {
+				db: runnerDb,
+				sandboxPath,
+				sessionId,
+				manifestPath,
+				actor: runId,
+				parent: { kind: "task", id: task.id },
+				document: {
+					editDocument: ({ sessionId, taskId, threadId }, input) =>
+						door.call(runKey, "edit_document", input, { sessionId, taskId, threadId }),
+					searchDocuments: (_caller, input) => door.call(runKey, "search_documents", input),
 				},
-				[{ type: "modify", relativePath, fullPath }],
-			);
+			};
+			const written = await processor.process(config, [{ type: "modify", relativePath, fullPath }]);
 			expect(written).toMatchObject({ updated: 1, created: 0 });
+			expect(
+				dataFrom(await door.call<DocumentView>(ownerKey, "open_document", { id: aboutId })).document
+					.body,
+			).toBe(revised);
+
+			const copyPath = "knowledge/Pat_copy_b9bbd583.md";
+			const copyFullPath = join(sandboxPath, copyPath);
+			await writeFile(copyFullPath, "A separate draft.");
+			expect(
+				await processor.process(config, [
+					{ type: "create", relativePath: copyPath, fullPath: copyFullPath },
+				]),
+			).toMatchObject({ updated: 0, created: 1 });
+
+			const renamedPath = "knowledge/Pat_b9bbd583.md";
+			const renamedFullPath = join(sandboxPath, renamedPath);
+			await rename(fullPath, renamedFullPath);
+			expect(
+				await processor.process(config, [
+					{ type: "delete", relativePath, fullPath },
+					{ type: "create", relativePath: renamedPath, fullPath: renamedFullPath },
+				]),
+			).toMatchObject({ updated: 1, created: 0, deleted: 0 });
+
+			const finalBody = `${revised}\nSend it by Friday.`;
+			await writeFile(renamedFullPath, finalBody);
+			expect(
+				await processor.process(config, [
+					{ type: "modify", relativePath: renamedPath, fullPath: renamedFullPath },
+				]),
+			).toMatchObject({ updated: 1, created: 0 });
 			const { document } = dataFrom(
 				await door.call<DocumentView>(ownerKey, "open_document", { id: aboutId }),
 			);
@@ -376,7 +406,7 @@ test("a team task run loads a thread member's About and writes edits back to it"
 				slot: "agent_file",
 				parentKind: "agent",
 				parentId: reviewerId,
-				body: revised,
+				body: finalBody,
 			});
 		} finally {
 			await runner.stop();

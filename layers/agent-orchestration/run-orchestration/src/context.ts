@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createLogger } from "@hyperidle/diagnostics";
@@ -547,15 +548,14 @@ function assembleSubscriptionPrompt(
 
 // `ManifestEntry`/`Manifest` are shared with writeback-processor.ts's reader — see manifest-types.ts.
 
-function toFilename(title: string, itemId?: string, extension = ".md"): string {
-	const suffix = itemId ? `_${itemId.slice(0, 8)}` : "";
+function toFilename(title: string, suffix: string, extension: string): string {
 	if (/\.\w+$/.test(title)) {
 		const sanitized = title.replace(/[/\\:*?"<>|]/g, "_");
 		const dotIdx = sanitized.lastIndexOf(".");
-		return `${sanitized.slice(0, dotIdx)}${suffix}${sanitized.slice(dotIdx)}`;
+		return `${sanitized.slice(0, dotIdx)}_${suffix}${sanitized.slice(dotIdx)}`;
 	}
 	const slug = title.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/_+/g, "_");
-	return `${slug}${suffix}${extension}`;
+	return `${slug}_${suffix}${extension}`;
 }
 
 function cleanDirectory(dirPath: string): void {
@@ -598,8 +598,26 @@ function createDirectoryStructure(sandboxPath: string, previousSessionNotes?: st
 	fs.writeFileSync(path.join(sandboxPath, "work/task-notes.md"), previousSessionNotes ?? "");
 }
 
-function writeItem(sandboxPath: string, item: BakedContextDocument, zone: string): string {
-	const filename = toFilename(item.title, item.id, item.format === "html" ? ".html" : ".md");
+function writeItem(
+	sandboxPath: string,
+	item: BakedContextDocument,
+	zone: string,
+	usedSuffixes: Set<string>,
+): string {
+	// Writeback matches these tokens across directories, so reserve them across the whole bundle.
+	let suffix = item.id.replace(/^(?:[a-z]+_)+/, "").slice(0, 8);
+	for (
+		let attempt = 0;
+		!/^[A-Za-z0-9]{8}$/.test(suffix) || usedSuffixes.has(suffix.toLowerCase());
+		attempt++
+	) {
+		suffix = createHash("sha256")
+			.update(JSON.stringify([item.id, attempt]))
+			.digest("hex")
+			.slice(0, 8);
+	}
+	usedSuffixes.add(suffix.toLowerCase());
+	const filename = toFilename(item.title, suffix, item.format === "html" ? ".html" : ".md");
 	const relativePath = `${zone}/${filename}`;
 	const fullPath = path.join(sandboxPath, relativePath);
 
@@ -634,6 +652,7 @@ function writeOrdinaryItems(
 	sandboxPath: string,
 	items: readonly BakedContextDocument[],
 	manifestItems: Record<string, ManifestEntry>,
+	usedSuffixes: Set<string>,
 ): void {
 	const dirPathByAncestorId: Record<string, string> = {};
 
@@ -676,7 +695,7 @@ function writeOrdinaryItems(
 		for (const ancestor of item.parentChain) {
 			cursor = `${cursor}/${toSkillDirName(ancestor.title)}`;
 		}
-		const relativePath = writeItem(sandboxPath, item, cursor);
+		const relativePath = writeItem(sandboxPath, item, cursor, usedSuffixes);
 		manifestItems[item.id] = {
 			version: item.version,
 			source_path: relativePath,
@@ -741,6 +760,7 @@ function writeBundleKnowledge(
 	agentId: string,
 ): Record<string, ManifestEntry> {
 	const manifestItems: Record<string, ManifestEntry> = {};
+	const usedSuffixes = new Set<string>();
 	const ordinaryItems: BakedContextDocument[] = [];
 	for (const item of knowledge) {
 		const role = item.slot;
@@ -759,7 +779,7 @@ function writeBundleKnowledge(
 		}
 
 		if (role === "rule") {
-			const relativePath = writeItem(sandboxPath, item, "knowledge/rules");
+			const relativePath = writeItem(sandboxPath, item, "knowledge/rules", usedSuffixes);
 			manifestItems[item.id] = {
 				version: item.version,
 				source_path: relativePath,
@@ -774,12 +794,13 @@ function writeBundleKnowledge(
 			// Another person's About doc goes to knowledge/people/ so writeback can edit it back.
 			// A null binding can't exist (`doc_agent_file_parent_ck`) — skip defensively.
 			if (item.agentBindingId !== null && item.agentBindingId !== agentId) {
-				const relativePath = writeItem(sandboxPath, item, "knowledge/people");
+				const relativePath = writeItem(sandboxPath, item, "knowledge/people", usedSuffixes);
 				manifestItems[item.id] = {
 					version: item.version,
 					source_path: relativePath,
 					format: item.format,
 					scopeKind: item.scopeKind,
+					preserveParent: true,
 				};
 			}
 			continue;
@@ -791,7 +812,7 @@ function writeBundleKnowledge(
 		// to tell a directory-owning parent from a plain leaf.
 		ordinaryItems.push(item);
 	}
-	writeOrdinaryItems(sandboxPath, ordinaryItems, manifestItems);
+	writeOrdinaryItems(sandboxPath, ordinaryItems, manifestItems, usedSuffixes);
 	return manifestItems;
 }
 

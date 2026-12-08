@@ -240,6 +240,43 @@ describe("agent_file items are bound to a specific agent", () => {
 		expect(rulesFiles).toHaveLength(0);
 	});
 
+	it("gives same-name About files distinct writeback suffixes", async () => {
+		const about = (person: string, body: string) => ({
+			id: `doc_af_${person}`,
+			title: "About Sam Lee",
+			body,
+			slot: "agent_file" as const,
+			agentBindingId: person,
+		});
+		await assembler.assembleAgentContext({
+			sandboxPath,
+			sessionId: "session-6b",
+			taskId: "t-probe",
+			agentId: "agent-beta",
+			teamId: "team-probe",
+			taskFree: false,
+			sourceKind: null,
+			sourceId: null,
+			sourceCorrelation: null,
+			contextBundle: makeBundle("agent-beta", [
+				about("b9bbd583-1111-4000-8000-000000000001", "first Sam"),
+				about("c4e01a72-2222-4000-8000-000000000002", "second Sam"),
+				about("b9bbd583-1111-4000-8000-000000000003", "same UUID prefix"),
+				about("sam-4", "custom person ID"),
+			]),
+		});
+
+		const peopleDir = path.join(sandboxPath, "knowledge/people");
+		const files = fs.readdirSync(peopleDir).sort();
+		expect(files).toHaveLength(4);
+		expect(files).toContain("About_Sam_Lee_b9bbd583.md");
+		expect(files).toContain("About_Sam_Lee_c4e01a72.md");
+		expect(files.every((file) => /^About_Sam_Lee_[A-Za-z0-9]{8}\.md$/.test(file))).toBe(true);
+		expect(
+			files.map((file) => fs.readFileSync(path.join(peopleDir, file), "utf-8")).sort(),
+		).toEqual(["custom person ID", "first Sam", "same UUID prefix", "second Sam"]);
+	});
+
 	// An unbound agent_file cannot exist (`doc_agent_file_parent_ck` forbids
 	// the row); the writer skips an agent_file without a binding, never
 	// materialising one into knowledge/rules regardless of its binding.

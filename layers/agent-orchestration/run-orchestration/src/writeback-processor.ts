@@ -124,7 +124,7 @@ function titleFromFilename(filename: string): string {
 }
 
 /**
- * The `_${id.slice(0,8)}` suffix `toFilename` (context.ts) puts on every
+ * The eight-character document suffix `toFilename` (context.ts) puts on a
  * materialised path — the one thing making a path unique, and what
  * makes a move self-identifying. Matched against the FILENAME two paths
  * carry, not against any real database id: the suffix is a stable token a
@@ -138,19 +138,22 @@ function filenameIdSuffix(relativePath: string): string | null {
 }
 
 /**
- * A manifest entry whose OWN tracked path carries the same id suffix as
- * `relativePath` — the move-detection match. Excludes an entry already
- * sitting at `relativePath` (that is not a move, it is the same path).
+ * A move keeps the suffix and leaves its old path absent. If the old path
+ * still exists, the new path could be a copy.
  */
 function findManifestEntryBySuffix(
 	manifest: Manifest,
+	sandboxPath: string,
 	relativePath: string,
 ): { itemId: string; entry: ManifestEntry } | null {
 	const suffix = filenameIdSuffix(relativePath);
 	if (!suffix) return null;
 	for (const [itemId, entry] of Object.entries(manifest.items)) {
 		if (entry.source_path === relativePath) continue;
-		if (filenameIdSuffix(entry.source_path) === suffix) {
+		if (
+			filenameIdSuffix(entry.source_path) === suffix &&
+			!fs.existsSync(path.join(sandboxPath, entry.source_path))
+		) {
 			return { itemId, entry };
 		}
 	}
@@ -360,8 +363,14 @@ async function handleCreate(
 
 	// Move detection: a creation whose filename carries the
 	// same id suffix as an already-tracked path IS that item, moved.
-	const suffixMatch = findManifestEntryBySuffix(manifest, relativePath);
+	const suffixMatch = findManifestEntryBySuffix(manifest, config.sandboxPath, relativePath);
 	if (suffixMatch) {
+		if (suffixMatch.entry.preserveParent) {
+			// An About document belongs to its person even if its sandbox path changes.
+			suffixMatch.entry.source_path = relativePath;
+			await handleModify(config, caller, change, manifest);
+			return "moved";
+		}
 		const parentDir = path.dirname(relativePath);
 		const parent = await ensureDirectoryChainItem(config, caller, parentDir, manifest);
 		// A move to the bare knowledge/ root (parent === null) is valid — null moves to tree top.
