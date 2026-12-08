@@ -1085,6 +1085,64 @@ describe("CliHarnessAdapter — stdin delivery (json-stream)", () => {
 		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
 	});
 
+	it("keeps stdin open past a result while the run waits on an answer, then closes it", async () => {
+		const spawnSpy = vi.fn();
+		const fakeChild = makeFakeChildWithStdin();
+		spawnSpy.mockReturnValue(fakeChild.proc);
+		const adapter = new CliHarnessAdapter(
+			makeConfig({ stdinDelivery: "json-stream", eventDialect: "claude-stream-json" }),
+			{ spawnFn: spawnSpy, killFn: vi.fn() },
+		);
+		let waiting = true;
+		const handle = await adapter.startSession(makeSessionConfig({ holdOpen: () => waiting }));
+		const events = adapter.streamEvents(handle)[Symbol.asyncIterator]();
+		const result = JSON.stringify({ type: "result", subtype: "success", result: "asked" });
+
+		fakeChild.emitStdout(result);
+		await events.next();
+		expect(fakeChild.stdinEndSpy).not.toHaveBeenCalled();
+		expect(await adapter.deliver!(handle, "approved")).toBe("delivered");
+
+		waiting = false;
+		fakeChild.emitStdout(result);
+		await events.next();
+		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps a resumed Claude process open for another answer", async () => {
+		const spawnSpy = vi.fn();
+		const fakeChild = makeFakeChildWithStdin();
+		spawnSpy.mockReturnValue(fakeChild.proc);
+		const adapter = new CliHarnessAdapter(
+			makeConfig({
+				binary: "claude",
+				stdinDelivery: "json-stream",
+				eventDialect: "claude-stream-json",
+			}),
+			{ spawnFn: spawnSpy, killFn: vi.fn() },
+		);
+		let waiting = true;
+		const handle = await adapter.resumeSession("native-id", "first answer", {
+			sandboxPath: "/workspace/test-123",
+			modelTier: "workhorse",
+			holdOpen: () => waiting,
+		});
+		expect(spawnSpy.mock.calls[0]?.[1]).toContain("stream-json");
+		expect(fakeChild.stdinWriteSpy).toHaveBeenCalledWith(expect.stringContaining("first answer"));
+		const events = adapter.streamEvents(handle)[Symbol.asyncIterator]();
+		const result = JSON.stringify({ type: "result", subtype: "success", result: "asked" });
+
+		fakeChild.emitStdout(result);
+		await events.next();
+		expect(fakeChild.stdinEndSpy).not.toHaveBeenCalled();
+		expect(await adapter.deliver!(handle, "approved")).toBe("delivered");
+
+		waiting = false;
+		fakeChild.emitStdout(result);
+		await events.next();
+		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
+	});
+
 	it("deliver() does not leak EPIPE as uncaught exception when child stdin is closed", async () => {
 		// Child closes its own stdin fd then prints READY so the test can confirm
 		// stdin is closed before calling deliver(). deliver() writes to the broken

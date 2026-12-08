@@ -41,33 +41,48 @@ function stripMcpNamespace(toolName: string): string {
 }
 
 /**
+ * An ask: a `send_message` carrying a `review` or a `questionnaire`. The run
+ * waits on the answer in the same session; an ask never ends the run.
+ */
+export function isAsk(toolName: string, args?: Record<string, unknown>): boolean {
+	if (stripMcpNamespace(toolName) !== "send_message") return false;
+	return args?.review !== undefined || args?.questionnaire !== undefined;
+}
+
+/**
  * Per-tool return predicate. True when `toolName` is a member of the
  * closed accepted-return set AND its per-tool argument predicate holds.
  *
- * `submit_review` / `send_message` / `reply` are unconditionally terminal.
- * `edit_task` is the first argument-gated member — terminal
+ * `send_message` is terminal unless it is an ask (`isAsk`): a review or a
+ * question makes the run wait instead. `edit_task` is terminal
  * only when the edit targets the session's OWN task (`args.id === taskId`)
  * AND moves it away from the calling agent (an owner change, or the state
  * moving to `done`). `taskId` absent ⇒ never terminal for
  * `edit_task` — there is no session task to compare against, so a bare
  * membership check would be exactly the over-wide predicate this narrowed.
  * Do NOT widen this to "any tool with the right args" — the set stays the
- * four named members.
+ * two named members.
  */
 export function isReturnAction(
 	toolName: string,
 	args?: Record<string, unknown>,
 	taskId?: string,
+	ownerAgentId?: string,
 ): boolean {
 	const bare = stripMcpNamespace(toolName);
 	if (!RETURN_ACTION_SET.has(bare)) return false;
 	if (bare === "edit_task") {
 		if (!taskId || args?.id !== taskId) return false;
-		const ownerChanged = typeof args?.ownerAgentId === "string" && args.ownerAgentId !== "";
+		const ownerChanged =
+			args.startRun === true ||
+			args.ownerAgentId === null ||
+			(typeof args.ownerAgentId === "string" &&
+				args.ownerAgentId !== "" &&
+				args.ownerAgentId !== ownerAgentId);
 		const stateMovedAway = args?.state === "done";
 		return ownerChanged || stateMovedAway;
 	}
-	return true;
+	return !isAsk(bare, args);
 }
 
 /**
@@ -86,10 +101,11 @@ export function isRequiredReturnAction(
 	required: readonly string[] | undefined,
 	args?: Record<string, unknown>,
 	taskId?: string,
+	ownerAgentId?: string,
 ): boolean {
 	const bare = stripMcpNamespace(toolName);
 	if (required?.includes("return_status") && bare === "return_status") return true;
-	if (!isReturnAction(toolName, args, taskId)) return false;
+	if (!isReturnAction(toolName, args, taskId, ownerAgentId)) return false;
 	if (!required || required.length === 0) return true;
 	return required.includes(bare);
 }
@@ -106,7 +122,7 @@ export const FORCE_RETURN_MESSAGE =
 
 /** Human-readable hint for each return action, used to build a tailored forcing message. */
 const RETURN_ACTION_HINTS: Record<ReturnActionName, string> = {
-	edit_task: "hand the task to another agent by setting its owner",
+	edit_task: "hand the task over: set its owner to who carries it on, or its state to done",
 	send_message: "send your result to a thread",
 };
 
@@ -180,12 +196,17 @@ export function literalToolNamerForAdapterType(
 export function buildForceReturnMessage(
 	required?: readonly string[],
 	literalToolName: LiteralToolNamer = identityToolName,
+	/** The session's own task: named in the `edit_task` hint so the run knows which task to hand over. */
+	taskId?: string,
 ): string {
 	if (!required || required.length === 0) return FORCE_RETURN_MESSAGE;
 	const described = required.map((name) => {
 		const key = name as ReturnActionName;
 		const label = literalToolName(key);
-		const hint = RETURN_ACTION_HINTS[key];
+		const hint =
+			key === "edit_task" && taskId
+				? `with id "${taskId}" — your task — and either state "done" when it is finished, or ownerAgentId set to whoever carries it on`
+				: RETURN_ACTION_HINTS[key];
 		return hint ? `${label} (${hint})` : label;
 	});
 	if (described.length === 1) {
@@ -211,13 +232,14 @@ export const MAX_FORCE_RETURNS = 2;
  *
  * Returns `null` when:
  *   - A return was already seen (gate.returned === true) — no force needed, OR
+ *   - The run asked and is waiting on the answer (gate.waiting === true), OR
  *   - Budget spent (forceCount >= MAX_FORCE_RETURNS) — the turn ends `not_returned`.
  *
  * Pure: does NOT mutate the gate or forceCount. The caller increments forceCount
  * and re-prompts. This function is safe to call multiple times with the same inputs.
  */
 export function shouldForceReturn(
-	gate: { readonly returned: boolean },
+	gate: { readonly returned: boolean; readonly waiting?: boolean },
 	forceCount: number,
 	/**
 	 * The session's required return subset (e.g. `["reply"]` for a session
@@ -229,8 +251,11 @@ export function shouldForceReturn(
 	 * Omitted ⇒ bare names (fallback).
 	 */
 	literalToolName?: LiteralToolNamer,
+	/** The session's own task, named in the message when `edit_task` is required. */
+	taskId?: string,
 ): string | null {
 	if (gate.returned) return null; // return was seen — allow stop
+	if (gate.waiting) return null; // the run asked and waits on the answer — allow the turn to end
 	if (forceCount >= MAX_FORCE_RETURNS) return null; // budget spent — turn ends not_returned
-	return buildForceReturnMessage(required, literalToolName);
+	return buildForceReturnMessage(required, literalToolName, taskId);
 }

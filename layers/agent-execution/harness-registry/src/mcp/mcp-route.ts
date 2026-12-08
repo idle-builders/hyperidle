@@ -78,6 +78,7 @@ export function createMcpRouter(
 					preForceCount,
 					entry.requiredReturnActions,
 					mcpNamespacedToolName,
+					entry.taskId,
 				);
 
 		if (forceMessage !== null) {

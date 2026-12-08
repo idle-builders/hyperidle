@@ -22,6 +22,7 @@ import type {
 	SessionConfig,
 	SessionHandle,
 	SessionResult,
+	SessionResumeConfig,
 } from "@hyperidle/harness-protocol";
 import { escapeTomlString } from "./cli-mcp-config.js";
 import { modelOptionArgv } from "./model-options.js";
@@ -68,7 +69,25 @@ interface AppServerSession {
 	readonly returnGate?: ReturnGate;
 	/** Count of forced follow-up turns started by the gate in this session. */
 	gateForceCount: number;
+	/** True while the run waits on an answer: a finished turn keeps the session open. */
+	readonly holdOpen?: () => boolean;
+	/** The turn is over and the session is held open, waiting for `deliver` to start the next one. */
+	held: boolean;
 }
+
+/** What spawning one app-server needs, from a fresh start or a resume. */
+type SpawnConfig = Pick<
+	SessionConfig,
+	| "sandboxPath"
+	| "agentSpace"
+	| "mcpTokenEnv"
+	| "mcpConnectionInfo"
+	| "cliConfigArgs"
+	| "modelOptions"
+	| "returnHook"
+	| "holdOpen"
+	| "modelTier"
+> & { readonly sessionId: string };
 
 /** Injectable dependencies and overridable behaviors (for unit tests). */
 interface CodexAppServerAdapterDeps {
@@ -107,7 +126,7 @@ function readLinkOrNull(p: string): string | null {
 	}
 }
 
-function buildEnv(config: SessionConfig): Record<string, string> {
+function buildEnv(config: SpawnConfig): Record<string, string> {
 	const allowlist = ["PATH", "HOME", "LANG"];
 	const env: Record<string, string> = {};
 	for (const key of allowlist) {
@@ -133,7 +152,7 @@ function buildEnv(config: SessionConfig): Record<string, string> {
 	return env;
 }
 
-function buildArgs(config: SessionConfig): string[] {
+function buildArgs(config: SpawnConfig): string[] {
 	// @lore: no --dangerously-bypass-hook-trust — app-server rejects it (only exec accepts it); return gate is in-process (checkReturnGate after turn/completed)
 	const cArgs: string[] = [];
 
@@ -272,6 +291,57 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 	}
 
 	async startSession(config: SessionConfig): Promise<SessionHandle> {
+		const { sessionId, session } = await this.spawnAppServer(config);
+		const threadResult = (await this.sendRequest(session, "thread/start", {
+			cwd: config.sandboxPath,
+			...(config.selectedModel ? { model: config.selectedModel } : {}),
+			// @lore: workspace-write — codex app-server defaults read-only; same flag as codex exec path
+			sandbox: "workspace-write",
+			// @lore: approvalPolicy never — prevents server-initiated approval requests during tests and production sessions
+			approvalPolicy: "never",
+			// @lore: ephemeral false is safe — CODEX_HOME is always a folder in the agent's space, so history never lands in the owner's ~/.codex
+			ephemeral: false,
+		})) as {
+			thread: { id: string };
+			model?: string;
+		};
+
+		session.threadId = threadResult.thread.id;
+		await this.startTurn(session, config.instruction?.trim() || "proceed");
+		return { sessionId };
+	}
+
+	/**
+	 * Reopen a thread whose app-server is gone (crash, restart, kill) and send
+	 * `message` as its next turn. The thread lives in CODEX_HOME inside the
+	 * agent's space, so the same space and sandbox find it again.
+	 */
+	async resumeSession(
+		nativeSessionId: string,
+		message: string,
+		config: SessionResumeConfig,
+	): Promise<SessionHandle> {
+		const { sessionId, session } = await this.spawnAppServer({
+			...config,
+			sessionId: `resume:${nativeSessionId}`,
+		});
+		await this.sendRequest(session, "thread/resume", {
+			threadId: nativeSessionId,
+			cwd: config.sandboxPath,
+			...(config.selectedModel ? { model: config.selectedModel } : {}),
+			sandbox: "workspace-write",
+			approvalPolicy: "never",
+			excludeTurns: true,
+		});
+		session.threadId = nativeSessionId;
+		await this.startTurn(session, message);
+		return { sessionId };
+	}
+
+	/** Spawn one app-server and do the JSON-RPC handshake. */
+	private async spawnAppServer(
+		config: SpawnConfig,
+	): Promise<{ sessionId: string; session: AppServerSession }> {
 		const env = buildEnv(config);
 		const args = buildArgs(config);
 
@@ -310,6 +380,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 			configSessionId: config.sessionId,
 			returnGate,
 			gateForceCount: 0,
+			...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
+			held: false,
 		};
 
 		this.sessions.set(sessionId, session);
@@ -336,36 +408,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 			clientInfo: { name: "hyperidle", version: "1.0" },
 			capabilities: null,
 		});
-
-		const threadResult = (await this.sendRequest(session, "thread/start", {
-			cwd: config.sandboxPath,
-			...(config.selectedModel ? { model: config.selectedModel } : {}),
-			// @lore: workspace-write — codex app-server defaults read-only; same flag as codex exec path
-			sandbox: "workspace-write",
-			// @lore: approvalPolicy never — prevents server-initiated approval requests during tests and production sessions
-			approvalPolicy: "never",
-			// @lore: ephemeral false is safe — CODEX_HOME is always a folder in the agent's space, so history never lands in the owner's ~/.codex
-			ephemeral: false,
-		})) as {
-			thread: { id: string };
-			model?: string;
-		};
-
-		session.threadId = threadResult.thread.id;
-
-		const instruction = config.instruction?.trim() || "proceed";
-		const turnResult = (await this.sendRequest(session, "turn/start", {
-			threadId: threadResult.thread.id,
-			input: [{ type: "text", text: instruction }],
-			approvalPolicy: "never",
-		})) as { turn: { id: string } };
-
-		// Pre-set activeTurnId from response; notification may arrive after streamEvents starts
-		if (turnResult.turn?.id) {
-			session.activeTurnId = turnResult.turn.id;
-		}
-
-		return { sessionId };
+		return { sessionId, session };
 	}
 
 	streamEvents(handle: SessionHandle): AsyncIterable<HarnessEvent> {
@@ -394,14 +437,16 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 						}
 						break;
 					}
-					// Process was killed by a signal — bridge is unreachable; skip gate check.
-					if (session.exitSignal !== null) break;
+					// A dead app-server cannot hold a conversation open or start another turn.
+					if (session.exitCode !== null || session.exitSignal !== null) break;
 					// Stop was requested externally — process may have exited cleanly; skip gate
 					// check to avoid sending turn/start to a dead process.
 					if (session.stopping !== null) break;
 					// In-process return gate: check bridge before allowing session to end.
 					if (session.returnGate) {
 						const forceMessage = await checkGate(session);
+						if (session.exitCode !== null || session.exitSignal !== null || session.stopping) break;
+						if (!session.done) continue;
 						if (forceMessage !== null) {
 							// Bridge blocked — start a follow-up turn with the force message.
 							session.done = false;
@@ -415,6 +460,18 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 							}
 							continue;
 						}
+					}
+					// The run asked and waits on the answer: keep the app-server and its
+					// thread alive; `deliver` starts the next turn, an exit ends the stream.
+					if (session.holdOpen?.()) {
+						session.held = true;
+						await new Promise<void>((resolve) => {
+							session.notifyStream = () => {
+								session.notifyStream = null;
+								resolve();
+							};
+						});
+						continue;
 					}
 					break;
 				}
@@ -479,13 +536,41 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 		return session.stopping;
 	}
 
-	async deliver(handle: SessionHandle, text: string): Promise<"delivered" | "unsupported"> {
+	async deliver(
+		handle: SessionHandle,
+		text: string,
+		onDispatch?: () => void,
+	): Promise<"delivered" | "unsupported"> {
 		const session = this.sessions.get(handle.sessionId);
+		if (
+			session?.done &&
+			(session.held || session.holdOpen?.()) &&
+			session.threadId &&
+			session.exitCode === null &&
+			session.exitSignal === null &&
+			!session.stopping
+		) {
+			// A held session has no turn running: the answer starts the next one.
+			session.held = false;
+			session.done = false;
+			session.gateForceCount = 0;
+			try {
+				onDispatch?.();
+				await this.startTurn(session, text);
+			} catch {
+				session.done = true;
+				session.held = true;
+				return "unsupported";
+			}
+			session.notifyStream?.();
+			return "delivered";
+		}
 		if (!(session?.threadId && session.activeTurnId) || session.done) {
 			return "unsupported";
 		}
 
 		try {
+			onDispatch?.();
 			await this.sendRequest(session, "turn/steer", {
 				threadId: session.threadId,
 				expectedTurnId: session.activeTurnId,
@@ -530,6 +615,19 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 	}
 
 	// ── Private helpers ────────────────────────────────────────────────────────
+
+	/** Start a turn on the session's thread with `text` as the user's message. */
+	private async startTurn(session: AppServerSession, text: string): Promise<void> {
+		const turnResult = (await this.sendRequest(session, "turn/start", {
+			threadId: session.threadId,
+			input: [{ type: "text", text }],
+			approvalPolicy: "never",
+		})) as { turn: { id: string } };
+		// Pre-set activeTurnId from response; notification may arrive after streamEvents starts
+		if (turnResult.turn?.id) {
+			session.activeTurnId = turnResult.turn.id;
+		}
+	}
 
 	/**
 	 * Check the bridge return-status endpoint. Returns the force message when the

@@ -4,7 +4,7 @@
  */
 
 import { agentRunnerKeys, type RunnerDb } from "@hyperidle/runner-db";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 export interface AgentRunnerKeyRow {
 	readonly agentId: string;
@@ -35,6 +35,17 @@ export async function markAgentRunnerKeyMovedAway(db: RunnerDb, agentId: string)
 		.update(agentRunnerKeys)
 		.set({ movedAway: 1, updatedAt: now })
 		.where(eq(agentRunnerKeys.agentId, agentId));
+}
+
+/** Forget a retired run's key without deleting a key taken by another pass. */
+export async function releaseAgentRunnerKey(
+	db: RunnerDb,
+	agentId: string,
+	agentKey: string,
+): Promise<void> {
+	await db
+		.delete(agentRunnerKeys)
+		.where(and(eq(agentRunnerKeys.agentId, agentId), eq(agentRunnerKeys.agentKey, agentKey)));
 }
 
 /** Load all keys that are still held (not moved away). */

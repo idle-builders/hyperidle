@@ -2,8 +2,8 @@
  * Which session filed which review or question.
  *
  * A review is how an agent asks a human for agreement, and a questionnaire how
- * it asks a question; its session ends there. When the human answers, this
- * record says which session to bring back. A questionnaire is linked here the
+ * it asks a question; its session waits there. When the human answers, this
+ * record says which session the answer goes to — still open, or resumed. A questionnaire is linked here the
  * same way, under `reviewMessageId`. Nothing else about either needs remembering.
  */
 
@@ -138,6 +138,7 @@ export async function recordReviewVerdict(
 		};
 	}
 
+	const taskId = session.taskId ?? input.taskId;
 	await enqueue({
 		reviewMessageId: input.reviewMessageId,
 		// One resume per verdict on one review. A second verdict on the same review
@@ -155,7 +156,7 @@ export async function recordReviewVerdict(
 			threadId: input.threadId,
 			agentId: session.agentId,
 			...(input.agentConfig ? { agentConfig: input.agentConfig } : {}),
-			...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
+			...(taskId !== undefined ? { taskId } : {}),
 		},
 	});
 	return { status: "queued" };

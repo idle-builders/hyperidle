@@ -150,7 +150,7 @@ export async function setUserTeams(
 	}
 }
 
-export async function updateUser(exec: HyperIdleDb, id: string, patch: UserPatch): Promise<void> {
+export async function updateUser(exec: WriteExecutor, id: string, patch: UserPatch): Promise<void> {
 	await exec.update(users).set(patch).where(eq(users.id, id));
 }
 

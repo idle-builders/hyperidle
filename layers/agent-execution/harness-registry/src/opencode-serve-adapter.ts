@@ -27,6 +27,7 @@ import type {
 	SessionConfig,
 	SessionHandle,
 	SessionResult,
+	SessionResumeConfig,
 } from "@hyperidle/harness-protocol";
 
 export type { OpenCodeServeAdapterDeps };
@@ -72,6 +73,10 @@ interface ServeSession {
 	readonly emittedToolPartIds: Set<string>;
 	/** Parsed selected model — passed on every prompt_async so steer/force never falls back to the user's default. */
 	readonly parsedModel?: { readonly id: string; readonly providerID: string };
+	/** True while the run waits on an answer: an idle session stays open. */
+	readonly holdOpen?: () => boolean;
+	/** The session went idle and is held open, waiting for `deliver` to prompt it again. */
+	held: boolean;
 }
 
 /** Injectable dependencies (for unit tests). */
@@ -162,7 +167,42 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 			deps?.xdgConfigHome ?? fs.mkdtempSync(path.join(os.tmpdir(), "hyperidle-opencode-xdg-cfg-"));
 	}
 
-	async startSession(config: SessionConfig): Promise<SessionHandle> {
+	startSession(config: SessionConfig): Promise<SessionHandle> {
+		return this.openSession(config, config.instruction?.trim() || "proceed");
+	}
+
+	/**
+	 * Prompt an opencode session that already exists — the serve process that ran
+	 * it may be gone (crash, restart, kill). opencode keeps the session on disk,
+	 * so a new serve process continues the same conversation.
+	 */
+	resumeSession(
+		nativeSessionId: string,
+		message: string,
+		config: SessionResumeConfig,
+	): Promise<SessionHandle> {
+		return this.openSession(
+			{ ...config, sessionId: `resume:${nativeSessionId}` },
+			message,
+			nativeSessionId,
+		);
+	}
+
+	getNativeSessionId(handle: SessionHandle): string | undefined {
+		return this.sessions.get(handle.sessionId)?.opcodeSessionId;
+	}
+
+	/** Send `text` to a new opencode session, or to `existingSessionId`, and follow its events. */
+	private async openSession(
+		config: Pick<
+			SessionConfig,
+			"sandboxPath" | "selectedModel" | "returnHook" | "holdOpen" | "modelTier"
+		> & {
+			readonly sessionId: string;
+		},
+		text: string,
+		existingSessionId?: string,
+	): Promise<SessionHandle> {
 		// @lore: shared server lifetime — a pending start holds a slot before its first await
 		this.activeSessionCount++;
 		const sessionId = `opencode-serve-${nextSessionSeq++}`;
@@ -173,19 +213,20 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 			server.signal.throwIfAborted();
 			const params = new URLSearchParams({ directory: config.sandboxPath });
 
-			// Create session
-			const createRes = await this.fetchFn(`${serverUrl}/session?${params}`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: "{}",
-				signal: server.signal,
-			});
-			if (!createRes.ok) {
-				throw new Error(`opencode /session create failed: ${createRes.status}`);
+			let opcodeSessionId = existingSessionId;
+			if (!opcodeSessionId) {
+				const createRes = await this.fetchFn(`${serverUrl}/session?${params}`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: "{}",
+					signal: server.signal,
+				});
+				if (!createRes.ok) {
+					throw new Error(`opencode /session create failed: ${createRes.status}`);
+				}
+				opcodeSessionId = ((await createRes.json()) as { id: string }).id;
+				server.signal.throwIfAborted();
 			}
-			const createData = (await createRes.json()) as { id: string };
-			const opcodeSessionId = createData.id;
-			server.signal.throwIfAborted();
 
 			const model = parseModel(config.selectedModel);
 			const session: ServeSession = {
@@ -207,6 +248,8 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 				latestPartText: new Map(),
 				emittedToolPartIds: new Set(),
 				parsedModel: model,
+				...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
+				held: false,
 			};
 			this.sessions.set(sessionId, session);
 
@@ -216,9 +259,8 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 			if (session.crashed)
 				throw new Error("OpenCode event stream closed before the opening prompt");
 
-			const instruction = config.instruction?.trim() || "proceed";
 			const promptBody: Record<string, unknown> = {
-				parts: [{ type: "text", text: instruction }],
+				parts: [{ type: "text", text }],
 			};
 			// @lore: prompt_async model uses modelID (not id); session create uses id
 			if (model) {
@@ -268,13 +310,27 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 				}
 
 				if (session.done) {
-					if (session.returnGate && !session.crashed && !session.stopPromise) {
+					if (session.crashed || session.sseAbort.signal.aborted) break;
+					if (session.returnGate && !session.stopPromise) {
 						const forceMessage = await checkGate(session);
-						if (session.crashed) continue;
+						// A crash yields its error event first; a delivered answer reopened the turn.
+						if (session.crashed || !session.done) continue;
 						if (forceMessage !== null && !session.stopPromise) {
 							await sendFollowUp(session, forceMessage);
 							continue;
 						}
+					}
+					// The run asked and waits on the answer: keep the session open;
+					// `deliver` prompts it again, a dead server or stream crashes it.
+					if (!session.stopPromise && session.holdOpen?.()) {
+						session.held = true;
+						await new Promise<void>((resolve) => {
+							session.notifyStream = () => {
+								session.notifyStream = null;
+								resolve();
+							};
+						});
+						continue;
 					}
 					break;
 				}
@@ -327,11 +383,16 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		return this.finishSession(sessionId, session);
 	}
 
-	async deliver(handle: SessionHandle, text: string): Promise<"delivered" | "unsupported"> {
+	async deliver(
+		handle: SessionHandle,
+		text: string,
+		onDispatch?: () => void,
+	): Promise<"delivered" | "unsupported"> {
 		const session = this.sessions.get(handle.sessionId);
-		if (!session || session.done || session.stopPromise || session.server.signal.aborted) {
+		if (!session || session.crashed || session.stopPromise || session.server.signal.aborted) {
 			return "unsupported";
 		}
+		if (session.done && !(session.held || session.holdOpen?.())) return "unsupported";
 
 		const params = new URLSearchParams({ directory: session.sandboxPath });
 		const body: Record<string, unknown> = { parts: [{ type: "text", text }] };
@@ -339,7 +400,17 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		if (session.parsedModel) {
 			body.model = { providerID: session.parsedModel.providerID, modelID: session.parsedModel.id };
 		}
+		// A held session is idle: the answer starts a new turn, and the next
+		// session.idle ends it. Reopen before posting so a fast idle is not missed.
+		const wasHeld = session.done;
+		if (wasHeld) {
+			session.held = false;
+			session.done = false;
+			session.gateForceCount = 0;
+		}
+		let delivered = false;
 		try {
+			onDispatch?.();
 			const res = await this.fetchFn(
 				`${session.serverUrl}/session/${session.opcodeSessionId}/prompt_async?${params}`,
 				{
@@ -349,11 +420,16 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 					signal: session.sseAbort.signal,
 				},
 			);
-			if (res.ok && !session.sseAbort.signal.aborted && !session.stopPromise) return "delivered";
-			return "unsupported";
+			delivered = res.ok && !session.sseAbort.signal.aborted && !session.stopPromise;
 		} catch {
-			return "unsupported";
+			delivered = false;
 		}
+		if (wasHeld && !delivered) {
+			session.held = true;
+			session.done = true;
+		}
+		session.notifyStream?.();
+		return delivered ? "delivered" : "unsupported";
 	}
 
 	getCapabilities(): HarnessCapabilities {
@@ -439,7 +515,9 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		server.close(error);
 		for (const session of this.sessions.values()) {
 			if (session.server !== server) continue;
-			if (!(session.done || session.stopPromise)) this.crashSession(session, error.message);
+			if (!session.stopPromise && (!session.done || this.isWaiting(session))) {
+				this.crashSession(session, error.message);
+			}
 			session.sseAbort.abort();
 		}
 	}
@@ -503,7 +581,11 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		} finally {
 			reader.releaseLock();
 			session.eventStreamClosed = true;
-			if (!(session.done || session.stopPromise || session.sseAbort.signal.aborted)) {
+			// A waiting run needs a live event stream for its next turn.
+			if (
+				!(session.stopPromise || session.sseAbort.signal.aborted) &&
+				(!session.done || this.isWaiting(session))
+			) {
 				this.crashSession(session, "OpenCode event stream closed before idle");
 			}
 		}
@@ -553,8 +635,13 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		}
 	}
 
+	/** The run asked and waits on the answer, so an idle session is still live. */
+	private isWaiting(session: ServeSession): boolean {
+		return session.held || (session.holdOpen?.() ?? false);
+	}
+
 	private markDone(session: ServeSession): void {
-		if (!session.done) {
+		if (!session.done || session.held) {
 			session.done = true;
 			session.notifyStream?.();
 		}

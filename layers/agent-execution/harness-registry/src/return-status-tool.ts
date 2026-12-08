@@ -54,7 +54,13 @@ function handle(
 	const preForceCount = entry.forceCount;
 	const forceMessage = entry.exempt
 		? null
-		: shouldForceReturn(entry.gate, preForceCount, entry.requiredReturnActions);
+		: shouldForceReturn(
+				entry.gate,
+				preForceCount,
+				entry.requiredReturnActions,
+				undefined,
+				entry.taskId,
+			);
 
 	if (forceMessage !== null) {
 		registry.incrementForce(ctx.sessionId);

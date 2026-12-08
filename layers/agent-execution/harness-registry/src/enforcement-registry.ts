@@ -12,13 +12,15 @@
 /** The retained gate reference and per-session force tracking. */
 export interface EnforcementEntry {
 	/** Shared live reference to the drain-gate — mutated by the event-stream observer. */
-	readonly gate: { returned: boolean };
+	readonly gate: { returned: boolean; readonly waiting?: boolean };
 	/** How many times the force-return hook has fired for this session. */
 	forceCount: number;
 	/** Exempt sessions (internal-extraction drains) skip enforcement entirely. */
 	readonly exempt: boolean;
 	/** When present, narrows the gate predicate — only a tool call naming one of these flips `returned`. Absent = any return-set member satisfies. */
 	readonly requiredReturnActions?: readonly string[];
+	/** The session's own task, named in the push to hand it over. */
+	readonly taskId?: string;
 }
 
 export interface EnforcementRegistry {

@@ -57,7 +57,7 @@ sessions. See [session.md](../objects/session.md).
 When an agent needs an answer, it asks a **question** with real options. You pick one or write your
 own answer, and the agent goes on with it.
 
-When it needs a decision, it sends a **review** into the thread, and its session ends there. A review
+When it needs a decision, it sends a **review** into the thread, and its session waits there. A review
 is made of parts the agent picks for the question — a live page, a code diff, an image, numbers, a
 text, a batch of items — and the agent flags the spots it decided on its own or is not sure about.
 You comment right on a part, then give a verdict:

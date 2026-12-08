@@ -19,6 +19,7 @@ import type { ReturnEnforcementChannel } from "@hyperidle/harness-capability";
 import {
 	type ConversationMessage,
 	type HarnessEvent,
+	isAsk,
 	isRequiredReturnAction,
 	literalToolNamerForAdapterType,
 	MAX_FORCE_RETURNS,
@@ -120,10 +121,18 @@ interface SessionLifecycleHarnessAdapter {
 				readonly path: string;
 				readonly login: "own" | "owner";
 			};
+			readonly mcpConnectionInfo?: SessionConfig["mcpConnectionInfo"];
+			readonly cliConfigArgs?: readonly string[];
+			readonly returnHook?: SessionConfig["returnHook"];
+			readonly holdOpen?: () => boolean;
 		},
 	): Promise<SessionHandle>;
 	/** Deliver a user message into an already-running session via stdin. Optional. */
-	deliver?(handle: SessionHandle, text: string): Promise<"delivered" | "unsupported">;
+	deliver?(
+		handle: SessionHandle,
+		text: string,
+		onDispatch?: () => void,
+	): Promise<"delivered" | "unsupported">;
 }
 
 interface SessionLifecycleAdapterMeta {
@@ -157,11 +166,13 @@ interface SessionLifecycleAdapterPool {
 }
 
 interface SessionLifecycleEnforcementEntry {
-	readonly gate: { readonly returned: boolean };
+	readonly gate: { readonly returned: boolean; readonly waiting?: boolean };
 	forceCount: number;
 	readonly exempt: boolean;
 	/** The session's specific required return subset, when it has one. */
 	readonly requiredReturnActions?: readonly string[];
+	/** The session's own task, named in the push to hand it over. */
+	readonly taskId?: string;
 }
 
 interface SessionLifecycleEnforcementRegistry {
@@ -174,6 +185,10 @@ interface SessionLifecycleEnforcementRegistry {
 interface SessionLifecycleReturnGate {
 	observe(event: HarnessEvent): void;
 	readonly returned: boolean;
+	/** The run asked (a review or a question) and waits on the answer in the same session. */
+	readonly waiting: boolean;
+	/** The answer reached the session; its next turn must return again. */
+	resumed(): (() => void) | undefined;
 }
 
 interface SessionLifecycleHarnessRuntime {
@@ -186,6 +201,7 @@ interface SessionLifecycleHarnessRuntime {
 	createReturnGate(
 		requiredReturnActions?: readonly string[],
 		taskId?: string,
+		ownerAgentId?: string,
 	): SessionLifecycleReturnGate;
 	evaluateReturn(
 		gate: SessionLifecycleReturnGate,
@@ -431,7 +447,7 @@ interface SessionLifecyclePorts {
 				handle: SessionHandle;
 				adapter: SessionLifecycleHarnessAdapter;
 				/** Pre-bound deliver fn; absent when the adapter doesn't support stdin delivery. */
-				deliver?: (text: string) => Promise<"delivered" | "unsupported">;
+				deliver?: (text: string, isAnswer: boolean) => Promise<"delivered" | "unsupported">;
 				agentId?: string;
 				threadId?: string;
 			},
@@ -450,8 +466,8 @@ interface SessionLifecyclePorts {
  * (`assembleTaskFreePrompt`) and the enforced gate (`requiredReturnActions`
  * below) so the two can never drift apart. A session that replies into a
  * calling thread (the assistant) resolves `true`. A
- * task-bound session (task_run) keeps the full return set,
- * `edit_task` included, even with a calling thread.
+ * task-bound session (task_run) must hand its task over with `edit_task`
+ * instead, even with a calling thread.
  *
  * A subscription wake is deliberately NOT covered here — see
  * `requiresReturnStatusReturn` below. Forcing `send_message` on a
@@ -846,7 +862,15 @@ export function reviewOrientation(sendMessageToolName: string, createTaskToolNam
 	return `
 
 ## When work needs a person
-Nothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling \`${sendMessageToolName}\` with a \`review\`: a \`title\`, short \`reasoning\` points — what you have done, what you want to do next and why — the \`parts\` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and \`flags\` on the spots you decided without asking, are not sure about, or that touch customers. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. That call ends your session. A person approves or rejects it with a reason, and you are brought back with their answer; their comments on your parts are messages in that conversation, each with an \`anchor\` — reply with the same anchor. After a reject, send the next round as a new review with \`previousReviewId\` and what \`changed\`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call \`${createTaskToolName}\` first and do the work on it before sending a review.`;
+Nothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling \`${sendMessageToolName}\` with a \`review\`: a \`title\`, short \`reasoning\` points — what you have done, what you want to do next and why — the \`parts\` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and \`flags\` on the spots you decided without asking, are not sure about, or that touch customers. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an \`anchor\` — reply with the same anchor. After a reject, send the next round as a new review with \`previousReviewId\` and what \`changed\`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call \`${createTaskToolName}\` first and do the work on it before sending a review.`;
+}
+
+/** How a run on a task finishes: it owns the task until it hands it over. */
+function handOverOrientation(editTaskToolName: string, taskId: string): string {
+	return `
+
+## Finishing your task
+The task you are working on (\`${taskId}\`) is yours until you hand it over. When it is finished, call \`${editTaskToolName}\` with \`id: "${taskId}"\` and \`state: "done"\`, or set its \`ownerAgentId\` to whoever carries it on. A message alone does not hand it over.`;
 }
 
 /**
@@ -1002,10 +1026,11 @@ async function prepareSession(
 	const modelTier: ModelTier = params.modelTier ?? "workhorse";
 	const harness = selectedAdapter.adapter;
 
+	const toolName = literalToolNamerForAdapterType(selectedAdapter.meta.type);
 	const systemPromptText = `${agentConfig.persona ?? ""}${reviewOrientation(
-		literalToolNamerForAdapterType(selectedAdapter.meta.type)("send_message"),
-		literalToolNamerForAdapterType(selectedAdapter.meta.type)("create_task"),
-	)}`;
+		toolName("send_message"),
+		toolName("create_task"),
+	)}${params.taskId ? handOverOrientation(toolName("edit_task"), params.taskId) : ""}`;
 
 	// @lore: concurrency check — exclude the request's own correlated session; request-mediated admission already reserved it before this check runs
 	const activeCountWhere = params.requestContext
@@ -1463,19 +1488,23 @@ async function runAdmittedSession(
 	// — the self-check tool reporting it is done. A session whose output
 	// belongs in a calling thread and has no task (the assistant) must call
 	// `send_message` instead — that thread is a real place for the message to
-	// land. A task-bound session (task_run) keeps the full return set available even with
-	// a calling thread (`send_message` still lands there, but so does e.g.
-	// `edit_task`). Naming the specific action explicitly removes dead
+	// land. A task-bound session (task_run) owns its task until it hands it
+	// over: only `edit_task` on its own task setting a new owner or `done`
+	// ends it. A plain `send_message` does not, even with a calling thread —
+	// a run that only posted would leave its task in progress with nobody on
+	// it. Naming the specific action explicitly removes dead
 	// options the default full-set forcing message would otherwise offer —
 	// e.g. `edit_task` can never satisfy a task-free gate (no `taskId` to
 	// match), so a session with no specific requirement could burn its whole
 	// force budget on an ineffective attempt and end `not_returned`
 	// regardless of harness.
-	const requiredReturnActions: readonly string[] | undefined = requiresReturnStatusReturn(params)
-		? ["return_status"]
-		: requiresSendMessageReturn(params)
-			? ["send_message"]
-			: undefined;
+	const requiredReturnActions: readonly string[] | undefined = params.taskId
+		? ["edit_task"]
+		: requiresReturnStatusReturn(params)
+			? ["return_status"]
+			: requiresSendMessageReturn(params)
+				? ["send_message"]
+				: undefined;
 
 	// One gate per session — all events observed by this gate. Declared
 	// here (before the MCP bridge's `onToolCall` closure below references it)
@@ -1485,6 +1514,7 @@ async function runAdmittedSession(
 	const returnGate = ports.harnessRuntime.createReturnGate(
 		requiredReturnActions,
 		params.taskId ?? undefined,
+		params.agentId,
 	);
 	let mcpBridgeToken: string | undefined;
 	let mcpUrl: string | undefined;
@@ -1499,6 +1529,12 @@ async function runAdmittedSession(
 			sessionId,
 			toolRegistry: registry,
 			onToolCall: ({ toolName, args }) => {
+				const callArgs = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+				// An ask makes the run wait; it never ends the turn's process.
+				if (isAsk(toolName, callArgs)) {
+					returnGate.observe({ type: "tool_call", toolName, args: callArgs });
+					return;
+				}
 				// The SAME required-aware predicate the gate itself uses (not the
 				// unfiltered `isReturnAction`) — otherwise a subscription session's
 				// `return_status` call (never a member of the base closed set,
@@ -1508,17 +1544,14 @@ async function runAdmittedSession(
 					!isRequiredReturnAction(
 						toolName,
 						requiredReturnActions,
-						args as Record<string, unknown>,
+						callArgs,
 						params.taskId ?? undefined,
+						params.agentId,
 					)
 				)
 					return;
 
-				returnGate.observe({
-					type: "tool_call",
-					toolName,
-					args: args && typeof args === "object" ? (args as Record<string, unknown>) : {},
-				});
+				returnGate.observe({ type: "tool_call", toolName, args: callArgs });
 				if (selectedAdapter.meta.type === "opencode") {
 					aborted = true;
 					setTimeout(() => {
@@ -1624,6 +1657,7 @@ async function runAdmittedSession(
 		forceCount: 0,
 		exempt,
 		...(requiredReturnActions ? { requiredReturnActions } : {}),
+		...(params.taskId ? { taskId: params.taskId } : {}),
 	});
 
 	let crashed = false;
@@ -1645,6 +1679,9 @@ async function runAdmittedSession(
 					forceBudget: MAX_FORCE_RETURNS,
 				}
 			: undefined;
+	// While the run waits on an answer the harness keeps its session open; a
+	// stop request ends the wait.
+	const holdOpen = (): boolean => returnGate.waiting && !aborted;
 	const sessionStartConfig = {
 		sessionId,
 		sandboxPath,
@@ -1666,6 +1703,7 @@ async function runAdmittedSession(
 		...(mcpTokenEnv ? { mcpTokenEnv } : {}),
 		...(cliConfigArgs.length > 0 ? { cliConfigArgs } : {}),
 		...(requiredReturnActions ? { requiredReturnActions } : {}),
+		holdOpen,
 	};
 
 	// Determine whether to intercept tool_call events from the stream.
@@ -1689,6 +1727,19 @@ async function runAdmittedSession(
 
 	let harnessHandle: SessionHandle | null = null;
 	let metrics: SessionMetrics | undefined;
+	const resumeConfig = {
+		sandboxPath,
+		agentSpace,
+		modelTier,
+		...(selectedModel ? { selectedModel } : {}),
+		...(mcpTokenEnv ? { mcpTokenEnv } : {}),
+		...(sessionStartConfig.mcpConnectionInfo
+			? { mcpConnectionInfo: sessionStartConfig.mcpConnectionInfo }
+			: {}),
+		...(cliConfigArgs.length > 0 ? { cliConfigArgs } : {}),
+		...(returnHookConfig ? { returnHook: returnHookConfig } : {}),
+		holdOpen,
+	};
 
 	// try/finally ensures the adapter pool slot is ALWAYS released once, even
 	// on errors.
@@ -1709,11 +1760,7 @@ async function runAdmittedSession(
 					buildVerdictMessage(params.resume),
 					{
 						// Phase 4 adopted the original session's directory, so this IS it.
-						sandboxPath,
-						agentSpace,
-						modelTier,
-						...(selectedModel ? { selectedModel } : {}),
-						...(mcpTokenEnv ? { mcpTokenEnv } : {}),
+						...resumeConfig,
 					},
 				);
 			} else if (admitted.harnessHandover?.harnessSessionId && harness.resumeSession) {
@@ -1722,31 +1769,27 @@ async function runAdmittedSession(
 					admitted.harnessHandover.harnessSessionId,
 					admitted.harnessHandover.message,
 					{
-						sandboxPath,
-						agentSpace,
-						modelTier,
-						...(selectedModel ? { selectedModel } : {}),
-						...(mcpTokenEnv ? { mcpTokenEnv } : {}),
+						...resumeConfig,
 					},
 				);
 			} else {
 				harnessHandle = await harness.startSession(sessionStartConfig as SessionConfig);
-				// @lore: immediate harnessSessionId write — --session-id assigned before spawn so getNativeSessionId is sync; write to DB now so verdicts can find the session
-				const immediateNativeId = harness.getNativeSessionId?.(harnessHandle);
-				if (immediateNativeId) {
-					try {
-						await deps.db
-							.update(sessions)
-							.set({ harnessSessionId: immediateNativeId })
-							.where(eq(sessions.id, sessionId));
-					} catch (writeErr) {
-						logger.warn(
-							`[session-provisioning] immediate harnessSessionId write failed for session ${sessionId}`,
-							{
-								error: writeErr instanceof Error ? writeErr.message : String(writeErr),
-							},
-						);
-					}
+			}
+			// @lore: immediate harnessSessionId write — verdicts can arrive before a new or resumed process ends
+			const immediateNativeId = harness.getNativeSessionId?.(harnessHandle);
+			if (immediateNativeId) {
+				try {
+					await deps.db
+						.update(sessions)
+						.set({ harnessSessionId: immediateNativeId })
+						.where(eq(sessions.id, sessionId));
+				} catch (writeErr) {
+					logger.warn(
+						`[session-provisioning] immediate harnessSessionId write failed for session ${sessionId}`,
+						{
+							error: writeErr instanceof Error ? writeErr.message : String(writeErr),
+						},
+					);
 				}
 			}
 			// Capture handle as a const — harnessHandle is non-null here (just set above)
@@ -1763,9 +1806,19 @@ async function runAdmittedSession(
 				// @lore: deliver binding — call as harness.deliver?.(…), never const fn=harness.deliver; fn(…); unbound fn loses `this` and crashes on this.config
 				...(harness.deliver !== undefined
 					? {
-							deliver: (text: string) =>
-								harness.deliver?.(registeredHandle, text) ??
-								Promise.resolve("unsupported" as const),
+							deliver: async (text: string, isAnswer: boolean) => {
+								const delivery: { restoreWait?: () => void } = {};
+								const delivered =
+									(await harness.deliver?.(registeredHandle, text, () => {
+										if (!(isAnswer && returnGate.waiting)) return;
+										const restoreWait = returnGate.resumed();
+										if (restoreWait) delivery.restoreWait = restoreWait;
+										const entry = ports.harnessRuntime.enforcementRegistry.get(sessionId);
+										if (entry) entry.forceCount = 0;
+									})) ?? "unsupported";
+								if (delivered === "unsupported") delivery.restoreWait?.();
+								return delivered;
+							},
 							agentId: params.agentId,
 							...(params.callingThreadId ? { threadId: params.callingThreadId } : {}),
 						}

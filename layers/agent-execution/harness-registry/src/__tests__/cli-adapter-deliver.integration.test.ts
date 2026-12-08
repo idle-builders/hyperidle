@@ -19,6 +19,7 @@ import {
 import { productionCliConfig } from "./production-cli-config.js";
 import { HARNESS_TEST_MODELS, requireHarness } from "./require-harness.js";
 import { trackHarnessSessions } from "./session-handle-tracker.js";
+import { driveWaitingRun, waitingRunBreaks } from "./waiting-run.js";
 
 const { track } = trackHarnessSessions();
 
@@ -82,4 +83,27 @@ describe("CLI adapter deliver (real binary, claude only)", () => {
 			await sandbox.cleanup();
 		}
 	}, 120_000);
+
+	test("a waiting run keeps its session, takes the answer, and resumes by id after a kill", async () => {
+		await requireHarnessAuthed("claude");
+		const sandbox = createHarnessSandbox("cli-adapter-waiting-claude");
+		provisionClaudeSandbox(sandbox.path);
+		try {
+			const seen = await driveWaitingRun({
+				makeAdapter: () => new CliHarnessAdapter(productionCliConfig("claude")),
+				config: {
+					sessionId: `cli-wait-${Math.random().toString(36).slice(2, 10)}`,
+					sandboxPath: sandbox.path,
+					assembledPrompt: "You are a test assistant.",
+					modelTier: "workhorse",
+					tools: [],
+					selectedModel: HARNESS_TEST_MODELS.claude.model,
+				},
+				track,
+			});
+			expect(waitingRunBreaks(seen)).toEqual([]);
+		} finally {
+			await sandbox.cleanup();
+		}
+	}, 300_000);
 });

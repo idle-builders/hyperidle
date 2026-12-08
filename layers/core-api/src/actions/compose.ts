@@ -158,6 +158,12 @@ function buildTaskActionsDeps(
 				});
 				await setUserTeams(exec, id, [teamId]);
 			},
+			async retireRun(exec, id) {
+				const user = await findUser(exec, { id });
+				if (!user?.run) return false;
+				await updateUser(exec, id, { status: "retired" });
+				return true;
+			},
 		},
 		searchDocuments,
 		adjustThread,

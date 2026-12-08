@@ -224,11 +224,13 @@ interface CliSession {
 	nativeSessionId?: string;
 	/**
 	 * True while stdin is open for json-stream delivery. Set at spawn, cleared
-	 * on the first result event (or process exit).
+	 * on the first result event the run is not waiting past (or process exit).
 	 *
 	 * @lore: stdinOpen — guards deliver() against a closed stream; cleared on result because a pre-result deliver is batched into that same turn
 	 */
 	stdinOpen: boolean;
+	/** True while the run waits on an answer: a result then leaves stdin open for `deliver`. */
+	readonly holdOpen?: () => boolean;
 }
 
 /** Replace all template variables in a string. */
@@ -596,6 +598,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			// it is captured from the event stream (set in parseStdoutLine).
 			nativeSessionId: claudeAssignedSessionId,
 			stdinOpen: this.config.stdinDelivery === "json-stream",
+			...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
 		};
 
 		this.sessions.set(sessionId, session);
@@ -870,6 +873,8 @@ export class CliHarnessAdapter implements HarnessAdapter {
 	): Promise<SessionHandle> {
 		const model = config.selectedModel ?? "";
 		const sandboxPath = config.sandboxPath;
+		const streamInput =
+			this.config.binary === "claude" && this.config.stdinDelivery === "json-stream";
 
 		let args: string[];
 		const extraEnv: Record<string, string> = {};
@@ -881,7 +886,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 				// @lore: claude-resume — --resume takes uuid from --session-id at start; cwd must match original session; sessions are bound to their working directory
 				args = [
 					"-p",
-					message,
+					...(streamInput ? ["--input-format", "stream-json"] : [message]),
 					"--resume",
 					nativeSessionId,
 					"--output-format",
@@ -991,7 +996,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			stdio: ["pipe", "pipe", "pipe"],
 			detached: true,
 		});
-		child.stdin?.end();
 
 		const sessionId = `cli-session-${nextId++}`;
 		const session: CliSession = {
@@ -1029,8 +1033,8 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			spawnEnv: sandboxedEnv,
 			// Resume sessions use the same native id we resumed into.
 			nativeSessionId,
-			// Resume sessions never use json-stream delivery.
-			stdinOpen: false,
+			stdinOpen: streamInput,
+			...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
 		};
 
 		this.sessions.set(sessionId, session);
@@ -1038,6 +1042,14 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		this.nativeSessionIds.set(sessionId, nativeSessionId);
 		this.wireStdout(session);
 		this.wireStderr(session);
+		child.stdin?.on("error", () => {
+			session.stdinOpen = false;
+		});
+		if (streamInput) {
+			void this.deliver({ sessionId }, message);
+		} else {
+			child.stdin?.end();
+		}
 
 		child.on("exit", (code, signal) => {
 			for (let i = 0; i < session.stdoutLines.length; i++) {
@@ -1061,7 +1073,11 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		return { sessionId };
 	}
 
-	deliver(handle: SessionHandle, text: string): Promise<"delivered" | "unsupported"> {
+	deliver(
+		handle: SessionHandle,
+		text: string,
+		onDispatch?: () => void,
+	): Promise<"delivered" | "unsupported"> {
 		if (this.config.stdinDelivery !== "json-stream") return Promise.resolve("unsupported");
 		const session = this.sessions.get(handle.sessionId);
 		if (!session?.stdinOpen || session.child.stdin?.destroyed)
@@ -1070,6 +1086,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			type: "user",
 			message: { role: "user", content: [{ type: "text", text }] },
 		});
+		onDispatch?.();
 		session.child.stdin?.write(`${line}\n`);
 		return Promise.resolve("delivered");
 	}
@@ -1165,8 +1182,8 @@ export class CliHarnessAdapter implements HarnessAdapter {
 						},
 						{ pending: true },
 					);
-					// @lore: json-stream stdin close — unconditional on result; pre-result deliver batches into that turn; post-result returns "unsupported" and falls back to queue
-					if (session.stdinOpen) {
+					// @lore: json-stream stdin close — on result unless the run waits on an answer; a pre-result deliver batches into that turn
+					if (session.stdinOpen && !session.holdOpen?.()) {
 						session.child.stdin?.end();
 						session.stdinOpen = false;
 					}

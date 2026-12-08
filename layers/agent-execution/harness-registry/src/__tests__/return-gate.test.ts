@@ -68,6 +68,15 @@ describe("ReturnGate — detection (not_returned when no return seen)", () => {
 		expect(evaluateReturn(gate, "completed")).toBe("returned");
 	});
 
+	it.each([
+		["agent-1", "not_returned"],
+		[null, "returned"],
+	] as const)("handles an owner edit to %s on the run's task", (ownerAgentId, verdict) => {
+		const gate = enforcement.createGate(["edit_task"], "task-1", "agent-1");
+		gate.observe(toolCallEvent("edit_task", { id: "task-1", ownerAgentId }));
+		expect(evaluateReturn(gate, "completed")).toBe(verdict);
+	});
+
 	it("verdicts 'not_returned' when edit_task is observed WITHOUT ownerAgentId (an ordinary edit)", () => {
 		const gate = createReturnGate("task-1");
 		gate.observe(toolCallEvent("edit_task", { id: "task-1", title: "Renamed" }));
@@ -303,5 +312,35 @@ describe("returnEnforcement channel declared per adapter", () => {
 		const adapter = new CliHarnessAdapter(productionCliConfig("claude"));
 		const caps = adapter.getCapabilities() as unknown as Record<string, unknown>;
 		expect(caps.returnEnforcement).toBe("settings-claude");
+	});
+});
+
+describe("ReturnGate — an ask makes the run wait", () => {
+	const ask = toolCallEvent("mcp__hyperidle__send_message", { review: { title: "Ship it?" } });
+
+	it("an ask sets waiting, not returned, and the run counts as returned while it waits", () => {
+		const gate = createReturnGate("task-1");
+		gate.observe(ask);
+		expect(gate.waiting).toBe(true);
+		expect(gate.returned).toBe(false);
+		expect(evaluateReturn(gate, "completed")).toBe("returned");
+		expect(shouldForceReturn(gate, 0)).toBeNull();
+	});
+
+	it("resumed() ends the wait, so the next turn must return again", () => {
+		const gate = createReturnGate("task-1");
+		gate.observe(ask);
+		gate.resumed();
+		expect(gate.waiting).toBe(false);
+		expect(evaluateReturn(gate, "completed")).toBe("not_returned");
+		expect(shouldForceReturn(gate, 0)).toBe(FORCE_RETURN_MESSAGE);
+	});
+
+	it("a hand-over ends the wait", () => {
+		const gate = createReturnGate("task-1");
+		gate.observe(ask);
+		gate.observe(toolCallEvent("edit_task", { id: "task-1", state: "done" }));
+		expect(gate.waiting).toBe(false);
+		expect(gate.returned).toBe(true);
 	});
 });

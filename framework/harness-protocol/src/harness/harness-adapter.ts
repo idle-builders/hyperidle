@@ -114,6 +114,12 @@ export interface SessionConfig {
 	 * Forwarded into `provisionReturnHook` for CLI/MCP channels.
 	 */
 	readonly requiredReturnActions?: readonly string[];
+	/**
+	 * True while the run has asked (a review or a question) and waits on the
+	 * answer. At turn end the adapter keeps the session open instead of ending
+	 * it, so `deliver` can carry the answer into the same conversation.
+	 */
+	readonly holdOpen?: () => boolean;
 }
 
 export interface SessionHandle {
@@ -217,6 +223,14 @@ export interface SessionResumeConfig {
 		readonly path: string;
 		readonly login: "own" | "owner";
 	};
+	/** The resumed run's MCP bridge; same shape as SessionConfig.mcpConnectionInfo. */
+	readonly mcpConnectionInfo?: McpConnectionInfo;
+	/** Same as SessionConfig.cliConfigArgs: the run's connection and plugin servers. */
+	readonly cliConfigArgs?: readonly string[];
+	/** Same as SessionConfig.returnHook, for adapters whose return gate runs in-process. */
+	readonly returnHook?: ReturnHookConfig;
+	/** Same as SessionConfig.holdOpen: a resumed run can ask and wait again. */
+	readonly holdOpen?: () => boolean;
 }
 
 export interface HarnessAdapter {
@@ -253,11 +267,10 @@ export interface HarnessAdapter {
 	 *
 	 * Per-harness invocations (measured against real installed binaries):
 	 *   claude:        claude -p <msg> --resume <uuid> [standard flags]
-	 *   codex:         codex exec resume <thread-id> <msg> --json [--model <m>]
+	 *   codex:         app-server thread/resume <thread-id>, then turn/start <msg>
 	 *   cursor-agent:  cursor-agent -p <msg> --print --output-format stream-json
 	 *                  --model <m> --trust --approve-mcps --force --resume <chat-id>
-	 *   opencode:      opencode run <msg> --dir <sandbox> --format json --pure
-	 *                  --model <m> --session <id>
+	 *   opencode:      serve prompt_async on the existing session id
 	 */
 	resumeSession?(
 		nativeSessionId: string,
@@ -273,5 +286,9 @@ export interface HarnessAdapter {
 	 * Returns "delivered" on success, "unsupported" when the adapter or session
 	 * cannot accept in-flight messages.
 	 */
-	deliver?(handle: SessionHandle, text: string): Promise<"delivered" | "unsupported">;
+	deliver?(
+		handle: SessionHandle,
+		text: string,
+		onDispatch?: () => void,
+	): Promise<"delivered" | "unsupported">;
 }

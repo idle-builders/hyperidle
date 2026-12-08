@@ -26,6 +26,7 @@ export type {
 } from "./harness/return-actions.js";
 export {
 	FORCE_RETURN_MESSAGE,
+	isAsk,
 	isRequiredReturnAction,
 	isReturnAction,
 	literalToolNamerForAdapterType,

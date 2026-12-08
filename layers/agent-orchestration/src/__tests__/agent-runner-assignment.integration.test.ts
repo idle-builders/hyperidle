@@ -27,7 +27,7 @@ import {
 import type { RunnerDb } from "@hyperidle/runner-db";
 import { listPendingByStream } from "@hyperidle/session-requests";
 import { giveUserKey } from "@hyperidle/user";
-import { describe } from "vitest";
+import { describe, vi } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
 import { type AgentRunnerDeps, createAgentRunner } from "../runner/agent-runner.js";
 import { createCoreDoor, type DoorResult } from "../runner/core-door.js";
@@ -172,14 +172,19 @@ describe("agent runner assignment filtering", () => {
 });
 
 describe("task run assignment", () => {
-	test("takes a person's run key and queues the task under the run ID", async ({
+	test("queues a task under its run ID and releases the key on hand-over", async ({
 		runnerDb,
 		eventBus,
 	}) => {
 		const runId = "run-own";
 		const runKey = "key-for-run-own";
-		const run = { ...agents[0], id: runId, name: "Claude for Person", run: true };
+		const run = { ...agents[0], id: runId, name: "Claude for Person", run: true, status: "active" };
 		const taskId = "task-for-run";
+		let reason = "task_run";
+		let taskState = "accepted";
+		let nudge: (() => void) | undefined;
+		const unsubscribe = vi.fn();
+
 		const baseDoor = buildDoor();
 		const door: AgentRunnerDeps["door"] = {
 			call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
@@ -192,7 +197,7 @@ describe("task run assignment", () => {
 						user: run,
 						subscriptions: [],
 						documentIds: [],
-						inbox: [{ id: "run-inbox", reason: "task_run", objectId: taskId }],
+						inbox: [{ id: "run-inbox", reason, objectId: taskId }],
 					};
 					return Promise.resolve({ ok: true, data: data as O });
 				}
@@ -200,7 +205,7 @@ describe("task run assignment", () => {
 					const data = {
 						task: {
 							id: taskId,
-							state: "accepted",
+							state: taskState,
 							paused: null,
 							ownerAgentId: runId,
 							teamId: "team-1",
@@ -219,7 +224,10 @@ describe("task run assignment", () => {
 			eventBus,
 			door,
 			personKey: () => PERSON_KEY,
-			subscribeInbox: (_agentId, _onNudge) => () => undefined,
+			subscribeInbox: (_agentId, onNudge) => {
+				nudge = onNudge;
+				return unsubscribe;
+			},
 		});
 		try {
 			await runner.start();
@@ -230,6 +238,14 @@ describe("task run assignment", () => {
 			expect(await readAgentRunConfig(runnerDb, runId)).toMatchObject({
 				harnessType: "claude-code",
 			});
+
+			run.status = "retired";
+			taskState = "done";
+			reason = "task_stop";
+			nudge?.();
+			await vi.waitFor(() => expect(runner.keyFor(runId)).toBeUndefined());
+			expect(unsubscribe).toHaveBeenCalledOnce();
+			expect(await listPendingByStream(runnerDb, `task:${taskId}`)).toEqual([]);
 		} finally {
 			await runner.stop();
 		}

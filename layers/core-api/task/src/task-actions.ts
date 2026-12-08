@@ -86,6 +86,8 @@ export interface TaskActionsDeps {
 			exec: WriteExecutor,
 			options: { id: string; teamId: string; actorId: string; program: string; now: string },
 		): Promise<void>;
+		/** Retire `id` when it is a run; a named agent is left as it is. */
+		retireRun(exec: WriteExecutor, id: string): Promise<boolean>;
 	};
 	/** The ONE door onto `document` — task never imports `@hyperidle/document`, never opens a document, and never calls this inside its own open transaction (a runner call inside `ctx.db.transaction` hangs PGlite). */
 	readonly searchDocuments: (
@@ -911,6 +913,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			| undefined;
 		const pauseMoved = prev !== null && input.paused !== undefined && input.paused !== prev.paused;
 		let pausedParts: readonly Change[] = [];
+		let retiredOwner = false;
 
 		let publishThreadChange: (() => void) | undefined;
 		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
@@ -948,6 +951,15 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					program: "claude",
 					now,
 				});
+			}
+
+			// A run owns its task until hand-over: a new owner, or done. Then the run is over.
+			const handedOver =
+				prev?.ownerAgentId &&
+				(next.ownerAgentId !== prev.ownerAgentId ||
+					(resolvedState === "done" && prev.state !== "done"));
+			if (handedOver && prev.ownerAgentId) {
+				retiredOwner = await deps.users.retireRun(tx, prev.ownerAgentId);
 			}
 
 			const patch: Record<string, unknown> = {
@@ -1089,12 +1101,12 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			killedTasks.map((k) => k.id),
 			"killed",
 		);
-		// The agent the task was handed away from ends its run on it; its runner sees the new owner.
-		if (prev?.ownerAgentId && dispatch?.occasion === "owner_handoff") {
+		// Wake the old owner to release its process, including when no new run is dispatched.
+		if (prev?.ownerAgentId && (retiredOwner || dispatch?.occasion === "owner_handoff")) {
 			await deps.inbox.tellAgentAlways(ctx.db, {
 				userId: prev.ownerAgentId,
 				reason: "task_stop",
-				key: `task-stop:${prev.id}:${dispatch.attemptId}`,
+				key: `task-stop:${prev.id}:${dispatch?.attemptId ?? now}`,
 				objectId: prev.id,
 			});
 		}
