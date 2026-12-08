@@ -122,7 +122,11 @@ describe("a run waits on its review", () => {
 			...(refused
 				? {
 						buildToolRegistry: () => ({
-							invoke: async () => ({ success: false as const, error: "Review refused" }),
+							invoke: async () => ({
+								success: false as const,
+								error: "Review refused",
+								code: "refused",
+							}),
 						}),
 					}
 				: {}),
