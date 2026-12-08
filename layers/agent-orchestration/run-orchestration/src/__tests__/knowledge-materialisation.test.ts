@@ -259,11 +259,12 @@ describe("writeContextBundle: nested materialisation", () => {
 		sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "tree-materialisation-app-"));
 		const assembler = createContextAssembler(poisonedPorts());
 		const page = "<!doctype html><title>Trial price</title>";
+		const appId = "4e9117e8-1111-4000-8000-000000000001";
 		const bundle: BakedContextBundle = {
 			...BUNDLE,
 			documents: [
 				{
-					id: "k-app-123456",
+					id: appId,
 					title: "Trial price",
 					body: page,
 					format: "html",
@@ -292,12 +293,12 @@ describe("writeContextBundle: nested materialisation", () => {
 		const manifest = JSON.parse(
 			fs.readFileSync(path.join(sandboxPath, ".fabric/manifest.json"), "utf8"),
 		) as { items: Record<string, { source_path: string; format: string }> };
-		expect(manifest.items["k-app-123456"]).toMatchObject({
-			source_path: "knowledge/Trial_price_k-app-12.html",
+		expect(manifest.items[appId]).toMatchObject({
+			source_path: "knowledge/Trial_price_4e9117e8.html",
 			format: "html",
 		});
 		expect(
-			fs.readFileSync(path.join(sandboxPath, "knowledge/Trial_price_k-app-12.html"), "utf8"),
+			fs.readFileSync(path.join(sandboxPath, "knowledge/Trial_price_4e9117e8.html"), "utf8"),
 		).toBe(page);
 	});
 });

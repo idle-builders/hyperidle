@@ -204,6 +204,12 @@ export interface SessionDocumentsInput {
 	 * exempt — it is already about exactly one agent.
 	 */
 	readonly agentDiscipline?: string | null;
+	/**
+	 * Verified human member ids whose About doc (`slot="agent_file"`, `parentKind="agent"`,
+	 * `parentId=personId`) the session should load. Fetched unranked, appended
+	 * alongside capability items. Absent ⇒ no person docs fetched.
+	 */
+	readonly personIds?: readonly string[];
 }
 
 /**
@@ -270,11 +276,31 @@ function fetchCapabilityItems(
 				inArray(documents.slot, ["skill", "rule", "agent_file"]),
 				eq(documents.status, "active"),
 				scopeFilter,
-				// A bound `agent_file` is already about exactly one agent — a
-				// discipline on it means nothing, so it is exempt (never filtered);
-				// `skill`/`rule` are fetched by scope+slot alone, so this field is
-				// the only thing that can reach them.
-				or(eq(documents.slot, "agent_file"), disciplineFilter(agentDiscipline)) as SQL,
+				or(
+					and(ne(documents.slot, "agent_file"), disciplineFilter(agentDiscipline)),
+					agentId
+						? and(eq(documents.slot, "agent_file"), eq(documents.parentId, agentId))
+						: undefined,
+				),
+			),
+		)
+		.orderBy(documents.id);
+}
+
+function fetchPersonAboutDocs(
+	db: HyperIdleDb,
+	personIds: readonly string[],
+): Promise<DocumentRow[]> {
+	if (personIds.length === 0) return Promise.resolve([]);
+	return db
+		.select()
+		.from(documents)
+		.where(
+			and(
+				eq(documents.slot, "agent_file"),
+				eq(documents.parentKind, "agent"),
+				inArray(documents.parentId, [...personIds]),
+				ne(documents.status, "archived"),
 			),
 		)
 		.orderBy(documents.id);
@@ -294,13 +320,14 @@ export async function assembleSessionDocuments(
 ): Promise<readonly SessionDocument[]> {
 	const agentDiscipline = input.agentDiscipline;
 	// A team-less agent gets no team-scoped items — never every team's.
-	const [factoryItems, teamItems, ownItems, capabilityItems] = await Promise.all([
+	const [factoryItems, teamItems, ownItems, capabilityItems, personAboutItems] = await Promise.all([
 		fetchOrdinaryItemsByScope(db, "factory", null, agentDiscipline),
 		input.teamId
 			? fetchOrdinaryItemsByScope(db, "team", input.teamId, agentDiscipline)
 			: Promise.resolve([]),
 		fetchOrdinaryItemsByScope(db, "user", input.agentId, agentDiscipline),
 		fetchCapabilityItems(db, input.teamId, input.agentId, agentDiscipline),
+		fetchPersonAboutDocs(db, input.personIds ?? []),
 	]);
 
 	const allItems = [...factoryItems, ...teamItems, ...ownItems];
@@ -321,9 +348,21 @@ export async function assembleSessionDocuments(
 		...item,
 		parentChain: [],
 	}));
+	// Person About docs appended unranked — capability-class items, not scored knowledge.
+	const personAboutWithChain: SessionDocument[] = personAboutItems.map((item) => ({
+		...item,
+		parentChain: [],
+	}));
 
-	// No dedupe needed: ordinary fetch is slot="ordinary", capability fetch is skill/rule/agent_file — disjoint by slot.
-	const result = [...rankedWithChain, ...capabilityWithChain];
+	// A person searching as themselves can receive their About through both paths.
+	const result = [
+		...new Map(
+			[...rankedWithChain, ...capabilityWithChain, ...personAboutWithChain].map((item) => [
+				item.id,
+				item,
+			]),
+		).values(),
+	];
 
 	// One batched UPDATE over all returned docs; joins caller's transaction when run inside one.
 	await bumpSessionUse(

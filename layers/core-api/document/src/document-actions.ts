@@ -421,13 +421,19 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 		if (pureProblems.length > 0) return { ok: false, problems: pureProblems };
 
 		if (input.forSession) {
-			const me = await deps.users.getUserById(ctx.db, ctx.actor);
+			const [me, people] = await Promise.all([
+				deps.users.getUserById(ctx.db, ctx.actor),
+				Promise.all(
+					[...new Set(input.forSession.people)].map((id) => deps.users.getUserById(ctx.db, id)),
+				),
+			]);
 			const teamId = input.forSession.teamId ?? me?.teamIds[0];
 			const items = await assembleSessionDocuments(ctx.db, {
 				...(teamId ? { teamId } : {}),
 				taskDescription: input.forSession.about,
 				agentId: ctx.actor,
 				agentDiscipline: me?.discipline ?? null,
+				personIds: people.flatMap((person) => (person?.kind === "human" ? [person.id] : [])),
 			});
 			return {
 				ok: true,
@@ -539,8 +545,21 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 		let effectiveScopeKind: string;
 		let effectiveScopeId: string | null;
 		if (effectiveAs === "memory") {
-			effectiveScopeKind = "user";
-			effectiveScopeId = ctx.actor;
+			const callerRow = await deps.users.getUserById(ctx.db, ctx.actor);
+			const discipline = input.discipline !== undefined ? input.discipline : prev?.discipline;
+			if (callerRow?.run) {
+				if (discipline) {
+					effectiveScopeKind = "factory";
+					effectiveScopeId = null;
+				} else {
+					const derived = await deriveDefaultScope(ctx, deps);
+					effectiveScopeKind = derived.scopeKind;
+					effectiveScopeId = derived.scopeId;
+				}
+			} else {
+				effectiveScopeKind = "user";
+				effectiveScopeId = ctx.actor;
+			}
 		} else if (input.scopeKind !== undefined) {
 			effectiveScopeKind = input.scopeKind;
 			// A `user`-scoped write with no `scopeId` defaults to the actor. Without this a

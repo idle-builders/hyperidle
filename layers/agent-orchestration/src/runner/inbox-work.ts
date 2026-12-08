@@ -120,9 +120,14 @@ async function documentsFor(
 	agent: HeldAgent,
 	about: string,
 	teamId: string | undefined,
+	people?: readonly string[],
 ): Promise<BakedContextBundle["documents"]> {
 	const found = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {
-		forSession: { about, ...(teamId ? { teamId } : {}) },
+		forSession: {
+			about,
+			...(teamId ? { teamId } : {}),
+			...(people?.length ? { people: [...people] } : {}),
+		},
 	});
 	must<DocumentRow[]>(found, "documents for the session");
 	return toBakedContextDocuments(
@@ -338,6 +343,17 @@ async function actOnTaskRun(
 	// another runner can pick it up after a move, or this runner retries once a slot frees.
 	await throwIfAtSessionLimit(deps, me.id);
 	const team = me.teams.find((t) => t.id === task.teamId);
+	const people = new Set(me.ownerUserId ? [me.ownerUserId] : []);
+	if (team && task.threadId) {
+		const thread = await deps.door.call<ThreadView>(agent.key, "open_thread", {
+			id: task.threadId,
+		});
+		if (thread.ok) {
+			for (const member of thread.data.members) {
+				if (!member.isAgent) people.add(member.id);
+			}
+		}
+	}
 	const contextBundle: BakedContextBundle | undefined = team
 		? {
 				kind: "task",
@@ -357,7 +373,9 @@ async function actOnTaskRun(
 				})),
 				agent: { id: me.id, name: me.name, role: me.role },
 				team: { id: team.id, name: team.name },
-				documents: await documentsFor(deps, agent, task.description ?? task.title, task.teamId),
+				documents: await documentsFor(deps, agent, task.description ?? task.title, task.teamId, [
+					...people,
+				]),
 			}
 		: undefined;
 	await queue(
@@ -423,6 +441,7 @@ async function actOnSubscription(
 					agent,
 					prompt ?? sub.event ?? sub.schedule ?? "",
 					team?.id,
+					me.ownerUserId ? [me.ownerUserId] : undefined,
 				),
 			},
 			agentConfig: await agentConfigOf(deps, agent),

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createLogger } from "@hyperidle/diagnostics";
@@ -547,15 +548,14 @@ function assembleSubscriptionPrompt(
 
 // `ManifestEntry`/`Manifest` are shared with writeback-processor.ts's reader — see manifest-types.ts.
 
-function toFilename(title: string, itemId?: string, extension = ".md"): string {
-	const suffix = itemId ? `_${itemId.slice(0, 8)}` : "";
+function toFilename(title: string, suffix: string, extension: string): string {
 	if (/\.\w+$/.test(title)) {
 		const sanitized = title.replace(/[/\\:*?"<>|]/g, "_");
 		const dotIdx = sanitized.lastIndexOf(".");
-		return `${sanitized.slice(0, dotIdx)}${suffix}${sanitized.slice(dotIdx)}`;
+		return `${sanitized.slice(0, dotIdx)}_${suffix}${sanitized.slice(dotIdx)}`;
 	}
 	const slug = title.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/_+/g, "_");
-	return `${slug}${suffix}${extension}`;
+	return `${slug}_${suffix}${extension}`;
 }
 
 function cleanDirectory(dirPath: string): void {
@@ -571,7 +571,13 @@ function cleanDirectory(dirPath: string): void {
 	fs.rmSync(dirPath, { recursive: true, force: true });
 }
 
-const CONTEXT_ASSEMBLY_DIRS = [".fabric", "context", "knowledge/rules", "work/artifacts"] as const;
+const CONTEXT_ASSEMBLY_DIRS = [
+	".fabric",
+	"context",
+	"knowledge/rules",
+	"knowledge/people",
+	"work/artifacts",
+] as const;
 
 // @lore: HARNESS_SKILL_DIRS — empirically verified: .claude/skills (claude+cursor+opencode), .agents/skills (codex+cursor+opencode); re-probe on harness change
 const HARNESS_SKILL_DIRS = [".claude/skills", ".agents/skills"] as const;
@@ -592,8 +598,26 @@ function createDirectoryStructure(sandboxPath: string, previousSessionNotes?: st
 	fs.writeFileSync(path.join(sandboxPath, "work/task-notes.md"), previousSessionNotes ?? "");
 }
 
-function writeItem(sandboxPath: string, item: BakedContextDocument, zone: string): string {
-	const filename = toFilename(item.title, item.id, item.format === "html" ? ".html" : ".md");
+function writeItem(
+	sandboxPath: string,
+	item: BakedContextDocument,
+	zone: string,
+	usedSuffixes: Set<string>,
+): string {
+	// Writeback matches these tokens across directories, so reserve them across the whole bundle.
+	let suffix = item.id.replace(/^(?:[a-z]+_)+/, "").slice(0, 8);
+	for (
+		let attempt = 0;
+		!/^[A-Za-z0-9]{8}$/.test(suffix) || usedSuffixes.has(suffix.toLowerCase());
+		attempt++
+	) {
+		suffix = createHash("sha256")
+			.update(JSON.stringify([item.id, attempt]))
+			.digest("hex")
+			.slice(0, 8);
+	}
+	usedSuffixes.add(suffix.toLowerCase());
+	const filename = toFilename(item.title, suffix, item.format === "html" ? ".html" : ".md");
 	const relativePath = `${zone}/${filename}`;
 	const fullPath = path.join(sandboxPath, relativePath);
 
@@ -628,6 +652,7 @@ function writeOrdinaryItems(
 	sandboxPath: string,
 	items: readonly BakedContextDocument[],
 	manifestItems: Record<string, ManifestEntry>,
+	usedSuffixes: Set<string>,
 ): void {
 	const dirPathByAncestorId: Record<string, string> = {};
 
@@ -670,7 +695,7 @@ function writeOrdinaryItems(
 		for (const ancestor of item.parentChain) {
 			cursor = `${cursor}/${toSkillDirName(ancestor.title)}`;
 		}
-		const relativePath = writeItem(sandboxPath, item, cursor);
+		const relativePath = writeItem(sandboxPath, item, cursor, usedSuffixes);
 		manifestItems[item.id] = {
 			version: item.version,
 			source_path: relativePath,
@@ -727,13 +752,15 @@ function writeSkillItem(sandboxPath: string, item: BakedContextDocument): string
  * Write the baked+ranked knowledge bundle to its sandbox zones, building the
  * manifest entries.
  *
- * @lore: agent_file — skipped here; this agent's own is already the AGENTS.md "## Identity" section, and an unbound row can't exist to belong to another.
+ * @lore: agent_file — own identity is the AGENTS.md "## Identity" section (skip); another person's About goes to knowledge/people/.
  */
 function writeBundleKnowledge(
 	sandboxPath: string,
 	knowledge: readonly BakedContextDocument[],
+	agentId: string,
 ): Record<string, ManifestEntry> {
 	const manifestItems: Record<string, ManifestEntry> = {};
+	const usedSuffixes = new Set<string>();
 	const ordinaryItems: BakedContextDocument[] = [];
 	for (const item of knowledge) {
 		const role = item.slot;
@@ -752,7 +779,7 @@ function writeBundleKnowledge(
 		}
 
 		if (role === "rule") {
-			const relativePath = writeItem(sandboxPath, item, "knowledge/rules");
+			const relativePath = writeItem(sandboxPath, item, "knowledge/rules", usedSuffixes);
 			manifestItems[item.id] = {
 				version: item.version,
 				source_path: relativePath,
@@ -763,11 +790,19 @@ function writeBundleKnowledge(
 		}
 
 		if (role === "agent_file") {
-			// The agent file bound to THIS agent is its identity, and its home in
-			// the sandbox is the "## Identity" section of AGENTS.md. Writing it here
-			// too would deliver the same text twice. Every other `agent_file` is
-			// bound to a different agent and not ours to carry — an unbound one
-			// cannot exist (`doc_agent_file_parent_ck` forbids that row).
+			// Own identity is already in AGENTS.md "## Identity" — skip.
+			// Another person's About doc goes to knowledge/people/ so writeback can edit it back.
+			// A null binding can't exist (`doc_agent_file_parent_ck`) — skip defensively.
+			if (item.agentBindingId !== null && item.agentBindingId !== agentId) {
+				const relativePath = writeItem(sandboxPath, item, "knowledge/people", usedSuffixes);
+				manifestItems[item.id] = {
+					version: item.version,
+					source_path: relativePath,
+					format: item.format,
+					scopeKind: item.scopeKind,
+					preserveParent: true,
+				};
+			}
 			continue;
 		}
 
@@ -777,7 +812,7 @@ function writeBundleKnowledge(
 		// to tell a directory-owning parent from a plain leaf.
 		ordinaryItems.push(item);
 	}
-	writeOrdinaryItems(sandboxPath, ordinaryItems, manifestItems);
+	writeOrdinaryItems(sandboxPath, ordinaryItems, manifestItems, usedSuffixes);
 	return manifestItems;
 }
 
@@ -808,7 +843,7 @@ function writeContextBundle(
 	cleanDirectory(path.join(sandboxPath, ".fabric"));
 	createDirectoryStructure(sandboxPath, previousSessionNotes);
 
-	const manifestItems = writeBundleKnowledge(sandboxPath, bundle.documents);
+	const manifestItems = writeBundleKnowledge(sandboxPath, bundle.documents, bundle.agent.id);
 
 	const sessionToon =
 		bundle.kind === "task"

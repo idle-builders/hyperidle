@@ -5,6 +5,7 @@ export interface ManifestEntry {
 	source_path: string;
 	format: string;
 	scopeKind: string;
+	preserveParent?: true;
 }
 
 export interface Manifest {

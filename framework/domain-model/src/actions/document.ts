@@ -104,7 +104,12 @@ export const SearchDocumentsInputSchema = z
 		 * rules and identity — and counted as used. Ignores every other filter.
 		 */
 		forSession: z
-			.object({ about: z.string(), teamId: z.string().min(1).optional() })
+			.object({
+				about: z.string(),
+				teamId: z.string().min(1).optional(),
+				/** Human member ids whose About doc the session should load. */
+				people: z.array(z.string()).optional(),
+			})
 			.strict()
 			.optional(),
 	})
@@ -189,8 +194,9 @@ export const editDocument: ActionDeclaration<EditDocumentInput, DocumentView> = 
 	name: "edit_document",
 	sentence:
 		"Write a document, new or existing: its title, text, icon, status, scope, where it sits. " +
-		'Say `as: "memory"` for a private note only you get back, `as: "artifact"` for output of ' +
-		'the task or conversation you are in, `as: "document"` for the shared tree. ' +
+		'Say `as: "memory"` for a note — a run\'s memory is shared with its team, or with its discipline ' +
+		"when one is named; a named agent's memory is private. " +
+		'Say `as: "artifact"` for output of the task or conversation you are in, `as: "document"` for the shared tree. ' +
 		"Pass the version you read to be told if someone else saved first. " +
 		'For an app, say `format: "html"` and write one whole HTML page as the text: its own styles ' +
 		"and scripts run, sealed off from the network, so put every image and font inside the page. " +

@@ -4,14 +4,33 @@
  * the person's teams). Agents assigned to another person or to no one run nowhere.
  */
 
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { composeApiApplication } from "@hyperidle/core-api";
+import { bootCoreApi } from "@hyperidle/core-api/boot";
+import { teams, users, userTeams } from "@hyperidle/db";
+import type {
+	BakedContextBundle,
+	DocumentView,
+	TaskView,
+	ThreadView,
+	UserView,
+} from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
-import { readAgentRunConfig } from "@hyperidle/run-orchestration";
+import {
+	createContextAssembler,
+	createWritebackProcessor,
+	readAgentRunConfig,
+	startWatcher,
+} from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
 import { listPendingByStream } from "@hyperidle/session-requests";
+import { giveUserKey } from "@hyperidle/user";
 import { describe } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
 import { type AgentRunnerDeps, createAgentRunner } from "../runner/agent-runner.js";
-import type { DoorResult } from "../runner/core-door.js";
+import { createCoreDoor, type DoorResult } from "../runner/core-door.js";
 
 const PERSON_ID = "person-assign-1";
 const PERSON_KEY = "key-person-assign";
@@ -215,4 +234,186 @@ describe("task run assignment", () => {
 			await runner.stop();
 		}
 	});
+});
+
+function dataFrom<T>(result: DoorResult<T>): T {
+	if (!result.ok) throw new Error(JSON.stringify(result.problems));
+	return result.data;
+}
+
+test("a team task run writes About edits back before and after moving the file", async ({
+	db,
+	runnerDb,
+	eventBus,
+}) => {
+	const teamId = "about-team";
+	const ownerId = "about-owner";
+	const reviewerId = "b9bbd583-1111-4000-8000-000000000001";
+	const about = "Send me a short summary when asking for review.";
+	const revised = `${about}\nInclude a link to the draft.`;
+	await db.insert(teams).values({ id: teamId, name: "Product", createdAt: NOW });
+	await db.insert(users).values([
+		{
+			id: ownerId,
+			kind: "human",
+			name: "Owner",
+			role: "founder",
+			status: "active",
+			createdAt: NOW,
+		},
+		{
+			id: reviewerId,
+			kind: "human",
+			name: "Pat",
+			role: "member",
+			status: "active",
+			createdAt: NOW,
+		},
+	]);
+	await db.insert(userTeams).values([
+		{ userId: ownerId, teamId },
+		{ userId: reviewerId, teamId },
+	]);
+
+	const core = await bootCoreApi({ db, eventBus });
+	const sandboxPath = await mkdtemp(join(tmpdir(), "runner-about-"));
+	try {
+		const app = composeApiApplication({
+			middleware: core.middleware,
+			preAuthRegistrars: [core.registerPreAuthRoutes],
+			apps: [core.app],
+		});
+		const door = createCoreDoor(
+			(request) => Promise.resolve(app.fetch(request)),
+			"http://test/api",
+		);
+		const ownerKey = "about-test-key";
+		await giveUserKey(db, ownerId, ownerKey);
+
+		const profile = dataFrom(
+			await door.call<UserView>(ownerKey, "edit_user", { id: reviewerId, identity: about }),
+		);
+		const aboutId = profile.documentIds.find((document) => document.slot === "agent_file")?.id;
+		if (!aboutId) throw new Error("Missing About document");
+		const { thread } = dataFrom(
+			await door.call<ThreadView>(ownerKey, "adjust_thread", {
+				host: { kind: "team", id: teamId },
+				members: [ownerId, reviewerId],
+			}),
+		);
+		const { task } = dataFrom(
+			await door.call<TaskView>(ownerKey, "edit_task", {
+				teamId,
+				threadId: thread.id,
+				title: "Prepare a draft for Pat",
+				state: "accepted",
+				startRun: true,
+			}),
+		);
+		const runId = task.ownerAgentId;
+		if (!runId) throw new Error("Task has no run owner");
+
+		const runner = createAgentRunner({
+			db: runnerDb,
+			eventBus,
+			door,
+			personKey: () => ownerKey,
+			subscribeInbox: () => () => undefined,
+		});
+		try {
+			await runner.start();
+			const runKey = runner.keyFor(runId);
+			if (!runKey) throw new Error("Runner did not take the run");
+			const [pending] = await listPendingByStream(runnerDb, `task:${task.id}`);
+			const { contextBundle } = JSON.parse(pending?.payloadJson ?? "{}") as {
+				contextBundle?: BakedContextBundle;
+			};
+			expect(contextBundle?.documents).toContainEqual(
+				expect.objectContaining({ id: aboutId, body: about }),
+			);
+
+			const assembler = createContextAssembler({ filesystems: { startWatcher } });
+			const sessionId = "about-session";
+			const { manifestPath } = await assembler.assembleAgentContext({
+				sandboxPath,
+				sessionId,
+				taskId: task.id,
+				agentId: runId,
+				teamId,
+				taskFree: false,
+				sourceKind: "task",
+				sourceId: task.id,
+				sourceCorrelation: null,
+				...(contextBundle ? { contextBundle } : {}),
+			});
+			const relativePath = "knowledge/people/About_Pat_b9bbd583.md";
+			const fullPath = join(sandboxPath, relativePath);
+			expect(await readFile(fullPath, "utf8")).toBe(about);
+
+			await writeFile(fullPath, revised);
+			const processor = createWritebackProcessor();
+			const config: Parameters<typeof processor.process>[0] = {
+				db: runnerDb,
+				sandboxPath,
+				sessionId,
+				manifestPath,
+				actor: runId,
+				parent: { kind: "task", id: task.id },
+				document: {
+					editDocument: ({ sessionId, taskId, threadId }, input) =>
+						door.call(runKey, "edit_document", input, { sessionId, taskId, threadId }),
+					searchDocuments: (_caller, input) => door.call(runKey, "search_documents", input),
+				},
+			};
+			const written = await processor.process(config, [{ type: "modify", relativePath, fullPath }]);
+			expect(written).toMatchObject({ updated: 1, created: 0 });
+			expect(
+				dataFrom(await door.call<DocumentView>(ownerKey, "open_document", { id: aboutId })).document
+					.body,
+			).toBe(revised);
+
+			const copyPath = "knowledge/Pat_copy_b9bbd583.md";
+			const copyFullPath = join(sandboxPath, copyPath);
+			await writeFile(copyFullPath, "A separate draft.");
+			expect(
+				await processor.process(config, [
+					{ type: "create", relativePath: copyPath, fullPath: copyFullPath },
+				]),
+			).toMatchObject({ updated: 0, created: 1 });
+
+			const renamedPath = "knowledge/Pat_b9bbd583.md";
+			const renamedFullPath = join(sandboxPath, renamedPath);
+			await rename(fullPath, renamedFullPath);
+			expect(
+				await processor.process(config, [
+					{ type: "delete", relativePath, fullPath },
+					{ type: "create", relativePath: renamedPath, fullPath: renamedFullPath },
+				]),
+			).toMatchObject({ updated: 1, created: 0, deleted: 0 });
+
+			const finalBody = `${revised}\nSend it by Friday.`;
+			await writeFile(renamedFullPath, finalBody);
+			expect(
+				await processor.process(config, [
+					{ type: "modify", relativePath: renamedPath, fullPath: renamedFullPath },
+				]),
+			).toMatchObject({ updated: 1, created: 0 });
+			const { document } = dataFrom(
+				await door.call<DocumentView>(ownerKey, "open_document", { id: aboutId }),
+			);
+			expect(document).toMatchObject({
+				id: aboutId,
+				slot: "agent_file",
+				parentKind: "agent",
+				parentId: reviewerId,
+				body: finalBody,
+			});
+		} finally {
+			await runner.stop();
+		}
+	} finally {
+		for (const dispose of core.disposers) dispose();
+		core.disposeWebSocket();
+		await rm(sandboxPath, { recursive: true, force: true });
+	}
 });
