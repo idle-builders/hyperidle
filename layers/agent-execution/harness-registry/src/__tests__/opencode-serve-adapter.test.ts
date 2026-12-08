@@ -1185,6 +1185,83 @@ describe("OpenCodeServeAdapter", () => {
 		expect((await adapter.stopSession(handle)).outcome).toBe("crashed");
 	});
 
+	test("an answer dispatched before idle can finish even if idle beats its HTTP response", async () => {
+		const sse = new FakeSseStream();
+		const fetch = makeFakeFetch(sse);
+		const answerResponse = deferred<Response>();
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: (url, init) =>
+				String(init?.body).includes("answer") ? answerResponse.promise : fetch(url, init),
+			killFn: vi.fn(),
+			xdgConfigHome: xdgCfgDir,
+		});
+		let waiting = true;
+		const handle = await adapter.startSession({ ...makeConfig(), holdOpen: () => waiting });
+		const ended = (async () => {
+			for await (const _ of adapter.streamEvents(handle)) {
+			}
+			await adapter.stopSession(handle);
+		})();
+		const delivered = adapter.deliver(handle, "answer", () => {
+			waiting = false;
+		});
+		sse.pushEvent("session.idle", { sessionID: "ses_fake123" });
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		answerResponse.resolve(new Response(null, { status: 204 }));
+		expect(await delivered).toBe("delivered");
+		await ended;
+	});
+
+	test("a return check from before an answer cannot force the answered turn", async () => {
+		const sse = new FakeSseStream();
+		const fetch = makeFakeFetch(sse);
+		const gateStarted = deferred<void>();
+		const staleResponse = deferred<Response>();
+		let waiting = false;
+		let gateCalls = 0;
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: async (url, init) => {
+				if (String(url).endsWith("/return-status")) {
+					if (++gateCalls === 1) {
+						gateStarted.resolve();
+						return staleResponse.promise;
+					}
+					return new Response();
+				}
+				if (String(url).includes("/prompt_async")) {
+					sse.pushEvent("session.idle", { sessionID: "ses_fake123" });
+				}
+				return fetch(url, init);
+			},
+			killFn: vi.fn(),
+			xdgConfigHome: xdgCfgDir,
+		});
+		const handle = await adapter.startSession({
+			...makeConfig({
+				returnHook: { bridgeToken: "test", mcpUrl: "http://localhost/mcp", forceBudget: 1 },
+			}),
+			holdOpen: () => waiting,
+		});
+		const drained = adapter.streamEvents(handle)[Symbol.asyncIterator]().next();
+		await gateStarted.promise;
+		waiting = true;
+		expect(
+			await adapter.deliver(handle, "answer", () => {
+				waiting = false;
+			}),
+		).toBe("delivered");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		staleResponse.resolve(new Response("Return the original turn."));
+		expect(await drained).toEqual({ done: true, value: undefined });
+		expect(fetch.mock.calls.filter(([url]) => String(url).includes("/prompt_async"))).toHaveLength(
+			2,
+		);
+		expect(gateCalls).toBe(2);
+		await adapter.stopSession(handle);
+	});
+
 	test("subscribes before sending an opening prompt that finishes immediately", async () => {
 		const sse = new FakeSseStream();
 		const fetch = makeFakeFetch(sse);
@@ -1210,6 +1287,95 @@ describe("OpenCodeServeAdapter", () => {
 		}
 		expect((await adapter.stopSession(handle)).outcome).toBe("completed");
 	});
+
+	test.each([
+		{ responseStatus: 204, delivery: "delivered", outcome: "completed" },
+		{ responseStatus: 503, delivery: "unsupported", outcome: "crashed" },
+	])(
+		"an idle waiting run uses the replacement server for an answer (HTTP $responseStatus)",
+		async ({ responseStatus, delivery, outcome }) => {
+			const waitingEvents = new FakeSseStream();
+			const otherEvents = new FakeSseStream();
+			const resumedEvents = new FakeSseStream();
+			const streams = [waitingEvents, otherEvents, resumedEvents];
+			const firstSpawn = makeFakeSpawn(19820);
+			const nextSpawn = makeFakeSpawn(19821);
+			const spawnFn = vi.fn().mockImplementationOnce(firstSpawn).mockImplementation(nextSpawn);
+			const killFn = vi.fn();
+			let waiting = true;
+			const answerPosted = deferred<void>();
+			const answerResponse = deferred<Response>();
+			const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+				const url = new URL(String(input));
+				if (url.pathname === "/session") {
+					const id = url.searchParams.get("directory") === "/waiting" ? "waiting" : "other";
+					return Response.json({ id });
+				}
+				if (url.pathname === "/event") {
+					return new Response(streams.shift()?.asReadableStream());
+				}
+				if (url.port === "19821" && url.pathname === "/session/waiting/prompt_async") {
+					answerPosted.resolve();
+					return answerResponse.promise;
+				}
+				return new Response(null, { status: 204 });
+			});
+			const adapter = new OpenCodeServeAdapter({
+				spawnFn: spawnFn as unknown as typeof spawn,
+				killFn,
+				fetchFn,
+				xdgConfigHome: xdgCfgDir,
+			});
+			const held = await adapter.startSession({
+				...makeConfig({ sandboxPath: "/waiting" }),
+				holdOpen: () => waiting,
+			});
+			const other = await adapter.startSession(makeConfig());
+			const heldEvents = adapter.streamEvents(held)[Symbol.asyncIterator]();
+			const nextHeldEvent = heldEvents.next();
+			waitingEvents.pushEvent("session.idle", { sessionID: "waiting" });
+			otherEvents.pushEvent("session.idle", { sessionID: "other" });
+			for await (const _ of adapter.streamEvents(other)) {
+			}
+			expect(killFn).not.toHaveBeenCalled();
+			await adapter.stopSession(other);
+			expect(killFn).toHaveBeenCalledTimes(1);
+
+			const delivered = adapter.deliver(held, "answer", () => {
+				waiting = false;
+			});
+			await answerPosted.promise;
+			expect(fetchFn).toHaveBeenLastCalledWith(
+				"http://127.0.0.1:19821/session/waiting/prompt_async?directory=%2Fwaiting",
+				expect.objectContaining({
+					body: JSON.stringify({ parts: [{ type: "text", text: "answer" }] }),
+				}),
+			);
+			waitingEvents.close();
+			resumedEvents.pushEvent("session.idle", { sessionID: "waiting" });
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(killFn).toHaveBeenCalledTimes(1);
+			answerResponse.resolve(new Response(null, { status: responseStatus }));
+			expect(await delivered).toBe(delivery);
+			const events = [];
+			for (let event = await nextHeldEvent; !event.done; event = await heldEvents.next()) {
+				events.push(event.value);
+			}
+			expect(events).toEqual(
+				responseStatus === 204
+					? []
+					: [
+							{
+								type: "error",
+								code: "OpenCodeTransportError",
+								message: "OpenCode answer prompt failed: Error: HTTP 503",
+							},
+						],
+			);
+			expect((await adapter.stopSession(held)).outcome).toBe(outcome);
+			expect(killFn).toHaveBeenCalledTimes(2);
+		},
+	);
 
 	test("server auto-killed when last session ends", async () => {
 		const killSpy = vi.fn();
