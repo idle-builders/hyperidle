@@ -343,6 +343,17 @@ async function actOnTaskRun(
 	// another runner can pick it up after a move, or this runner retries once a slot frees.
 	await throwIfAtSessionLimit(deps, me.id);
 	const team = me.teams.find((t) => t.id === task.teamId);
+	const people = new Set(me.ownerUserId ? [me.ownerUserId] : []);
+	if (team && task.threadId) {
+		const thread = await deps.door.call<ThreadView>(agent.key, "open_thread", {
+			id: task.threadId,
+		});
+		if (thread.ok) {
+			for (const member of thread.data.members) {
+				if (!member.isAgent) people.add(member.id);
+			}
+		}
+	}
 	const contextBundle: BakedContextBundle | undefined = team
 		? {
 				kind: "task",
@@ -362,28 +373,9 @@ async function actOnTaskRun(
 				})),
 				agent: { id: me.id, name: me.name, role: me.role },
 				team: { id: team.id, name: team.name },
-				documents: await (async () => {
-					const threadMembers: string[] = [];
-					if (task.threadId) {
-						try {
-							const t = await openThread(deps, agent, task.threadId);
-							for (const m of t.members) {
-								if (!m.isAgent) threadMembers.push(m.id);
-							}
-						} catch {
-							// non-fatal: best-effort person About loading
-						}
-					}
-					if (me.ownerUserId) threadMembers.push(me.ownerUserId);
-					const people = [...new Set(threadMembers)];
-					return documentsFor(
-						deps,
-						agent,
-						task.description ?? task.title,
-						task.teamId,
-						people.length > 0 ? people : undefined,
-					);
-				})(),
+				documents: await documentsFor(deps, agent, task.description ?? task.title, task.teamId, [
+					...people,
+				]),
 			}
 		: undefined;
 	await queue(

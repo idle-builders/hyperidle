@@ -77,6 +77,11 @@ describe("memory scope for run rows", () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		const memId = result.data.document.id;
+		expect(result.data.document).toMatchObject({
+			scopeKind: "factory",
+			scopeId: null,
+			discipline: "frontend",
+		});
 
 		// runB (different team, same discipline) gets the memory via assembleSessionDocuments
 		const bundleB = await assembleSessionDocuments(db, {
@@ -145,6 +150,23 @@ describe("memory scope for run rows", () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		const memId = result.data.document.id;
+		expect(result.data.document).toMatchObject({ scopeKind: "team", scopeId: teamA });
+
+		const privateDoc = await editDoc.run(ctxFor(db, runInTeamA), {
+			title: "Existing private note",
+			scopeKind: "user",
+		});
+		if (!privateDoc.ok) throw new Error(JSON.stringify(privateDoc.problems));
+		expect(
+			await editDoc.run(ctxFor(db, runInTeamA), {
+				id: privateDoc.data.document.id,
+				as: "memory",
+				body: "Updated team context.",
+			}),
+		).toMatchObject({
+			ok: true,
+			data: { document: { scopeKind: "team", scopeId: teamA } },
+		});
 
 		// Same team run gets it
 		const bundleA2 = await assembleSessionDocuments(db, {

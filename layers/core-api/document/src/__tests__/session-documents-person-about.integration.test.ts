@@ -5,7 +5,10 @@
  */
 import { documents, type HyperIdleDb, users } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
+import type { DocumentRow, SearchDocumentsInput } from "@hyperidle/domain-model";
+import { createDocumentActions } from "../document-actions.js";
 import { assembleSessionDocuments } from "../session-documents.js";
+import { actionFor, ctxFor, writeDeps } from "./_helpers.js";
 
 const NOW = "2026-01-01T00:00:00.000Z";
 
@@ -30,11 +33,12 @@ async function seedAgentFile(
 	parentId: string,
 	title: string,
 	body: string,
+	scopeKind: "user" | "factory" = "user",
 ): Promise<void> {
 	await db.insert(documents).values({
 		id,
-		scopeKind: "user",
-		scopeId: parentId,
+		scopeKind,
+		scopeId: scopeKind === "user" ? parentId : null,
 		title,
 		body,
 		format: "markdown",
@@ -84,39 +88,32 @@ describe("assembleSessionDocuments — person About docs", () => {
 		expect(ids.has(`about-${personId}`)).toBe(false);
 	});
 
-	test("fetching personIds does not accidentally pull in an AI's capability item via person fetch", async ({
-		db,
-	}) => {
+	test("loads only human About docs from the supplied people", async ({ db }) => {
 		const personId = "person-about-test-3";
 		const aiId = "ai-about-test-3";
+		const sharedAiId = "shared-ai-about-test";
 		await seedUser(db, personId, "human");
 		await seedUser(db, aiId, "ai");
-		// Person About doc
-		await seedAgentFile(db, `about-${personId}`, personId, `About ${personId}`, "Person note.");
-		// AI identity file (agent_file parented to the AI, scopeId=aiId)
-		await seedAgentFile(db, `identity-${aiId}`, aiId, `Identity ${aiId}`, "AI identity.");
-
-		const bundle = await assembleSessionDocuments(db, {
-			agentId: aiId,
-			taskDescription: "",
-			personIds: [personId], // only the person, not the AI
-		});
-
-		const ids = new Set(bundle.map((i) => i.id));
-		// Person About is returned via personIds fetch
-		expect(ids.has(`about-${personId}`)).toBe(true);
-		// AI identity is returned via capabilityItems (expected), not from personIds fetch —
-		// but its parentId=aiId is NOT in personIds=[personId], so personAboutDocs doesn't return it
-		// (the capability path returns it via scopeId=aiId, which is correct).
-
-		// Key assertion: an agent_file whose parentId is NOT in personIds is NOT returned via person fetch.
-		// Without personIds, the person's About would NOT appear:
-		const bundleNoPeople = await assembleSessionDocuments(db, {
-			agentId: aiId,
-			taskDescription: "",
-		});
-		const idsNoPeople = new Set(bundleNoPeople.map((i) => i.id));
-		expect(idsNoPeople.has(`about-${personId}`)).toBe(false);
+		await seedUser(db, sharedAiId, "ai");
+		await seedAgentFile(db, "person-about", personId, "About Pat", "Person note.");
+		await seedAgentFile(db, "ai-identity", aiId, "AI identity", "AI note.");
+		await seedAgentFile(
+			db,
+			"shared-identity",
+			sharedAiId,
+			"Shared identity",
+			"AI note.",
+			"factory",
+		);
+		const search = actionFor<SearchDocumentsInput, DocumentRow[]>(
+			createDocumentActions(writeDeps()),
+			"search_documents",
+		);
+		const ctx = ctxFor(db, "another-agent");
+		expect(
+			await search.run(ctx, { forSession: { about: "", people: [personId, aiId] } }),
+		).toMatchObject({ ok: true, data: [{ id: "person-about" }] });
+		expect(await search.run(ctx, { forSession: { about: "" } })).toEqual({ ok: true, data: [] });
 	});
 
 	test("archived person About doc is excluded", async ({ db }) => {

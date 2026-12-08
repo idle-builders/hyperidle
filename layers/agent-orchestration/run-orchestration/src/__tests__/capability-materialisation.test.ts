@@ -195,9 +195,7 @@ describe("agent_file items are bound to a specific agent", () => {
 			contextBundle: bundle,
 		});
 
-		const rulesDir = path.join(sandboxPath, "knowledge/rules");
-		const files = fs.existsSync(rulesDir) ? fs.readdirSync(rulesDir) : [];
-		expect(files).toHaveLength(0);
+		expect(fs.readdirSync(path.join(sandboxPath, "knowledge/people"))).toEqual([]);
 	});
 
 	it("writes another person's agent_file to knowledge/people/", async () => {
@@ -243,7 +241,7 @@ describe("agent_file items are bound to a specific agent", () => {
 	});
 
 	// An unbound agent_file cannot exist (`doc_agent_file_parent_ck` forbids
-	// the row); the writer skips every agent_file unconditionally, never
+	// the row); the writer skips an agent_file without a binding, never
 	// materialising one into knowledge/rules regardless of its binding.
 	it("does not materialise an agent_file with no binding", async () => {
 		const bundle = makeBundle("any-agent", [

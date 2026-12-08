@@ -205,7 +205,7 @@ export interface SessionDocumentsInput {
 	 */
 	readonly agentDiscipline?: string | null;
 	/**
-	 * Human member ids whose About doc (`slot="agent_file"`, `parentKind="agent"`,
+	 * Verified human member ids whose About doc (`slot="agent_file"`, `parentKind="agent"`,
 	 * `parentId=personId`) the session should load. Fetched unranked, appended
 	 * alongside capability items. Absent ⇒ no person docs fetched.
 	 */
@@ -276,18 +276,17 @@ function fetchCapabilityItems(
 				inArray(documents.slot, ["skill", "rule", "agent_file"]),
 				eq(documents.status, "active"),
 				scopeFilter,
-				// A bound `agent_file` is already about exactly one agent — a
-				// discipline on it means nothing, so it is exempt (never filtered);
-				// `skill`/`rule` are fetched by scope+slot alone, so this field is
-				// the only thing that can reach them.
-				or(eq(documents.slot, "agent_file"), disciplineFilter(agentDiscipline)) as SQL,
+				or(
+					and(ne(documents.slot, "agent_file"), disciplineFilter(agentDiscipline)),
+					agentId
+						? and(eq(documents.slot, "agent_file"), eq(documents.parentId, agentId))
+						: undefined,
+				),
 			),
 		)
 		.orderBy(documents.id);
 }
 
-// Fetch a person's About doc (slot=agent_file, parentKind=agent, parentId=personId).
-// Returns only non-archived docs.
 function fetchPersonAboutDocs(
 	db: HyperIdleDb,
 	personIds: readonly string[],
@@ -355,8 +354,15 @@ export async function assembleSessionDocuments(
 		parentChain: [],
 	}));
 
-	// No dedupe needed: ordinary fetch is slot="ordinary", capability fetch is skill/rule/agent_file, person About is agent_file — disjoint by scope.
-	const result = [...rankedWithChain, ...capabilityWithChain, ...personAboutWithChain];
+	// A person searching as themselves can receive their About through both paths.
+	const result = [
+		...new Map(
+			[...rankedWithChain, ...capabilityWithChain, ...personAboutWithChain].map((item) => [
+				item.id,
+				item,
+			]),
+		).values(),
+	];
 
 	// One batched UPDATE over all returned docs; joins caller's transaction when run inside one.
 	await bumpSessionUse(

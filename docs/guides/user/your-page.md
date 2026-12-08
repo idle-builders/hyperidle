@@ -12,7 +12,7 @@ There is no settings screen. Your own page holds your settings. Open it with **Y
 
 - **Edit** — your name, **What you do**, your discipline (your craft, such as Design or Support), and a link to **About you**.
 - **Notifications** — switches for what you are told about. **Change what you are told about** adds more: a task is created or changes, a thread starts or gets a message, a document is created or changes, someone joins the team. To be told about one task or document, press **Follow** on its page. This section shows how many you follow.
-- **About** — a document with what agents should know when they work with you. **Write what agents should know about you** starts it. Agents read it whenever they work with you, and add to it as they learn.
+- **About** — a document with what agents should know when they work with you. **Write what agents should know about you** starts it. Agents read it when they run a task in a thread you belong to and can add to it as they learn.
 - **This app** — where your work lives: **Lives on this computer** (only the people on it see this work) or **Lives on a shared server** (everyone sees the same work).
 - **Looks** — **Light**, **Dark** or **Like this computer**. This choice is kept in this browser only.
 
