@@ -329,7 +329,10 @@ function redactMessageSideForConversations(
  * A no-op when `deps.wsPush` is absent (tests that don't need WS pushes,
  * per `app.ts`'s `WsPushTarget` doc comment).
  */
-function pushChanges(deps: ThreadActionsDeps, rows: readonly PushableChange[]): void {
+function pushChanges(
+	deps: Pick<ThreadActionsDeps, "wsPush">,
+	rows: readonly PushableChange[],
+): void {
 	if (!deps.wsPush) return;
 	for (const row of rows) {
 		const kind = wireKindFor(row.kind);
@@ -401,6 +404,52 @@ function emitObjectEvents(
 		};
 		eventBus.emit(objectEvent(changesRow, { woke }));
 	}
+}
+
+/** Join the run in the task transaction and publish the change after it commits. */
+export async function addRunToThread(
+	exec: WriteExecutor,
+	ctx: Pick<ActionContext, "actor" | "now" | "eventBus">,
+	threadId: string,
+	runId: string,
+	deps: Pick<ThreadActionsDeps, "changes" | "wsPush">,
+): Promise<ActionResult<() => void>> {
+	const row = await store.findThreadForUpdate(exec, { id: threadId });
+	const members = row ? parseParticipants(row.participants) : [];
+	if (
+		!row ||
+		row.deletedAt !== null ||
+		!canWriteThread(ctx.actor, { hostKind: row.hostKind as HostKind, members })
+	) {
+		return {
+			ok: false,
+			problems: [{ code: "not_found", message: `Thread ${threadId} not found` }],
+		};
+	}
+	const nextMembers = [...members, runId];
+	const change = {
+		id: randomUUID(),
+		objectId: threadId,
+		kind: "changed" as const,
+		actor: ctx.actor,
+		before: { id: threadId, members },
+		after: { id: threadId, members: nextMembers },
+		at: ctx.now,
+	};
+	await store.updateThread(exec, threadId, { participants: JSON.stringify(nextMembers) });
+	await deps.changes.appendChange(exec, {
+		...change,
+		object: "thread",
+		before: JSON.stringify(change.before),
+		after: JSON.stringify(change.after),
+	});
+	return {
+		ok: true,
+		data: () => {
+			pushChanges(deps, [change]);
+			emitObjectEvents(ctx.eventBus, [change]);
+		},
+	};
 }
 
 class VerdictRaceConflict extends Error {}

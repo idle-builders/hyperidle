@@ -489,8 +489,8 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const mine = isMe || (agent && (u.ownerUserId === you || u.ownerUserId === null));
 	const paused = u.status === "inactive";
 
-	// Runs are asked for only to name a task's owner; the page never lists them.
-	const named = useAction("search_users", { runs: true }, ["users"]).data ?? NO_USERS;
+	// A new run owner arrives with a task update.
+	const named = useAction("search_users", { runs: true }, ["users", "tasks"]).data ?? NO_USERS;
 	const users = named.filter((x) => !x.run);
 	const tasks = useTasks();
 	const agentSessions = useAction("search_sessions", { agentId: u.id, state: "running" }, [

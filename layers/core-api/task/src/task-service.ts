@@ -185,6 +185,11 @@ export async function get(exec: WriteExecutor, entity: WorkEntity, id: string): 
 	}
 }
 
+export async function getTaskForUpdate(exec: WriteExecutor, id: string): Promise<Task | undefined> {
+	const [row] = await exec.select().from(tasks).where(eq(tasks.id, id)).for("update").limit(1);
+	return row;
+}
+
 // -- list() overloads --------------------------------------------------------
 
 /** Count entities matching the filter. */

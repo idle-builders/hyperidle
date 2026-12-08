@@ -29,7 +29,12 @@ import {
 	taskDispatchAttemptStore,
 	transitionTaskToInProgress,
 } from "@hyperidle/task";
-import { createThreadActions, listMessages, type ThreadActionsDeps } from "@hyperidle/thread";
+import {
+	addRunToThread,
+	createThreadActions,
+	listMessages,
+	type ThreadActionsDeps,
+} from "@hyperidle/thread";
 import {
 	createUserActions,
 	deleteSubscriptions,
@@ -157,6 +162,11 @@ function buildTaskActionsDeps(
 		searchDocuments,
 		adjustThread,
 		openThread,
+		addRunToThread: (exec, ctx, threadId, runId) =>
+			addRunToThread(exec, ctx, threadId, runId, {
+				changes: { appendChange },
+				...(wsPush ? { wsPush } : {}),
+			}),
 		listAsksForThreads: (db, threadIds) => {
 			if (threadIds.length === 0) return Promise.resolve([]);
 			return listMessages(db, {

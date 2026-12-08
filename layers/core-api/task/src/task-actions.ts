@@ -106,6 +106,12 @@ export interface TaskActionsDeps {
 		ctx: ActionContext,
 		input: OpenThreadInput,
 	) => Promise<ActionResult<ThreadView>>;
+	readonly addRunToThread: (
+		exec: WriteExecutor,
+		ctx: ActionContext,
+		threadId: string,
+		runId: string,
+	) => Promise<ActionResult<() => void>>;
 	/** Batch-fetch the review and question messages, answered ones too, for multiple threads — needed to compute `need` without N+1 queries. Injected from `@hyperidle/thread` via the composition root. */
 	readonly listAsksForThreads: (
 		db: HyperIdleDb,
@@ -854,25 +860,14 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				});
 			}
 		}
-		// One run owns its task until hand-over: a second start would do the work twice.
-		if (input.startRun && prev?.ownerAgentId) {
-			const owner = await deps.users.getUserById(ctx.db, prev.ownerAgentId);
-			if (owner?.run && owner.status !== "retired") {
-				problems.push({
-					code: "run_already_owns",
-					message: `${owner.name} is already working on this task.`,
-					path: "startRun",
-				});
-			}
-		}
-
 		if (problems.length > 0) {
 			return { ok: false, problems };
 		}
 
 		// -- 3b. resolve the task's thread -------------------------------------
-		let threadId = prev?.threadId ?? input.threadId ?? "";
-		if (threadId && next.ownerAgentId && (!prev || runId)) {
+		const existingThreadId = prev?.threadId ?? input.threadId ?? "";
+		let threadId = existingThreadId;
+		if (threadId && next.ownerAgentId && !prev && !runId) {
 			// @lore: adjust_thread.members is full replacement (locked) not union — owner appended; other members dropped; read first, skip if already member
 			const opened = await deps.openThread(ctx, { id: threadId });
 			if (!opened.ok) {
@@ -917,9 +912,35 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const pauseMoved = prev !== null && input.paused !== undefined && input.paused !== prev.paused;
 		let pausedParts: readonly Change[] = [];
 
-		await ctx.db.transaction(async (tx) => {
+		let publishThreadChange: (() => void) | undefined;
+		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
 			const taskId = prev?.id ?? next.id;
 			if (runId) {
+				if (prev) {
+					// The task lock makes concurrent starts inspect the last committed owner.
+					const current = await taskDb.getTaskForUpdate(tx, taskId);
+					if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
+					const owner = current.ownerAgentId
+						? await deps.users.getUserById(tx, current.ownerAgentId)
+						: undefined;
+					if (owner?.run && owner.status !== "retired") {
+						return [
+							{
+								code: "run_already_owns",
+								message: `${owner.name} is already working on this task.`,
+								path: "startRun",
+							},
+						];
+					}
+					if (current.updatedAt !== prev.updatedAt || current.ownerAgentId !== prev.ownerAgentId) {
+						return [{ code: "stale", message: "The task changed since you last read it." }];
+					}
+				}
+				if (existingThreadId) {
+					const added = await deps.addRunToThread(tx, ctx, existingThreadId, runId);
+					if (!added.ok) return added.problems;
+					publishThreadChange = added.data;
+				}
 				await deps.users.createRun(tx, {
 					id: runId,
 					teamId: next.teamId,
@@ -932,7 +953,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			const patch: Record<string, unknown> = {
 				parentTaskId: next.parentTaskId,
 				teamId: next.teamId,
-				ownerAgentId: next.ownerAgentId,
+				...(ownerAgentId !== undefined ? { ownerAgentId } : {}),
 				title: next.title,
 				description: next.description,
 				descriptionFormat: next.descriptionFormat,
@@ -1057,9 +1078,12 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					};
 				}
 			}
+			return undefined;
 		});
+		if (refusal) return { ok: false, problems: refusal };
 
 		// -- 5. after commit --------------------------------------------------------
+		publishThreadChange?.();
 		await tellOwnersToStop(
 			ctx,
 			killedTasks.map((k) => k.id),

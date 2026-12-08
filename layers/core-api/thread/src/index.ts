@@ -5,6 +5,7 @@
 
 export {
 	type AgentInboxTell,
+	addRunToThread,
 	createThreadActions,
 	type ThreadActionsDeps,
 } from "./thread-actions.js";

@@ -350,8 +350,8 @@ export function Sidebar() {
 
 	const me = useAction("open_user", {});
 	const you = me.data?.user?.id ?? "";
-	// Runs are asked for only to name who owns a task; teams come from everyone else.
-	const users = useAction("search_users", { runs: true }, ["users"]);
+	// A new run owner arrives with a task update.
+	const users = useAction("search_users", { runs: true }, ["users", "tasks"]);
 	const threads = useAction("search_threads", {}, ["conversations"]);
 	const tasks = useAction("search_tasks", {}, ["tasks"]);
 	const docs = useAction(

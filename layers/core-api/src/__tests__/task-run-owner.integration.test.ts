@@ -1,19 +1,3 @@
-/**
- * edit_task{startRun:true} — a run user is created as the task owner.
- *
- * A "run" is a users row with kind='ai' and run=true. When a task is created
- * with startRun:true the server creates a fresh run row named
- * "<Program> for <ownerFirstName>" and assigns it as ownerAgentId.
- *
- * Checks:
- *   - run row exists: kind='ai', run=true, name matches, in correct team
- *   - task.ownerAgentId points to the run row
- *   - inbox task_run row is addressed to the run user
- *   - assigning a human as owner is refused (owner_not_agent)
- *   - startRun+ownerAgentId together is refused (start_run_exclusive)
- *   - startRun on a task a live run already owns is refused (run_already_owns)
- */
-
 import { type HyperIdleDb, inbox, teams, threads, users, userTeams } from "@hyperidle/db";
 import { and, eq } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -208,6 +192,69 @@ describe("edit_task{startRun:true} — run row creation and task ownership", () 
 		const { ownerAgentId } = (replaced.json as { data: { task: { ownerAgentId: string } } }).data
 			.task;
 		expect(ownerAgentId).not.toBe(firstRun);
+	});
+
+	test("concurrent starts create one run, one thread member and one wake", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		const teamId = "run-owner-concurrent";
+		await seedWorld(db, teamId, asPerson);
+		const created = await editTaskRequest(app, { teamId, title: "Run once", state: "accepted" });
+		expect(created.status).toBe(200);
+		const { id, threadId } = (created.json as { data: { task: { id: string; threadId: string } } })
+			.data.task;
+
+		const results = await Promise.all([
+			editTaskRequest(app, { id, startRun: true }),
+			editTaskRequest(app, { id, startRun: true }),
+		]);
+		expect(results.map(({ status }) => status).sort()).toEqual([200, 422]);
+		expect(results.find(({ status }) => status === 422)?.json).toMatchObject({
+			problems: [expect.objectContaining({ code: "run_already_owns" })],
+		});
+		const winner = results.find(({ status }) => status === 200)?.json as {
+			data: { task: { ownerAgentId: string } };
+		};
+		const { ownerAgentId } = winner.data.task;
+		const runs = await db.select().from(users).where(eq(users.run, true));
+		expect(runs.map(({ id }) => id)).toEqual([ownerAgentId]);
+		const [thread] = await db.select().from(threads).where(eq(threads.id, threadId));
+		expect(JSON.parse(thread!.participants)).toEqual(["u-founder-run", ownerAgentId]);
+		const wakes = await db
+			.select()
+			.from(inbox)
+			.where(and(eq(inbox.objectId, id), eq(inbox.reason, "task_run")));
+		expect(wakes.map(({ userId }) => userId)).toEqual([ownerAgentId]);
+	});
+
+	test("a concurrent title edit preserves the newly assigned run", async ({
+		app,
+		db,
+		asPerson,
+	}) => {
+		const teamId = "run-owner-other-edit";
+		await seedWorld(db, teamId, asPerson);
+		const created = await editTaskRequest(app, { teamId, title: "Before", state: "accepted" });
+		expect(created.status).toBe(200);
+		const { id } = (created.json as { data: { task: { id: string } } }).data.task;
+
+		const [started, renamed] = await Promise.all([
+			editTaskRequest(app, { id, startRun: true }),
+			editTaskRequest(app, { id, title: "After" }),
+		]);
+		expect([started.status, renamed.status]).toEqual([200, 200]);
+		const [run] = await db.select().from(users).where(eq(users.run, true));
+		const response = await app.request("/api/actions/open_task", {
+			method: "POST",
+			headers: authHeaders(),
+			body: JSON.stringify({ id }),
+		});
+		expect(await response.json()).toMatchObject({
+			ok: true,
+			data: { task: { ownerAgentId: run!.id, title: "After" } },
+		});
 	});
 
 	test("startRun + ownerAgentId together is refused (start_run_exclusive)", async ({
