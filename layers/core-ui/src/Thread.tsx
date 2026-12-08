@@ -34,7 +34,7 @@ import { listen } from "./live";
 import { Avatar, Event, Msg } from "./Msg";
 import { useSealedPage } from "./ReviewPart";
 import { RichText } from "./RichText";
-import { initials } from "./sidebar-lists";
+import { initials, shortName } from "./sidebar-lists";
 import { clock, huddleLabel, timeline, titleFrom, workState } from "./thread-timeline";
 import { useAction } from "./useAction";
 
@@ -349,8 +349,10 @@ export function ThreadPage({ id }: { id: string }) {
 
 	const you = me.data?.user?.id ?? "";
 	const people = peopleOf(users.data ?? []);
-	const firstName = (uid: string) =>
-		uid === you ? "You" : (people.get(uid)?.name.split(" ")[0] ?? "Someone");
+	const firstName = (uid: string) => {
+		const person = people.get(uid);
+		return uid === you ? "You" : person ? shortName(person) : "Someone";
+	};
 
 	const sessions = activeSessions.data ?? [];
 	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");

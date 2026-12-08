@@ -350,7 +350,8 @@ export function Sidebar() {
 
 	const me = useAction("open_user", {});
 	const you = me.data?.user?.id ?? "";
-	const users = useAction("search_users", {}, ["users"]);
+	// Runs are asked for only to name who owns a task; teams come from everyone else.
+	const users = useAction("search_users", { runs: true }, ["users"]);
 	const threads = useAction("search_threads", {}, ["conversations"]);
 	const tasks = useAction("search_tasks", {}, ["tasks"]);
 	const docs = useAction(
@@ -379,7 +380,7 @@ export function Sidebar() {
 	const [picking, setPicking] = useState<string | null>(null);
 
 	const names = namesOf(users.data ?? []);
-	const teams = teamsOf(users.data ?? []);
+	const teams = teamsOf((users.data ?? []).filter((u) => !u.run));
 	const inbox: Inbox = useMemo(() => notificationsOf(me.data?.inbox ?? null), [me.data?.inbox]);
 	const newestFirst = [...inbox].sort((a, b) => b.change.at.localeCompare(a.change.at));
 	// Opening something reads what you were told about it.

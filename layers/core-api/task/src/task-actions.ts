@@ -854,6 +854,17 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				});
 			}
 		}
+		// One run owns its task until hand-over: a second start would do the work twice.
+		if (input.startRun && prev?.ownerAgentId) {
+			const owner = await deps.users.getUserById(ctx.db, prev.ownerAgentId);
+			if (owner?.run && owner.status !== "retired") {
+				problems.push({
+					code: "run_already_owns",
+					message: `${owner.name} is already working on this task.`,
+					path: "startRun",
+				});
+			}
+		}
 
 		if (problems.length > 0) {
 			return { ok: false, problems };

@@ -11,6 +11,7 @@
  *   - inbox task_run row is addressed to the run user
  *   - assigning a human as owner is refused (owner_not_agent)
  *   - startRun+ownerAgentId together is refused (start_run_exclusive)
+ *   - startRun on a task a live run already owns is refused (run_already_owns)
  */
 
 import { type HyperIdleDb, inbox, teams, threads, users, userTeams } from "@hyperidle/db";
@@ -174,6 +175,39 @@ describe("edit_task{startRun:true} — run row creation and task ownership", () 
 			.from(inbox)
 			.where(and(eq(inbox.objectId, id), eq(inbox.reason, "task_run")));
 		expect(new Set(wakes.map((row) => row.userId))).toEqual(new Set(["named-agent", ownerAgentId]));
+	});
+
+	test("startRun on a task a live run owns is refused; a retired run can be replaced", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		const teamId = "run-owner-twice";
+		await seedWorld(db, teamId, asPerson);
+		const created = await editTaskRequest(app, {
+			teamId,
+			title: "Run once",
+			startRun: true,
+			state: "accepted",
+		});
+		expect(created.status).toBe(200);
+		const { id, ownerAgentId: firstRun } = (
+			created.json as { data: { task: { id: string; ownerAgentId: string } } }
+		).data.task;
+
+		const again = await editTaskRequest(app, { id, startRun: true });
+		expect(again.status).toBe(422);
+		expect(again.json).toMatchObject({
+			problems: [expect.objectContaining({ code: "run_already_owns" })],
+		});
+		expect(await db.select().from(users).where(eq(users.run, true))).toHaveLength(1);
+
+		await db.update(users).set({ status: "retired" }).where(eq(users.id, firstRun));
+		const replaced = await editTaskRequest(app, { id, startRun: true });
+		expect(replaced.status).toBe(200);
+		const { ownerAgentId } = (replaced.json as { data: { task: { ownerAgentId: string } } }).data
+			.task;
+		expect(ownerAgentId).not.toBe(firstRun);
 	});
 
 	test("startRun + ownerAgentId together is refused (start_run_exclusive)", async ({

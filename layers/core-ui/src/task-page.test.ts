@@ -125,7 +125,7 @@ describe("the stand line", () => {
 	test("in_progress with no running session says nothing is running, not 'working on this'", () => {
 		const n = node("orphan", { state: "in_progress" });
 		expect(standLine(indexTree(n), n, new Set(), owner, NOW)).toBe(
-			"Builder started this. Nothing is running right now.",
+			"Builder is on this. Nothing is running right now.",
 		);
 	});
 });

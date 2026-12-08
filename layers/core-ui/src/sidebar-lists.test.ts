@@ -17,11 +17,22 @@ import {
 	namesOf,
 	newSince,
 	noteWhat,
+	shortName,
 	workItems,
 } from "./sidebar-lists";
 
 test("the system sender reads as HyperIdle even though no user list returns it", () => {
 	expect(namesOf([]).get(SYSTEM_ACTOR_ID)).toBe("HyperIdle");
+});
+
+test("a person goes by their first name, a run by its whole name", () => {
+	const row = (id: string, name: string, run?: boolean) =>
+		({ id, name, kind: run ? "ai" : "human", run }) as Parameters<typeof namesOf>[0][number];
+	const names = namesOf([row("tess", "Tess Lane"), row("run", "Claude for Tess", true)]);
+	expect(names.get("tess")).toBe("Tess");
+	expect(names.get("run")).toBe("Claude for Tess");
+	expect(shortName({ name: "Claude for Tess", run: true })).toBe("Claude for Tess");
+	expect(shortName({ name: "Maya Chen" })).toBe("Maya");
 });
 
 test.each([
