@@ -319,11 +319,22 @@ describe("the banner of a run in the thread", () => {
 		],
 		["an answered review", [{ ...review(), resolvedAt: at("10:05") }], "Claude is working on this"],
 		[
+			"an unanswered review followed by a review the person answered",
+			[review(), { ...review(), id: "r2", createdAt: at("10:03"), resolvedAt: at("10:05") }],
+			"Claude is working on this",
+		],
+		[
+			"an ask from before the run",
+			[{ ...review(), createdAt: at("09:30") }],
+			"Claude is working on this",
+		],
+		["a removed review", [{ ...review(), redactedAt: at("10:05") }], "Claude is working on this"],
+		[
 			"someone else's open review",
 			[msg("r", "pat", "10:00", "review", { title: "x", reasoning: [] })],
 			"Claude is working on this",
 		],
 	] as const)("%s", (_label, messages, text) => {
-		expect(runBanner("agent", messages, who, "me")).toBe(text);
+		expect(runBanner("agent", messages, who, "me", at("09:45"))).toBe(text);
 	});
 });

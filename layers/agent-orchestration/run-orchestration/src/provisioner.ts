@@ -1909,8 +1909,12 @@ async function runAdmittedSession(
 			metrics = (await harness.stopSession(harnessHandle))?.metrics;
 		}
 	} finally {
+		ports.sessionRequests.deregisterSessionRun(sessionId);
 		// Another run can start while this one writes its results.
 		admitted.releaseSlot();
+		if (mcpBridgeToken) {
+			await ports.harnessRuntime.closeMcpBridge(mcpBridgeRegistry, mcpBridgeToken);
+		}
 	}
 
 	// Fallback: some harnesses (e.g. codex) don't surface metrics via stopSession;
@@ -1951,16 +1955,6 @@ async function runAdmittedSession(
 	}
 
 	// ── Phase 11: teardown.
-	// The run is over — drop the abort affordance.
-	ports.sessionRequests.deregisterSessionRun(sessionId);
-
-	// Unregister the MCP bridge BEFORE calling endSession/crashSession.
-	// Close whenever a bridge was opened (token present) — `mcpBridgeRegistry` is
-	// the dep the face ignores on close.
-	if (mcpBridgeToken) {
-		await ports.harnessRuntime.closeMcpBridge(mcpBridgeRegistry, mcpBridgeToken);
-	}
-
 	function computeForceReturnCount(): number {
 		const registryEntry = ports.harnessRuntime.enforcementRegistry.get(sessionId);
 		const registryForceCount = registryEntry?.forceCount ?? 0;

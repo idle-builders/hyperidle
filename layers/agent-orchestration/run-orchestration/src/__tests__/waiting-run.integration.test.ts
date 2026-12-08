@@ -102,6 +102,7 @@ describe("a run waits on its review", () => {
 		db: HyperIdleDb,
 		runnerDb: ProvisionSessionDeps["db"],
 		refused = false,
+		stopError?: Error,
 	) {
 		await db.insert(users).values({
 			id: "run-asks",
@@ -116,7 +117,14 @@ describe("a run waits on its review", () => {
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", space);
 
 		const enforcement = createReturnEnforcement();
+		const closeBridge = vi.fn(async () => undefined);
 		const ports = buildRunningHarnessPorts({
+			...(stopError
+				? {
+						openMcpBridge: async () => ({ token: "run-token", url: "http://localhost/mcp" }),
+						closeMcpBridge: closeBridge,
+					}
+				: {}),
 			createReturnGate: (required, taskId, agentId) =>
 				enforcement.createGate(required, taskId, agentId),
 			...(refused
@@ -143,6 +151,12 @@ describe("a run waits on its review", () => {
 			notReturned.push(e);
 		});
 		const harness = askingHarness();
+		if (stopError) {
+			harness.adapter.stopSession = async () => {
+				harness.die();
+				throw stopError;
+			};
+		}
 		const deps: ProvisionSessionDeps = {
 			db: runnerDb,
 			eventBus,
@@ -175,8 +189,25 @@ describe("a run waits on its review", () => {
 				new Date().toISOString(),
 			);
 		}
-		return { harness, finished, notReturned, sessionId: admitted.sessionId };
+		return { harness, finished, notReturned, sessionId: admitted.sessionId, closeBridge };
 	}
+
+	test("a stop that ends the stream and throws still closes the bridge", async ({
+		db,
+		runnerDb,
+	}) => {
+		const error = new Error("adapter stop failed");
+		const run = await startAskingRun(db, runnerDb, false, error);
+		try {
+			await Promise.all([
+				expect(run.finished).rejects.toThrow(error),
+				expect(sessionRunRegistry.abort(run.sessionId, "stop")).rejects.toThrow(error),
+			]);
+			expect(run.closeBridge).toHaveBeenCalledWith(undefined, "run-token");
+		} finally {
+			sessionRunRegistry.deregister(run.sessionId);
+		}
+	});
 
 	test("the answer goes into the still-open session and the run carries on", async ({
 		db,

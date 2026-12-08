@@ -533,7 +533,9 @@ export function ThreadPage({ id }: { id: string }) {
 
 			{runningSession && (
 				<div className="session-banner">
-					<span>{runBanner(runningSession.agentId, messages, firstName, you)}</span>
+					<span>
+						{runBanner(runningSession.agentId, messages, firstName, you, runningSession.startedAt)}
+					</span>
 					<button type="button" className="btn" onClick={() => void stopRunningSession()}>
 						Stop
 					</button>

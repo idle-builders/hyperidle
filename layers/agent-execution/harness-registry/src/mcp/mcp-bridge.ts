@@ -54,48 +54,57 @@ export function createMcpSession<TDb = unknown>(options: CreateMcpSessionOptions
 	const { sessionId } = options;
 
 	const token = crypto.randomBytes(32).toString("hex");
-	const clients = new Map<string, McpServer>();
+	const servers = new Set<McpServer>();
 	const transports = new Map<string, WebStandardStreamableHTTPServerTransport>();
 
-	async function connectClient(): Promise<WebStandardStreamableHTTPServerTransport> {
+	async function initializeClient(request: Request): Promise<Response> {
 		const mcpServer = buildMcpServer(options);
 		const transport = new WebStandardStreamableHTTPServerTransport({
 			sessionIdGenerator: () => crypto.randomUUID(),
 			onsessioninitialized: (id) => {
-				clients.set(id, mcpServer);
 				transports.set(id, transport);
 			},
-			onsessionclosed: (id) => {
-				clients.delete(id);
-				transports.delete(id);
-			},
 		});
-		await mcpServer.connect(transport);
-		return transport;
+		transport.onclose = () => {
+			servers.delete(mcpServer);
+			if (transport.sessionId) transports.delete(transport.sessionId);
+		};
+		// Track the server before the SDK reads the initialize body, which can overlap run teardown.
+		servers.add(mcpServer);
+		let initialized = false;
+		try {
+			await mcpServer.connect(transport);
+			const response = await transport.handleRequest(request);
+			initialized = response.ok && transport.sessionId !== undefined;
+			return response;
+		} finally {
+			if (!initialized) await mcpServer.close();
+		}
 	}
 
 	return {
 		token,
 		sessionId,
-		async handleRequest(request) {
+		handleRequest(request) {
 			const clientId = request.headers.get("mcp-session-id");
 			if (clientId) {
 				const transport = transports.get(clientId);
 				if (transport) return transport.handleRequest(request);
-				return Response.json(
-					{ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null },
-					{ status: 404 },
+				return Promise.resolve(
+					Response.json(
+						{ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null },
+						{ status: 404 },
+					),
 				);
 			}
 			// No client id: an initialize from a new client (anything else is refused by the fresh transport).
-			const transport = await connectClient();
-			return transport.handleRequest(request);
+			return initializeClient(request);
 		},
 		async close() {
-			const servers = [...clients.values()];
-			clients.clear();
+			const closing = [...servers];
+			servers.clear();
 			transports.clear();
-			await Promise.allSettled(servers.map((server) => server.close()));
+			await Promise.allSettled(closing.map((server) => server.close()));
 		},
 	};
 }

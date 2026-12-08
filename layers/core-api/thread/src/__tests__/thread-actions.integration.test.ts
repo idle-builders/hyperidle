@@ -1775,6 +1775,12 @@ describe("the review need", () => {
 		});
 		expect(byName.body.problems?.[0]?.message).toContain("user id");
 
+		const byAgent = await send("rv-agent");
+		expect(byAgent.body.problems?.[0]).toMatchObject({
+			code: "reviewer_not_human",
+			path: "review.reviewer",
+		});
+
 		const byId = await send("rv-pat");
 		expect(byId.body.ok).toBe(true);
 	});

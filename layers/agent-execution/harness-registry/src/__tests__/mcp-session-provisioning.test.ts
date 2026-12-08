@@ -15,6 +15,20 @@ const registry: ToolRegistry = {
 };
 
 const BASE_URL = "http://localhost:3001";
+const initializeHeaders = {
+	Accept: "application/json, text/event-stream",
+	"Content-Type": "application/json",
+};
+const initializeBody = JSON.stringify({
+	jsonrpc: "2.0",
+	id: 1,
+	method: "initialize",
+	params: {
+		protocolVersion: "2025-03-26",
+		capabilities: {},
+		clientInfo: { name: "test", version: "1" },
+	},
+});
 
 describe("bridge.open", () => {
 	it("spells the /api/mcp/<token> URL and leaves the token live on the bridge router", async () => {
@@ -47,6 +61,70 @@ describe("bridge.open", () => {
 });
 
 describe("bridge.close", () => {
+	it("closes both clients' event streams without affecting another run", async () => {
+		const bridge = createMcpToolBridge();
+		const { token } = await bridge.open({ sessionId: "run", registry });
+		const other = await bridge.open({ sessionId: "other-run", registry });
+		const streams = [];
+		try {
+			for (const runToken of [token, token, other.token]) {
+				const initialized = await bridge.router.request(`/mcp/${runToken}`, {
+					method: "POST",
+					headers: initializeHeaders,
+					body: initializeBody,
+				});
+				await initialized.text();
+				const id = initialized.headers.get("mcp-session-id") ?? "";
+				const headers = { Accept: "text/event-stream", "mcp-session-id": id };
+				const stream = await bridge.router.request(`/mcp/${runToken}`, { headers });
+				expect(stream.status).toBe(200);
+				streams.push({ headers, stream });
+			}
+			const [first, second, third] = streams;
+			if (!(first && second && third)) throw new Error("Expected three live streams");
+			const wrongRun = await bridge.router.request(`/mcp/${token}`, { headers: third.headers });
+			expect(wrongRun.status).toBe(404);
+			await bridge.close(token);
+			expect(await first.stream.text()).toBe("");
+			expect(await second.stream.text()).toBe("");
+			const stillOpen = await bridge.router.request(`/mcp/${other.token}`, {
+				headers: third.headers,
+			});
+			expect(stillOpen.status).toBe(409);
+		} finally {
+			await bridge.close(token);
+			await bridge.close(other.token);
+		}
+	});
+
+	it("rejects an initialization whose request body finishes after the run closes", async () => {
+		const bridge = createMcpToolBridge();
+		const { token } = await bridge.open({ sessionId: "closing-run", registry });
+		let bodyController!: ReadableStreamDefaultController<Uint8Array>;
+		let markReading!: () => void;
+		const started = new Promise<void>((resolve) => {
+			markReading = resolve;
+		});
+		const body = new ReadableStream<Uint8Array>(
+			{
+				start(controller) {
+					bodyController = controller;
+				},
+				pull: markReading,
+			},
+			{ highWaterMark: 0 },
+		);
+		const init = { method: "POST", headers: initializeHeaders, body, duplex: "half" };
+		const pending = bridge.router.request(new Request(`http://localhost/mcp/${token}`, init));
+		await started;
+		await bridge.close(token);
+		bodyController.enqueue(new TextEncoder().encode(initializeBody));
+		bodyController.close();
+		const response = await pending;
+		await response.text();
+		expect(response.status).toBe(404);
+	});
+
 	it("revokes the token on the same bridge instance", async () => {
 		const bridge = createMcpToolBridge({ baseUrl: BASE_URL });
 		const { token } = await bridge.open({ sessionId: "session-3", registry });

@@ -241,6 +241,7 @@ export function runBanner(
 	messages: readonly Message[],
 	who: (id: string) => string,
 	you: string,
+	startedAt: string | null,
 ): string {
 	const agent = who(agentId);
 	const ask = [...messages]
@@ -248,10 +249,12 @@ export function runBanner(
 		.find(
 			(m) =>
 				m.senderId === agentId &&
-				m.resolvedAt === null &&
+				startedAt !== null &&
+				Date.parse(m.createdAt) >= Date.parse(startedAt) &&
 				(m.type === "review" || m.type === "questionnaire"),
 		);
-	if (!ask) return `${agent} is working on this`;
+	if (!ask || ask.resolvedAt !== null || ask.redactedAt !== null)
+		return `${agent} is working on this`;
 	if (ask.type === "questionnaire") return `${agent} is waiting for an answer`;
 	const reviewer = (ask.payload as ReviewPayload).reviewer;
 	return reviewer === undefined || reviewer === you
