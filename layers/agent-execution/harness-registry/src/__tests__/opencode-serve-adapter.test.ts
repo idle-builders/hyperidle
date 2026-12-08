@@ -13,6 +13,14 @@ import { OpenCodeServeAdapter } from "../opencode-serve-adapter.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((complete) => {
+		resolve = complete;
+	});
+	return { promise, resolve };
+}
+
 /** A fake SSE stream that lets tests push events and close the stream. */
 class FakeSseStream {
 	private readonly chunks: string[] = [];
@@ -578,7 +586,7 @@ describe("OpenCodeServeAdapter", () => {
 		expect(caps.mcpSupport).toBe(true);
 	});
 
-	test("stopSession marks session done and returns completed outcome", async () => {
+	test("concurrent stopSession calls send one abort and return the same outcome", async () => {
 		const sseStream = new FakeSseStream();
 		const fakeFetch = makeFakeFetch(sseStream);
 		const fakeSpawn = makeFakeSpawn();
@@ -590,8 +598,9 @@ describe("OpenCodeServeAdapter", () => {
 		});
 
 		const handle = await adapter.startSession(makeConfig());
-		const result = await adapter.stopSession(handle);
-		expect(result.outcome).toBe("completed");
+		const results = await Promise.all([adapter.stopSession(handle), adapter.stopSession(handle)]);
+		expect(results.map((result) => result.outcome)).toEqual(["completed", "completed"]);
+		expect(fakeFetch.mock.calls.filter(([url]) => String(url).includes("/abort?"))).toHaveLength(1);
 	});
 
 	test("stopSession abort failure does not produce an unhandled rejection", async () => {
@@ -610,12 +619,7 @@ describe("OpenCodeServeAdapter", () => {
 				return new Response(null, { status: 204 });
 			}
 			if (urlStr.includes("/event?")) {
-				// Hang until aborted — active session mid-run
-				return new Promise<Response>((_resolve, reject) => {
-					init?.signal?.addEventListener("abort", () => {
-						reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
-					});
-				});
+				return new Response(new ReadableStream());
 			}
 			if (urlStr.includes("/abort") && init?.method === "POST") {
 				// Reject — server died just before the abort arrived
@@ -823,30 +827,8 @@ describe("OpenCodeServeAdapter", () => {
 			return child;
 		}) as unknown as typeof spawn;
 
-		// SSE fetch hangs until aborted — simulates an active session mid-turn
-		const fakeFetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
-			const urlStr = String(url);
-			if (
-				urlStr.includes("/session?") &&
-				!urlStr.includes("/session/") &&
-				init?.method === "POST"
-			) {
-				return new Response(JSON.stringify({ id: "ses_crash" }), { status: 200 });
-			}
-			if (urlStr.includes("/prompt_async") && init?.method === "POST") {
-				return new Response(null, { status: 204 });
-			}
-			if (urlStr.includes("/event")) {
-				// Hang until aborted — represents an active SSE stream
-				return new Promise<Response>((_resolve, reject) => {
-					init?.signal?.addEventListener("abort", () => {
-						const err = Object.assign(new Error("aborted"), { name: "AbortError" });
-						reject(err);
-					});
-				});
-			}
-			return new Response("ok", { status: 200 });
-		}) as typeof globalThis.fetch;
+		const sse = new FakeSseStream();
+		const fakeFetch = makeFakeFetch(sse);
 
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
@@ -856,15 +838,377 @@ describe("OpenCodeServeAdapter", () => {
 
 		const handle = await adapter.startSession(makeConfig());
 
-		// Give the SSE subscription a tick to start its pending fetch
-		await new Promise<void>((resolve) => setImmediate(resolve));
-
-		// Simulate server process exiting while session is running
 		serverChild?.emit("exit", 1, null);
 
-		// Session is now crashed+done synchronously from the exit handler
+		const events = [];
+		for await (const event of adapter.streamEvents(handle)) events.push(event);
+		expect(events).toEqual([
+			expect.objectContaining({ type: "error", message: "OpenCode server exited" }),
+		]);
+		expect((await adapter.stopSession(handle)).outcome).toBe("crashed");
+		sse.close();
+	});
+
+	test("session ending while second session start is in flight does not kill server", async () => {
+		const killSpy = vi.fn();
+		const sseStream1 = new FakeSseStream();
+		const sseStream2 = new FakeSseStream();
+		let sessionIdx = 0;
+		let eventCallCount = 0;
+
+		let releaseSession2Create: (() => void) | undefined;
+		const session2CreateGate = new Promise<void>((resolve) => {
+			releaseSession2Create = resolve;
+		});
+
+		const fakeFetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+			const urlStr = String(url);
+			if (
+				urlStr.includes("/session?") &&
+				!urlStr.includes("/session/") &&
+				init?.method === "POST"
+			) {
+				sessionIdx++;
+				if (sessionIdx === 2) await session2CreateGate;
+				return new Response(JSON.stringify({ id: `ses_s${sessionIdx}` }), { status: 200 });
+			}
+			if (urlStr.includes("/prompt_async") && init?.method === "POST") {
+				return new Response(null, { status: 204 });
+			}
+			if (urlStr.includes("/event?")) {
+				eventCallCount++;
+				const stream = eventCallCount === 1 ? sseStream1 : sseStream2;
+				return new Response(stream.asReadableStream(), {
+					status: 200,
+					headers: { "Content-Type": "text/event-stream" },
+				});
+			}
+			return new Response("ok", { status: 200 });
+		}) as typeof globalThis.fetch;
+
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(19808),
+			killFn: killSpy,
+			fetchFn: fakeFetch,
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		const handle1 = await adapter.startSession(makeConfig({ sessionId: "s1" }));
+
+		// Start session 2 without awaiting — it blocks at the create fetch.
+		const session2Promise = adapter.startSession(makeConfig({ sessionId: "s2" }));
+
+		// Let session 2 reach the blocked create call.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+
+		// End session 1 while session 2's start is still in flight.
+		sseStream1.pushEvent("session.idle", { sessionID: "ses_s1" });
+		for await (const _ of adapter.streamEvents(handle1)) {
+		}
+		await adapter.stopSession(handle1);
+
+		expect(
+			killSpy,
+			"server must stay alive while session 2 start is in flight",
+		).not.toHaveBeenCalled();
+
+		// Release session 2 and let it complete.
+		releaseSession2Create?.();
+		const handle2 = await session2Promise;
+
+		setImmediate(() => sseStream2.pushEvent("session.idle", { sessionID: "ses_s2" }));
+		for await (const _ of adapter.streamEvents(handle2)) {
+		}
+		const result = await adapter.stopSession(handle2);
+		expect(result.outcome).toBe("completed");
+		expect(killSpy, "server must be killed after last session ends").toHaveBeenCalledWith(
+			99999,
+			"SIGKILL",
+		);
+	});
+
+	test("old server child exit after new server started does not crash new session", async () => {
+		const killSpy = vi.fn();
+		let spawnCallCount = 0;
+		const pids = [11111, 22222];
+		const spawnedChildren: EventEmitter[] = [];
+		const sseStream1 = new FakeSseStream();
+		const sseStream2 = new FakeSseStream();
+		let sessionIdx = 0;
+		let eventCallCount = 0;
+
+		const fakeSpawn = vi.fn(() => {
+			const idx = spawnCallCount++;
+			const pid = pids[idx] ?? 33333;
+			const port = 19809 + idx;
+			const stdout = new EventEmitter() as unknown as NonNullable<ChildProcess["stdout"]>;
+			const child = Object.assign(new EventEmitter() as unknown as ChildProcess, {
+				stdin: null,
+				stdout,
+				stderr: null,
+				pid,
+			});
+			spawnedChildren.push(child as unknown as EventEmitter);
+			setImmediate(() => {
+				stdout.emit("data", Buffer.from(`opencode server listening on http://127.0.0.1:${port}\n`));
+			});
+			return child;
+		}) as unknown as typeof spawn;
+
+		const fakeFetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+			const urlStr = String(url);
+			if (
+				urlStr.includes("/session?") &&
+				!urlStr.includes("/session/") &&
+				init?.method === "POST"
+			) {
+				sessionIdx++;
+				return new Response(JSON.stringify({ id: `ses_s${sessionIdx}` }), { status: 200 });
+			}
+			if (urlStr.includes("/prompt_async") && init?.method === "POST") {
+				return new Response(null, { status: 204 });
+			}
+			if (urlStr.includes("/event?")) {
+				eventCallCount++;
+				const stream = eventCallCount === 1 ? sseStream1 : sseStream2;
+				return new Response(stream.asReadableStream(), {
+					status: 200,
+					headers: { "Content-Type": "text/event-stream" },
+				});
+			}
+			return new Response("ok", { status: 200 });
+		}) as typeof globalThis.fetch;
+
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: fakeSpawn,
+			killFn: killSpy,
+			fetchFn: fakeFetch,
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		// Session 1: start, run, end — this kills server 1.
+		const handle1 = await adapter.startSession(makeConfig({ sessionId: "s1" }));
+		sseStream1.pushEvent("session.idle", { sessionID: "ses_s1" });
+		for await (const _ of adapter.streamEvents(handle1)) {
+		}
+		await adapter.stopSession(handle1);
+		expect(killSpy).toHaveBeenCalledWith(pids[0], "SIGKILL");
+
+		// Session 2: starts on a fresh server 2.
+		const handle2 = await adapter.startSession(makeConfig({ sessionId: "s2" }));
+		expect(spawnCallCount).toBe(2);
+
+		// Let the SSE subscription start.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+
+		// Old child fires exit (delayed — common after SIGKILL on some platforms).
+		spawnedChildren[0]?.emit("exit", null, "SIGKILL");
+
+		// Session 2 must still be alive — deliver goes through the new server.
+		const deliverResult = await adapter.deliver(handle2, "still alive?");
+		expect(deliverResult, "session 2 must still be alive after old child exit").toBe("delivered");
+
+		// Session 2 completes normally.
+		setImmediate(() => sseStream2.pushEvent("session.idle", { sessionID: "ses_s2" }));
+		for await (const _ of adapter.streamEvents(handle2)) {
+		}
+		const result2 = await adapter.stopSession(handle2);
+		expect(result2.outcome).toBe("completed");
+		expect(killSpy).toHaveBeenLastCalledWith(pids[1], "SIGKILL");
+	});
+
+	test("SSE stream closing before idle reports a crash without checking the return gate", async () => {
+		const sseStream = new FakeSseStream();
+		const fakeFetch = makeFakeFetch(sseStream);
+		const kill = vi.fn();
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: fakeFetch,
+			killFn: kill,
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		const handle = await adapter.startSession(
+			makeConfig({
+				returnHook: { bridgeToken: "test", mcpUrl: "http://localhost/mcp", forceBudget: 1 },
+			}),
+		);
+		sseStream.close();
+
+		const events = [];
+		for await (const event of adapter.streamEvents(handle)) events.push(event);
+
+		expect(events).toEqual([expect.objectContaining({ type: "error" })]);
+		expect(fakeFetch.mock.calls.some(([url]) => String(url).endsWith("/return-status"))).toBe(
+			false,
+		);
+		expect((await adapter.stopSession(handle)).outcome).toBe("crashed");
+		expect(kill).toHaveBeenCalledTimes(1);
+	});
+
+	test("failed event subscription rejects startup and releases the server", async () => {
+		const fetch = makeFakeFetch(new FakeSseStream());
+		const kill = vi.fn();
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: (url, init) =>
+				String(url).includes("/event?")
+					? Promise.resolve(new Response(null, { status: 503 }))
+					: fetch(url, init),
+			killFn: kill,
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		await expect(adapter.startSession(makeConfig())).rejects.toThrow("HTTP 503");
+		expect(fetch.mock.calls.some(([url]) => String(url).includes("/prompt_async"))).toBe(false);
+		expect(kill).toHaveBeenCalledTimes(1);
+	});
+
+	test("return gate emits a crash when the follow-up prompt fails", async () => {
+		const sseStream = new FakeSseStream();
+		let promptCount = 0;
+
+		const fetchFn = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+			const urlStr = String(url);
+			if (
+				urlStr.includes("/session?") &&
+				!urlStr.includes("/session/") &&
+				init?.method === "POST"
+			) {
+				return new Response(JSON.stringify({ id: "ses_gate_failed" }), { status: 200 });
+			}
+			if (urlStr.includes("/session/ses_gate_failed/prompt_async") && init?.method === "POST") {
+				promptCount++;
+				if (promptCount >= 2) {
+					// Follow-up prompt fails — server gone.
+					return new Response("server gone", { status: 503 });
+				}
+				return new Response(null, { status: 204 });
+			}
+			if (urlStr.includes("/event?")) {
+				return new Response(sseStream.asReadableStream(), {
+					status: 200,
+					headers: { "Content-Type": "text/event-stream" },
+				});
+			}
+			if (urlStr.includes("/return-status")) {
+				// Gate always returns a force message — session must never reach "completed".
+				return new Response("Please complete the task.", { status: 200 });
+			}
+			return new Response("ok", { status: 200 });
+		});
+
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: fetchFn as typeof globalThis.fetch,
+			killFn: vi.fn(),
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		const handle = await adapter.startSession(
+			makeConfig({
+				returnHook: {
+					bridgeToken: "test-tok",
+					mcpUrl: "http://localhost:9/api/mcp/x",
+					forceBudget: 5,
+				},
+			}),
+		);
+
+		// session.idle triggers the gate; follow-up POST returns 503.
+		setImmediate(() => sseStream.pushEvent("session.idle", { sessionID: "ses_gate_failed" }));
+
+		const events = [];
+		for await (const event of adapter.streamEvents(handle)) events.push(event);
+
+		expect(events).toEqual([expect.objectContaining({ type: "error" })]);
+		expect(promptCount).toBe(2);
+
 		const result = await adapter.stopSession(handle);
 		expect(result.outcome).toBe("crashed");
+	});
+
+	test("killing a starting server rejects its pending start and leaves the replacement usable", async () => {
+		const sse = new FakeSseStream();
+		const fetch = makeFakeFetch(sse);
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: fetch,
+			killFn: vi.fn(),
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		const first = adapter.startSession(makeConfig()).catch((error: unknown) => error);
+		adapter.killServer();
+		const handle = await adapter.startSession(makeConfig());
+		expect(await first).toBeInstanceOf(Error);
+
+		expect(await adapter.deliver(handle, "continue")).toBe("delivered");
+		expect(fetch.mock.calls.filter(([url]) => String(url).includes("/session?"))).toHaveLength(1);
+		await adapter.stopSession(handle);
+	});
+
+	test("a stream closing during the return check prevents the follow-up", async () => {
+		const sse = new FakeSseStream();
+		const fetch = makeFakeFetch(sse);
+		const gateStarted = deferred<void>();
+		const gateResponse = deferred<Response>();
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: (url, init) => {
+				if (String(url).endsWith("/return-status")) {
+					gateStarted.resolve();
+					return gateResponse.promise;
+				}
+				return fetch(url, init);
+			},
+			killFn: vi.fn(),
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		const handle = await adapter.startSession(
+			makeConfig({
+				returnHook: { bridgeToken: "test", mcpUrl: "http://localhost/mcp", forceBudget: 1 },
+			}),
+		);
+		sse.pushEvent("session.idle", { sessionID: "ses_fake123" });
+		const event = adapter.streamEvents(handle)[Symbol.asyncIterator]().next();
+		await gateStarted.promise;
+		sse.close();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		gateResponse.resolve(new Response("Please complete the task."));
+
+		expect(await event).toMatchObject({ value: { type: "error" } });
+		expect(fetch.mock.calls.filter(([url]) => String(url).includes("/prompt_async"))).toHaveLength(
+			1,
+		);
+		expect((await adapter.stopSession(handle)).outcome).toBe("crashed");
+	});
+
+	test("subscribes before sending an opening prompt that finishes immediately", async () => {
+		const sse = new FakeSseStream();
+		const fetch = makeFakeFetch(sse);
+		let subscribed = false;
+		let subscribedAtPrompt = false;
+		const adapter = new OpenCodeServeAdapter({
+			spawnFn: makeFakeSpawn(),
+			fetchFn: (url, init) => {
+				if (String(url).includes("/event?")) subscribed = true;
+				if (String(url).includes("/prompt_async")) {
+					subscribedAtPrompt = subscribed;
+					sse.pushEvent("session.idle", { sessionID: "ses_fake123" });
+				}
+				return fetch(url, init);
+			},
+			killFn: vi.fn(),
+			xdgConfigHome: xdgCfgDir,
+		});
+
+		const handle = await adapter.startSession(makeConfig());
+		expect(subscribedAtPrompt).toBe(true);
+		for await (const _ of adapter.streamEvents(handle)) {
+		}
+		expect((await adapter.stopSession(handle)).outcome).toBe("completed");
 	});
 
 	test("server auto-killed when last session ends", async () => {

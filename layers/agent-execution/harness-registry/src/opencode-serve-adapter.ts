@@ -39,7 +39,17 @@ interface ReturnGate {
 	readonly fetchFn: typeof globalThis.fetch;
 }
 
+interface ServeServer {
+	readonly child: ChildProcess;
+	readonly ready: Promise<string>;
+	readonly signal: AbortSignal;
+	close(error: Error): void;
+}
+
 interface ServeSession {
+	readonly server: ServeServer;
+	readonly serverUrl: string;
+	eventStreamClosed: boolean;
 	readonly opcodeSessionId: string;
 	/** The sandbox directory this session runs in (passed as ?directory= on every call). */
 	readonly sandboxPath: string;
@@ -48,7 +58,7 @@ interface ServeSession {
 	crashed: boolean;
 	readonly events: HarnessEvent[];
 	notifyStream: (() => void) | null;
-	resolveStop: ((result: SessionResult) => void) | null;
+	stopPromise?: Promise<SessionResult>;
 	readonly returnGate?: ReturnGate;
 	gateForceCount: number;
 	readonly configSessionId: string;
@@ -134,11 +144,9 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 	private readonly forceReturnCounts = new Map<string, number>();
 
 	// Shared serve process for this adapter instance
-	private serverProcess?: ChildProcess;
-	private serverUrl?: string;
-	private serverReadyPromise?: Promise<string>;
+	private server?: ServeServer;
 	private readonly xdgConfigHome: string;
-	/** Counts sessions currently alive; auto-kills server when it drops to zero. */
+	/** Counts in-flight starts and sessions with a handle. */
 	private activeSessionCount = 0;
 
 	private readonly abortTimeoutMs: number;
@@ -155,82 +163,91 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 	}
 
 	async startSession(config: SessionConfig): Promise<SessionHandle> {
-		const serverUrl = await this.ensureServer();
-		const params = new URLSearchParams({ directory: config.sandboxPath });
-
-		// Create session
-		const createRes = await this.fetchFn(`${serverUrl}/session?${params}`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: "{}",
-		});
-		if (!createRes.ok) {
-			throw new Error(`opencode /session create failed: ${createRes.status}`);
-		}
-		const createData = (await createRes.json()) as { id: string };
-		const opcodeSessionId = createData.id;
-
-		// Deliver the opening instruction
-		const instruction = config.instruction?.trim() || "proceed";
-		const model = parseModel(config.selectedModel);
-		const promptBody: Record<string, unknown> = {
-			parts: [{ type: "text", text: instruction }],
-		};
-		// @lore: prompt_async model uses modelID (not id); session create uses id
-		if (model) {
-			promptBody.model = { providerID: model.providerID, modelID: model.id };
-		}
-		const promptRes = await this.fetchFn(
-			`${serverUrl}/session/${opcodeSessionId}/prompt_async?${params}`,
-			{
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(promptBody),
-			},
-		);
-		if (!promptRes.ok) {
-			throw new Error(
-				`opencode /session/${opcodeSessionId}/prompt_async failed: ${promptRes.status}`,
-			);
-		}
-
+		// @lore: shared server lifetime — a pending start holds a slot before its first await
+		this.activeSessionCount++;
 		const sessionId = `opencode-serve-${nextSessionSeq++}`;
 		const sseAbort = new AbortController();
-		const returnGate: ReturnGate | undefined = config.returnHook
-			? {
-					bridgeToken: config.returnHook.bridgeToken,
-					mcpUrl: config.returnHook.mcpUrl,
-					forceBudget: config.returnHook.forceBudget,
-					fetchFn: this.fetchFn,
-				}
-			: undefined;
+		try {
+			const server = this.ensureServer();
+			const serverUrl = await server.ready;
+			server.signal.throwIfAborted();
+			const params = new URLSearchParams({ directory: config.sandboxPath });
 
-		const session: ServeSession = {
-			opcodeSessionId,
-			sandboxPath: config.sandboxPath,
-			done: false,
-			crashed: false,
-			events: [],
-			notifyStream: null,
-			resolveStop: null,
-			returnGate,
-			gateForceCount: 0,
-			configSessionId: config.sessionId,
-			modelTier: config.modelTier,
-			sseAbort,
-			assistantMessageIds: new Set(),
-			latestPartText: new Map(),
-			emittedToolPartIds: new Set(),
-			parsedModel: parseModel(config.selectedModel),
-		};
+			// Create session
+			const createRes = await this.fetchFn(`${serverUrl}/session?${params}`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: "{}",
+				signal: server.signal,
+			});
+			if (!createRes.ok) {
+				throw new Error(`opencode /session create failed: ${createRes.status}`);
+			}
+			const createData = (await createRes.json()) as { id: string };
+			const opcodeSessionId = createData.id;
+			server.signal.throwIfAborted();
 
-		this.sessions.set(sessionId, session);
-		this.activeSessionCount++;
+			const model = parseModel(config.selectedModel);
+			const session: ServeSession = {
+				server,
+				serverUrl,
+				eventStreamClosed: false,
+				opcodeSessionId,
+				sandboxPath: config.sandboxPath,
+				done: false,
+				crashed: false,
+				events: [],
+				notifyStream: null,
+				returnGate: config.returnHook && { ...config.returnHook, fetchFn: this.fetchFn },
+				gateForceCount: 0,
+				configSessionId: config.sessionId,
+				modelTier: config.modelTier,
+				sseAbort,
+				assistantMessageIds: new Set(),
+				latestPartText: new Map(),
+				emittedToolPartIds: new Set(),
+				parsedModel: model,
+			};
+			this.sessions.set(sessionId, session);
 
-		// Subscribe to the global SSE in background; session.idle signals done.
-		void this.subscribeSse(session, serverUrl);
+			// @lore: OpenCode events are live only — subscribe before the opening prompt can emit idle
+			await this.subscribeSse(session);
+			server.signal.throwIfAborted();
+			if (session.crashed)
+				throw new Error("OpenCode event stream closed before the opening prompt");
 
-		return { sessionId };
+			const instruction = config.instruction?.trim() || "proceed";
+			const promptBody: Record<string, unknown> = {
+				parts: [{ type: "text", text: instruction }],
+			};
+			// @lore: prompt_async model uses modelID (not id); session create uses id
+			if (model) {
+				promptBody.model = { providerID: model.providerID, modelID: model.id };
+			}
+			const promptRes = await this.fetchFn(
+				`${serverUrl}/session/${opcodeSessionId}/prompt_async?${params}`,
+				{
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(promptBody),
+					signal: sseAbort.signal,
+				},
+			);
+			if (!promptRes.ok) {
+				throw new Error(
+					`opencode /session/${opcodeSessionId}/prompt_async failed: ${promptRes.status}`,
+				);
+			}
+
+			server.signal.throwIfAborted();
+
+			return { sessionId };
+		} catch (error) {
+			sseAbort.abort();
+			this.sessions.delete(sessionId);
+			this.releaseSession();
+			throw error;
+		}
 	}
 
 	streamEvents(handle: SessionHandle): AsyncIterable<HarnessEvent> {
@@ -251,11 +268,10 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 				}
 
 				if (session.done) {
-					// In-process return gate: check bridge before allowing session to end.
-					if (session.returnGate) {
+					if (session.returnGate && !session.crashed && !session.stopPromise) {
 						const forceMessage = await checkGate(session);
-						if (forceMessage !== null) {
-							// Bridge blocked — send follow-up and keep streaming.
+						if (session.crashed) continue;
+						if (forceMessage !== null && !session.stopPromise) {
 							await sendFollowUp(session, forceMessage);
 							continue;
 						}
@@ -277,40 +293,45 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		})();
 	}
 
-	async stopSession(handle: SessionHandle): Promise<SessionResult> {
+	stopSession(handle: SessionHandle): Promise<SessionResult> {
 		const session = this.sessions.get(handle.sessionId);
-		if (!session) return { outcome: "crashed", tokenUsage: { byTier: {} } };
+		if (!session) return Promise.resolve({ outcome: "crashed", tokenUsage: { byTier: {} } });
 
-		if (session.done) {
-			return this.finishSession(handle.sessionId, session);
-		}
+		session.stopPromise ??= this.stopAndFinishSession(handle.sessionId, session);
+		return session.stopPromise;
+	}
 
-		if (this.serverUrl) {
+	private async stopAndFinishSession(
+		sessionId: string,
+		session: ServeSession,
+	): Promise<SessionResult> {
+		if ((!session.done || session.crashed) && !session.server.signal.aborted) {
 			const params = new URLSearchParams({ directory: session.sandboxPath });
 			// @lore: await the abort — the server can be killed right after, and an un-awaited fetch then rejects unhandled
 			try {
 				await Promise.race([
-					this.fetchFn(`${this.serverUrl}/session/${session.opcodeSessionId}/abort?${params}`, {
+					this.fetchFn(`${session.serverUrl}/session/${session.opcodeSessionId}/abort?${params}`, {
 						method: "POST",
+						signal: session.server.signal,
 					}),
 					new Promise<never>((_, reject) =>
 						setTimeout(() => reject(new Error("abort timed out")), this.abortTimeoutMs).unref(),
 					),
 				]);
 			} catch {
-				// Abort may fail when the server is being killed or the timeout fires — expected
+				// The abort can race with server shutdown.
 			}
 		}
 		session.sseAbort.abort();
-		session.done = true;
-		session.notifyStream?.();
-
-		return this.finishSession(handle.sessionId, session);
+		this.markDone(session);
+		return this.finishSession(sessionId, session);
 	}
 
 	async deliver(handle: SessionHandle, text: string): Promise<"delivered" | "unsupported"> {
 		const session = this.sessions.get(handle.sessionId);
-		if (!session || session.done || !this.serverUrl) return "unsupported";
+		if (!session || session.done || session.stopPromise || session.server.signal.aborted) {
+			return "unsupported";
+		}
 
 		const params = new URLSearchParams({ directory: session.sandboxPath });
 		const body: Record<string, unknown> = { parts: [{ type: "text", text }] };
@@ -320,14 +341,15 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		}
 		try {
 			const res = await this.fetchFn(
-				`${this.serverUrl}/session/${session.opcodeSessionId}/prompt_async?${params}`,
+				`${session.serverUrl}/session/${session.opcodeSessionId}/prompt_async?${params}`,
 				{
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify(body),
+					signal: session.sseAbort.signal,
 				},
 			);
-			if (res.ok) return "delivered";
+			if (res.ok && !session.sseAbort.signal.aborted && !session.stopPromise) return "delivered";
 			return "unsupported";
 		} catch {
 			return "unsupported";
@@ -362,57 +384,64 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 
 	// ── Private helpers ────────────────────────────────────────────────────────
 
-	/** Start the serve process or return the cached URL. */
-	private ensureServer(): Promise<string> {
-		if (this.serverUrl) return Promise.resolve(this.serverUrl);
-		if (this.serverReadyPromise) return this.serverReadyPromise;
+	private ensureServer(): ServeServer {
+		if (this.server) return this.server;
 
-		this.serverReadyPromise = new Promise<string>((resolve, reject) => {
-			const env = this.buildServerEnv();
-			const child = this.spawnFn("opencode", ["serve", "--port", "0"], {
-				env,
-				stdio: ["ignore", "pipe", "pipe"],
-				detached: false,
-			});
-
-			this.serverProcess = child;
-
-			let stdoutBuf = "";
-			const onStdout = (chunk: Buffer): void => {
-				stdoutBuf += chunk.toString();
-				// @lore: opencode serve announces the port on stdout; broader regex matches the actual binary output format
-				const m = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(stdoutBuf);
-				if (m?.[1]) {
-					this.serverUrl = m[1];
-					child.stdout?.off("data", onStdout);
-					resolve(this.serverUrl);
-				}
-			};
-			child.stdout?.on("data", onStdout);
-
-			child.on("exit", () => {
-				this.serverProcess = undefined;
-				this.serverUrl = undefined;
-				this.serverReadyPromise = undefined;
-				// Crash any sessions still running — they can no longer make progress.
-				for (const session of this.sessions.values()) {
-					if (!session.done) {
-						session.crashed = true;
-						session.sseAbort.abort();
-						this.markDone(session);
-					}
-				}
-			});
-
-			// Reject if not ready within 10s
-			const t = setTimeout(
-				() => reject(new Error("opencode serve: timed out waiting for port")),
-				10_000,
-			);
-			child.once("exit", () => clearTimeout(t));
+		const child = this.spawnFn("opencode", ["serve", "--port", "0"], {
+			env: this.buildServerEnv(),
+			stdio: ["ignore", "pipe", "pipe"],
+			detached: false,
 		});
+		let resolveReady!: (url: string) => void;
+		let rejectReady!: (error: Error) => void;
+		const ready = new Promise<string>((resolve, reject) => {
+			resolveReady = resolve;
+			rejectReady = reject;
+		});
+		const controller = new AbortController();
+		let stdoutBuf = "";
+		const onStdout = (chunk: Buffer): void => {
+			stdoutBuf += chunk.toString();
+			// @lore: OpenCode announces the ephemeral port on stdout
+			const url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(stdoutBuf)?.[1];
+			if (url) {
+				child.stdout?.off("data", onStdout);
+				clearTimeout(timeout);
+				resolveReady(url);
+			}
+		};
+		const server: ServeServer = {
+			child,
+			ready,
+			signal: controller.signal,
+			close: (error) => {
+				child.stdout?.off("data", onStdout);
+				clearTimeout(timeout);
+				rejectReady(error);
+				controller.abort(error);
+			},
+		};
+		const timeout = setTimeout(
+			() => this.killServer(new Error("OpenCode server timed out waiting for port")),
+			10_000,
+		);
+		this.server = server;
+		child.stdout?.on("data", onStdout);
+		child.on("error", (error) => this.closeServer(server, error));
+		child.once("exit", () => this.closeServer(server, new Error("OpenCode server exited")));
+		return server;
+	}
 
-		return this.serverReadyPromise;
+	private closeServer(server: ServeServer, error: Error): void {
+		// @lore: late child exit can arrive after a replacement starts — close only the owning server
+		if (this.server !== server) return;
+		this.server = undefined;
+		server.close(error);
+		for (const session of this.sessions.values()) {
+			if (session.server !== server) continue;
+			if (!(session.done || session.stopPromise)) this.crashSession(session, error.message);
+			session.sseAbort.abort();
+		}
 	}
 
 	private buildServerEnv(): Record<string, string> {
@@ -430,56 +459,54 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		return env;
 	}
 
-	private subscribeSse(session: ServeSession, serverUrl: string): Promise<void> {
+	private async subscribeSse(session: ServeSession): Promise<void> {
 		const params = new URLSearchParams({ directory: session.sandboxPath });
+		const res = await this.fetchFn(`${session.serverUrl}/event?${params}`, {
+			signal: session.sseAbort.signal,
+		});
+		if (!(res.ok && res.body)) {
+			throw new Error(`OpenCode event stream unavailable (HTTP ${res.status})`);
+		}
+		void this.readSse(session, res.body.getReader());
+	}
 
-		return (async () => {
-			try {
-				const res = await this.fetchFn(`${serverUrl}/event?${params}`, {
-					signal: session.sseAbort.signal,
-				});
-				const reader = res.body?.getReader();
-				if (!reader) {
-					this.markDone(session);
-					return;
-				}
+	private async readSse(
+		session: ServeSession,
+		reader: ReadableStreamDefaultReader<Uint8Array>,
+	): Promise<void> {
+		const decoder = new TextDecoder();
+		let buf = "";
+		try {
+			while (!session.sseAbort.signal.aborted) {
+				const { done, value } = await reader.read();
+				if (done || session.sseAbort.signal.aborted) break;
 
-				const decoder = new TextDecoder();
-				let buf = "";
+				buf += decoder.decode(value, { stream: true });
+				const lines = buf.split("\n");
+				buf = lines.pop() ?? "";
 
-				while (true) {
-					const { done, value } = await reader.read();
-					if (done) {
-						// SSE stream closed — treat as done (not crashed unless already flagged).
-						this.markDone(session);
-						break;
+				for (const line of lines) {
+					if (!line.startsWith("data: ")) continue;
+					try {
+						const raw = JSON.parse(line.slice(6)) as {
+							type: string;
+							properties?: unknown;
+						};
+						this.handleSseEvent(session, raw);
+					} catch {
+						// Skip unparseable lines.
 					}
-
-					buf += decoder.decode(value, { stream: true });
-					const lines = buf.split("\n");
-					buf = lines.pop() ?? "";
-
-					for (const line of lines) {
-						if (!line.startsWith("data: ")) continue;
-						try {
-							const raw = JSON.parse(line.slice(6)) as {
-								type: string;
-								properties?: unknown;
-							};
-							this.handleSseEvent(session, raw);
-						} catch {
-							// Skip unparseable lines
-						}
-					}
-				}
-			} catch (e) {
-				if ((e as Error).name !== "AbortError") {
-					// SSE stream failed unexpectedly — session cannot continue.
-					session.crashed = true;
-					this.markDone(session);
 				}
 			}
-		})();
+		} catch {
+			// Read failures have the same effect as a closed stream.
+		} finally {
+			reader.releaseLock();
+			session.eventStreamClosed = true;
+			if (!(session.done || session.stopPromise || session.sseAbort.signal.aborted)) {
+				this.crashSession(session, "OpenCode event stream closed before idle");
+			}
+		}
 	}
 
 	private handleSseEvent(session: ServeSession, raw: { type: string; properties?: unknown }): void {
@@ -495,14 +522,12 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 				break;
 			case "session.error": {
 				// Model/API failure (auth, context overflow, etc.) — session cannot continue.
-				session.crashed = true;
 				const errorObj = props.error as Record<string, unknown> | undefined;
 				const errorData = errorObj?.data as Record<string, unknown> | undefined;
 				const errorName =
 					typeof errorObj?.name === "string" ? errorObj.name : "OpenCodeSessionError";
 				const errorMsg = typeof errorData?.message === "string" ? errorData.message : errorName;
-				session.events.push({ type: "error", message: errorMsg, code: errorName });
-				this.markDone(session);
+				this.crashSession(session, errorMsg, errorName);
 				break;
 			}
 			case "message.updated": {
@@ -535,12 +560,24 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		}
 	}
 
-	/**
-	 * Send a follow-up prompt for the return gate (re-engage after block).
-	 * Resets `session.done = false`; the next `session.idle` ends the turn.
-	 */
+	private crashSession(
+		session: ServeSession,
+		message: string,
+		code = "OpenCodeTransportError",
+	): void {
+		if (session.crashed) return;
+		session.crashed = true;
+		// @lore: run orchestration reads crash events from the stream and metrics from stopSession
+		session.events.push({ type: "error", message, code });
+		this.markDone(session);
+	}
+
 	private async sendFollowUpPrompt(session: ServeSession, forceMessage: string): Promise<void> {
-		if (!this.serverUrl) return;
+		if (session.eventStreamClosed || session.server.signal.aborted) {
+			this.crashSession(session, "OpenCode return check needs a live event stream");
+			return;
+		}
+
 		session.done = false;
 		const params = new URLSearchParams({ directory: session.sandboxPath });
 		const body: Record<string, unknown> = { parts: [{ type: "text", text: forceMessage }] };
@@ -548,17 +585,20 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 			body.model = { providerID: session.parsedModel.providerID, modelID: session.parsedModel.id };
 		}
 		try {
-			await this.fetchFn(
-				`${this.serverUrl}/session/${session.opcodeSessionId}/prompt_async?${params}`,
+			const res = await this.fetchFn(
+				`${session.serverUrl}/session/${session.opcodeSessionId}/prompt_async?${params}`,
 				{
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify(body),
+					signal: session.sseAbort.signal,
 				},
 			);
-		} catch {
-			// Prompt delivery failed — allow session to proceed to end.
-			this.markDone(session);
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		} catch (error) {
+			if (!session.stopPromise) {
+				this.crashSession(session, `OpenCode follow-up prompt failed: ${String(error)}`);
+			}
 		}
 	}
 
@@ -576,6 +616,7 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 					"Content-Type": "application/json",
 				},
 				body: "{}",
+				signal: session.sseAbort.signal,
 			});
 			const text = (await response.text()).trim();
 			if (text) {
@@ -584,6 +625,9 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 				return text;
 			}
 		} catch {
+			if (session.server.signal.aborted && !session.stopPromise) {
+				this.crashSession(session, "OpenCode server stopped during the return check");
+			}
 			// Bridge unreachable — approve (drain-gate floor backstops)
 		}
 		return null;
@@ -592,24 +636,26 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 	private finishSession(sessionId: string, session: ServeSession): SessionResult {
 		this.forceReturnCounts.set(session.configSessionId, session.gateForceCount);
 		this.sessions.delete(sessionId);
-		// Decrement active count; auto-kill the shared server when no sessions remain.
-		if (this.activeSessionCount > 0) this.activeSessionCount--;
-		if (this.activeSessionCount === 0) this.killServer();
+		this.releaseSession();
 		return { outcome: session.crashed ? "crashed" : "completed", tokenUsage: { byTier: {} } };
 	}
 
-	/** Kill the shared serve process (called when no sessions remain, or at disposal). */
-	killServer(): void {
-		if (this.serverProcess?.pid !== undefined) {
+	private releaseSession(): void {
+		this.activeSessionCount--;
+		if (this.activeSessionCount === 0) this.killServer();
+	}
+
+	killServer(error = new Error("OpenCode server was stopped")): void {
+		const server = this.server;
+		if (!server) return;
+		this.closeServer(server, error);
+		if (server.child.pid !== undefined) {
 			try {
-				// @lore: SIGKILL not SIGTERM — opencode serve (Bun runtime) traps SIGTERM internally but never exits; SIGKILL is the only reliable kill.
-				this.killFn(this.serverProcess.pid, "SIGKILL");
+				// @lore: OpenCode's Bun process traps SIGTERM — SIGKILL ensures it exits
+				this.killFn(server.child.pid, "SIGKILL");
 			} catch {
-				// Already exited
+				// Already exited.
 			}
 		}
-		this.serverProcess = undefined;
-		this.serverUrl = undefined;
-		this.serverReadyPromise = undefined;
 	}
 }
