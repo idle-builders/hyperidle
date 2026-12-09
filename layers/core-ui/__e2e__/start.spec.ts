@@ -30,9 +30,9 @@ test("a fresh install starts at first start, and Start talking lands in the firs
 
 	await expect(page).toHaveURL(/\/conversations\/[^/?]+\?first=1$/);
 	await expect(page.getByRole("heading", { name: "Getting started" })).toBeVisible();
+	// No pre-made agent sends a hello — the thread starts empty.
 	const thread = page.getByRole("log", { name: "Messages" });
-	await expect(thread.getByText("Builder", { exact: true })).toBeVisible();
-	await expect(thread.getByText("Hi. What are you working on?", { exact: true })).toBeVisible();
+	await expect(thread.getByText("Builder", { exact: true })).toHaveCount(0);
 
 	// Without a reload, the new conversation stays live: the first start made you, and the page now
 	// listens as you, so a message written elsewhere lands here as it is written.

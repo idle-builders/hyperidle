@@ -5,8 +5,6 @@ import {
 	type ApiErrorResponse,
 	type EditUserInput,
 	type OpenUserInput,
-	type SendMessageInput,
-	type SendMessageOutput,
 	type ThreadView,
 	type UserView,
 } from "@hyperidle/domain-model";
@@ -20,23 +18,15 @@ import { runnerFor } from "../actions/compose.js";
 
 /**
  * First start, on a fresh install: no person has a row yet. Makes the person,
- * their team, their first agent, and the first conversation, where that agent
- * says hello.
- *
- * The hello is a real message the server writes as the agent, so the thread
- * holds what the person sees and the agent reads it back when it answers.
+ * their team, and the first conversation. No named agent is created — the
+ * person starts conversations with @claude.
  */
-const FIRST_AGENT = "Builder";
 const FIRST_THREAD = "Getting started";
 
 const START_SCHEMA = z.object({
 	name: z.string().trim().min(1).max(80),
 	company: z.string().trim().min(1).max(80),
 });
-
-function hello(): string {
-	return "Hi. What are you working on?";
-}
 
 function refuse(c: { json: (body: ApiErrorResponse, status: 400 | 409) => Response }) {
 	return (status: 400 | 409, error: string, code: ApiErrorResponse["code"]) =>
@@ -51,7 +41,6 @@ export function createStartRoutes(
 	const openUser = runnerFor<OpenUserInput, UserView>(actions, "open_user");
 	const editUser = runnerFor<EditUserInput, UserView>(actions, "edit_user");
 	const adjustThread = runnerFor<AdjustThreadInput, ThreadView>(actions, "adjust_thread");
-	const sendMessage = runnerFor<SendMessageInput, SendMessageOutput>(actions, "send_message");
 	const ctx = (actor: string): ActionContext => ({
 		actor,
 		db,
@@ -75,22 +64,8 @@ export function createStartRoutes(
 		if (!you) throw new Error("first start: the person was not made");
 		// The laptop's one person: the key this computer already holds becomes theirs.
 		await giveUserKey(db, you, c.req.header("X-API-Key") ?? "");
-		const agent = await editUser(ctx(you), {
-			kind: "ai",
-			name: FIRST_AGENT,
-			agentCategory: "individual",
-			ownerUserId: you,
-			teams: [company],
-		});
-		const agentId = agent.ok ? agent.data.user?.id : undefined;
-		if (!agentId) throw new Error("first start: the first agent was not made");
-		const thread = await adjustThread(ctx(you), { title: FIRST_THREAD, members: [agentId] });
+		const thread = await adjustThread(ctx(you), { title: FIRST_THREAD });
 		if (!thread.ok) throw new Error("first start: the first conversation was not made");
-		const said = await sendMessage(ctx(agentId), {
-			threadId: thread.data.thread.id,
-			text: hello(),
-		});
-		if (!said.ok) throw new Error("first start: the first agent could not say hello");
 		return c.json({ threadId: thread.data.thread.id });
 	});
 

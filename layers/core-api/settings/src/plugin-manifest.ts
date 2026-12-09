@@ -72,6 +72,8 @@ export interface ManifestWarning {
 export interface ParsedSkill {
 	readonly dirName: string;
 	readonly body: string;
+	/** The craft this skill is for, read from `discipline:` in SKILL.md YAML frontmatter; null when absent. */
+	readonly discipline: string | null;
 }
 
 /**
@@ -271,6 +273,27 @@ function readContainedFile(root: string, filePath: string): string | null {
 }
 
 /**
+ * Extract the value of a key from YAML frontmatter at the top of a markdown file.
+ * Only handles simple `key: value` lines. Returns null when the key is absent or
+ * the file has no frontmatter block.
+ */
+function frontmatterValue(body: string, key: string): string | null {
+	if (!body.startsWith("---\n")) return null;
+	const end = body.indexOf("\n---\n", 4);
+	if (end === -1) return null;
+	const block = body.slice(4, end);
+	const prefix = `${key}:`;
+	for (const line of block.split("\n")) {
+		const trimmed = line.trimStart();
+		if (trimmed.startsWith(prefix)) {
+			const val = trimmed.slice(prefix.length).trim();
+			return val || null;
+		}
+	}
+	return null;
+}
+
+/**
  * Scan the plugin's skills/ directory for immediate child dirs with SKILL.md.
  * Reads and returns each skill's content. Silently skips unparseable entries.
  */
@@ -298,7 +321,8 @@ function scanSkills(pluginRoot: string): ParsedSkill[] {
 		const body = readContainedFile(pluginRoot, join(skillDir, "SKILL.md"));
 		if (body === null) continue;
 
-		skills.push({ dirName, body });
+		const discipline = frontmatterValue(body, "discipline");
+		skills.push({ dirName, body, discipline });
 	}
 	return skills;
 }

@@ -2,7 +2,7 @@
 
 How a plugin adds to a running HyperIdle, and how the plugin service keeps track of what it added.
 
-Plugins are how the product gains opinions it does not ship with. The install itself ships empty — only the hidden `system:propagation` actor. First start (`/start`) makes one agent, Builder, with nine subscriptions, one per object event, and no prompt. Beyond that there is nothing else: no roster, no roles, no personas. A Designer, a Product Manager, a Document Librarian all arrive because somebody installed a plugin; the ones that ship with the app are listed on a team's page as available, one click from installed. A plugin brings its own agents and subscriptions; it never writes into another agent's.
+Plugins are how the product gains opinions it does not ship with. The install itself ships empty — only the hidden `system:propagation` actor. First start (`/start`) makes the person and their first conversation; no named agent is created. Everything else — agents, skill documents, subscriptions — arrives from a plugin. The ones that ship with the app are listed on a team's page as available, one click from installed. A plugin brings its own agents, documents and subscriptions; it never writes into another plugin's.
 
 ## One install per team
 
@@ -68,4 +68,4 @@ Nothing about a server is stored at install: the folder is the only copy, so an 
 The two that ship today:
 
 - `document-management` — the Document Librarian agent, decay/triage/retro subscriptions, and three skills.
-- `role-personas` — Builder, Designer, Product Manager, QA Engineer, Growth, Ops and Facilitator, each with its identity.
+- `discipline-skills` — craft guidance for seven disciplines: builder, designer, product manager, QA engineer, growth, ops and facilitator. No agents; each skill document carries its discipline and can be claimed or edited by the team.

@@ -309,62 +309,59 @@ describe("a fresh install, end to end", () => {
 		expect(teamB).not.toBe(teamA);
 
 		// Both bundled plugins are available to both people.
-		expect(availableIn(await search(adaId))).toEqual(["document-management", "role-personas"]);
-		expect(availableIn(await search(boId))).toEqual(["document-management", "role-personas"]);
+		expect(availableIn(await search(adaId))).toEqual(["discipline-skills", "document-management"]);
+		expect(availableIn(await search(boId))).toEqual(["discipline-skills", "document-management"]);
 
-		// Team A installs role-personas by name; team B still sees it available.
-		const installA = await installed(edit(adaId, bundled("role-personas", teamA)));
-		expect(installA.id).toBe(`role-personas@${teamA}`);
+		// Team A installs discipline-skills by name; team B still sees it available.
+		const installA = await installed(edit(adaId, bundled("discipline-skills", teamA)));
+		expect(installA.id).toBe(`discipline-skills@${teamA}`);
 		expect(availableIn(await search(adaId))).toEqual(["document-management"]);
-		expect(availableIn(await search(boId))).toEqual(["document-management", "role-personas"]);
+		expect(availableIn(await search(boId))).toEqual(["discipline-skills", "document-management"]);
 
-		const installB = await installed(edit(boId, bundled("role-personas", teamB)));
-		expect(installB.id).toBe(`role-personas@${teamB}`);
+		const installB = await installed(edit(boId, bundled("discipline-skills", teamB)));
+		expect(installB.id).toBe(`discipline-skills@${teamB}`);
 
-		// Fourteen agents, seven per team, each on the ready harness.
+		// discipline-skills brings 0 agents (skills only); only the assistant remains.
 		const teamAgents = async (teamId: string) =>
 			(await call<UserRow[]>(app, "search_users", { kind: "ai", teamId, status: "active" })).filter(
 				(a) => a.id !== assistantId,
 			);
-		const onA = await teamAgents(teamA);
-		const onB = await teamAgents(teamB);
-		expect(onA).toHaveLength(7);
-		expect(onB).toHaveLength(7);
+		expect(await teamAgents(teamA)).toHaveLength(0);
+		expect(await teamAgents(teamB)).toHaveLength(0);
 		const everyAgent = await call<UserRow[]>(app, "search_users", { kind: "ai", status: "active" });
-		expect(everyAgent.filter((a) => a.id !== assistantId)).toHaveLength(14);
-		for (const agent of [...onA, ...onB]) {
-			const opened = await call<UserView>(app, "open_user", { id: agent.id });
-			expect(opened.user?.id, agent.name).toBe(agent.id);
-		}
+		expect(everyAgent.filter((a) => a.id !== assistantId)).toHaveLength(0);
 
-		// Two rows, two install folders.
+		// Two install rows, two install folders.
 		const rows = await db.select().from(plugins);
 		expect(
 			rows
-				.filter((r) => r.name === "role-personas")
+				.filter((r) => r.name === "discipline-skills")
 				.map((r) => `${r.id} ${r.state}`)
 				.sort(),
-		).toEqual([`role-personas@${teamA} enabled`, `role-personas@${teamB} enabled`].sort());
-		expect(existsSync(join(pluginsBaseDir, `role-personas@${teamA}`, "plugin.json"))).toBe(true);
-		expect(existsSync(join(pluginsBaseDir, `role-personas@${teamB}`, "plugin.json"))).toBe(true);
+		).toEqual([`discipline-skills@${teamA} enabled`, `discipline-skills@${teamB} enabled`].sort());
+		expect(existsSync(join(pluginsBaseDir, `discipline-skills@${teamA}`, "plugin.json"))).toBe(
+			true,
+		);
+		expect(existsSync(join(pluginsBaseDir, `discipline-skills@${teamB}`, "plugin.json"))).toBe(
+			true,
+		);
 
 		// A name that is not one of the bundled plugins is refused, never read as a path.
-		const outside = await edit(adaId, bundled("../role-personas", teamA));
+		const outside = await edit(adaId, bundled("../discipline-skills", teamA));
 		expect(outside.ok).toBe(false);
 		if (!outside.ok) expect(outside.problems[0]?.code).toBe("install_failed");
 
 		// Removing team A's install leaves team B's.
-		await installed(edit(adaId, { id: `role-personas@${teamA}`, remove: true }));
+		await installed(edit(adaId, { id: `discipline-skills@${teamA}`, remove: true }));
 		expect(await teamAgents(teamA)).toHaveLength(0);
-		expect(await teamAgents(teamB)).toHaveLength(7);
+		expect(await teamAgents(teamB)).toHaveLength(0);
 		expect(installsIn(await search(boId, { state: "enabled" }))).toEqual([
-			`role-personas@${teamB}`,
+			`discipline-skills@${teamB}`,
 		]);
-		// Both see role-personas available: Ada's team (global) no longer has it;
-		// Bo's own team has it installed but the global team is now in viewerTeamIds
-		// and doesn't have it — so it's available to install on the global team.
-		expect(availableIn(await search(adaId))).toContain("role-personas");
-		expect(availableIn(await search(boId))).toContain("role-personas");
+		// Both see discipline-skills available: Ada's team no longer has it;
+		// Bo's own team has it installed but the global team doesn't — available there.
+		expect(availableIn(await search(adaId))).toContain("discipline-skills");
+		expect(availableIn(await search(boId))).toContain("discipline-skills");
 
 		// Ada's team installs document-management; its librarian lands on that team.
 		const dmInstall = await installed(edit(adaId, bundled("document-management", teamA)));

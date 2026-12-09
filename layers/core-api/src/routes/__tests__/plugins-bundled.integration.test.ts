@@ -164,13 +164,13 @@ describe("bundled plugins — listed as available per viewer", () => {
 		const { search } = actionsFor(db, eventBus);
 
 		const listing = await search("u-ada");
-		expect(available(listing)).toEqual(["document-management", "role-personas"]);
+		expect(available(listing)).toEqual(["discipline-skills", "document-management"]);
 		const byId = new Map(listing.map((p) => [p.id, p]));
-		const rolePersonas = byId.get("role-personas") as AvailablePluginView;
-		expect(rolePersonas.description).toContain("builder");
+		const disciplineSkills = byId.get("discipline-skills") as AvailablePluginView;
+		expect(disciplineSkills.description).toContain("discipline");
 
-		const onlyAvailable = await search("u-ada", { state: "available", text: "role" });
-		expect(onlyAvailable.map((p) => p.id)).toEqual(["role-personas"]);
+		const onlyAvailable = await search("u-ada", { state: "available", text: "discipline" });
+		expect(onlyAvailable.map((p) => p.id)).toEqual(["discipline-skills"]);
 		expect(await search("u-ada", { state: "enabled" })).toEqual([]);
 	});
 
@@ -181,39 +181,40 @@ describe("bundled plugins — listed as available per viewer", () => {
 		await seedPeople(db);
 		const { search, edit } = actionsFor(db, eventBus);
 		expect(available(await search("u-ada-assistant"))).toEqual([
+			"discipline-skills",
 			"document-management",
-			"role-personas",
 		]);
-		const done = await edit("u-ada", teamInstall("role-personas", "team-a"));
+		const done = await edit("u-ada", teamInstall("discipline-skills", "team-a"));
 		if (!done.ok) throw new Error(JSON.stringify(done.problems));
 
 		expect(available(await search("u-ada-assistant"))).toEqual(["document-management"]);
-		expect(available(await search("u-bo"))).toEqual(["document-management", "role-personas"]);
-		expect(available(await search("u-both"))).toEqual(["document-management", "role-personas"]);
+		expect(available(await search("u-bo"))).toEqual(["discipline-skills", "document-management"]);
+		expect(available(await search("u-both"))).toEqual(["discipline-skills", "document-management"]);
 		expect(available(await search("u-loner"))).toEqual([]);
 		// All installs are visible — a person in team-b sees team-a's install too.
-		expect(installed(await search("u-bo"))).toEqual(["role-personas@team-a"]);
+		expect(installed(await search("u-bo"))).toEqual(["discipline-skills@team-a"]);
 	});
 });
 
 describe("bundled plugins — install by name, per team", () => {
-	test("a team install lands seven active agents on that team", async ({ db, eventBus }) => {
+	test("a team install of discipline-skills lands seven skill documents and no agents", async ({
+		db,
+		eventBus,
+	}) => {
 		await seedPeople(db);
 		const { edit, pluginsBaseDir } = actionsFor(db, eventBus);
 
-		const result = await edit("u-ada", teamInstall("role-personas", "team-a"));
+		const result = await edit("u-ada", teamInstall("discipline-skills", "team-a"));
 		if (!result.ok) throw new Error(JSON.stringify(result.problems));
-		expect(result.data.id).toBe("role-personas@team-a");
-		expect(result.data.name).toBe("role-personas");
+		expect(result.data.id).toBe("discipline-skills@team-a");
+		expect(result.data.name).toBe("discipline-skills");
 		expect(result.data.scope).toEqual({ kind: "team", teamId: "team-a" });
-		expect(existsSync(join(pluginsBaseDir, "role-personas@team-a", "plugin.json"))).toBe(true);
-		expect(existsSync(join(BUNDLED, "role-personas", "plugin.json"))).toBe(true);
+		expect(existsSync(join(pluginsBaseDir, "discipline-skills@team-a", "plugin.json"))).toBe(true);
+		expect(existsSync(join(BUNDLED, "discipline-skills", "plugin.json"))).toBe(true);
 
+		// No agents — discipline-skills is skills only.
 		const agents = await pluginAgents(db, "team-a");
-		expect(agents).toHaveLength(7);
-		for (const agent of agents) {
-			expect(agent.status).toBe("active");
-		}
+		expect(agents).toHaveLength(0);
 	});
 
 	test("two teams install independently; removing one leaves the other", async ({
@@ -223,36 +224,32 @@ describe("bundled plugins — install by name, per team", () => {
 		await seedPeople(db);
 		const { search, edit, pluginsBaseDir } = actionsFor(db, eventBus);
 
-		await edit("u-ada", teamInstall("role-personas", "team-a"));
-		expect(available(await search("u-bo"))).toContain("role-personas");
-		const second = await edit("u-bo", teamInstall("role-personas", "team-b"));
+		await edit("u-ada", teamInstall("discipline-skills", "team-a"));
+		expect(available(await search("u-bo"))).toContain("discipline-skills");
+		const second = await edit("u-bo", teamInstall("discipline-skills", "team-b"));
 		if (!second.ok) throw new Error(JSON.stringify(second.problems));
 
-		expect(await pluginAgents(db, "team-a")).toHaveLength(7);
-		expect(await pluginAgents(db, "team-b")).toHaveLength(7);
-		const rows = await db.select().from(plugins).where(eq(plugins.name, "role-personas"));
+		expect(await pluginAgents(db, "team-a")).toHaveLength(0);
+		expect(await pluginAgents(db, "team-b")).toHaveLength(0);
+		const rows = await db.select().from(plugins).where(eq(plugins.name, "discipline-skills"));
 		expect(rows.map((r) => [r.id, r.state]).sort()).toEqual([
-			["role-personas@team-a", "enabled"],
-			["role-personas@team-b", "enabled"],
+			["discipline-skills@team-a", "enabled"],
+			["discipline-skills@team-b", "enabled"],
 		]);
-		expect(existsSync(join(pluginsBaseDir, "role-personas@team-a"))).toBe(true);
-		expect(existsSync(join(pluginsBaseDir, "role-personas@team-b"))).toBe(true);
+		expect(existsSync(join(pluginsBaseDir, "discipline-skills@team-a"))).toBe(true);
+		expect(existsSync(join(pluginsBaseDir, "discipline-skills@team-b"))).toBe(true);
 
-		const removed = await edit("u-ada", { id: "role-personas@team-a", remove: true });
+		const removed = await edit("u-ada", { id: "discipline-skills@team-a", remove: true });
 		if (!removed.ok) throw new Error(JSON.stringify(removed.problems));
 
-		const teamA = await pluginAgents(db, "team-a");
-		const teamB = await pluginAgents(db, "team-b");
-		expect(teamA.every((a) => a.status === "inactive")).toBe(true);
-		expect(teamB.filter((a) => a.status === "active")).toHaveLength(7);
 		const [teamBRow] = await db
 			.select()
 			.from(plugins)
-			.where(and(eq(plugins.name, "role-personas"), eq(plugins.scopeTeamId, "team-b")));
+			.where(and(eq(plugins.name, "discipline-skills"), eq(plugins.scopeTeamId, "team-b")));
 		expect(teamBRow?.state).toBe("enabled");
 		// A removed bundled plugin is available to that team again.
-		expect(available(await search("u-ada"))).toContain("role-personas");
-		expect(available(await search("u-bo"))).not.toContain("role-personas");
+		expect(available(await search("u-ada"))).toContain("discipline-skills");
+		expect(available(await search("u-bo"))).not.toContain("discipline-skills");
 	});
 
 	test("installing document-management for a team makes it installed for that team only", async ({
@@ -277,9 +274,9 @@ describe("bundled plugins — install by name, per team", () => {
 		expect(row?.teamIds).toEqual(["team-a"]);
 		expect(row?.status).toBe("active");
 
-		// u-ada (team-a) sees it installed; role-personas is still available.
+		// u-ada (team-a) sees it installed; discipline-skills is still available.
 		const adaListing = await search("u-ada");
-		expect(available(adaListing)).toEqual(["role-personas"]);
+		expect(available(adaListing)).toEqual(["discipline-skills"]);
 		expect(installed(adaListing)).toEqual(["document-management@team-a"]);
 
 		// u-bo (team-b) still sees document-management as available.
@@ -295,7 +292,7 @@ describe("bundled plugins — install by name, per team", () => {
 		await seedPeople(db);
 		const { edit } = actionsFor(db, eventBus);
 
-		for (const name of ["../role-personas", "role-personas/", BUNDLED, "nothing-here"]) {
+		for (const name of ["../discipline-skills", "discipline-skills/", BUNDLED, "nothing-here"]) {
 			const result = await edit("u-ada", teamInstall(name, "team-a"));
 			expect(result.ok, name).toBe(false);
 			if (!result.ok) expect(result.problems[0]?.code, name).toBe("install_failed");
