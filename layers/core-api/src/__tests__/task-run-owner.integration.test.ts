@@ -159,6 +159,8 @@ describe("edit_task{startRun:true} — run row creation and task ownership", () 
 			.from(inbox)
 			.where(and(eq(inbox.objectId, id), eq(inbox.reason, "task_run")));
 		expect(new Set(wakes.map((row) => row.userId))).toEqual(new Set(["named-agent", ownerAgentId]));
+		const [namedAgent] = await db.select().from(users).where(eq(users.id, "named-agent"));
+		expect(namedAgent?.status).toBe("active");
 	});
 
 	test("startRun on a task a live run owns is refused; a retired run can be replaced", async ({
@@ -256,6 +258,45 @@ describe("edit_task{startRun:true} — run row creation and task ownership", () 
 			data: { task: { ownerAgentId: run!.id, title: "After" } },
 		});
 	});
+
+	for (const [name, change, status] of [
+		["a field edit keeps the run", { title: "Renamed" }, "active"],
+		["done retires the run", { state: "done" }, "retired"],
+		["a new owner retires the run", { ownerAgentId: "next-agent" }, "retired"],
+	] as const) {
+		test(`hand-over of a run's own task: ${name}`, async ({ db, app, asPerson }) => {
+			const teamId = "run-owner-retire";
+			await seedWorld(db, teamId, asPerson);
+			await db.insert(users).values({
+				id: "next-agent",
+				kind: "ai",
+				name: "Next",
+				role: "agent",
+				status: "active",
+				createdAt: NOW,
+			});
+			await db.insert(userTeams).values({ userId: "next-agent", teamId });
+			const started = await editTaskRequest(app, {
+				teamId,
+				title: "Run-owned task",
+				startRun: true,
+				state: "accepted",
+			});
+			const task = (started.json as { data: { task: { id: string; ownerAgentId: string } } }).data
+				.task;
+
+			const edited = await editTaskRequest(app, { id: task.id, ...change });
+
+			expect(edited.status).toBe(200);
+			const [run] = await db.select().from(users).where(eq(users.id, task.ownerAgentId));
+			expect(run?.status).toBe(status);
+			const stops = await db
+				.select()
+				.from(inbox)
+				.where(and(eq(inbox.userId, task.ownerAgentId), eq(inbox.reason, "task_stop")));
+			expect(stops.map((stop) => stop.objectId)).toEqual(status === "retired" ? [task.id] : []);
+		});
+	}
 
 	test("startRun + ownerAgentId together is refused (start_run_exclusive)", async ({
 		db,

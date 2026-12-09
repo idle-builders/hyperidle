@@ -1,9 +1,13 @@
-import { type HarnessEvent, isRequiredReturnAction } from "@hyperidle/harness-protocol";
+import { type HarnessEvent, isAsk, isRequiredReturnAction } from "@hyperidle/harness-protocol";
 import type { EnforcementEntry, EnforcementRegistry } from "./enforcement-registry.js";
 
 interface ReturnGate {
 	observe(event: HarnessEvent): void;
 	readonly returned: boolean;
+	/** The run asked (a review or a question) and waits on the answer in the same session. */
+	readonly waiting: boolean;
+	/** The answer reached the session: the wait is over and the next turn must return again. */
+	resumed(): (() => void) | undefined;
 }
 
 interface ReturnEnforcement extends EnforcementRegistry {
@@ -11,7 +15,11 @@ interface ReturnEnforcement extends EnforcementRegistry {
 	 * `requiredReturnActions` narrows the predicate: only a tool call naming one of these flips `returned`. Absent = any member of the closed return set.
 	 * `taskId` — session's own task id; closed over for `edit_task`'s own-task gate. Absent for a task-free session.
 	 */
-	createGate(requiredReturnActions?: readonly string[], taskId?: string): ReturnGate;
+	createGate(
+		requiredReturnActions?: readonly string[],
+		taskId?: string,
+		ownerAgentId?: string,
+	): ReturnGate;
 	observe(gate: ReturnGate, event: HarnessEvent): void;
 	evaluate(
 		gate: ReturnGate,
@@ -35,19 +43,38 @@ export function createReturnEnforcement(): ReturnEnforcement {
 		unregister(sessionId) {
 			entries.delete(sessionId);
 		},
-		createGate(requiredReturnActions, taskId) {
+		createGate(requiredReturnActions, taskId, ownerAgentId) {
 			let returned = false;
+			let waiting = false;
 			return {
 				observe(event) {
-					if (
-						event.type === "tool_call" &&
-						isRequiredReturnAction(event.toolName, requiredReturnActions, event.args, taskId)
+					if (event.type !== "tool_call") return;
+					if (isAsk(event.toolName, event.args)) {
+						waiting = true;
+					} else if (
+						isRequiredReturnAction(
+							event.toolName,
+							requiredReturnActions,
+							event.args,
+							taskId,
+							ownerAgentId,
+						)
 					) {
 						returned = true;
+						waiting = false;
 					}
 				},
 				get returned() {
 					return returned;
+				},
+				get waiting() {
+					return waiting;
+				},
+				resumed() {
+					waiting = false;
+					return () => {
+						if (!returned) waiting = true;
+					};
 				},
 			};
 		},
@@ -55,7 +82,10 @@ export function createReturnEnforcement(): ReturnEnforcement {
 			gate.observe(event);
 		},
 		evaluate(gate, endReason) {
-			return endReason !== "completed" || gate.returned ? "returned" : "not_returned";
+			// A waiting run asked and ended its turn on purpose; the answer brings it back.
+			return endReason !== "completed" || gate.returned || gate.waiting
+				? "returned"
+				: "not_returned";
 		},
 	};
 }

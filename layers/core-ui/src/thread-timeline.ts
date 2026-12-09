@@ -231,3 +231,33 @@ export function stepFrom(tool: string, args: string): string {
 			return name;
 	}
 }
+
+/**
+ * What the banner of a running agent says. A run with an open review or question in the thread
+ * is waiting on its answer, not working. `messages` oldest first; `who` names a person.
+ */
+export function runBanner(
+	agentId: string,
+	messages: readonly Message[],
+	who: (id: string) => string,
+	you: string,
+	startedAt: string | null,
+): string {
+	const agent = who(agentId);
+	const ask = [...messages]
+		.reverse()
+		.find(
+			(m) =>
+				m.senderId === agentId &&
+				startedAt !== null &&
+				Date.parse(m.createdAt) >= Date.parse(startedAt) &&
+				(m.type === "review" || m.type === "questionnaire"),
+		);
+	if (!ask || ask.resolvedAt !== null || ask.redactedAt !== null)
+		return `${agent} is working on this`;
+	if (ask.type === "questionnaire") return `${agent} is waiting for an answer`;
+	const reviewer = (ask.payload as ReviewPayload).reviewer;
+	return reviewer === undefined || reviewer === you
+		? `${agent} is waiting for your review`
+		: `${agent} is waiting for ${who(reviewer)}'s review`;
+}

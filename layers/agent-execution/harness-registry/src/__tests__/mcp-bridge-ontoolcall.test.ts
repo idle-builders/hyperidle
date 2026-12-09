@@ -21,7 +21,7 @@ test.each([
 		calls: [[{ toolName: "send_message", args: {} }]],
 	},
 ])(
-	"reports only successful calls after a $name tool result",
+	"reports only successful calls from both clients after a $name tool result",
 	async ({ result, payload, calls }) => {
 		const onToolCall = vi.fn();
 		const handler = async () => result;
@@ -44,22 +44,24 @@ test.each([
 		});
 		const app = new Hono();
 		app.route("/api", bridge.router);
-		const client = new Client({ name: "test", version: "1.0" });
+		const clients = ["first", "reconnected"].map((name) => new Client({ name, version: "1.0" }));
 		try {
-			await client.connect(
-				new StreamableHTTPClientTransport(new URL(url), {
-					fetch: async (url, init) => app.request(url, init),
-				}),
-			);
-			const response = CallToolResultSchema.parse(
-				await client.callTool({ name: "send_message", arguments: {} }),
-			);
+			for (const client of clients) {
+				await client.connect(
+					new StreamableHTTPClientTransport(new URL(url), {
+						fetch: async (url, init) => app.request(url, init),
+					}),
+				);
+				const response = CallToolResultSchema.parse(
+					await client.callTool({ name: "send_message", arguments: {} }),
+				);
 
-			expect(response.isError ?? false).toBe(!result.success);
-			expect(JSON.parse(TextContentSchema.parse(response.content[0]).text)).toEqual(payload);
-			expect(onToolCall.mock.calls).toEqual(calls);
+				expect(response.isError ?? false).toBe(!result.success);
+				expect(JSON.parse(TextContentSchema.parse(response.content[0]).text)).toEqual(payload);
+			}
+			expect(onToolCall.mock.calls).toEqual([...calls, ...calls]);
 		} finally {
-			await client.close();
+			await Promise.all(clients.map((client) => client.close()));
 			await bridge.close(token);
 		}
 	},

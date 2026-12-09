@@ -7,13 +7,18 @@
  * LOCAL-ONLY LANE — needs real codex binary + ChatGPT subscription auth.
  */
 
-import type { HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
+import {
+	type HarnessEvent,
+	mcpNamespacedToolName,
+	type SessionConfig,
+} from "@hyperidle/harness-protocol";
 import { ensureSandboxGitRepo } from "@hyperidle/run-orchestration";
 import { describe, expect, test } from "vitest";
 import { CodexAppServerAdapter } from "../codex-app-server-adapter.js";
 import { createHarnessSandbox, requireHarnessAuthed } from "./harness-sandbox.js";
 import { HARNESS_TEST_MODELS, requireHarness } from "./require-harness.js";
 import { trackHarnessSessions } from "./session-handle-tracker.js";
+import { driveWaitingRun, waitingRunBreaks } from "./waiting-run.js";
 
 const { track } = trackHarnessSessions();
 
@@ -76,4 +81,32 @@ describe("CodexAppServerAdapter deliver (real binary)", () => {
 			await sandbox.cleanup();
 		}
 	}, 120_000);
+
+	test("a waiting run keeps its session, takes the answer, and resumes by id after a kill", async () => {
+		await requireHarnessAuthed("codex");
+		const sandbox = createHarnessSandbox("codex-appserver-waiting");
+		try {
+			await ensureSandboxGitRepo(sandbox.path);
+			const seen = await driveWaitingRun({
+				makeAdapter: () => new CodexAppServerAdapter(),
+				config: {
+					sessionId: `codex-wait-${Math.random().toString(36).slice(2, 10)}`,
+					sandboxPath: sandbox.path,
+					assembledPrompt: "You are a test assistant.",
+					modelTier: "workhorse",
+					tools: [],
+					selectedModel: HARNESS_TEST_MODELS.codex.model,
+				},
+				track,
+				connect: async ({ url, token }) => ({
+					mcpConnectionInfo: { url, token },
+					mcpTokenEnv: { HYPERIDLE_MCP_TOKEN: token },
+				}),
+				toolName: mcpNamespacedToolName,
+			});
+			expect(waitingRunBreaks(seen)).toEqual([]);
+		} finally {
+			await sandbox.cleanup();
+		}
+	}, 300_000);
 });

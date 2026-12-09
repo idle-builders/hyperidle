@@ -7,6 +7,7 @@ import {
 	loadMovedAwayAgentIds,
 	markAgentRunnerKeyMovedAway,
 	persistAgentRunnerKey,
+	releaseAgentRunnerKey,
 	type SessionReporter,
 	stopSessionRun,
 } from "@hyperidle/run-orchestration";
@@ -246,23 +247,35 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 		}
 	}
 
-	async function workInbox(agentId: string): Promise<void> {
+	async function workInbox(agentId: string): Promise<boolean> {
 		for (;;) {
 			const key = keys.get(agentId);
-			if (!key || stopped) return;
+			if (!key || stopped) return false;
 			const self = await deps.door.call<UserView>(key, "open_user", { unread: true });
-			if (!self.ok) return;
+			if (!self.ok) return false;
+			const retiredRun = self.data.user?.run === true && self.data.user.status === "retired";
 			const rows = self.data.inbox ?? [];
 			let acted = 0;
 			for (const row of rows) {
-				if (stopped) return;
-				if (await tryRow(agentId, key, self.data, row)) {
+				if (stopped) return false;
+				if (
+					(retiredRun && row.reason !== "task_stop") ||
+					(await tryRow(agentId, key, self.data, row))
+				) {
 					await deps.door.call(key, "edit_user", { id: agentId, inbox: { read: [row.id] } });
 					acted++;
 				}
 			}
 			// A page with nothing done is rows still failing or waiting: the next pass looks again.
-			if (rows.length < INBOX_PAGE || acted === 0) return;
+			if (rows.length < INBOX_PAGE || acted === 0) {
+				if (!retiredRun || acted !== rows.length) return false;
+				const active = await listSessions(deps.db, {
+					agentIds: [agentId],
+					state: "active",
+					limit: 1,
+				});
+				return active.length === 0;
+			}
 		}
 	}
 
@@ -278,8 +291,9 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 				again.delete(agentId);
 				// Snapshot the key before the pass so a concurrent takeAgent() can be detected.
 				const keyAtPassStart = keys.get(agentId);
+				let retired = false;
 				try {
-					await workInbox(agentId);
+					retired = await workInbox(agentId);
 				} catch (error) {
 					if (error instanceof DoorError && error.status === 401) {
 						// If takeAgent() updated the key concurrently, the new key is valid — run again
@@ -305,12 +319,19 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 				// Best-effort cleanup: remove worktrees for tasks core says are finished.
 				const key = keys.get(agentId);
 				if (key) {
-					cleanupFinishedTaskWorktrees(deps.db, agentId, deps.door, key).catch((err: unknown) => {
-						logger.warn("cleanupFinishedTaskWorktrees failed", {
-							agentId,
-							error: err instanceof Error ? err.message : String(err),
-						});
-					});
+					const cleanup = cleanupFinishedTaskWorktrees(deps.db, agentId, deps.door, key).catch(
+						(err: unknown) => {
+							logger.warn("cleanupFinishedTaskWorktrees failed", {
+								agentId,
+								error: err instanceof Error ? err.message : String(err),
+							});
+						},
+					);
+					if (retired && key === keyAtPassStart) {
+						await cleanup;
+						await releaseAgentRunnerKey(deps.db, agentId, key);
+						if (keys.get(agentId) === key) dropAgent(agentId);
+					}
 				}
 			} while (again.has(agentId) && !stopped);
 		})().finally(() => draining.delete(agentId));

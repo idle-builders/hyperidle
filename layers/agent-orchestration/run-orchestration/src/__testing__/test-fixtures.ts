@@ -137,7 +137,13 @@ export function buildRunningHarnessPorts(
 				unregister: vi.fn(),
 			},
 			createReturnGate:
-				options.createReturnGate ?? (() => ({ observe: () => undefined, returned: false })),
+				options.createReturnGate ??
+				(() => ({
+					observe: () => undefined,
+					returned: false,
+					waiting: false,
+					resumed: () => undefined,
+				})),
 			evaluateReturn: options.evaluateReturn ?? (() => "returned" as const),
 			provisionReturnHook: async () => undefined,
 			writeCliMcpConfig: neverCalled("harnessRuntime.writeCliMcpConfig"),

@@ -30,7 +30,7 @@ interface SessionRunEntry {
 	 * Pre-bound to the session's handle by the provisioner; returns "unsupported"
 	 * when the adapter doesn't support in-flight delivery.
 	 */
-	readonly deliver?: (text: string) => Promise<"delivered" | "unsupported">;
+	readonly deliver?: (text: string, isAnswer: boolean) => Promise<"delivered" | "unsupported">;
 	/** Agent id — used as the secondary index key for deliverToConversation. */
 	readonly agentId?: string;
 	/** Thread id — used as the secondary index key for deliverToConversation. */
@@ -104,11 +104,12 @@ async function abort(sessionId: string, reason: SessionAbortReason): Promise<boo
 async function deliverToSession(
 	sessionId: string,
 	text: string,
+	isAnswer = true,
 ): Promise<"delivered" | "unsupported" | "not_found"> {
 	const entry = entries.get(sessionId);
 	if (!entry) return "not_found";
 	if (!entry.deliver) return "unsupported";
-	return await entry.deliver(text);
+	return await entry.deliver(text, isAnswer);
 }
 
 /**
@@ -122,7 +123,7 @@ async function deliverToConversation(
 ): Promise<"delivered" | "unsupported" | "not_found"> {
 	const sessionId = conversationIndex.get(`${agentId}:${threadId}`);
 	if (sessionId === undefined) return "not_found";
-	return await deliverToSession(sessionId, text);
+	return await deliverToSession(sessionId, text, false);
 }
 
 export const sessionRunRegistry = {

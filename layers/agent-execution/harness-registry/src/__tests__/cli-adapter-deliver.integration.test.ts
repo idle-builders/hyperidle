@@ -8,7 +8,13 @@
  * LOCAL-ONLY LANE — needs real claude binary + auth.
  */
 
-import type { HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+	type HarnessEvent,
+	mcpNamespacedToolName,
+	type SessionConfig,
+} from "@hyperidle/harness-protocol";
 import { describe, expect, test } from "vitest";
 import { CliHarnessAdapter } from "../cli-harness-adapter.js";
 import {
@@ -19,6 +25,7 @@ import {
 import { productionCliConfig } from "./production-cli-config.js";
 import { HARNESS_TEST_MODELS, requireHarness } from "./require-harness.js";
 import { trackHarnessSessions } from "./session-handle-tracker.js";
+import { driveWaitingRun, waitingRunBreaks } from "./waiting-run.js";
 
 const { track } = trackHarnessSessions();
 
@@ -82,4 +89,35 @@ describe("CLI adapter deliver (real binary, claude only)", () => {
 			await sandbox.cleanup();
 		}
 	}, 120_000);
+
+	test("a waiting run keeps its session, takes the answer, and resumes by id after a kill", async () => {
+		await requireHarnessAuthed("claude");
+		const sandbox = createHarnessSandbox("cli-adapter-waiting-claude");
+		provisionClaudeSandbox(sandbox.path);
+		try {
+			const seen = await driveWaitingRun({
+				makeAdapter: () => new CliHarnessAdapter(productionCliConfig("claude")),
+				config: {
+					sessionId: `cli-wait-${Math.random().toString(36).slice(2, 10)}`,
+					sandboxPath: sandbox.path,
+					assembledPrompt: "You are a test assistant.",
+					modelTier: "workhorse",
+					tools: [],
+					selectedModel: HARNESS_TEST_MODELS.claude.model,
+				},
+				track,
+				connect: async ({ url }) => {
+					writeFileSync(
+						join(sandbox.path, ".mcp.json"),
+						JSON.stringify({ mcpServers: { hyperidle: { type: "http", url } } }),
+					);
+					return {};
+				},
+				toolName: mcpNamespacedToolName,
+			});
+			expect(waitingRunBreaks(seen)).toEqual([]);
+		} finally {
+			await sandbox.cleanup();
+		}
+	}, 300_000);
 });

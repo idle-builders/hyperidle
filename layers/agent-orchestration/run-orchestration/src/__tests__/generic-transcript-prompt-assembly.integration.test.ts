@@ -241,7 +241,7 @@ describe("generic transcript delivery", () => {
 		expect(captured.sessionConfig?.requiredReturnActions).toEqual(["send_message"]);
 	});
 
-	test("a task_run session (has a taskId) with a transcript does NOT get requiredReturnActions:['send_message'] — the full set still satisfies", async ({
+	test("a task_run session (has a taskId) with a transcript must hand its task over: requiredReturnActions:['edit_task']", async ({
 		db,
 		runnerDb,
 	}) => {
@@ -266,7 +266,7 @@ describe("generic transcript delivery", () => {
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);
 
-		expect(captured.sessionConfig?.requiredReturnActions).toBeUndefined();
+		expect(captured.sessionConfig?.requiredReturnActions).toEqual(["edit_task"]);
 	});
 
 	test("a subscription wake (task-free, no calling thread) gets requiredReturnActions:['return_status'], never send_message", async ({

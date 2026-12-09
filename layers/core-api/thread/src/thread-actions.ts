@@ -871,6 +871,35 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			if (reviewTaskId !== null) {
 				body.payload = { ...body.payload, taskId: reviewTaskId };
 			}
+			// A reviewer that is not a user leaves a review nobody in the app can answer.
+			const reviewer = input.review?.reviewer;
+			const reviewerRow =
+				reviewer !== undefined ? await deps.users.getUserById(ctx.db, reviewer) : undefined;
+			// Only a human may give a verdict, so a review addressed to an agent would wait forever.
+			if (reviewerRow && reviewerRow.kind !== "human") {
+				return {
+					ok: false,
+					problems: [
+						{
+							code: "reviewer_not_human",
+							message: `${reviewerRow.name} is an agent and cannot give a verdict. Address the review to a person — or leave reviewer out so anyone in the thread can review it.`,
+							path: "review.reviewer",
+						},
+					],
+				};
+			}
+			if (reviewer !== undefined && !reviewerRow) {
+				return {
+					ok: false,
+					problems: [
+						{
+							code: "reviewer_not_found",
+							message: `No user has the id "${reviewer}". Pass the reviewer's user id, not their name — or leave reviewer out so anyone in the thread can review it.`,
+							path: "review.reviewer",
+						},
+					],
+				};
+			}
 		}
 		if (body.type === "huddle") {
 			const huddlePayload: HuddlePayload = {

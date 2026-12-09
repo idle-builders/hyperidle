@@ -3,9 +3,10 @@
 ## How a review works
 
 An agent (or a person) sends a message of type `review` when it wants a person's judgement. An
-agent's session ends there. The reviewer opens the review from its thread — the address is the
+agent's session waits there. The reviewer opens the review from its thread — the address is the
 thread's, `/conversations/<thread>?review=<message>` — checks it, comments on what they see, and
-approves or rejects it. The agent's session resumes with the verdict.
+approves or rejects it. The verdict goes into the waiting session, which carries on. While it
+waits, the thread's banner says the agent is waiting for the review, not working.
 
 A reviewer checks; they do not read. They were part of the work earlier, and they follow
 **pointers**: the agent's flags and their own pins. No review is approved by itself.
@@ -20,7 +21,8 @@ Source: `framework/domain-model/src/review.ts`, `reviewPayloadSchema` in
 - `parts` — what there is to look at. The sender composes them for the question.
 - `flags` — the sender's own pointers.
 - `previousReviewId` and `changed` — on a round that retries a rejected one.
-- `reviewer` — the one person who reviews it; absent means anyone in the thread but its sender.
+- `reviewer` — the user id of the one person who reviews it; absent means anyone in the thread but
+  its sender. An id that is no user is refused.
 - `taskId` — the work item, stamped by the server from the sending session.
 
 ### Parts

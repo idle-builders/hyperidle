@@ -1,17 +1,10 @@
-import { err, ok, type RegisteredTool } from "@hyperidle/harness-protocol";
+import { err, isAsk, ok, type RegisteredTool } from "@hyperidle/harness-protocol";
 import { recordReviewSession } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
 import type { CoreDoor } from "./core-door.js";
 
 /** One action as an agent's tool: its name, sentence and shape. */
 export type ActionToolDeclaration = Omit<RegisteredTool<RunnerDb>, "handler">;
-
-/** A send that asks a person something ends the session; the answer brings that session back. */
-function asksAPerson(args: unknown): boolean {
-	if (typeof args !== "object" || args === null) return false;
-	const body = args as { readonly review?: unknown; readonly questionnaire?: unknown };
-	return body.review !== undefined || body.questionnaire !== undefined;
-}
 
 /**
  * Each action becomes a tool that calls the door as the session's agent, naming its run. When the
@@ -44,7 +37,8 @@ export function actionToolsThroughDoor(
 				);
 			}
 			const filed = result.data.message?.id;
-			if (declaration.name === "send_message" && filed && asksAPerson(args)) {
+			// An ask: the session waits on the answer, which goes back into it (or resumes it).
+			if (filed && isAsk(declaration.name, args as Record<string, unknown> | undefined)) {
 				await recordReviewSession(
 					ctx.db,
 					{ reviewMessageId: filed, sessionId: ctx.sessionId },

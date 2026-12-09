@@ -108,6 +108,8 @@ function buildFakeHarnessRuntime(): SessionLifecyclePorts["harnessRuntime"] {
 				get returned() {
 					return returned;
 				},
+				waiting: false,
+				resumed: () => undefined,
 			};
 		},
 		evaluateReturn: (gate, endReason) =>

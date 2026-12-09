@@ -6,14 +6,16 @@
  */
 
 import type { InboxRowView, UserView } from "@hyperidle/domain-model";
+import type { HarnessAdapter } from "@hyperidle/harness-protocol";
 import {
 	agentRunConfig,
 	agentSessionRequests,
 	type RunnerDb,
 	sessions,
 } from "@hyperidle/runner-db";
+import { sessionRunRegistry } from "@hyperidle/session-requests";
 import { eq } from "drizzle-orm";
-import { describe } from "vitest";
+import { describe, vi } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
 import type { CoreDoor, DoorResult } from "../runner/core-door.js";
 import { actOnInboxRow, type HeldAgent, type InboxWorkDeps, NotYet } from "../runner/inbox-work.js";
@@ -442,4 +444,36 @@ test("stops the shared server session when only a pending retry remains", async 
 		},
 	]);
 	expect(giveUpNotes).toEqual([]);
+});
+
+test("a task handed away stops its run's held process", async ({ runnerDb, eventBus }) => {
+	await runnerDb.insert(sessions).values({
+		id: "session-held",
+		agentId: AGENT_ID,
+		taskId: TASK_ID,
+		modelTier: "workhorse",
+		startedAt: NOW,
+		state: "active",
+	});
+	const stopSession = vi.fn(async () => ({
+		outcome: "stopped" as const,
+		tokenUsage: { byTier: {} },
+	}));
+	const aborts: string[] = [];
+	sessionRunRegistry.register("session-held", {
+		signalAbort: (reason) => aborts.push(reason),
+		handle: { sessionId: "session-held" },
+		adapter: { stopSession } as unknown as HarnessAdapter,
+	});
+
+	try {
+		await actOnInboxRow({ db: runnerDb, eventBus, door: makeDoor() }, makeAgent(), taskStopRow);
+	} finally {
+		sessionRunRegistry.deregister("session-held");
+	}
+
+	expect(stopSession).toHaveBeenCalledOnce();
+	expect(aborts).toEqual(["return"]);
+	const [row] = await runnerDb.select().from(sessions).where(eq(sessions.id, "session-held"));
+	expect(row?.state).toBe("done");
 });

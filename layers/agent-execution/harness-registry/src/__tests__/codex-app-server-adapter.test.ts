@@ -173,6 +173,20 @@ describe("CodexAppServerAdapter", () => {
 		expect(result).toBe("unsupported");
 	});
 
+	test("a clean process exit ends a session even while the run waits", async () => {
+		const { adapter, triggerExit } = makeFakeServer();
+		const handle = await adapter.startSession({ ...BASE_CONFIG, holdOpen: () => true });
+		const drain = (async () => {
+			for await (const _event of adapter.streamEvents(handle)) {
+				// Read until the child closes the stream.
+			}
+			return "closed";
+		})();
+		triggerExit(0, null);
+		expect(await drain).toBe("closed");
+		await adapter.stopSession(handle);
+	}, 1_000);
+
 	test("stopSession does not resolve before the child exits when turn is done but process is still alive", async () => {
 		// sigkillTimeoutMs is large so the escalation timer never fires — we drive exit manually.
 		const { adapter, fakeStdout, triggerExit } = makeFakeServer({ sigkillTimeoutMs: 600_000 });

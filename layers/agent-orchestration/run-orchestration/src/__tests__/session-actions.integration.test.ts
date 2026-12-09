@@ -165,7 +165,12 @@ function buildLivePorts() {
 				incrementForce: vi.fn(),
 				unregister: vi.fn(),
 			},
-			createReturnGate: () => ({ observe: () => undefined, returned: false }),
+			createReturnGate: () => ({
+				observe: () => undefined,
+				returned: false,
+				waiting: false,
+				resumed: () => undefined,
+			}),
 			evaluateReturn: () => "returned" as const,
 			provisionReturnHook: async () => undefined,
 			writeCliMcpConfig: neverCalled("harnessRuntime.writeCliMcpConfig"),

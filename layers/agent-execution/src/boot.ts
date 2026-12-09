@@ -42,7 +42,11 @@ export interface AgentExecutionBootOptions {
 /** The session-scoped harness-runtime operations consumed by run-orchestration's provisioner, mirrored field-for-field for direct structural assignment. */
 export interface AgentExecutionHarnessRuntime {
 	readonly enforcementRegistry: EnforcementRegistry;
-	createReturnGate(requiredReturnActions?: readonly string[], taskId?: string): ReturnGate;
+	createReturnGate(
+		requiredReturnActions?: readonly string[],
+		taskId?: string,
+		ownerAgentId?: string,
+	): ReturnGate;
 	evaluateReturn(
 		gate: ReturnGate,
 		endReason: "completed" | "crashed" | "stopped",
@@ -129,8 +133,8 @@ export async function bootAgentExecution(
 
 	const harnessRuntime: AgentExecutionHarnessRuntime = {
 		enforcementRegistry,
-		createReturnGate: (requiredReturnActions, taskId) =>
-			enforcementRegistry.createGate(requiredReturnActions, taskId),
+		createReturnGate: (requiredReturnActions, taskId, ownerAgentId) =>
+			enforcementRegistry.createGate(requiredReturnActions, taskId, ownerAgentId),
 		evaluateReturn: (gate, endReason) => enforcementRegistry.evaluate(gate, endReason),
 		provisionReturnHook: async (hookOptions) => {
 			await provisionHarnessEnvironment({ ...hookOptions, token: hookOptions.bridgeToken });

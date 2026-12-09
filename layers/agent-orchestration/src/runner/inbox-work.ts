@@ -451,8 +451,8 @@ async function actOnSubscription(
 }
 
 /**
- * Stop this agent's run on a task. Handed to someone else, its run only ends — the new owner
- * carries the work on — otherwise (killed, paused to a stop) the run is stopped.
+ * Stop this agent's run on a task. Handed to someone else, its run only ends and its process is
+ * let go — the new owner carries the work on — otherwise (killed, paused to a stop) the run is stopped.
  */
 async function actOnTaskStop(
 	deps: InboxWorkDeps,
@@ -463,16 +463,20 @@ async function actOnTaskStop(
 	const taskId = row.objectId;
 	if (!taskId) throw new NothingToDo("the row names no task");
 	const opened = await deps.door.call<TaskView>(agent.key, "open_task", { id: taskId });
-	const handedAway = opened.ok && opened.data.task.ownerAgentId !== me.id;
-	if (handedAway) {
+	const handedOver =
+		opened.ok && (opened.data.task.ownerAgentId !== me.id || opened.data.task.state === "done");
+	if (handedOver) {
 		const live = await listSessions(deps.db, {
 			taskId,
 			agentIds: [me.id],
 			state: "active",
 			limit: 10,
 		});
-		for (const session of live)
+		for (const session of live) {
 			await endRunForHandoff(deps.db, session.id, new Date().toISOString());
+			// A run waiting on an answer still holds its process; the new owner carries the work on.
+			await sessionRunRegistry.abort(session.id, "return");
+		}
 		await cancelPendingForTasks(deps.db, [taskId], new Date().toISOString(), me.id);
 		return;
 	}
