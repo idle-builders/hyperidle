@@ -98,6 +98,7 @@ describe("the demo world tells the design's story", () => {
 		);
 		expect(roots).toEqual([
 			{ title: "Explain what happens when a trial ends", state: "review", team: "Product" },
+			{ title: "Look up the payment gateway options", state: "done", team: "Product" },
 			{ title: "Proration math covered end to end", state: "done", team: "Product" },
 			{ title: "Refund wording", state: "review", team: "Support" },
 			{ title: "Support themes, weekly", state: "in_progress", team: "Product" },

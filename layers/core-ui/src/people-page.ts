@@ -70,7 +70,8 @@ export function crewOf(
 	const people = here
 		.filter((u) => u.kind === "human" && inTeam(u, teamId))
 		.sort((a, b) => Number(a.id === you) - Number(b.id === you) || a.name.localeCompare(b.name));
-	const agents = here.filter((u) => u.kind === "ai" && inTeam(u, teamId));
+	// @lore: run rows — kind "ai" but run=true — are excluded here; they appear on tasks and threads, not in the people list.
+	const agents = here.filter((u) => u.kind === "ai" && !u.run && inTeam(u, teamId));
 	return {
 		crews: people.map((person) => ({
 			person,

@@ -134,3 +134,15 @@ test("the weekly task folds its finished runs into one chip that opens in place"
 	await folded.click();
 	await expect(graph(page).getByRole("button", { name: /^Week of/ })).toHaveCount(13);
 });
+
+test("a task owned by a run row shows its Runs section with the agent name and notes", async ({
+	page,
+}) => {
+	await page.goto("/work/demo-task-run-job");
+	await expect(
+		page.getByRole("heading", { name: "Look up the payment gateway options" }),
+	).toBeVisible();
+	await expect(box(page)).toContainText("Runs");
+	await expect(box(page)).toContainText("Claude for Finn");
+	await expect(box(page)).toContainText("Stripe fits best");
+});

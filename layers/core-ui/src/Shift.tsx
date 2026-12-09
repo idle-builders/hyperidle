@@ -31,7 +31,9 @@ import {
 	indexTree,
 	needsBelow,
 	onePerAsk,
+	type Run,
 	rootNode,
+	runsOf,
 	standLine,
 	type Tree,
 	tally,
@@ -163,7 +165,7 @@ function TaskScreen({
 	const around = useAround(view);
 	const users = useAction("search_users", { runs: true }, ["users", `task:${root.id}`]);
 	const me = useAction("open_user", {});
-	const taskSessions = useAction("search_sessions", { taskId: root.id }, [`task:${root.id}`]);
+	const taskSessions = useAction("search_sessions", { taskId: sel.id }, [`sessions:${sel.id}`]);
 	const runningSessions = useAction("search_sessions", { state: "running" }, ["sessions:running"]);
 	const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
 	const [focus, setFocus] = useState<string | null>(null);
@@ -195,7 +197,7 @@ function TaskScreen({
 
 	const sessions = taskSessions.data ?? [];
 	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
-	const endedSessions = sessions.filter((s) => s.state === "ended");
+	const runs = runsOf(sessions, people);
 	// Build the set of task IDs that have a running session, so parts of the tree can show "running".
 	const runningTaskIds: ReadonlySet<string> = new Set(
 		(runningSessions.data ?? []).flatMap((s) =>
@@ -313,7 +315,7 @@ function TaskScreen({
 						following={me.data ? Boolean(following) : null}
 						problem={problem}
 						runningSession={runningSession}
-						endedSessions={endedSessions}
+						runs={runs}
 						onFollow={() => void follow()}
 						onEdit={(input) => void edit(input)}
 						onStopSession={() => void stopRunningSession()}
@@ -834,7 +836,7 @@ function TaskBox({
 	following,
 	problem,
 	runningSession,
-	endedSessions,
+	runs,
 	onFollow,
 	onEdit,
 	onStopSession,
@@ -853,7 +855,7 @@ function TaskBox({
 	following: boolean | null;
 	problem: string | null;
 	runningSession: ServerSession | undefined;
-	endedSessions: readonly ServerSession[];
+	runs: readonly Run[];
 	onFollow: () => void;
 	onEdit: (input: Omit<InputOf<"edit_task">, "id">) => void;
 	onStopSession: () => void;
@@ -1092,19 +1094,20 @@ function TaskBox({
 				);
 			})}
 
-			{endedSessions.length > 0 && (
+			{runs.length > 0 && (
 				<section className="tbox-sec">
-					<h4>Sessions</h4>
-					{endedSessions.map((s) => (
-						<div key={s.id} className="tbox-session">
-							{s.outcome === "failed" && s.failureReason ? (
-								<p className="tbox-session__failure">{s.failureReason}</p>
-							) : s.handoverNotes ? (
-								<p className="tbox-session__notes">{s.handoverNotes}</p>
+					<h4>Runs</h4>
+					{runs.map((r) => (
+						<div key={r.id} className="tbox-session">
+							<span className="tbox-session__agent">{r.name}</span>
+							{r.failure ? (
+								<p className="tbox-session__failure">{r.failure}</p>
+							) : r.notes ? (
+								<p className="tbox-session__notes">{r.notes}</p>
 							) : (
 								<p className="tbox-session__empty">Ended without a summary</p>
 							)}
-							{s.endedAt && <span className="tbox-session__when">{ago(s.endedAt)}</span>}{" "}
+							{r.when && <span className="tbox-session__when">{ago(r.when)}</span>}
 						</div>
 					))}
 				</section>

@@ -1,7 +1,16 @@
 /** How the task page says where a task and its parts stand, from what `open_task` returns. */
-import type { Task, TaskNode } from "@hyperidle/domain-model";
+import type { ServerSession, Task, TaskNode } from "@hyperidle/domain-model";
 import { describe, expect, test } from "vitest";
-import { cameFrom, chipWords, closing, indexTree, onePerAsk, standLine, tally } from "./task-page";
+import {
+	cameFrom,
+	chipWords,
+	closing,
+	indexTree,
+	onePerAsk,
+	runsOf,
+	standLine,
+	tally,
+} from "./task-page";
 
 const at = (day: number, hhmm = "09:00") =>
 	`2026-10-${String(day).padStart(2, "0")}T${hhmm}:00.000Z`;
@@ -163,5 +172,97 @@ describe("onePerAsk", () => {
 			["root", "r1"],
 			["part-2", "r2"],
 		]);
+	});
+});
+
+const sess = (
+	id: string,
+	agentId: string,
+	overrides: Partial<ServerSession> = {},
+): ServerSession => ({
+	id,
+	agentId,
+	taskId: "t1",
+	threadId: null,
+	state: "ended",
+	outcome: "completed",
+	attempt: 1,
+	failureReason: null,
+	handoverNotes: null,
+	queuedAt: "2026-10-01T08:00:00.000Z",
+	startedAt: "2026-10-01T08:01:00.000Z",
+	endedAt: "2026-10-01T09:00:00.000Z",
+	...overrides,
+});
+
+const people = new Map([
+	["agent-a", { name: "Claude for Finn" }],
+	["agent-b", { name: "Codex for Maya" }],
+]);
+
+describe("runsOf", () => {
+	test("builds a run row for each session, using the agent's full name", () => {
+		const runs = runsOf([sess("s1", "agent-a")], people);
+		expect(runs).toHaveLength(1);
+		expect(runs[0]).toMatchObject({
+			name: "Claude for Finn",
+			state: "ended",
+			notes: null,
+			failure: null,
+		});
+	});
+
+	test("falls back to the agentId when the agent is not in the people map", () => {
+		const runs = runsOf([sess("s1", "unknown-agent")], people);
+		expect(runs[0]?.name).toBe("unknown-agent");
+	});
+
+	test("maps handoverNotes to notes and failureReason to failure", () => {
+		const runs = runsOf(
+			[
+				sess("s1", "agent-a", { handoverNotes: "All done.", failureReason: null }),
+				sess("s2", "agent-b", {
+					outcome: "failed",
+					failureReason: "Timeout.",
+					handoverNotes: null,
+				}),
+			],
+			people,
+		);
+		expect(runs[0]?.notes).toBe("All done.");
+		expect(runs[0]?.failure).toBeNull();
+		expect(runs[1]?.failure).toBe("Timeout.");
+		expect(runs[1]?.notes).toBeNull();
+	});
+
+	test("orders newest first by endedAt, then startedAt, then queuedAt", () => {
+		const older = sess("old", "agent-a", { endedAt: "2026-10-01T08:00:00.000Z" });
+		const newer = sess("new", "agent-b", { endedAt: "2026-10-02T08:00:00.000Z" });
+		const running = sess("run", "agent-a", {
+			state: "running",
+			endedAt: null,
+			startedAt: "2026-10-03T08:00:00.000Z",
+		});
+		const runs = runsOf([older, newer, running], people);
+		expect(runs.map((r) => r.id)).toEqual(["run", "new", "old"]);
+	});
+
+	test("includes running and queued sessions, not just ended ones", () => {
+		const runs = runsOf(
+			[
+				sess("s-ended", "agent-a", { state: "ended" }),
+				sess("s-running", "agent-b", { state: "running", endedAt: null }),
+				sess("s-queued", "agent-a", {
+					state: "queued",
+					startedAt: null,
+					endedAt: null,
+					queuedAt: "2026-10-05T08:00:00.000Z",
+				}),
+			],
+			people,
+		);
+		expect(runs.map((r) => r.state)).toContain("running");
+		expect(runs.map((r) => r.state)).toContain("queued");
+		expect(runs.map((r) => r.state)).toContain("ended");
 	});
 });

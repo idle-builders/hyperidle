@@ -1,4 +1,4 @@
-import type { Task, TaskNode, TaskView } from "@hyperidle/domain-model";
+import type { ServerSession, Task, TaskNode, TaskView } from "@hyperidle/domain-model";
 import { NEED_WORDS, PAUSE_WORDS } from "./sidebar-lists";
 
 /**
@@ -195,6 +195,36 @@ export function standLine(
 		return `Waits for ${after.join(" and ")}. It starts by itself when that is done.`;
 	if (n.state === "in_progress") return `${owner(n)} is on this. Nothing is running right now.`;
 	return after.length > 0 ? `Not started. It comes after ${after.join(" and ")}.` : "Not started.";
+}
+
+/** A run as the task page box shows it: who ran, how it went, and when it ended or started. */
+export interface Run {
+	readonly id: string;
+	readonly name: string;
+	readonly state: "running" | "queued" | "ended";
+	readonly notes: string | null;
+	readonly failure: string | null;
+	readonly when: string | null;
+}
+
+/** Builds the Runs list for a task's box from its sessions, newest first. */
+export function runsOf(
+	sessions: readonly ServerSession[],
+	people: ReadonlyMap<string, { readonly name: string }>,
+): Run[] {
+	const when = (s: ServerSession): number =>
+		Date.parse(s.endedAt ?? s.startedAt ?? s.queuedAt ?? "0");
+	return sessions
+		.slice()
+		.sort((a, b) => when(b) - when(a))
+		.map((s) => ({
+			id: s.id,
+			name: people.get(s.agentId)?.name ?? s.agentId,
+			state: s.state,
+			notes: s.handoverNotes,
+			failure: s.failureReason,
+			when: s.endedAt ?? s.startedAt ?? s.queuedAt,
+		}));
 }
 
 /** A task handed off in a conversation that was there before it links back to it. */

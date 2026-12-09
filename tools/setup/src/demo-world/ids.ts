@@ -19,6 +19,8 @@ export const MAYA_ID = "demo-human-maya";
 export const BUILDER_ID = "demo-agent-builder";
 export const GROWTH_ID = "demo-agent-growth";
 export const DESIGNER_ID = "demo-agent-designer";
+/** A run row: one live session of Claude working for Finn. */
+export const RUN_CLAUDE_FOUNDER_ID = "demo-run-claude-founder";
 
 /** The Team habits plugin is installed from this folder, for the Olsen Labs global team. */
 export const TEAM_HABITS_DIR = fileURLToPath(new URL("./team-habits", import.meta.url));
@@ -47,6 +49,10 @@ export const TASK_REMINDER = "demo-task-trials-reminder";
 export const TASK_TEST = "demo-task-trials-test";
 export const TASK_WRITEUP = "demo-task-trials-writeup";
 export const TASK_UTC = "demo-task-utc";
+/** Owned by the run row. */
+export const TASK_RUN_JOB = "demo-task-run-job";
+/** The agent_session for TASK_RUN_JOB. */
+export const SESSION_RUN_JOB = "demo-sess-run-job";
 export const TASK_WEEKLY = "demo-task-weekly-themes";
 /** One part per Monday run, oldest first. */
 export const weeklyRunId = (i: number): string => `demo-task-weekly-run-${i}`;

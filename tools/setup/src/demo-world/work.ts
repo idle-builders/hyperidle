@@ -23,6 +23,7 @@ import {
 	MAYA_ID,
 	MSG_LAYOUT_REVIEW,
 	PRODUCT_TEAM_ID,
+	RUN_CLAUDE_FOUNDER_ID,
 	SUPPORT_TEAM_ID,
 	TASK_BUILD,
 	TASK_CARD,
@@ -40,6 +41,7 @@ import {
 	TASK_RECEIPT,
 	TASK_REFUNDS,
 	TASK_REMINDER,
+	TASK_RUN_JOB,
 	TASK_TEST,
 	TASK_TRIALS,
 	TASK_UNDERSTAND,
@@ -723,6 +725,28 @@ function otherRoots(clock: DemoClock): TaskSpec[] {
 			summary: ["Finished and waiting for Maya's review."],
 			createdAt: clock.daysAgo(1),
 			updatedAt: clock.hoursAgo(2),
+		},
+		{
+			id: TASK_RUN_JOB,
+			startedBy: FOUNDER_ID,
+			owner: RUN_CLAUDE_FOUNDER_ID,
+			title: "Look up the payment gateway options",
+			about:
+				"Compare Stripe, Paddle and Lemon Squeezy for the self-serve checkout and write up which one fits best.",
+			state: "done",
+			doneWhen: [
+				{
+					what: "A short write-up recommends one gateway with the reason.",
+					by: "check",
+					state: "met",
+					how: "Claude wrote the comparison and it was accepted",
+				},
+			],
+			summary: [
+				"Stripe fits best: we already have an account, the docs are good, and the fees are the lowest.",
+			],
+			createdAt: clock.daysAgo(0),
+			updatedAt: clock.daysAgo(0),
 		},
 	];
 }

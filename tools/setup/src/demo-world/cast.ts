@@ -37,6 +37,7 @@ import {
 	MAYA_ID,
 	OLSEN_LABS_TEAM_ID,
 	PRODUCT_TEAM_ID,
+	RUN_CLAUDE_FOUNDER_ID,
 	SUPPORT_TEAM_ID,
 	TEAM_HABITS_DIR,
 } from "./ids.js";
@@ -402,6 +403,27 @@ export async function seedCast(
 			.onConflictDoNothing();
 		await setRunConfig(runnerDb, agent.id, agent.harness);
 	}
+
+	// @lore run rows are attached to their owner's team so the UI can resolve the agent name on tasks.
+	await db
+		.insert(users)
+		.values({
+			id: RUN_CLAUDE_FOUNDER_ID,
+			kind: "ai",
+			name: "Claude for Finn",
+			role: "agent",
+			agentCategory: "individual",
+			ownerUserId: FOUNDER_ID,
+			program: "claude",
+			run: true,
+			status: "active",
+			createdAt: clock.daysAgo(0),
+		})
+		.onConflictDoNothing();
+	await db
+		.insert(userTeams)
+		.values({ userId: RUN_CLAUDE_FOUNDER_ID, teamId: PRODUCT_TEAM_ID })
+		.onConflictDoNothing();
 
 	if (opts.foldersDir && opts.spacesDir)
 		await seedFolders(runnerDb, opts.foldersDir, opts.spacesDir);

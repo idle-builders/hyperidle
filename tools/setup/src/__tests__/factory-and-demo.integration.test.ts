@@ -160,7 +160,7 @@ describe("seed() = runFactoryBootstrap + seedDemoWorld", () => {
 			db,
 			`SELECT u.name, string_agg(t.name, ',') AS teams FROM users u
 			   LEFT JOIN user_teams ut ON ut.user_id = u.id LEFT JOIN teams t ON t.id = ut.team_id
-			  WHERE u.kind = 'ai' AND u.role <> 'system' GROUP BY u.name ORDER BY u.name`,
+			  WHERE u.kind = 'ai' AND u.role <> 'system' AND NOT u.run GROUP BY u.name ORDER BY u.name`,
 		);
 		expect(agentTeams).toEqual([
 			{ name: "Builder", teams: "Product" },
