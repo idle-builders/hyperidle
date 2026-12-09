@@ -183,6 +183,10 @@ export type BakedContextBundle =
 			readonly documents: readonly BakedContextDocument[];
 	  }
 	| {
+			readonly kind: "thread";
+			readonly documents: readonly BakedContextDocument[];
+	  }
+	| {
 			readonly kind: "knowledge";
 			readonly item: {
 				readonly id: string;

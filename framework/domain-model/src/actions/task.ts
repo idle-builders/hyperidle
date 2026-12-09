@@ -187,6 +187,10 @@ export const EditTaskInputSchema = z
 		ownerAgentId: z.string().nullable().optional(),
 		/** When true, the server creates a fresh run user and assigns it as owner. Mutually exclusive with ownerAgentId. */
 		startRun: z.boolean().optional(),
+		/** The program to start when startRun is true. Defaults to "claude". */
+		program: z.string().optional(),
+		/** The discipline to set on the run when startRun is true. */
+		discipline: z.string().optional(),
 		title: z.string().min(1).optional(),
 		description: z.string().nullable().optional(),
 		/** `html` makes the description an app: one whole page. Default `markdown`. */

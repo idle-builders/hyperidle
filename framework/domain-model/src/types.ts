@@ -54,6 +54,20 @@ export const HARNESS_TYPES = ["claude-code", "codex", "opencode", "cursor-agent"
 export type HarnessType = (typeof HARNESS_TYPES)[number];
 
 /**
+ * Maps the short program keys a user types (and that live on run rows) to
+ * their harness type. Satisfies `Record<string, HarnessType>` so the mapping
+ * is always valid against the installed harness set.
+ */
+export const RUN_PROGRAMS = {
+	claude: "claude-code",
+	codex: "codex",
+	opencode: "opencode",
+	cursor: "cursor-agent",
+} as const satisfies Record<string, HarnessType>;
+
+export type RunProgram = keyof typeof RUN_PROGRAMS;
+
+/**
  * OrgChart edge mechanisms.
  * "direct" = edge targets a specific userId,
  * "discipline" = edge targets a discipline string, resolved to every user

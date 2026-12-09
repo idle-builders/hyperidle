@@ -91,6 +91,8 @@ export const UserRowSchema = z.object({
 	what: z.string().nullable(),
 	/** True for a run row — one session of an agent program. */
 	run: z.boolean().optional(),
+	/** The program key this run was started from (e.g. "claude", "codex"). Null for named agents. */
+	program: z.string().nullable().optional(),
 	/** True when this agent currently has a key — meaning a runner holds it. Never the hash itself. */
 	hasKey: z.boolean().optional(),
 	teams: z.array(

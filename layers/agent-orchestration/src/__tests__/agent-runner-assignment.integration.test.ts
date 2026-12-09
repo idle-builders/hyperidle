@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { composeApiApplication } from "@hyperidle/core-api";
 import { bootCoreApi } from "@hyperidle/core-api/boot";
-import { teams, users, userTeams } from "@hyperidle/db";
+import { documents, teams, users, userTeams } from "@hyperidle/db";
 import type {
 	BakedContextBundle,
 	DocumentView,
@@ -251,6 +251,88 @@ describe("task run assignment", () => {
 			await runner.stop();
 		}
 	});
+
+	test("a codex run row writes harnessType codex into the run config", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		const runId = "run-codex";
+		const runKey = `key-for-${runId}`;
+		const taskId = "task-for-codex-run";
+		const run = {
+			...agents[0],
+			id: runId,
+			name: "Codex for Person",
+			run: true,
+			program: "codex",
+			status: "active",
+		};
+		let taskState = "accepted";
+		let nudge: (() => void) | undefined;
+		const unsubscribe = vi.fn();
+		const baseDoor = buildDoor();
+		const door: AgentRunnerDeps["door"] = {
+			call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+				if (action === "search_users") {
+					const { runs } = input as { runs?: boolean };
+					return Promise.resolve({ ok: true, data: (runs ? [run] : []) as O });
+				}
+				if (action === "open_user" && key === runKey) {
+					return Promise.resolve({
+						ok: true,
+						data: {
+							user: run,
+							subscriptions: [],
+							documentIds: [],
+							inbox: [{ id: "codex-inbox", reason: "task_run", objectId: taskId }],
+						} as O,
+					});
+				}
+				if (action === "open_task" && key === runKey) {
+					return Promise.resolve({
+						ok: true,
+						data: {
+							task: {
+								id: taskId,
+								state: taskState,
+								paused: null,
+								ownerAgentId: runId,
+								teamId: "team-1",
+								threadId: null,
+							},
+							ancestors: [],
+						} as O,
+					});
+				}
+				return baseDoor.call(key, action, input);
+			},
+		};
+		const runner = createAgentRunner({
+			db: runnerDb,
+			eventBus,
+			door,
+			personKey: () => PERSON_KEY,
+			subscribeInbox: (_agentId, onNudge) => {
+				nudge = onNudge;
+				return unsubscribe;
+			},
+		});
+		try {
+			await runner.start();
+			expect(runner.keyFor(runId)).toBe(runKey);
+			expect(await readAgentRunConfig(runnerDb, runId)).toMatchObject({
+				harnessType: "codex",
+				spacePath: join(spacesRoot(), "Claude-for-Person"),
+			});
+
+			run.status = "retired";
+			taskState = "done";
+			nudge?.();
+			await vi.waitFor(() => expect(runner.keyFor(runId)).toBeUndefined());
+		} finally {
+			await runner.stop();
+		}
+	});
 });
 
 test("a task run carries the newest handover notes the server holds for the task, in its own space", async ({
@@ -364,6 +446,97 @@ function dataFrom<T>(result: DoorResult<T>): T {
 	if (!result.ok) throw new Error(JSON.stringify(result.problems));
 	return result.data;
 }
+
+test("a program mention makes the selected discipline's skill available in its sandbox", async ({
+	db,
+	runnerDb,
+	eventBus,
+}) => {
+	const teamId = "skills-team";
+	await db.insert(teams).values({ id: teamId, name: "Product", createdAt: NOW });
+	await db.insert(users).values({
+		id: PERSON_ID,
+		kind: "human",
+		name: "Person",
+		role: "founder",
+		status: "active",
+		createdAt: NOW,
+	});
+	await db.insert(userTeams).values({ userId: PERSON_ID, teamId });
+	await db.insert(documents).values(
+		["design", "engineering"].map((discipline) => ({
+			id: `skill-${discipline}`,
+			title: discipline,
+			body: `Instructions for ${discipline}.`,
+			format: "markdown",
+			discipline,
+			scopeKind: "factory",
+			slot: "skill",
+			status: "active",
+			createdAt: NOW,
+			updatedAt: NOW,
+			updatedBy: PERSON_ID,
+		})),
+	);
+	await giveUserKey(db, PERSON_ID, PERSON_KEY);
+
+	const core = await bootCoreApi({ db, eventBus });
+	const sandboxPath = await mkdtemp(join(tmpdir(), "thread-run-skills-"));
+	const app = composeApiApplication({
+		middleware: core.middleware,
+		preAuthRegistrars: [core.registerPreAuthRoutes],
+		apps: [core.app],
+	});
+	const door = createCoreDoor((request) => Promise.resolve(app.fetch(request)), "http://test/api");
+	const runner = createAgentRunner({
+		db: runnerDb,
+		eventBus,
+		door,
+		personKey: () => PERSON_KEY,
+		subscribeInbox: () => () => undefined,
+	});
+	try {
+		const { thread } = dataFrom(
+			await door.call<ThreadView>(PERSON_KEY, "adjust_thread", {
+				host: { kind: "team", id: teamId },
+				members: [PERSON_ID],
+			}),
+		);
+		dataFrom(
+			await door.call(PERSON_KEY, "send_message", {
+				threadId: thread.id,
+				text: "@codex/design look",
+			}),
+		);
+		await runner.start();
+		const [pending] = await listPendingByStream(runnerDb, `thread:${thread.id}`);
+		const { contextBundle } = JSON.parse(pending?.payloadJson ?? "{}") as {
+			contextBundle?: BakedContextBundle;
+		};
+		expect(contextBundle?.documents.map((document) => document.id)).toEqual(["skill-design"]);
+		const assembler = createContextAssembler({ filesystems: { startWatcher } });
+		await assembler.assembleAgentContext({
+			sandboxPath,
+			sessionId: "skill-session",
+			taskId: null,
+			agentId: pending?.agentId ?? "",
+			teamId,
+			taskFree: true,
+			sourceKind: "assistant",
+			sourceId: thread.id,
+			sourceCorrelation: null,
+			...(contextBundle ? { contextBundle } : {}),
+		});
+		expect(await readFile(join(sandboxPath, ".agents/skills/design/SKILL.md"), "utf8")).toContain(
+			"Instructions for design.",
+		);
+	} finally {
+		await runner.stop();
+		for (const dispose of core.disposers) dispose();
+		core.disposeWebSocket();
+		await rm(sandboxPath, { recursive: true, force: true });
+	}
+});
 
 test("a team task run writes About edits back before and after moving the file", async ({
 	db,

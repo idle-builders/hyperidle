@@ -867,6 +867,12 @@ function TaskBox({
 	const done = finished(n);
 	const stopped = n.paused === "stopped";
 	const held = n.paused === "hold";
+	const taskOwner = n.ownerAgentId ? people.get(n.ownerAgentId) : undefined;
+	const acceptOnStart = n.state === "proposed" || n.state === "hold";
+	const canStart =
+		!n.paused &&
+		(acceptOnStart || n.state === "accepted" || n.state === "in_progress") &&
+		(!taskOwner?.run || taskOwner.status === "retired");
 	const reviewed = n.doneWhen.some((l) => l.by === "review");
 	const below = new Set(subtree(n).map((x) => x.id));
 	const name = (uid: string) => people.get(uid)?.name.split(" ")[0] ?? "Someone";
@@ -979,6 +985,20 @@ function TaskBox({
 						onClick={() => onEdit({ paused: null })}
 					>
 						Start again
+					</button>
+				)}
+				{canStart && (
+					<button
+						type="button"
+						className="btn btn--accent"
+						onClick={() =>
+							onEdit({
+								startRun: true,
+								...(acceptOnStart ? { state: "accepted" } : {}),
+							})
+						}
+					>
+						Start
 					</button>
 				)}
 				{!(done || stopped) && (

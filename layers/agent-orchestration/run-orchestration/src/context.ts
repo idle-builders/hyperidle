@@ -938,6 +938,10 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 	if (!isWritableBundle(input.contextBundle)) {
 		fs.mkdirSync(path.join(input.sandboxPath, ".fabric"), { recursive: true });
 		fs.mkdirSync(path.join(input.sandboxPath, "context"), { recursive: true });
+		const items =
+			input.contextBundle?.kind === "thread"
+				? writeBundleKnowledge(input.sandboxPath, input.contextBundle.documents, input.agentId)
+				: {};
 		writeOverwritable(
 			path.join(input.sandboxPath, "context/session.toon"),
 			[
@@ -955,14 +959,14 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 				{
 					session_id: input.sessionId,
 					assembled_at: new Date().toISOString(),
-					items: {},
+					items,
 				},
 				null,
 				2,
 			),
 		);
 		return {
-			itemCount: 0,
+			itemCount: Object.keys(items).length,
 			durationMs: 0,
 			manifestPath,
 		};

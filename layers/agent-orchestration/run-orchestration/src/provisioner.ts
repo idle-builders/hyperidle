@@ -1104,6 +1104,7 @@ async function prepareSession(
 	sandboxPath = deriveWorkingFolder(spacePath, {
 		taskId: params.taskId,
 		callingThreadId: params.callingThreadId,
+		...(params.contextBundle?.kind === "thread" ? { conversationRunId: params.agentId } : {}),
 		subscriptionId,
 		resumeSandboxPath: params.resume?.sandboxPath ?? resolvedHandover?.sandboxPath,
 	});

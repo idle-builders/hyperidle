@@ -7,7 +7,7 @@
  */
 import { appendChange, listChanges } from "@hyperidle/changes";
 import type { HyperIdleDb, User, WriteExecutor } from "@hyperidle/db";
-import { createDocumentActions, type DocumentActionsDeps } from "@hyperidle/document";
+import { createDocumentActions, type DocumentActionsDeps, getDocument } from "@hyperidle/document";
 import type {
 	ActionResult,
 	AdjustThreadInput,
@@ -39,6 +39,7 @@ import {
 	createUserActions,
 	deleteSubscriptions,
 	findUser,
+	getGlobalTeam,
 	getSubscription,
 	getTeam,
 	type InboxTell,
@@ -99,6 +100,54 @@ function agentInboxAlways(
 	};
 }
 
+async function createProgramRun(
+	exec: WriteExecutor,
+	{
+		id,
+		teamId,
+		actorId,
+		program,
+		discipline,
+		sourceDocumentId,
+		now,
+	}: Parameters<ThreadActionsDeps["users"]["createRun"]>[1],
+): Promise<void> {
+	const team = teamId ? await getTeam(exec, { id: teamId }) : await getGlobalTeam(exec);
+	const actor = await findUser(exec, { id: actorId });
+	const owner =
+		actor?.kind === "human"
+			? actor
+			: actor?.ownerUserId
+				? await findUser(exec, { id: actor.ownerUserId })
+				: undefined;
+	const ownerLabel = owner ? owner.name.trim().split(/\s+/)[0] : team?.name;
+	const programDisplay = program.charAt(0).toUpperCase() + program.slice(1).toLowerCase();
+	await insertUser(exec, {
+		id,
+		kind: "ai",
+		name: `${programDisplay} for ${ownerLabel || "Team"}`,
+		role: "agent",
+		status: "active",
+		createdAt: now,
+		run: true,
+		program,
+		discipline:
+			discipline ??
+			(sourceDocumentId ? (await getDocument(exec, sourceDocumentId))?.discipline : null) ??
+			null,
+		ownerUserId: owner?.id ?? null,
+		agentCategory: owner ? "individual" : "team",
+	});
+	if (team) await setUserTeams(exec, id, [team.id]);
+}
+
+async function retireRun(exec: WriteExecutor, id: string): Promise<boolean> {
+	const user = await findUser(exec, { id });
+	if (!user?.run) return false;
+	await updateUser(exec, id, { status: "retired" });
+	return true;
+}
+
 function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
@@ -112,6 +161,8 @@ function buildThreadActionsDeps(
 			listByIds: (exec, ids) => listUsers(exec, { ids: [...ids] }),
 			listEveryone: (exec) => listUsers(exec),
 			soleHumanForAgent,
+			createRun: createProgramRun,
+			retireRun,
 		},
 		searchDocuments,
 		org: { getTeam: (exec, q) => getTeam(exec, q) },
@@ -133,37 +184,8 @@ function buildTaskActionsDeps(
 		inbox: { tellAgent: agentInbox(wsPush), tellAgentAlways: agentInboxAlways(wsPush) },
 		users: {
 			getUserById: (exec, id) => findUser(exec, { id }),
-			async createRun(exec, { id, teamId, actorId, program, now }) {
-				const actor = await findUser(exec, { id: actorId });
-				const owner =
-					actor?.kind === "human"
-						? actor
-						: actor?.ownerUserId
-							? await findUser(exec, { id: actor.ownerUserId })
-							: undefined;
-				const ownerLabel = owner
-					? owner.name.trim().split(/\s+/)[0]
-					: (await getTeam(exec, { id: teamId }))?.name;
-				const programDisplay = program.charAt(0).toUpperCase() + program.slice(1).toLowerCase();
-				await insertUser(exec, {
-					id,
-					kind: "ai",
-					name: `${programDisplay} for ${ownerLabel || "Team"}`,
-					role: "agent",
-					status: "active",
-					createdAt: now,
-					run: true,
-					ownerUserId: owner?.id ?? null,
-					agentCategory: owner ? "individual" : "team",
-				});
-				await setUserTeams(exec, id, [teamId]);
-			},
-			async retireRun(exec, id) {
-				const user = await findUser(exec, { id });
-				if (!user?.run) return false;
-				await updateUser(exec, id, { status: "retired" });
-				return true;
-			},
+			createRun: createProgramRun,
+			retireRun,
 		},
 		searchDocuments,
 		adjustThread,

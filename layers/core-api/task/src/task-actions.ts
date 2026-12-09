@@ -84,7 +84,15 @@ export interface TaskActionsDeps {
 		/** Create the user row for one session of an agent program. */
 		createRun(
 			exec: WriteExecutor,
-			options: { id: string; teamId: string; actorId: string; program: string; now: string },
+			options: {
+				id: string;
+				teamId: string;
+				actorId: string;
+				program: string;
+				discipline?: string | null;
+				sourceDocumentId?: string;
+				now: string;
+			},
 		): Promise<void>;
 		/** Retire `id` when it is a run; a named agent is left as it is. */
 		retireRun(exec: WriteExecutor, id: string): Promise<boolean>;
@@ -948,7 +956,9 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					id: runId,
 					teamId: next.teamId,
 					actorId: ctx.actor,
-					program: "claude",
+					program: input.program ?? "claude",
+					discipline: input.discipline ?? null,
+					...(next.sourceDocumentId ? { sourceDocumentId: next.sourceDocumentId } : {}),
 					now,
 				});
 			}
