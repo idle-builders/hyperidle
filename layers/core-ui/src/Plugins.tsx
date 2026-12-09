@@ -124,8 +124,8 @@ export function PluginScreen({ id }: { id: string }): React.ReactElement {
 							<span>{p.stand}</span>
 						</p>
 						<p>
-							Its agents join the team it is added for. Everything it adds is ordinary, and yours to
-							change.
+							{p.agents.length > 0 && "Its agents join the team it is added for. "}Everything it
+							adds is ordinary, and yours to change.
 						</p>
 
 						<h3>

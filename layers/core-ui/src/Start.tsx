@@ -5,7 +5,7 @@ import { useAction } from "./useAction";
 
 /**
  * First start, on a fresh install: your name and your company's, and Start talking — which makes
- * you, your company team and your first agent, and opens your first conversation. A company that
+ * you and your company team and opens your first conversation. A company that
  * already runs on a server is joined instead, in the desktop app.
  */
 

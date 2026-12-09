@@ -72,6 +72,8 @@ export interface ManifestWarning {
 export interface ParsedSkill {
 	readonly dirName: string;
 	readonly body: string;
+	/** The craft this skill is for, read from `discipline:` in SKILL.md YAML frontmatter; null when absent. */
+	readonly discipline: string | null;
 }
 
 /**
@@ -270,6 +272,17 @@ function readContainedFile(root: string, filePath: string): string | null {
 	}
 }
 
+/** Read a plain or quoted discipline from a top-level frontmatter line. */
+function skillDiscipline(body: string): string | null {
+	const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(body);
+	if (frontmatter?.index !== 0) return null;
+	const line = /^discipline:[ \t]+([^\r\n]*)$/m.exec(frontmatter[1] ?? "")?.[1]?.trim();
+	if (!line || line.startsWith("#")) return null;
+	const quoted = /^(["'])(.*?)\1(?:[ \t]+#.*)?$/.exec(line);
+	const value = quoted ? quoted[2] : line.split(/[ \t]+#/, 1)[0];
+	return value?.trim() || null;
+}
+
 /**
  * Scan the plugin's skills/ directory for immediate child dirs with SKILL.md.
  * Reads and returns each skill's content. Silently skips unparseable entries.
@@ -298,7 +311,8 @@ function scanSkills(pluginRoot: string): ParsedSkill[] {
 		const body = readContainedFile(pluginRoot, join(skillDir, "SKILL.md"));
 		if (body === null) continue;
 
-		skills.push({ dirName, body });
+		const discipline = skillDiscipline(body);
+		skills.push({ dirName, body, discipline });
 	}
 	return skills;
 }

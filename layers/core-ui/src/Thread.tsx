@@ -328,7 +328,7 @@ export function peopleOf(
 	]);
 }
 
-export function ThreadPage({ id }: { id: string }) {
+export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean }) {
 	const me = useAction("open_user", {});
 	const users = useAction("search_users", { runs: true }, ["users", `thread:${id}`]);
 	const view = useAction("open_thread", { id }, [`thread:${id}`]);
@@ -652,13 +652,16 @@ export function ThreadPage({ id }: { id: string }) {
 			</div>
 
 			{problem && <p className="composer-problem">{problem}</p>}
-			<Composer
-				label="Reply"
-				placeholder="Reply, or @someone…"
-				pickerHead="Hand to"
-				pickerKeys={["hand off", "keep it"]}
-				onSend={(text) => send({ threadId: id, text })}
-			/>
+			{(!firstStart || view.data) && (
+				<Composer
+					label="Reply"
+					placeholder="Reply, or @someone…"
+					pickerHead="Hand to"
+					pickerKeys={["hand off", "keep it"]}
+					initialText={firstStart && messages.length === 0 ? "@claude " : ""}
+					onSend={(text) => send({ threadId: id, text })}
+				/>
+			)}
 		</section>
 	);
 }

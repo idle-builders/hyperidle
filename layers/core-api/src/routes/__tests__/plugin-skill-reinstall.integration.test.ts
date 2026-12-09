@@ -43,10 +43,13 @@ afterEach(() => {
 
 /** A minimal plugin with one skill and nothing else — a `document`
  * contribution, no agent, no subscription. */
-function makePlugin(): string {
+function makePlugin(opts: { discipline?: string } = {}): string {
 	const dir = join(tmpdir(), `skill-reinstall-${Date.now()}-${Math.round(performance.now())}`);
 	mkdirSync(join(dir, "skills", SKILL_DIR), { recursive: true });
-	writeFileSync(join(dir, "skills", SKILL_DIR, "SKILL.md"), ORIGINAL_BODY);
+	const body = opts.discipline
+		? `---\ndiscipline: ${opts.discipline}\n---\n\n${ORIGINAL_BODY}`
+		: ORIGINAL_BODY;
+	writeFileSync(join(dir, "skills", SKILL_DIR, "SKILL.md"), body);
 	writeFileSync(
 		join(dir, "plugin.json"),
 		JSON.stringify({
@@ -68,9 +71,9 @@ async function editPlugin(app: Hono, body: unknown): Promise<Response> {
 	});
 }
 
-async function install(app: Hono): Promise<void> {
+async function install(app: Hono, opts: { discipline?: string } = {}): Promise<void> {
 	const res = await editPlugin(app, {
-		source: { kind: "folder", path: makePlugin(), scope: { kind: "team", teamId: T } },
+		source: { kind: "folder", path: makePlugin(opts), scope: { kind: "team", teamId: T } },
 	});
 	if (res.status !== 200) {
 		throw new Error(`Install failed: ${JSON.stringify(await res.json())}`);
@@ -203,5 +206,40 @@ describe("a plugin's skill is a document, upserted through edit_document", () =>
 		expect(unrelated?.status, "a document this plugin never contributed is untouched").toBe(
 			"active",
 		);
+	});
+
+	test("a skill with discipline frontmatter stores that discipline on the document", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await db.insert(teams).values({ id: T, name: "Test Team", createdAt: "2026-01-01T00:00:00Z" });
+		await db.insert(users).values({
+			id: "u-founder",
+			kind: "human",
+			name: "Founder",
+			role: "founder",
+			status: "active",
+			createdAt: "2026-01-01T00:00:00Z",
+		});
+		await asPerson("u-founder");
+
+		await install(app, { discipline: "designer" });
+
+		const [contribution] = await db
+			.select()
+			.from(pluginContributions)
+			.where(
+				and(
+					eq(pluginContributions.pluginId, INSTALLED_ID),
+					eq(pluginContributions.kind, "document"),
+				),
+			);
+		const [doc] = await db
+			.select()
+			.from(documents)
+			.where(eq(documents.id, String(contribution?.entityId)));
+		expect(doc?.discipline).toBe("designer");
+		expect(doc?.slot).toBe("skill");
 	});
 });

@@ -1,0 +1,9 @@
+{
+	"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+	"name": "discipline-skills",
+	"version": "1.0.0",
+	"description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+	"extensions": {
+		"io.hyperidle": {}
+	}
+}

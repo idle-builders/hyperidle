@@ -6,10 +6,10 @@
 
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { composeApiApplication } from "@hyperidle/core-api";
 import { bootCoreApi } from "@hyperidle/core-api/boot";
-import { documents, teams, users, userTeams } from "@hyperidle/db";
+import { teams, users, userTeams } from "@hyperidle/db";
 import type {
 	BakedContextBundle,
 	DocumentView,
@@ -447,7 +447,7 @@ function dataFrom<T>(result: DoorResult<T>): T {
 	return result.data;
 }
 
-test("a program mention makes the selected discipline's skill available in its sandbox", async ({
+test("a team run receives the installed skill for its discipline", async ({
 	db,
 	runnerDb,
 	eventBus,
@@ -463,24 +463,9 @@ test("a program mention makes the selected discipline's skill available in its s
 		createdAt: NOW,
 	});
 	await db.insert(userTeams).values({ userId: PERSON_ID, teamId });
-	await db.insert(documents).values(
-		["design", "engineering"].map((discipline) => ({
-			id: `skill-${discipline}`,
-			title: discipline,
-			body: `Instructions for ${discipline}.`,
-			format: "markdown",
-			discipline,
-			scopeKind: "factory",
-			slot: "skill",
-			status: "active",
-			createdAt: NOW,
-			updatedAt: NOW,
-			updatedBy: PERSON_ID,
-		})),
-	);
 	await giveUserKey(db, PERSON_ID, PERSON_KEY);
 
-	const core = await bootCoreApi({ db, eventBus });
+	const core = await bootCoreApi({ db, eventBus, bundledPluginsDir: resolve("plugins") });
 	const sandboxPath = await mkdtemp(join(tmpdir(), "thread-run-skills-"));
 	const app = composeApiApplication({
 		middleware: core.middleware,
@@ -496,6 +481,11 @@ test("a program mention makes the selected discipline's skill available in its s
 		subscribeInbox: () => () => undefined,
 	});
 	try {
+		dataFrom(
+			await door.call(PERSON_KEY, "edit_plugin", {
+				source: { kind: "bundled", name: "discipline-skills", scope: { kind: "team", teamId } },
+			}),
+		);
 		const { thread } = dataFrom(
 			await door.call<ThreadView>(PERSON_KEY, "adjust_thread", {
 				host: { kind: "team", id: teamId },
@@ -505,7 +495,7 @@ test("a program mention makes the selected discipline's skill available in its s
 		dataFrom(
 			await door.call(PERSON_KEY, "send_message", {
 				threadId: thread.id,
-				text: "@codex/design look",
+				text: "@codex/designer look",
 			}),
 		);
 		await runner.start();
@@ -513,7 +503,7 @@ test("a program mention makes the selected discipline's skill available in its s
 		const { contextBundle } = JSON.parse(pending?.payloadJson ?? "{}") as {
 			contextBundle?: BakedContextBundle;
 		};
-		expect(contextBundle?.documents.map((document) => document.id)).toEqual(["skill-design"]);
+		expect(contextBundle?.documents.map((document) => document.title)).toEqual(["designer"]);
 		const assembler = createContextAssembler({ filesystems: { startWatcher } });
 		await assembler.assembleAgentContext({
 			sandboxPath,
@@ -527,8 +517,8 @@ test("a program mention makes the selected discipline's skill available in its s
 			sourceCorrelation: null,
 			...(contextBundle ? { contextBundle } : {}),
 		});
-		expect(await readFile(join(sandboxPath, ".agents/skills/design/SKILL.md"), "utf8")).toContain(
-			"Instructions for design.",
+		expect(await readFile(join(sandboxPath, ".agents/skills/designer/SKILL.md"), "utf8")).toContain(
+			"# Designer",
 		);
 	} finally {
 		await runner.stop();

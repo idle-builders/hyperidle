@@ -150,8 +150,8 @@ describe("a plugin's page", () => {
 
 	it("a bundled plugin not installed says what installing adds, for the team it is opened from", () => {
 		const roles: AvailablePluginView = {
-			id: "role-personas",
-			name: "role-personas",
+			id: "demo-agents",
+			name: "demo-agents",
 			version: "1.0.0",
 			description: "A team of agents.",
 			state: "available",

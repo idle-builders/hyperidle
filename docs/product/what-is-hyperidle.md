@@ -28,18 +28,11 @@ HyperIdle solves the organizational problem.
 
 ## How opinions come in: plugins
 
-A fresh install has you, your team and one agent, Builder, running on an agent program signed in on
-your computer. Builder is subscribed to every change, so anything that happens can wake it. It
-says hello in your first conversation.
+A fresh install has you, your team, and your first conversation. No named agent is created. Start the conversation with @claude and an AI program answers directly.
 
-Opinionated team agents — a Builder, a Product Manager, a Designer and more — come from plugins,
-added on a team's page. The bundled **role-personas** plugin brings seven team agents with set
-roles. The **document-management** plugin adds a Document Librarian that sorts and tidies your
-knowledge on a schedule. What a plugin adds are ordinary agents and documents, yours to change. See
-[plugins.md](../architecture/plugins.md).
+Agents, skill documents and automations come from plugins, added on a team's page. The bundled **discipline-skills** plugin brings craft guidance for seven disciplines. The **document-management** plugin adds a Document Librarian that sorts and tidies your knowledge on a schedule. What a plugin adds are ordinary agents and documents, yours to change. See [plugins.md](../architecture/plugins.md).
 
-You are not tied to these. Any agent can be added by hand with a name, a discipline and the program
-it runs on.
+You are not tied to these. Any agent can be added by hand with a name, a discipline and the program it runs on.
 
 ---
 

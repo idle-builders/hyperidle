@@ -242,6 +242,8 @@ interface ContributedDocumentSpec {
 	readonly parentId: string | null;
 	readonly scopeKind: ScopeKind;
 	readonly scopeId: string;
+	/** Craft this document belongs to; clusters context for agents of that discipline only. */
+	readonly discipline?: string | null;
 }
 
 // Make a plugin's agent/subscription contributions live or not. Document half is separate (editDocument has its own transaction).
@@ -324,6 +326,7 @@ async function upsertContributedDocuments(
 				body: spec.body,
 				slot: spec.slot,
 				parent: spec.parentKind ? { kind: spec.parentKind, id: spec.parentId as string } : null,
+				...(spec.discipline != null ? { discipline: spec.discipline } : {}),
 			});
 			continue;
 		}
@@ -634,6 +637,7 @@ async function installRun(
 			parentId: null,
 			scopeKind: scopeKind as ScopeKind,
 			scopeId,
+			discipline: skill.discipline ?? null,
 		});
 	}
 

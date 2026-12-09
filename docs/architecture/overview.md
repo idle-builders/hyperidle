@@ -92,7 +92,7 @@ WebSocket pushes to the browser come from the bus. The socket serves topics `con
 
 A subscription row has an owner (`userId`), a trigger (exactly one of: an `ObjectEventName` or a cron schedule), a `paused` flag, and a `prompt` document. On every matching event or clock tick, the subscription fires: it writes a `subscription` row into its owner's inbox, for a person and an agent alike ([User](../objects/user.md#inbox)). A person's row is the notification they see; an agent's row is a reason for its runner to start a run (below). A schedule firing writes a row with no change.
 
-Users manage their subscriptions through `edit_user`. The install itself creates only the hidden `system:propagation` actor. First start (`POST /api/start`, from the `/start` page) makes the person, their team, a first agent called Builder on a signed-in agent program — subscribed to all nine object events — and a first conversation where that agent says hello.
+Users manage their subscriptions through `edit_user`. The install itself creates only the hidden `system:propagation` actor. First start (`POST /api/start`, from the `/start` page) creates the person, their team and an empty first conversation. The composer starts with `@claude `.
 
 ## How an agent gets work
 

@@ -105,32 +105,22 @@ test("removing Team habits goes to the team page, and Undo brings it back as it 
 	).toBeVisible();
 });
 
-test("Role personas comes with HyperIdle; installing it puts its agents in the team", async ({
+test("Discipline skills comes with HyperIdle; installing it adds craft skill documents", async ({
 	page,
 }) => {
 	await page.goto("/teams/Product");
 	await teamBox(page)
-		.getByRole("button", { name: /^Role personas/ })
+		.getByRole("button", { name: /^Discipline skills/ })
 		.click();
-	await expect(page.getByText("Not installed. Installing adds 7 agents.")).toBeVisible();
-	const box = pluginBox(page, "Role personas");
+	await expect(page.getByText(/Installing adds 7 skills/)).toBeVisible();
+	const box = pluginBox(page, "Discipline skills");
 	await expect(box).toContainText("Comes with HyperIdle");
 	await expect(box).toContainText("For the Product team");
-	await expect(page.getByRole("button", { name: /^QE QA Engineer/ })).toBeDisabled();
 
 	await box.getByRole("button", { name: "Install" }).click();
-	await expect(page).toHaveURL(/\/plugins\/role-personas%40[^?]+\?team=Product$/);
-	await expect(page.getByText("On. It added 7 agents.")).toBeVisible();
+	await expect(page).toHaveURL(/\/plugins\/discipline-skills%40[^?]+\?team=Product$/);
+	await expect(page.getByText(/On\. It added 7 skills/)).toBeVisible();
 	await expect(box).toContainText("Installed");
-	await page.getByRole("button", { name: /^QE QA Engineer/ }).click();
-	await expect(page.getByRole("heading", { name: "QA Engineer", level: 1 })).toBeVisible();
-
-	await page.goto("/teams/Product");
-	await expect(
-		page.getByRole("region", { name: "Works for the whole team" }).getByRole("button", {
-			name: /^QE QA Engineer/,
-		}),
-	).toBeVisible();
 });
 
 test("a plugin added from a folder opens its page", async ({ page }) => {

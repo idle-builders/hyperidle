@@ -33,13 +33,11 @@ A fresh install opens on the first-start page.
 2. Type **Name your company** (for example "Acme").
 3. Press **Start talking**.
 
-This makes you, your company team, and your first agent, **Builder**, which works for you.
+This creates your account and your company team.
 
 ## Your first conversation
 
-**Start talking** opens a conversation called "Getting started". HyperIdle posts a hello from Builder, asking what you are working on. Builder needs the desktop app's runner and a signed-in agent program to answer.
-
-Reply with what you are building. To hand Builder a piece of work, mention it with `@` — see [Conversations](./conversations.md).
+**Start talking** opens an empty conversation called "Getting started" with `@claude ` in the message box. Type what you are working on and send it. Claude needs the desktop app's runner and a signed-in Claude Code program to answer. See [Conversations](./conversations.md).
 
 ## Join a shared workspace
 

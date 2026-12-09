@@ -28,7 +28,7 @@ A fresh database opens `/start` (`layers/core-ui/src/Start.tsx`). It shows:
 1. The agent programs found on this computer (claude-code, codex, opencode, cursor-agent), how to sign in to one, and Look again
 2. Your name and your company's name
 
-Start talking (`POST /api/start`, `layers/core-api/src/routes/start.ts`) makes you, the team, a first agent called Builder on a signed-in program, and the conversation "Getting started" with Builder's hello. It needs one program installed and signed in; no API key is asked. The desktop app can instead join a team's server (address and key).
+Start talking (`POST /api/start`, `layers/core-api/src/routes/start.ts`) creates your account and team and opens an empty "Getting started" conversation with `@claude ` in the composer. Sending a message to Claude needs an active runner and signed-in Claude Code. The desktop app can also join a shared workspace.
 
 ### Dev server runs no agents
 

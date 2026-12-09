@@ -174,6 +174,25 @@ describe("parsePluginManifest", () => {
 	});
 });
 
+describe("scanSkills — discipline frontmatter", () => {
+	it.each([
+		["plain value", "---\ndiscipline: builder\n---\n", "builder"],
+		["double quoted value", '---\ndiscipline: "builder"\n---\n', "builder"],
+		["single quoted value with CRLF", "---\r\ndiscipline: 'builder'\r\n---\r\n", "builder"],
+		["no frontmatter", "", null],
+		["no discipline key", "---\ntitle: Something\n---\n", null],
+		["a nested key", "---\nmetadata:\n  discipline: builder\n---\n", null],
+	])("reads only a top-level discipline from %s", (_case, frontmatter, discipline) => {
+		mkdirSync(join(tempDir, "skills", "builder"), { recursive: true });
+		const body = `${frontmatter}# Builder skill\n\ndiscipline: in the body`;
+		writeFileSync(join(tempDir, "skills", "builder", "SKILL.md"), body);
+		writeManifest({ $schema: VALID_SCHEMA, name: "my-plugin" });
+		const result = parsePluginManifest(tempDir);
+		if (!result.ok) throw new Error(result.reason);
+		expect(result.manifest.skills).toEqual([{ dirName: "builder", body, discipline }]);
+	});
+});
+
 describe("symlink containment", () => {
 	let outside: string;
 	beforeEach(() => {

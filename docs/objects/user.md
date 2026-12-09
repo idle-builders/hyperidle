@@ -45,7 +45,7 @@ Schedule subscriptions are agent-only (refused for humans at `edit_user`).
 
 **Reach.** Each subscription is scoped to what the subscriber can see, re-evaluated at fire time with the same `search_*` predicates as a normal query. A task or user change reaches the subscriber when it is theirs or in one of their teams; a subscriber in no team is reached by every team's.
 
-**First start.** The first agent (Builder) is subscribed to all 9 events. The person starts with none, and follows each task they start.
+**First start.** The person starts with no subscriptions and follows each task they start.
 
 Subscriptions are managed via `edit_user({ subscriptions: { add, remove, update } })`.
 

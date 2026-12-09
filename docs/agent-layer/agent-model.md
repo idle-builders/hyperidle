@@ -15,7 +15,7 @@ Agent identity has two parts:
 
 Who an agent is lives in a document: an `agent_file` document with `parentKind = 'agent'` and `parentId = agent.id`, `slot = 'agent_file'`. Its body loads into every session as the `## Identity` section. An agent with no identity document runs without that section — a valid state.
 
-The identity is seeded at agent creation. HyperIdle ships no role personas. A Builder, a Designer, a Product Manager are things a plugin brings: see [plugins](../architecture/plugins.md).
+The identity is seeded at agent creation. The bundled discipline skills give matching runs craft guidance. Teams can add a named agent and give it an identity. See [plugins](../architecture/plugins.md).
 
 ### Status
 
