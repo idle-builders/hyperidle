@@ -5,12 +5,14 @@
  * last session's notes.
  */
 
-import type { HyperIdleDb } from "@hyperidle/db";
+import { agentSessions, type HyperIdleDb } from "@hyperidle/db";
 import { type RunnerDb, sessions } from "@hyperidle/runner-db";
 import {
 	BUILDER_ID,
 	DESIGNER_ID,
 	GROWTH_ID,
+	RUN_CLAUDE_FOUNDER_ID,
+	SESSION_RUN_JOB,
 	TASK_BUILD,
 	TASK_CARD,
 	TASK_CHECKOUT,
@@ -27,6 +29,7 @@ import {
 	TASK_RECEIPT,
 	TASK_REFUNDS,
 	TASK_REMINDER,
+	TASK_RUN_JOB,
 	TASK_TRIALS,
 	TASK_UNDERSTAND,
 	TASK_UTC,
@@ -45,7 +48,7 @@ interface SessionSpec {
 }
 
 export async function seedActivity(
-	_db: HyperIdleDb,
+	db: HyperIdleDb,
 	runnerDb: RunnerDb,
 	clock: DemoClock,
 ): Promise<void> {
@@ -244,4 +247,22 @@ export async function seedActivity(
 			})
 			.onConflictDoNothing();
 	}
+
+	// The run row's session lives in the main DB (agentSessions), not the runner DB.
+	await db
+		.insert(agentSessions)
+		.values({
+			id: SESSION_RUN_JOB,
+			agentId: RUN_CLAUDE_FOUNDER_ID,
+			taskId: TASK_RUN_JOB,
+			threadId: null,
+			state: "ended",
+			outcome: "completed",
+			attempt: 1,
+			handoverNotes: "Stripe fits best: existing account, solid docs, lowest fees.",
+			queuedAt: clock.at(0, "14:30"),
+			startedAt: clock.at(0, "14:31"),
+			endedAt: clock.at(0, "14:48"),
+		})
+		.onConflictDoNothing();
 }

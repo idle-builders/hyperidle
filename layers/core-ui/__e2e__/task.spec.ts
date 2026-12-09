@@ -134,3 +134,48 @@ test("the weekly task folds its finished runs into one chip that opens in place"
 	await folded.click();
 	await expect(graph(page).getByRole("button", { name: /^Week of/ })).toHaveCount(13);
 });
+
+test("a task owned by a run row shows its Runs section with the agent name and notes", async ({
+	page,
+}) => {
+	await page.goto("/work/demo-task-run-job");
+	await expect(
+		page.getByRole("heading", { name: "Look up the payment gateway options" }),
+	).toBeVisible();
+	const runs = box(page).getByRole("region", { name: "Runs" });
+	await expect(runs.getByText("Claude for Finn", { exact: true })).toBeVisible();
+	await expect(runs.getByText(/^Stripe fits best/)).toBeVisible();
+});
+
+test("a picked part shows its own runs and updates when one ends", async ({ page }) => {
+	const taskId = "demo-task-trials-build";
+	const report = async (id: string, state: "queued" | "running" | "ended") => {
+		const response = await page.request.post("/api/actions/edit_session", {
+			headers: { "X-API-Key": "hyperidle-dev-local" },
+			data: {
+				id,
+				taskId,
+				state,
+				...(state === "ended" && { outcome: "completed", handoverNotes: "Ready to try." }),
+			},
+		});
+		expect(await response.json()).toMatchObject({ ok: true });
+	};
+
+	await report("test-picked-part-running", "running");
+	await report("test-picked-part-queued", "queued");
+	await page.goto(TRIALS);
+	const runs = box(page).getByRole("region", { name: "Runs" });
+	await expect(runs).toHaveCount(0);
+
+	await chip(page, "Build the day-12 path").click();
+	await expect(runs.getByText("Running", { exact: true })).toBeVisible();
+	await expect(runs.getByText("Queued", { exact: true })).toBeVisible();
+	await report("test-picked-part-running", "ended");
+	await expect(runs.getByText("Ready to try.")).toBeVisible();
+	await expect(runs.getByText("Running", { exact: true })).toHaveCount(0);
+	await report("test-picked-part-queued", "ended");
+
+	await page.getByRole("button", { name: "The whole task" }).click();
+	await expect(runs).toHaveCount(0);
+});

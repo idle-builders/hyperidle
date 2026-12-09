@@ -286,6 +286,9 @@ export function TeamScreen({ name }: { name: string }): React.ReactElement {
 								</div>
 							</section>
 						)}
+						{team && agents === 0 && (
+							<p className="crew-empty">No agents yet — type @claude in any conversation</p>
+						)}
 						<div className="crew-add">
 							<button type="button" className="btn" onClick={() => setAdding(true)}>
 								Add someone to {name}
@@ -465,6 +468,14 @@ export function UserScreen({ id }: { id: string }): React.ReactElement {
 			</section>
 		);
 	if (!(view.data?.user && me.data?.user)) return <section className="detail" />;
+	if (view.data.user.run)
+		return (
+			<section className="detail">
+				<div className="detail-scroll">
+					<p>Runs appear on tasks and in conversations.</p>
+				</div>
+			</section>
+		);
 	return (
 		<UserPage
 			key={view.data.user.id}
