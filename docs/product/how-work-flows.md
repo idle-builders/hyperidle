@@ -86,8 +86,7 @@ time, such as every Monday at 07:00.
 
 **Following** happens on the thing itself: Follow on a task's page or a document's page.
 
-A fresh install subscribes you to those four notifications and your first agent to every object
-event. Nothing else runs until you add a plugin or hand an agent a task. See
+A fresh install subscribes you to those four notifications. Nothing else runs until you add a plugin or hand an agent a task. See
 [user.md](../objects/user.md#subscriptions).
 
 ---

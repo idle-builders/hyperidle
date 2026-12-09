@@ -1,15 +1,25 @@
 # Agent model
 
-Who agents are: identity, categories, lifecycle, and how they run.
+Runs and named agents: identity, categories, lifecycle, and how they run.
 
-## Agent = a user row
+## Two layers
 
-Agents and humans are both `users` rows. The only difference is `users.kind`: `'human'` or `'ai'`. Every action that applies to a user applies to an agent — the same `search_users`, `open_user`, `edit_user`.
+**A run** is one session of an agent program (`claude`, `codex`, `opencode`, `cursor-agent`) with its own ID. It can own a task. Unnamed. It lives from start to hand-over; a review or question is a tool call it waits on (answer pushed into the open session, or the conversation resumed by ID if the process died). Gets its own git worktree and branch when it writes code.
+
+**A named agent** is an optional saved setup: name, owner, own skills, own memory, program and model, own logins. Each job it takes is a run; several can run at once.
+
+Both are `users` rows (kind `'ai'`). The difference is `users.run`: a run row has `run = true`, is display-named `<Program> for <owner>` (e.g. `Claude for Tobias`), and is hidden from people listings and pickers unless queried by id or with `runs: true`. Named agents have `run = false` and show in the agents page and mention picker.
 
 Agent identity has two parts:
 
 - **Who the agent is** — `users`: the stable `users.id` (kind `'ai'`), plus `status`, its one team (`user_teams`), `agentCategory`, and `health` (a freeform crash note, written by the orchestrator on session failure).
 - **How the agent runs** — `agent_run_config` (`framework/runner-db/src/schema.ts`): one row per `agent_user_id`, holding `harness_type`, `model_id`, `model_provider`, `model_options_json`, `space_path` and `login`. This table lives in the runner's own database, not in the core database. An absent row is identical to a row left at its defaults.
+
+## Starting a run
+
+`@claude` / `@codex` (any installed program) in a thread or comment, or **Start** on a task, starts a plain run. `@claude/<discipline>` names a discipline; skills come from the place's discipline by default otherwise. A second `@program` in a thread starts a fresh run and retires the earlier one. `@<name>` starts a run of a named agent.
+
+A task run retires at hand-over: when its task changes owner or moves to `done`.
 
 ### Identity document
 
@@ -28,15 +38,11 @@ Every AI agent has exactly one category, stored in `users.agentCategory`:
 | Category | Binding | Typical source |
 |---|---|---|
 | `team` | Works for a team | You or a plugin |
-| `individual` | Owned by a person (`ownerUserId` non-null) | Per-user at registration, or a plugin |
+| `individual` | Owned by a person (`ownerUserId` non-null) | Added by hand, or a plugin |
 
 Every agent is in exactly one team — an owned agent in one of its owner's teams, a plugin agent in the team the plugin was installed for. A person may be in several. `edit_user` keeps these rules (see [User](../objects/user.md#teams)).
 
 Creating a team does not create an agent. You staff the team, or install a plugin that does.
-
-### The assistant
-
-Every human has one personal assistant: an `individual`-category agent, `ownerUserId = me`, installed at registration. It subscribes to all nine object events by default. When you send a message to it, the message lands in its inbox and it replies in a turn in that thread ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
 
 ## Several runs at once
 
