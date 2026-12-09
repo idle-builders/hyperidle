@@ -345,7 +345,6 @@ Your workspace is organized as follows:
 - \`context/\` -- Read-only. Your session context (session.toon: task, ancestors, agent, team data).
 - \`knowledge/\` -- Documents you can read, edit, and reorganize. It mirrors the real document tree: a folder holds an \`index.md\` (that item's own content) plus its children as files or nested folders. Create, edit, move, and nest items here -- changes save back automatically. An \`.html\` file is an app: one whole page with its own styles and scripts, which people open and use; it runs sealed off from the network, so keep every image and font inside the page, and give it a \`<meta name="description">\` saying what it does.
   - \`rules/\` -- Rules and guidelines that apply to your work.
-  - \`people/\` -- About pages for the people you work with. Read them.
 - \`work/\` -- Your working area.
   - \`artifacts/\` -- Output artifacts.
   - \`task-notes.md\` -- Your session notes.
@@ -914,6 +913,7 @@ interface AgentContextAssemblyOutcome {
 	readonly itemCount: number;
 	readonly durationMs: number;
 	readonly manifestPath: string;
+	readonly peopleInstructions?: string;
 }
 
 interface AgentWritebackHandle {
@@ -933,11 +933,28 @@ function writeOverwritable(filePath: string, contents: string): void {
 	fs.writeFileSync(filePath, contents);
 }
 
+function buildPeopleInstructions(
+	bundle: BakedContextBundle | undefined,
+	items: Record<string, ManifestEntry>,
+): string | undefined {
+	const files = bundle?.documents.flatMap((doc) => {
+		const entry = items[doc.id];
+		return doc.slot === "agent_file" && entry ? [`- \`${entry.source_path}\``] : [];
+	});
+	if (!files?.length) return undefined;
+	return [
+		"## Working with people",
+		"",
+		"Read these About files first. They explain how to work with the people in this run.",
+		"",
+		...files,
+	].join("\n");
+}
+
 function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAssemblyOutcome {
 	const manifestPath = path.join(input.sandboxPath, ".fabric/manifest.json");
 
 	if (!isWritableBundle(input.contextBundle)) {
-		// @lore: thread bundles call createDirectoryStructure — writeBundleKnowledge may write to knowledge/people/; without it the write throws ENOENT
 		createDirectoryStructure(input.sandboxPath);
 		const items =
 			input.contextBundle?.kind === "thread"
@@ -970,6 +987,7 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 			itemCount: Object.keys(items).length,
 			durationMs: 0,
 			manifestPath,
+			peopleInstructions: buildPeopleInstructions(input.contextBundle, items),
 		};
 	}
 
@@ -983,6 +1001,7 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 		itemCount: result.itemCount,
 		durationMs: result.durationMs,
 		manifestPath,
+		peopleInstructions: buildPeopleInstructions(input.contextBundle, result.manifest.items),
 	};
 }
 
