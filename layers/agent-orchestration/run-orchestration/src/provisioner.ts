@@ -30,7 +30,7 @@ import {
 	type ToolResult,
 } from "@hyperidle/harness-protocol";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
-import { and, desc, eq, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, like, ne, or } from "drizzle-orm";
 import { readAgentRunConfig } from "./agent-run-config-store.js";
 import { deriveWorkingFolder, ensureAgentSpace } from "./agent-space.js";
 import {
@@ -51,7 +51,7 @@ import {
 } from "./errors.js";
 import { ensureSandboxGitRepo, sanitizeBranch } from "./mounter.js";
 import type { MountingGitRunnerFactory } from "./mounter-ports.js";
-import { fetchPreviousSessionNotes, writeSessionNotes } from "./session-store.js";
+import { writeSessionNotes } from "./session-store.js";
 import { mountSpaceFolders } from "./space-folders.js";
 import { transitionRun } from "./transition-run.js";
 import { buildVerdictMessage } from "./verdict-message.js";
@@ -794,7 +794,7 @@ interface ProvisionSessionParams {
 	 * `requireRunnableAgent` already loaded + validated there (no new read —
 	 * `role`/
 	 * `systemPrompt`/`harnessType`/`modelProvider`/
-	 * `maxConcurrentSessions`/`teamId` all come from THIS baked snapshot —
+	 * `teamId` all come from THIS baked snapshot —
 	 * staleness there is a UX/efficiency concern only.
 	 *
 	 * **`kind`/`status` are DEFENSE-IN-DEPTH ONLY, never a live authority gate**
@@ -1036,23 +1036,6 @@ async function prepareSession(
 		toolName("create_task"),
 	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}`;
 
-	// @lore: concurrency check — exclude the request's own correlated session; request-mediated admission already reserved it before this check runs
-	const activeCountWhere = params.requestContext
-		? and(
-				eq(sessions.agentId, params.agentId),
-				eq(sessions.state, "active"),
-				or(isNull(sessions.requestId), ne(sessions.requestId, params.requestContext.requestId)),
-			)
-		: and(eq(sessions.agentId, params.agentId), eq(sessions.state, "active"));
-	const [activeCount] = await db
-		.select({ count: sql<number>`count(*)` })
-		.from(sessions)
-		.where(activeCountWhere)
-		.limit(1);
-	if ((activeCount?.count ?? 0) >= runConfig.maxConcurrentSessions) {
-		throw new ConcurrencyLimitError(params.agentId, runConfig.maxConcurrentSessions);
-	}
-
 	// ── Phase 3.5: resolve cursor-agent handover.
 	// When cursor-agent deliver is unsupported, the held message is queued as a
 	// new thread_turn. On that next run, adopt the original sandbox so md5(cwd)
@@ -1124,6 +1107,29 @@ async function prepareSession(
 		subscriptionId,
 		resumeSandboxPath: params.resume?.sandboxPath ?? resolvedHandover?.sandboxPath,
 	});
+
+	// One live session per agent per working folder: two turns in one place would clash.
+	// @lore: concurrency check — exclude the request's own correlated session; request-mediated admission already reserved it before this check runs
+	const [busy] = await db
+		.select({ id: sessions.id })
+		.from(sessions)
+		.where(
+			and(
+				eq(sessions.agentId, params.agentId),
+				eq(sessions.state, "active"),
+				eq(sessions.sandboxSnapshot, sandboxPath),
+				...(params.requestContext
+					? [
+							or(
+								isNull(sessions.requestId),
+								ne(sessions.requestId, params.requestContext.requestId),
+							),
+						]
+					: []),
+			),
+		)
+		.limit(1);
+	if (busy) throw new ConcurrencyLimitError(params.agentId, sandboxPath);
 	fs.mkdirSync(sandboxPath, { recursive: true });
 
 	// ── Phase 5: insert session row.
@@ -1180,11 +1186,9 @@ async function prepareSession(
 	ensureSandboxGitRepo(sandboxPath);
 
 	// ── Phase 6: assemble context into the sandbox through the agent layer.
-	// Fetch the previous completed session's notes for this task so the agent
-	// can pick up where it left off. Only task-backed sessions carry notes.
-	const previousSessionNotes = params.taskId
-		? await fetchPreviousSessionNotes(db, params.taskId)
-		: null;
+	// A task run carries the notes the task's last run left, so the agent picks up where it stopped.
+	const previousSessionNotes =
+		params.contextBundle?.kind === "task" ? params.contextBundle.handoverNotes : null;
 
 	if (params.taskId) {
 		await ports.contextAssembly.assembleAgentContext({

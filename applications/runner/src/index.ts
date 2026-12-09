@@ -17,6 +17,7 @@ import {
 	buildRunOrchestrationComposition,
 	createAgentRunner,
 	createCoreDoor,
+	createGitRunner,
 	type SessionReportInput,
 } from "@hyperidle/agent-orchestration";
 import { createLogger } from "@hyperidle/diagnostics";
@@ -432,6 +433,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 			db: runnerDb,
 			eventBus,
 			adapterPool: agentExecution.adapters.pool,
+			gitRunnerFactory: (repo) => createGitRunner(repo),
 		},
 	});
 	const runRuntime = await composition.startRuntime(runtimeDeps);

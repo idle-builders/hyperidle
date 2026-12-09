@@ -49,7 +49,10 @@ type SessionLifecycleRuntime = RuntimePorts["sessionLifecycle"];
 type SessionContextPort = Parameters<SessionLifecycleRuntime["crashSession"]>[2];
 type RuntimeInput = NonNullable<RuntimeDeps["runtime"]>;
 type TransitionContext = Extract<RunTransitionSpec, { target: "session" }>["context"];
-export type ProvisionSessionDeps = Pick<RuntimeInput, "db" | "eventBus" | "onHarnessStarted"> & {
+export type ProvisionSessionDeps = Pick<
+	RuntimeInput,
+	"db" | "eventBus" | "onHarnessStarted" | "gitRunnerFactory"
+> & {
 	readonly adapterPool?: unknown;
 };
 type SessionLifecycleToolContext = Parameters<typeof buildToolRegistryFromDefinitions>[1];

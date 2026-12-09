@@ -70,13 +70,13 @@ members. The name moved to the standing agent; the run lost it.
 
 | Pattern out there | HyperIdle |
 |---|---|
-| Run with no name, born from a task | Every run belongs to a named agent |
-| Many runs in parallel | One run per agent; parallelism = more named agents |
+| Run with no name, born from a task | A run owns its task with no named agent (runs share their owner's space) |
+| Many runs in parallel | Several runs at once, per agent too; one live session per agent per working folder |
 | Coordinator spawns + steers workers | None; only hand-off by owner change |
 | Role = skills loaded per run | Role = named agent with discipline + identity doc |
 | Personal agent per person, can act for you | Only first person gets one; nobody after |
 | Team bot anyone in a thread can steer | @mention works; no "team's own agent" concept |
-| Handover in files that travel with the work | Task record exists (our edge) but handover notes stuck on one runner |
+| Handover in files that travel with the work | Task record exists (our edge); handover notes are read from the server, so they follow the task to any runner |
 | Memory per place, personal kept out of groups | Memory per agent / team / install; no rule for personal vs shared |
 | Human answerable for each agent | Owner exists for `individual`; `team` agents have no one |
 

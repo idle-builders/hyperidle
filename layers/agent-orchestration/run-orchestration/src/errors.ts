@@ -1,9 +1,9 @@
 export class ConcurrencyLimitError extends Error {
 	constructor(
 		public readonly agentId: string,
-		public readonly limit: number,
+		public readonly workingFolder: string,
 	) {
-		super(`Agent '${agentId}' concurrency limit reached (${limit})`);
+		super(`Agent '${agentId}' already has a live session in ${workingFolder}`);
 		this.name = "ConcurrencyLimitError";
 	}
 }

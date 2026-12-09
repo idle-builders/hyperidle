@@ -77,7 +77,7 @@ The working folder contains four named zones and the agent's space folders:
 
 ## Notes
 
-`sessions.notes` is written by the file watcher when the agent edits `work/task-notes.md` or `work/session-notes.md`. When a new session starts on the same task, the most recently completed session's notes are seeded into `work/task-notes.md` so the agent can continue from where the previous session left off. `tasks.notes` is a separate field written only via `edit_task({ appendNote })`.
+`sessions.notes` is written by the file watcher when the agent edits `work/task-notes.md` or `work/session-notes.md`. At session end the notes are reported to the server as the session's `handoverNotes` (`edit_session`). When a new run starts on the task — on any runner — the newest ended session's handover notes are read from the server (`search_sessions`) and seeded into `work/task-notes.md`, so the agent continues where the last one stopped. With none handed over, notes already in the working folder are kept. `tasks.notes` is a separate field written only via `edit_task({ appendNote })`.
 
 ## Token counts
 

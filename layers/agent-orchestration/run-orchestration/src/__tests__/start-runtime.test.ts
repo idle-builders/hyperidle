@@ -182,7 +182,8 @@ describe("startRuntime resource ownership", () => {
 			...deps(),
 			runtime: {} as NonNullable<RuntimeDeps["runtime"]>,
 		};
-		state.runSessionThrows = () => new ConcurrencyLimitError("agent-concurrency-test", 1);
+		state.runSessionThrows = () =>
+			new ConcurrencyLimitError("agent-concurrency-test", "/spaces/agent/tasks/t1");
 		const stuckRequest = {
 			id: "request-concurrency-stuck",
 			agentId: "agent-concurrency-test",

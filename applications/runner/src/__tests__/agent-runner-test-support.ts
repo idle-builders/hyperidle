@@ -27,6 +27,8 @@ export interface ScriptedRun {
 	readonly index: number;
 	/** The assembled prompt text the harness was given. */
 	readonly prompt: string;
+	/** The run's working folder. */
+	readonly sandboxPath: string;
 	/** Call a tool by name as this agent session. */
 	call(tool: string, args: unknown): Promise<unknown>;
 }
@@ -96,7 +98,12 @@ interface ToolRegistryLike {
 	invoke(name: string, rawArgs: unknown): Promise<unknown>;
 }
 
-export function makeScriptedBoot(script: RunScript, runs: string[]): AgentExecutionBoot {
+/** `capacity` caps how many programs run at once on the computer, as the real adapter pool does. */
+export function makeScriptedBoot(
+	script: RunScript,
+	runs: string[],
+	capacity = Number.POSITIVE_INFINITY,
+): AgentExecutionBoot {
 	const registries = new Map<string, ToolRegistryLike>();
 	const enforcementRegistry = {
 		register: vi.fn(),
@@ -105,26 +112,41 @@ export function makeScriptedBoot(script: RunScript, runs: string[]): AgentExecut
 		unregister: vi.fn(),
 	};
 
+	// The script runs while the session is live — after start returns, as a real program's
+	// work does — so other runs can start alongside it.
+	const working = new Map<string, Promise<void>>();
+	let live = 0;
 	const program = {
-		startSession: async (config: {
+		startSession: (config: {
 			sessionId: string;
+			sandboxPath: string;
 			assembledPrompt?: string;
 			instruction?: string;
 		}) => {
 			const index = runs.push(config.sessionId) - 1;
 			const registry = registries.get(config.sessionId);
-			if (!registry) throw new Error(`no tool registry for session ${config.sessionId}`);
-			await script({
+			if (!registry) {
+				return Promise.reject(new Error(`no tool registry for session ${config.sessionId}`));
+			}
+			const work = script({
 				sessionId: config.sessionId,
 				index,
 				prompt: [config.assembledPrompt, config.instruction].filter(Boolean).join("\n"),
+				sandboxPath: config.sandboxPath,
 				call: (tool, args) => registry.invoke(tool, args),
 			});
-			return { sessionId: config.sessionId };
+			// The stream rethrows a failure; this only keeps it from counting as unhandled first.
+			work.catch(() => undefined);
+			working.set(config.sessionId, work);
+			return Promise.resolve({ sessionId: config.sessionId });
 		},
-		streamEvents: () => ({
+		streamEvents: (handle: { sessionId: string }) => ({
 			[Symbol.asyncIterator]: () => ({
-				next: () => Promise.resolve({ done: true as const, value: undefined }),
+				next: async () => {
+					await working.get(handle.sessionId);
+					working.delete(handle.sessionId);
+					return { done: true as const, value: undefined };
+				},
 			}),
 		}),
 		stopSession: () =>
@@ -144,14 +166,20 @@ export function makeScriptedBoot(script: RunScript, runs: string[]): AgentExecut
 		probeAgentLoginStatus: async () => ({ state: "unavailable" as const }),
 		adapters: {
 			pool: {
-				select: () => ({
-					id: "stand-in",
-					adapter: program,
-					meta: { name: "Stand-in", modelProviders: [], maxConcurrent: 5 },
-				}),
-				release: vi.fn(),
+				select: () => {
+					if (live >= capacity) return null;
+					live += 1;
+					return {
+						id: "stand-in",
+						adapter: program,
+						meta: { name: "Stand-in", modelProviders: [], maxConcurrent: 5 },
+					};
+				},
+				release: () => {
+					live -= 1;
+				},
 				describeSelectFailure: () => "nothing selected",
-				isAtCapacity: () => false,
+				isAtCapacity: () => live >= capacity,
 			} as never,
 			harnessRuntime: {
 				enforcementRegistry,

@@ -1,5 +1,6 @@
 /**
- * One agent at its session limit must not hold up work for other agents.
+ * An agent busy in one working folder must not hold up work for other agents, and its next run
+ * in that folder waits until the folder is free.
  * Drives the real composition root and the real drain; only the execution
  * adapters (harness pool, workspace) are stand-ins.
  */
@@ -9,7 +10,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
-import { agentSessionRequests, type RunnerDb, sessions } from "@hyperidle/runner-db";
+import {
+	agentRunConfig,
+	agentSessionRequests,
+	type RunnerDb,
+	sessions,
+} from "@hyperidle/runner-db";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, vi } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
@@ -114,6 +120,7 @@ async function seedRequest(
 	agentId: string,
 	status: "pending" | "running",
 	createdAt: string,
+	subscriptionId = `sub-${id}`,
 ): Promise<void> {
 	await db.insert(agentSessionRequests).values({
 		id,
@@ -124,7 +131,7 @@ async function seedRequest(
 		teamId: TEAM,
 		promptMode: "subscription",
 		idempotencyKey: id,
-		sourceCorrelationJson: JSON.stringify({ subscriptionId: `sub-${id}`, teamId: TEAM }),
+		sourceCorrelationJson: JSON.stringify({ subscriptionId, teamId: TEAM }),
 		payloadJson: JSON.stringify({
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: TEAM },
 		}),
@@ -140,8 +147,8 @@ async function requestRow(db: RunnerDb, id: string) {
 	return row;
 }
 
-describe("drain with one agent at its session limit", () => {
-	test("a request for another agent is admitted, and the waiting one runs once a slot frees", async ({
+describe("drain with one agent busy in a folder", () => {
+	test("a request for another agent is admitted, and the one for the busy folder runs once it frees", async ({
 		db,
 		runnerDb,
 	}) => {
@@ -151,8 +158,18 @@ describe("drain with one agent at its session limit", () => {
 		const eventBus = new EventBus();
 		const runtime = await startRuntime(runnerDb, eventBus);
 		try {
-			// The busy agent's one slot is taken by a run already in flight.
-			await seedRequest(runnerDb, "busy-running", BUSY, "running", "2026-10-01T00:00:00.000Z");
+			// The busy agent's folder for one subscription is taken by a run already in flight.
+			const space = fs.mkdtempSync(path.join(os.tmpdir(), "concurrency-drain-space-"));
+			sandboxDirs.push(space);
+			await runnerDb.insert(agentRunConfig).values({ agentUserId: BUSY, spacePath: space });
+			await seedRequest(
+				runnerDb,
+				"busy-running",
+				BUSY,
+				"running",
+				"2026-10-01T00:00:00.000Z",
+				"sub-shared",
+			);
 			await runnerDb.insert(sessions).values({
 				id: "session-busy-running",
 				requestId: "busy-running",
@@ -160,9 +177,17 @@ describe("drain with one agent at its session limit", () => {
 				modelTier: "workhorse",
 				startedAt: "2026-10-01T00:00:00.000Z",
 				state: "active",
+				sandboxSnapshot: path.join(space, "subscriptions", "sub-shared"),
 			});
-			// Oldest pending first: the busy agent's request sits ahead of the idle one's.
-			await seedRequest(runnerDb, "busy-waiting", BUSY, "pending", "2026-10-01T00:00:01.000Z");
+			// Oldest pending first: the busy agent's request for the same folder sits ahead of the idle one's.
+			await seedRequest(
+				runnerDb,
+				"busy-waiting",
+				BUSY,
+				"pending",
+				"2026-10-01T00:00:01.000Z",
+				"sub-shared",
+			);
 			await seedRequest(runnerDb, "idle-new", IDLE, "pending", "2026-10-01T00:00:02.000Z");
 
 			// A request carries a session id only once admission let it run.

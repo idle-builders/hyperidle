@@ -113,22 +113,32 @@ export async function cancelPendingForTasks(
 	return cancelled.length;
 }
 
-/** Count the pending or claimed (waiting to start) requests for an agent — used for the concurrency hold-back check.
- * Rows in backoff (retryAfter in the future) are excluded: they cannot be claimed yet and must not occupy a slot. */
-export async function countPendingRunsForAgent(db: RunnerDb, agentId: string): Promise<number> {
+/** Whether the agent has a run waiting, starting or running on this stream — one place takes one turn at a time.
+ * Rows in backoff (retryAfter in the future) are excluded: they cannot be claimed yet and must not hold the stream. */
+export async function hasLiveRunOnStream(
+	db: RunnerDb,
+	agentId: string,
+	streamId: string,
+): Promise<boolean> {
 	const now = new Date().toISOString();
 	const [row] = await db
-		.select({ count: sql<number>`count(*)` })
+		.select({ id: agentSessionRequests.id })
 		.from(agentSessionRequests)
 		.where(
 			and(
 				eq(agentSessionRequests.agentId, agentId),
-				inArray(agentSessionRequests.status, ["pending", "claimed"]),
-				or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
+				eq(agentSessionRequests.streamId, streamId),
+				or(
+					eq(agentSessionRequests.status, "running"),
+					and(
+						inArray(agentSessionRequests.status, ["pending", "claimed"]),
+						or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
+					),
+				),
 			),
 		)
 		.limit(1);
-	return Number(row?.count ?? 0);
+	return row !== undefined;
 }
 
 /** Cancel all pending and claimed requests for a given agent — called when the agent moves away (401). */

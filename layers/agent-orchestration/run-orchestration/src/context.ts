@@ -590,12 +590,12 @@ const CONTEXT_ASSEMBLY_ROOTS = [
 	),
 ];
 
-function createDirectoryStructure(sandboxPath: string, previousSessionNotes?: string | null): void {
+function createDirectoryStructure(sandboxPath: string, taskNotes: string): void {
 	for (const dir of CONTEXT_ASSEMBLY_DIRS) {
 		fs.mkdirSync(path.join(sandboxPath, dir), { recursive: true });
 	}
 
-	fs.writeFileSync(path.join(sandboxPath, "work/task-notes.md"), previousSessionNotes ?? "");
+	fs.writeFileSync(path.join(sandboxPath, "work/task-notes.md"), taskNotes);
 }
 
 function writeItem(
@@ -837,11 +837,14 @@ function writeContextBundle(
 ): ContextAssemblyResult {
 	const start = performance.now();
 
+	// Notes already in this folder outlive the clean when no newer ones were handed over.
+	const notesPath = path.join(sandboxPath, "work/task-notes.md");
+	const notesHere = fs.existsSync(notesPath) ? fs.readFileSync(notesPath, "utf8") : "";
 	cleanDirectory(path.join(sandboxPath, "context"));
 	cleanDirectory(path.join(sandboxPath, "knowledge"));
 	cleanDirectory(path.join(sandboxPath, "work"));
 	cleanDirectory(path.join(sandboxPath, ".fabric"));
-	createDirectoryStructure(sandboxPath, previousSessionNotes);
+	createDirectoryStructure(sandboxPath, previousSessionNotes ?? notesHere);
 
 	const manifestItems = writeBundleKnowledge(sandboxPath, bundle.documents, bundle.agent.id);
 

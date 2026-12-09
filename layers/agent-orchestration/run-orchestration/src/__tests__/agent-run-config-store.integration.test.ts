@@ -1,11 +1,9 @@
 /**
  * `agent-run-config-store` is the SQL-owning Service for the run-config
  * columns off `users`/`teams`. The behavioural contract these tests pin:
- *  - a written config round-trips verbatim (including `maxConcurrentSessions`,
- *    the one NOT NULL DEFAULT 1 column);
+ *  - a written config round-trips verbatim;
  *  - an agent with NO row resolves the same effective config as an agent
- *    whose columns are all-null: `maxConcurrentSessions` 1, everything else
- *    null;
+ *    whose columns are at their defaults;
  *  - a partial write patches only the named fields and leaves the rest;
  *  - an explicit `null` in a patch clears the field (the `"x" in data`
  *    semantics `PATCH /api/agents/:id` has always had).
@@ -49,7 +47,6 @@ describe("agent run config store", () => {
 			harnessType: null,
 			modelId: null,
 			modelProvider: null,
-			maxConcurrentSessions: 1,
 			modelOptions: {},
 			spacePath: null,
 			login: "owner",
@@ -64,7 +61,6 @@ describe("agent run config store", () => {
 			harnessType: "claude-code",
 			modelId: "claude-opus-4-8",
 			modelProvider: "anthropic",
-			maxConcurrentSessions: 7,
 			modelOptions: { effort: "high" },
 		});
 
@@ -72,7 +68,6 @@ describe("agent run config store", () => {
 			harnessType: "claude-code",
 			modelId: "claude-opus-4-8",
 			modelProvider: "anthropic",
-			maxConcurrentSessions: 7,
 			modelOptions: { effort: "high" },
 			spacePath: null,
 			login: "owner",
@@ -85,7 +80,6 @@ describe("agent run config store", () => {
 			harnessType: "opencode",
 			modelId: "claude-sonnet-4-6",
 			modelProvider: "anthropic",
-			maxConcurrentSessions: 3,
 			modelOptions: {},
 		});
 
@@ -95,7 +89,6 @@ describe("agent run config store", () => {
 			harnessType: "opencode",
 			modelId: "claude-opus-4-8",
 			modelProvider: "anthropic",
-			maxConcurrentSessions: 3,
 			modelOptions: {},
 			spacePath: null,
 			login: "owner",
@@ -128,7 +121,6 @@ describe("agent run config store", () => {
 			harnessType: "opencode",
 			modelId: null,
 			modelProvider: null,
-			maxConcurrentSessions: 1,
 			modelOptions: {},
 			spacePath: null,
 			login: "owner",
@@ -157,11 +149,11 @@ describe("agent run config store", () => {
 	}) => {
 		await insertAgent(db, "a-batch-1");
 		await insertAgent(db, "a-batch-2");
-		await writeAgentRunConfig(runnerDb, "a-batch-1", { maxConcurrentSessions: 5 });
+		await writeAgentRunConfig(runnerDb, "a-batch-1", { harnessType: "codex" });
 
 		const map = await readAgentRunConfigs(runnerDb, ["a-batch-1", "a-batch-2"]);
 
-		expect(map.get("a-batch-1")?.maxConcurrentSessions).toBe(5);
+		expect(map.get("a-batch-1")?.harnessType).toBe("codex");
 		expect(map.get("a-batch-2")).toEqual(DEFAULT_AGENT_RUN_CONFIG);
 	});
 
@@ -178,11 +170,11 @@ describe("agent run config store", () => {
 
 		await writeAgentRunConfig(runnerDb, "a-untouched", { modelOptions: { effort: "max" } });
 		// Editing an unrelated field must not disturb stored options.
-		await writeAgentRunConfig(runnerDb, "a-untouched", { maxConcurrentSessions: 4 });
+		await writeAgentRunConfig(runnerDb, "a-untouched", { modelId: "claude-opus-4-8" });
 
 		const config = await readAgentRunConfig(runnerDb, "a-untouched");
 		expect(config.modelOptions).toEqual({ effort: "max" });
-		expect(config.maxConcurrentSessions).toBe(4);
+		expect(config.modelId).toBe("claude-opus-4-8");
 	});
 
 	test("options round-trip every value shape a harness control can produce", async ({

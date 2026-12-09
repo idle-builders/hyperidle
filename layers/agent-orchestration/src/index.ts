@@ -1,4 +1,6 @@
 /** The agents' runner on this computer: their keys, their inboxes, and their tools through the door. */
+
+export { createGitRunner } from "./git-runner.js";
 export { type ActionToolDeclaration, actionToolsThroughDoor } from "./runner/action-tools.js";
 export {
 	type AgentRunner,

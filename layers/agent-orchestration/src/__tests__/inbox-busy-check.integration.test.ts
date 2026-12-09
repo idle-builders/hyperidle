@@ -1,18 +1,12 @@
 /**
- * The inbox busy check respects `maxConcurrentSessions` from the agent's run config.
- * Default is 1 (hold back once one session is active); a higher limit allows that many
- * to run side by side before the row is held back. Applies to task_run, subscription,
- * and the new-turn path of review_answered rows.
+ * The inbox holds a new run back only while the agent's last run in the same place (task,
+ * thread or subscription) is live; runs elsewhere go ahead side by side. Applies to task_run,
+ * subscription, and the new-turn path of review_answered rows.
  */
 
 import type { InboxRowView, UserView } from "@hyperidle/domain-model";
 import type { HarnessAdapter } from "@hyperidle/harness-protocol";
-import {
-	agentRunConfig,
-	agentSessionRequests,
-	type RunnerDb,
-	sessions,
-} from "@hyperidle/runner-db";
+import { agentSessionRequests, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { sessionRunRegistry } from "@hyperidle/session-requests";
 import { eq } from "drizzle-orm";
 import { describe, vi } from "vitest";
@@ -112,7 +106,7 @@ function makeDoor(): CoreDoor {
 					} as O,
 				});
 			}
-			if (action === "search_documents") {
+			if (action === "search_documents" || action === "search_sessions") {
 				return Promise.resolve({ ok: true, data: [] as unknown as O });
 			}
 			return Promise.resolve({
@@ -166,6 +160,27 @@ async function seedActiveSession(runnerDb: RunnerDb, sessionId: string): Promise
 		modelTier: "workhorse",
 		startedAt: NOW,
 		state: "active",
+	});
+}
+
+/** A run of the agent's that is live on `streamId`. */
+async function seedLiveRun(runnerDb: RunnerDb, id: string, streamId: string): Promise<void> {
+	await seedActiveSession(runnerDb, `session-${id}`);
+	await runnerDb.insert(agentSessionRequests).values({
+		id,
+		sourceKind: "subscription",
+		sourceId: `fire-${id}`,
+		streamId,
+		agentId: AGENT_ID,
+		teamId: TEAM_ID,
+		promptMode: "subscription",
+		idempotencyKey: id,
+		sourceCorrelationJson: JSON.stringify({ subscriptionId: SUB_ID, teamId: TEAM_ID }),
+		payloadJson: JSON.stringify({}),
+		status: "running",
+		sessionId: `session-${id}`,
+		createdAt: NOW,
+		updatedAt: NOW,
 	});
 }
 
@@ -244,119 +259,47 @@ const taskStopRow: InboxRowView = {
 };
 
 describe("inbox busy check", () => {
-	test("holds back a task_run row when the agent has one active session and limit is 1", async ({
+	test.for([
+		["task_run", taskRunRow, `task:${TASK_ID}`],
+		["subscription", subscriptionRow, `subscription:${SUB_ID}`],
+		["review_answered new turn", reviewAnsweredRow, `thread:${THREAD_ID}`],
+	] as const)(
+		"holds back a %s row while the agent's last run there is live",
+		async ([, row, streamId], { runnerDb, eventBus }) => {
+			await seedLiveRun(runnerDb, "live-there", streamId);
+
+			const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
+			await expect(actOnInboxRow(deps, makeAgent(), row)).rejects.toBeInstanceOf(NotYet);
+			expect(await countQueuedRequests(runnerDb)).toBe(1);
+		},
+	);
+
+	test.for([
+		["task_run", taskRunRow],
+		["subscription", subscriptionRow],
+	] as const)(
+		"admits a %s row while the agent is live somewhere else",
+		async ([, row], { runnerDb, eventBus }) => {
+			await seedLiveRun(runnerDb, "live-elsewhere", "thread:some-other-thread");
+
+			const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
+			await actOnInboxRow(deps, makeAgent(), row);
+			expect(await countQueuedRequests(runnerDb)).toBe(2);
+		},
+	);
+
+	test("task_stop row is never held back while the agent's run on the task is live", async ({
 		runnerDb,
 		eventBus,
 	}) => {
-		await seedActiveSession(runnerDb, "session-limit1-active");
-		// No agentRunConfig row → default maxConcurrentSessions=1
-
-		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
-		await expect(actOnInboxRow(deps, makeAgent(), taskRunRow)).rejects.toBeInstanceOf(NotYet);
-		expect(await countQueuedRequests(runnerDb)).toBe(0);
-	});
-
-	test("admits a task_run row when the agent has one active session and limit is 2", async ({
-		runnerDb,
-		eventBus,
-	}) => {
-		await runnerDb.insert(agentRunConfig).values({
-			agentUserId: AGENT_ID,
-			maxConcurrentSessions: 2,
-		});
-		await seedActiveSession(runnerDb, "session-limit2-active");
-
-		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
-		await actOnInboxRow(deps, makeAgent(), taskRunRow);
-		expect(await countQueuedRequests(runnerDb)).toBe(1);
-	});
-
-	test("holds back a task_run row when active + pending equals the limit", async ({
-		runnerDb,
-		eventBus,
-	}) => {
-		await runnerDb.insert(agentRunConfig).values({
-			agentUserId: AGENT_ID,
-			maxConcurrentSessions: 2,
-		});
-		await seedActiveSession(runnerDb, "session-limit2-active2");
-		// Seed a pending request so active(1) + pending(1) == 2 == limit
-		await runnerDb.insert(agentSessionRequests).values({
-			id: "pending-busycheck",
-			sourceKind: "subscription",
-			sourceId: "fire-pending",
-			streamId: "subscription:fire-pending",
-			agentId: AGENT_ID,
-			teamId: TEAM_ID,
-			promptMode: "subscription",
-			idempotencyKey: "pending-busycheck",
-			sourceCorrelationJson: JSON.stringify({ subscriptionId: "sub-pending", teamId: TEAM_ID }),
-			payloadJson: JSON.stringify({}),
-			status: "pending",
-			createdAt: NOW,
-			updatedAt: NOW,
-		});
-
-		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
-		await expect(actOnInboxRow(deps, makeAgent(), taskRunRow)).rejects.toBeInstanceOf(NotYet);
-		// Only the seeded pending row — no new one was added
-		expect(await countQueuedRequests(runnerDb)).toBe(1);
-	});
-
-	test("holds back a subscription row when the agent is at its session limit", async ({
-		runnerDb,
-		eventBus,
-	}) => {
-		await seedActiveSession(runnerDb, "session-sub-active");
-		// Default limit 1 → 1 active session → hold back
-
-		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
-		await expect(actOnInboxRow(deps, makeAgent(), subscriptionRow)).rejects.toBeInstanceOf(NotYet);
-		expect(await countQueuedRequests(runnerDb)).toBe(0);
-	});
-
-	test("admits a subscription row when the agent has a slot free (limit 2, 1 active)", async ({
-		runnerDb,
-		eventBus,
-	}) => {
-		await runnerDb.insert(agentRunConfig).values({
-			agentUserId: AGENT_ID,
-			maxConcurrentSessions: 2,
-		});
-		await seedActiveSession(runnerDb, "session-sub-active2");
-
-		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
-		await actOnInboxRow(deps, makeAgent(), subscriptionRow);
-		expect(await countQueuedRequests(runnerDb)).toBe(1);
-	});
-
-	test("holds back a review_answered new-turn row when the agent is at its session limit", async ({
-		runnerDb,
-		eventBus,
-	}) => {
-		await seedActiveSession(runnerDb, "session-review-active");
-		// Default limit 1 → hold back; no review session in DB → falls through to new-turn path
-
-		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
-		await expect(actOnInboxRow(deps, makeAgent(), reviewAnsweredRow)).rejects.toBeInstanceOf(
-			NotYet,
-		);
-		expect(await countQueuedRequests(runnerDb)).toBe(0);
-	});
-
-	test("task_stop row is never held back even when the agent is at its session limit", async ({
-		runnerDb,
-		eventBus,
-	}) => {
-		await seedActiveSession(runnerDb, "session-stop-active");
-		// Default limit 1 → at limit for task_run/subscription, but task_stop bypasses it.
+		await seedLiveRun(runnerDb, "live-on-task", `task:${TASK_ID}`);
 
 		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
 		// Must not throw NotYet.
 		await expect(actOnInboxRow(deps, makeAgent(), taskStopRow)).resolves.toBeUndefined();
 	});
 
-	test("pending row in backoff (retryAfter in future) does not hold a session slot", async ({
+	test("pending row in backoff (retryAfter in future) does not hold its subscription", async ({
 		runnerDb,
 		eventBus,
 	}) => {
@@ -367,7 +310,7 @@ describe("inbox busy check", () => {
 			id: "pending-backoff",
 			sourceKind: "subscription",
 			sourceId: "fire-backoff",
-			streamId: "subscription:fire-backoff",
+			streamId: `subscription:${SUB_ID}`,
 			agentId: AGENT_ID,
 			teamId: TEAM_ID,
 			promptMode: "subscription",
@@ -383,8 +326,8 @@ describe("inbox busy check", () => {
 
 		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
 		// Must NOT throw NotYet — a row stuck in backoff is not "work in progress"
-		// and must not occupy a concurrency slot.
-		await actOnInboxRow(deps, makeAgent(), taskRunRow);
+		// and must not hold the subscription.
+		await actOnInboxRow(deps, makeAgent(), subscriptionRow);
 		// The backoff row + 1 new request queued by the inbox row.
 		expect(await countQueuedRequests(runnerDb)).toBe(2);
 	});

@@ -22,6 +22,7 @@ import {
 	createContextAssembler,
 	createWritebackProcessor,
 	readAgentRunConfig,
+	spacesRoot,
 	startWatcher,
 } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
@@ -250,6 +251,92 @@ describe("task run assignment", () => {
 			await runner.stop();
 		}
 	});
+});
+
+test("a task run carries the newest handover notes the server holds for the task, in its own space", async ({
+	runnerDb,
+	eventBus,
+}) => {
+	const runId = "run-notes";
+	const runKey = `key-for-${runId}`;
+	const taskId = "task-with-notes";
+	const team = { id: "team-1", name: "Alpha", isGlobal: false, defaultRunnerId: PERSON_ID };
+	const run = { ...agents[0], id: runId, name: "Claude for Person", run: true, teams: [team] };
+	const ended = (id: string, endedAt: string, handoverNotes: string | null) => ({
+		id,
+		agentId: "someone-before",
+		taskId,
+		threadId: null,
+		state: "ended",
+		outcome: "completed",
+		attempt: 1,
+		failureReason: null,
+		handoverNotes,
+		queuedAt: null,
+		startedAt: null,
+		endedAt,
+	});
+	const baseDoor = buildDoor();
+	const door: AgentRunnerDeps["door"] = {
+		call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+			if (action === "search_users") {
+				const { runs } = input as { runs?: boolean };
+				return Promise.resolve({ ok: true, data: (runs ? [run] : []) as O });
+			}
+			if (key !== runKey) return baseDoor.call(key, action, input);
+			const answers: Record<string, unknown> = {
+				open_user: {
+					user: run,
+					subscriptions: [],
+					documentIds: [],
+					inbox: [{ id: "notes-inbox", reason: "task_run", objectId: taskId }],
+				},
+				open_task: {
+					task: {
+						id: taskId,
+						title: "Carry on",
+						description: null,
+						state: "in_progress",
+						doneWhen: [],
+						reasons: [],
+						paused: null,
+						ownerAgentId: runId,
+						teamId: team.id,
+						threadId: null,
+					},
+					ancestors: [],
+				},
+				search_documents: [],
+				search_sessions: [
+					ended("older", "2026-10-01T10:00:00.000Z", "First pass done."),
+					ended("newest", "2026-10-02T10:00:00.000Z", "Tests written; wire the route next."),
+					ended("middle", "2026-10-01T12:00:00.000Z", "Halfway."),
+				],
+			};
+			if (!(action in answers)) return baseDoor.call(key, action, input);
+			return Promise.resolve({ ok: true, data: answers[action] as O });
+		},
+	};
+	const runner = createAgentRunner({
+		db: runnerDb,
+		eventBus,
+		door,
+		personKey: () => PERSON_KEY,
+		subscribeInbox: () => () => undefined,
+	});
+	try {
+		await runner.start();
+		const [pending] = await listPendingByStream(runnerDb, `task:${taskId}`);
+		const { contextBundle } = JSON.parse(pending?.payloadJson ?? "{}") as {
+			contextBundle?: Extract<BakedContextBundle, { kind: "task" }>;
+		};
+		expect(contextBundle?.handoverNotes).toBe("Tests written; wire the route next.");
+		expect((await readAgentRunConfig(runnerDb, runId)).spacePath).toBe(
+			join(spacesRoot(), "Claude-for-Person"),
+		);
+	} finally {
+		await runner.stop();
+	}
 });
 
 function dataFrom<T>(result: DoorResult<T>): T {

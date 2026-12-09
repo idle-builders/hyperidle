@@ -90,7 +90,6 @@ vi.mock("@hyperidle/user", () => ({
 				teamId: null,
 				harnessType: null,
 				modelProvider: null,
-				maxConcurrentSessions: 5,
 			}) as unknown as User,
 	),
 	getTeam: vi.fn(async () => ({ id: "team", name: "Team" })),

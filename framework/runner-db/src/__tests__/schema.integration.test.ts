@@ -27,7 +27,7 @@ describe("runner-db schema", () => {
 	test("inserts and reads agentRunConfig", async ({ db }) => {
 		await db.insert(agentRunConfig).values({
 			agentUserId: "agent-1",
-			maxConcurrentSessions: 1,
+			harnessType: "claude-code",
 		});
 
 		const result = await db
@@ -36,7 +36,7 @@ describe("runner-db schema", () => {
 			.where(eq(agentRunConfig.agentUserId, "agent-1"));
 		expect(result[0]).toMatchObject({
 			agentUserId: "agent-1",
-			maxConcurrentSessions: 1,
+			harnessType: "claude-code",
 		});
 	});
 
