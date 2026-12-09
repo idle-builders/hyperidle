@@ -63,11 +63,11 @@ Unread rows older than 30 days are NOT deleted — only read rows are swept.
 
 ## Agent run config
 
-Per agent: `harnessType`, `modelId`, `modelProvider`, `modelOptions`, `maxConcurrentSessions` (default 1). Changed via `edit_user({ runConfig: ... })`.
+Per agent: `harnessType`, `modelId`, `modelProvider`, `modelOptions`. Kept in the runner's own database (`agent_run_config`), not on the user row — see [agent model](../agent-layer/agent-model.md).
 
 ## Folders
 
-Each agent's `open_user` response includes its space folders — symlinks in the agent's space directory. Added via `edit_user({ folders: { add: [{ path, name? }] } })`, removed via `edit_user({ folders: { remove: [name] } })`. Persons do not have folders; the response always returns an empty array for person users. See [folders](../objects/folders.md) for the full model.
+An agent's folders are links in its space directory on the computer that runs it; they are not part of the user row or `edit_user`. See [folders](../objects/folders.md).
 
 ## Connections
 

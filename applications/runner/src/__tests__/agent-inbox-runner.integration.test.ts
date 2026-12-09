@@ -34,6 +34,7 @@ import {
 	bootRunnerWorld,
 	makeCorePgDb,
 	makeFailingBoot,
+	makeScriptedBoot,
 	type RunnerWorld,
 	type RunScript,
 } from "./agent-runner-test-support.js";
@@ -402,8 +403,8 @@ describe("an agent acts on its inbox", () => {
 	}, 20_000);
 
 	test("a task handed on while its run waits starts for the new owner, and the old run is cancelled", async () => {
-		// Builder's script blocks on its first run to hold a session slot
-		// (maxConcurrentSessions defaults to 1, so the task run stays pending).
+		// Builder's script blocks on its first run, and the computer runs one program at a time,
+		// so the task run stays pending.
 		let resolveBuilderStarted!: () => void;
 		const builderFirstRunStarted = new Promise<void>((r) => {
 			resolveBuilderStarted = r;
@@ -414,7 +415,7 @@ describe("an agent acts on its inbox", () => {
 			if (run.index === 0) {
 				// Signal that builder is now actively running.
 				resolveBuilderStarted();
-				// Block until released so the slot stays occupied.
+				// Block until released so the computer stays busy.
 				await new Promise<void>((r) => {
 					releaseBuilderRun = r;
 				});
@@ -423,49 +424,53 @@ describe("an agent acts on its inbox", () => {
 			await run.call("send_message", { text: "pong" });
 		};
 
-		await withWorld(blockingScript, async (world, db) => {
-			await world.runner.start();
+		await withWorld(
+			blockingScript,
+			async (world, db) => {
+				await world.runner.start();
 
-			// Trigger builder's first (blocking) run via a direct message.
-			await asPerson<unknown>(world, "send_message", {
-				recipients: [BUILDER],
-				text: "Start blocking",
-			});
+				// Trigger builder's first (blocking) run via a direct message.
+				await asPerson<unknown>(world, "send_message", {
+					recipients: [BUILDER],
+					text: "Start blocking",
+				});
 
-			// Wait until builder has an active session (holds the slot).
-			await builderFirstRunStarted;
+				// Wait until builder has an active session (holds the computer).
+				await builderFirstRunStarted;
 
-			const created = await asPerson<{ task: { id: string; threadId: string } }>(
-				world,
-				"edit_task",
-				{ title: "Hand me on", teamId: TEAM, ownerAgentId: BUILDER },
-			);
-			await asPerson(world, "edit_task", { id: created.task.id, state: "accepted" });
+				const created = await asPerson<{ task: { id: string; threadId: string } }>(
+					world,
+					"edit_task",
+					{ title: "Hand me on", teamId: TEAM, ownerAgentId: BUILDER },
+				);
+				await asPerson(world, "edit_task", { id: created.task.id, state: "accepted" });
 
-			// Give the inbox row time to be queued (pending, waiting for the busy slot).
-			await new Promise((r) => setTimeout(r, 400));
+				// Give the inbox row time to be queued (pending, waiting for the busy computer).
+				await new Promise((r) => setTimeout(r, 400));
 
-			// Reassign to OTHER; builder's queued run is cancelled; OTHER runs it.
-			await asPerson(world, "edit_task", {
-				id: created.task.id,
-				ownerAgentId: OTHER,
-			});
+				// Reassign to OTHER; builder's queued run is cancelled; OTHER runs it.
+				await asPerson(world, "edit_task", {
+					id: created.task.id,
+					ownerAgentId: OTHER,
+				});
 
-			// Release builder's blocking run so the runner can shut down cleanly.
-			releaseBuilderRun?.();
+				// Release builder's blocking run so the runner can shut down cleanly.
+				releaseBuilderRun?.();
 
-			const [reply] = await waitFor("Other's run on the task", async () => {
-				const found = await saidBy(db, OTHER, "pong");
-				return found.length > 0 ? found : undefined;
-			});
-			expect(reply?.threadId).toBe(created.task.threadId);
+				const [reply] = await waitFor("Other's run on the task", async () => {
+					const found = await saidBy(db, OTHER, "pong");
+					return found.length > 0 ? found : undefined;
+				});
+				expect(reply?.threadId).toBe(created.task.threadId);
 
-			// Builder must not have replied on the task thread.
-			const builderOnTask = (await saidBy(db, BUILDER, "pong")).filter(
-				(m) => m.threadId === created.task.threadId,
-			);
-			expect(builderOnTask).toHaveLength(0);
-		});
+				// Builder must not have replied on the task thread.
+				const builderOnTask = (await saidBy(db, BUILDER, "pong")).filter(
+					(m) => m.threadId === created.task.threadId,
+				);
+				expect(builderOnTask).toHaveLength(0);
+			},
+			makeScriptedBoot(blockingScript, [], 1),
+		);
 	}, 30_000);
 
 	test("a task started while on hold waits, and runs once the hold is lifted", async () => {
@@ -491,53 +496,6 @@ describe("an agent acts on its inbox", () => {
 			expect(world.runs).toHaveLength(1);
 		});
 	}, 30_000);
-
-	test("agent with a pending backoff row (retryAfter in future) still answers new messages after restart", async () => {
-		// Pre-seed the runner DB with a pending row in backoff (retryAfter 1 h from now)
-		// before the runner starts. This simulates the state left after an agent-kind failure:
-		// the original request was requeued with a 1-hour backoff, and then the app restarted.
-		// Without the fix, countPendingRunsForAgent counts the backoff row and throwIfAtSessionLimit
-		// blocks all new inbox work for the agent, leaving it silent indefinitely.
-		const runnerDbDir = path.join(tempDataDir, "runner-pg");
-		await applyRunnerMigrations(runnerDbDir, RUNNER_MIGRATIONS_FOLDER);
-		const runnerDbHandle = await createPgliteRunnerDb(runnerDbDir);
-		await runnerDbHandle.db.insert(agentSessionRequests).values({
-			id: "backoff-row-inbox-test",
-			sourceKind: "subscription",
-			sourceId: "fire-backoff-inbox",
-			streamId: "subscription:fire-backoff-inbox",
-			agentId: BUILDER,
-			teamId: TEAM,
-			promptMode: "subscription",
-			idempotencyKey: "backoff-row-inbox-test",
-			sourceCorrelationJson: JSON.stringify({ subscriptionId: "sub-backoff", teamId: TEAM }),
-			payloadJson: JSON.stringify({}),
-			status: "pending",
-			retryAfter: new Date(Date.now() + 3_600_000).toISOString(),
-			attemptCount: 1,
-			createdAt: new Date().toISOString(),
-			updatedAt: new Date().toISOString(),
-		});
-		await runnerDbHandle.close();
-
-		await withWorld(answersPong, async (world, db) => {
-			await world.runner.start();
-
-			const sent = await asPerson<{ thread: { id: string } }>(world, "send_message", {
-				recipients: [BUILDER],
-				text: "@Builder ping",
-			});
-
-			// If the bug were still present, actOnInboxRow would throw NotYet here
-			// (countPendingRunsForAgent would count the backoff row as an active slot)
-			// and no reply would ever appear.
-			const [reply] = await waitFor("Builder's reply despite backoff row", async () => {
-				const found = await saidBy(db, BUILDER, "pong");
-				return found.length > 0 ? found : undefined;
-			});
-			expect(reply?.threadId).toBe(sent.thread.id);
-		});
-	}, 25_000);
 
 	test("stopping a waiting retry ends the shared session without another run or a note", async () => {
 		const sessionId = "shared-session-waiting";

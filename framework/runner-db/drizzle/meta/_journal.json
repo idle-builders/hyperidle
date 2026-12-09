@@ -22,6 +22,13 @@
 			"when": 1796572800000,
 			"tag": "0002_runner_server_session",
 			"breakpoints": true
+		},
+		{
+			"idx": 3,
+			"version": "7",
+			"when": 1796659200000,
+			"tag": "0003_runner_no_session_cap",
+			"breakpoints": true
 		}
 	]
 }

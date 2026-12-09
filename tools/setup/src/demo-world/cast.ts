@@ -62,7 +62,6 @@ interface AgentSpec {
 	readonly team: string;
 	readonly discipline: string;
 	readonly harness: HarnessType;
-	readonly sessions: number;
 	readonly sinceDays: number;
 	readonly what: string;
 }
@@ -110,7 +109,6 @@ const AGENTS: readonly AgentSpec[] = [
 		team: PRODUCT_TEAM_ID,
 		discipline: "Engineering",
 		harness: "claude-code",
-		sessions: 2,
 		sinceDays: 98,
 	},
 	{
@@ -121,7 +119,6 @@ const AGENTS: readonly AgentSpec[] = [
 		team: PRODUCT_TEAM_ID,
 		discipline: "Growth",
 		harness: "codex",
-		sessions: 1,
 		sinceDays: 87,
 	},
 	{
@@ -132,7 +129,6 @@ const AGENTS: readonly AgentSpec[] = [
 		team: SUPPORT_TEAM_ID,
 		discipline: "Design",
 		harness: "claude-code",
-		sessions: 1,
 		sinceDays: 81,
 	},
 ];
@@ -404,7 +400,7 @@ export async function seedCast(
 			.insert(userTeams)
 			.values({ userId: agent.id, teamId: agent.team })
 			.onConflictDoNothing();
-		await setRunConfig(runnerDb, agent.id, agent.harness, agent.sessions);
+		await setRunConfig(runnerDb, agent.id, agent.harness);
 	}
 
 	if (opts.foldersDir && opts.spacesDir)
@@ -425,14 +421,13 @@ async function setRunConfig(
 	runnerDb: RunnerDb,
 	agentId: string,
 	harnessType: HarnessType,
-	maxConcurrentSessions: number,
 ): Promise<void> {
 	await runnerDb
 		.insert(agentRunConfig)
-		.values({ agentUserId: agentId, harnessType, maxConcurrentSessions })
+		.values({ agentUserId: agentId, harnessType })
 		.onConflictDoUpdate({
 			target: agentRunConfig.agentUserId,
-			set: { harnessType, maxConcurrentSessions },
+			set: { harnessType },
 		});
 }
 
@@ -493,7 +488,7 @@ async function seedTeamHabits(
 		now: clock.daysAgo(98),
 		...(pluginsBaseDir ? { pluginsBaseDir } : {}),
 	});
-	await setRunConfig(runnerDb, FACILITATION_ID, "claude-code", 1);
+	await setRunConfig(runnerDb, FACILITATION_ID, "claude-code");
 	// The install counts the next Friday from its own date, long past; the
 	// Fridays since then have run, so the next one is still to come.
 	const daysToFriday = (4 - clock.daysSinceMonday + 7) % 7 || 7;

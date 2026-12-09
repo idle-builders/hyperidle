@@ -50,6 +50,7 @@ function makeBundle(
 			slot: k.slot ?? "ordinary",
 			agentBindingId: k.agentBindingId ?? null,
 		})),
+		handoverNotes: null,
 	};
 }
 

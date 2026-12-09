@@ -35,6 +35,7 @@ function poisonedPorts(): ContextAssemblerPorts {
 
 const BUNDLE: BakedContextBundle = {
 	kind: "task",
+	handoverNotes: null,
 	task: {
 		id: "task-tree-1",
 		title: "Do the thing",
@@ -165,6 +166,7 @@ describe("writeContextBundle: nested materialisation", () => {
 
 		const bundle: BakedContextBundle = {
 			kind: "task",
+			handoverNotes: null,
 			task: {
 				id: "task-tree-2",
 				title: "Do the thing",

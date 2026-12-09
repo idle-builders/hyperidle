@@ -2,8 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createLogger } from "@hyperidle/diagnostics";
 import type { TaskView } from "@hyperidle/domain-model";
-import { readAgentRunConfig } from "@hyperidle/run-orchestration";
+import { listSessions, readAgentRunConfig } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
+import { hasLiveRunOnStream } from "@hyperidle/session-requests";
 import { createGitRunner } from "../git-runner.js";
 import type { CoreDoor } from "./core-door.js";
 
@@ -48,6 +49,10 @@ export async function cleanupFinishedTaskWorktrees(
 			const opened = await door.call<TaskView>(key, "open_task", { id: taskId });
 			if (!opened.ok) continue;
 			if (!TERMINAL_TASK_STATES.has(opened.data.task.state)) continue;
+
+			// A run can mark the task done before it finishes using its checkout.
+			const [active] = await listSessions(db, { taskId, state: "active", limit: 1 });
+			if (active || (await hasLiveRunOnStream(db, undefined, `task:${taskId}`))) continue;
 
 			await removeWorktreesInFolder(agentId, taskId, path.join(tasksDir, taskId));
 		} catch (err) {

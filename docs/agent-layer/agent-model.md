@@ -9,7 +9,7 @@ Agents and humans are both `users` rows. The only difference is `users.kind`: `'
 Agent identity has two parts:
 
 - **Who the agent is** — `users`: the stable `users.id` (kind `'ai'`), plus `status`, its one team (`user_teams`), `agentCategory`, and `health` (a freeform crash note, written by the orchestrator on session failure).
-- **How the agent runs** — `agent_run_config` (`framework/runner-db/src/schema.ts`): one row per `agent_user_id`, holding `harness_type`, `model_id`, `model_provider`, `model_options_json`, and `max_concurrent_sessions` (default 1). This table lives in the runner's own database, not in the core database. An absent row is identical to an all-null row.
+- **How the agent runs** — `agent_run_config` (`framework/runner-db/src/schema.ts`): one row per `agent_user_id`, holding `harness_type`, `model_id`, `model_provider`, `model_options_json`, `space_path` and `login`. This table lives in the runner's own database, not in the core database. An absent row is identical to a row left at its defaults.
 
 ### Identity document
 
@@ -37,6 +37,10 @@ Creating a team does not create an agent. You staff the team, or install a plugi
 ### The assistant
 
 Every human has one personal assistant: an `individual`-category agent, `ownerUserId = me`, installed at registration. It subscribes to all nine object events by default. When you send a message to it, the message lands in its inbox and it replies in a turn in that thread ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
+
+## Several runs at once
+
+An agent — named, or a plain run — has as many sessions at once as it has work in different places. The one rule is one live session per agent per working folder (`<space>/tasks/<id>`, `<space>/conversations/<id>`, `<space>/subscriptions/<id>`): a second turn in the same thread, or a second run on the same task, waits until the first ends (`hasLiveRunOnStream` in the inbox, the folder check in `provisioner.ts`). The machine-wide limit is the adapter pool (`maxConcurrent` per program). Each task part gets its own git worktree and branch — see [folders](../objects/folders.md).
 
 ## Model
 

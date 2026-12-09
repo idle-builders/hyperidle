@@ -8,6 +8,7 @@
  *  3. takeAgent from a second runner (move-here) invalidates the first runner's key; it marks the agent moved-away and doesn't re-take it.
  *  4. An agent that already has a key (hasKey=true) is not taken.
  *  5. Message sent while runner A is busy is answered by runner B after taking the agent.
+ *  6. A task moved to another runner keeps its handover notes.
  */
 
 import * as fs from "node:fs";
@@ -17,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentExecutionBoot } from "@hyperidle/agent-execution";
 import { createCoreDoor } from "@hyperidle/agent-orchestration";
 import type { HyperIdleDb } from "@hyperidle/db";
-import { applyMigrations, messages, teams, users, userTeams } from "@hyperidle/db";
+import { agentSessions, applyMigrations, messages, teams, users, userTeams } from "@hyperidle/db";
 import { createServer } from "@hyperidle/remote-server/create-server";
 import { giveUserKey } from "@hyperidle/user";
 import { and, eq } from "drizzle-orm";
@@ -423,17 +424,17 @@ describe("runner network integration", () => {
 					async () => runner1.heldAgentIds().includes(AGENT_ID) || undefined,
 				);
 
-				// Trigger a blocking run so the agent's session slot is occupied.
+				// Trigger a blocking run so the agent is busy in the conversation.
 				await door.call(PERSON_KEY, "send_message", {
 					recipients: [AGENT_ID],
 					text: "Start blocking",
 				});
 
-				// Wait until the blocking run is active (slot occupied).
+				// Wait until the blocking run is active.
 				await builderStarted;
 
-				// Send the message runner B should answer. With the slot occupied,
-				// runner A's actOnMessage sees an active session and throws NotYet —
+				// Send the message runner B should answer. With the agent's turn in that
+				// conversation still live, runner A's actOnMessage throws NotYet —
 				// the row stays unread for runner B to pick up.
 				const sentMsg = await door.call<{ thread: { id: string } }>(PERSON_KEY, "send_message", {
 					recipients: [AGENT_ID],
@@ -496,4 +497,87 @@ describe("runner network integration", () => {
 			await dbHandle.close();
 		}
 	}, 25_000);
+	test("a task moved to another runner keeps its handover notes", async () => {
+		const r2DataDir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-notes-r2-"));
+		const dbHandle = await makeCorePgDb(tempDataDir);
+		const db = dbHandle.db;
+		await seedBase(db);
+		const server = await bootTestServer(db);
+		const door = createCoreDoor(fetch, `${server.url}/api`);
+		const notes = "Tests written; wire the route next.";
+		const writesNotes: RunScript = async (run) => {
+			fs.writeFileSync(path.join(run.sandboxPath, "work/task-notes.md"), notes);
+		};
+		const notesFound: string[] = [];
+		const readsNotes: RunScript = async (run) => {
+			notesFound.push(fs.readFileSync(path.join(run.sandboxPath, "work/task-notes.md"), "utf8"));
+		};
+		try {
+			const runner1 = await startRunner({
+				serverUrl: server.url,
+				personKey: PERSON_KEY,
+				dataDir: tempDataDir,
+				agentExecution: makeScriptedBoot(writesNotes, []),
+				mcpPort: await resolveFreePort(),
+			});
+			await runner1.start();
+			let taskId: string;
+			try {
+				await waitFor("R1 takes agent", async () => runner1.heldAgentIds().includes(AGENT_ID));
+				const created = await door.call<{ task: { id: string } }>(PERSON_KEY, "edit_task", {
+					title: "Carry the work over",
+					teamId: TEAM_ID,
+					ownerAgentId: AGENT_ID,
+					state: "accepted",
+				});
+				if (!created.ok) throw new Error(JSON.stringify(created.problems));
+				taskId = created.data.task.id;
+				const id = taskId;
+				await waitFor("the run's notes on the server", async () => {
+					const rows = await db.select().from(agentSessions).where(eq(agentSessions.taskId, id));
+					return rows.find((r) => r.state === "ended" && r.handoverNotes);
+				});
+			} finally {
+				await runner1.stop();
+			}
+
+			const OTHER_ID = "runner-integration-other";
+			await db.insert(users).values({
+				id: OTHER_ID,
+				kind: "ai",
+				name: "Other",
+				role: "builder",
+				status: "active",
+				ownerUserId: PERSON_ID,
+				createdAt: new Date().toISOString(),
+			});
+			await db.insert(userTeams).values({ userId: OTHER_ID, teamId: TEAM_ID });
+			const runner2 = await startRunner({
+				serverUrl: server.url,
+				personKey: PERSON_KEY,
+				dataDir: r2DataDir,
+				agentExecution: makeScriptedBoot(readsNotes, []),
+				mcpPort: await resolveFreePort(),
+			});
+			await runner2.start();
+			try {
+				await waitFor("R2 takes the other agent", async () =>
+					runner2.heldAgentIds().includes(OTHER_ID),
+				);
+				const handed = await door.call(PERSON_KEY, "edit_task", {
+					id: taskId,
+					ownerAgentId: OTHER_ID,
+				});
+				if (!handed.ok) throw new Error(JSON.stringify(handed.problems));
+				await waitFor("the new owner's run", async () => notesFound.length > 0);
+				expect(notesFound).toEqual([notes]);
+			} finally {
+				await runner2.stop();
+				fs.rmSync(r2DataDir, { recursive: true, force: true });
+			}
+		} finally {
+			await server.dispose();
+			await dbHandle.close();
+		}
+	}, 30_000);
 });

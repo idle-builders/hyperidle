@@ -55,6 +55,7 @@ function poisonedPorts(): ContextAssemblerPorts {
 
 const BUNDLE: BakedContextBundle = {
 	kind: "task",
+	handoverNotes: null,
 	task: {
 		id: "task-i12-c1",
 		title: "Do the thing",

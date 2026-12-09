@@ -40,6 +40,15 @@ function sanitizeName(name: string): string {
 	);
 }
 
+/**
+ * The space every run of one owner shares — `<root>/Claude-for-Pat` for "Claude for Pat" — so a
+ * repo linked there once is seen by all of that owner's runs. Each run works in its own folder
+ * inside it, so sharing the name is the point, not a collision.
+ */
+export function runSpacePath(runName: string): string {
+	return path.join(spacesRoot(), sanitizeName(runName));
+}
+
 /** Six-character hex suffix derived deterministically from an agent id. */
 function agentIdSuffix(agentId: string): string {
 	return createHash("sha1").update(agentId).digest("hex").slice(0, 6);

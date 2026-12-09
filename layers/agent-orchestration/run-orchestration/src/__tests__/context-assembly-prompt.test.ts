@@ -326,6 +326,7 @@ describe("assembleAgentContext: previous session notes", () => {
 
 	const minimalBundle: BakedContextBundle = {
 		kind: "task",
+		handoverNotes: null,
 		task: {
 			id: "t1",
 			title: "Ship it",
@@ -383,5 +384,28 @@ describe("assembleAgentContext: previous session notes", () => {
 
 		const written = fs.readFileSync(path.join(sandboxPath, "work/task-notes.md"), "utf8");
 		expect(written).toBe("");
+	});
+
+	it("keeps the notes already in the folder when none are given", async () => {
+		fs.mkdirSync(path.join(sandboxPath, "work"), { recursive: true });
+		const notesPath = path.join(sandboxPath, "work/task-notes.md");
+		const writtenAt = new Date("2026-01-01T00:00:00Z");
+		fs.writeFileSync(notesPath, "Written last session");
+		fs.utimesSync(notesPath, writtenAt, writtenAt);
+		await assembler.assembleAgentContext({
+			sandboxPath,
+			sessionId: "s2",
+			taskId: "t1",
+			agentId: "a1",
+			teamId: "team1",
+			taskFree: false,
+			sourceKind: "task",
+			sourceId: "src1",
+			sourceCorrelation: null,
+			contextBundle: minimalBundle,
+		});
+
+		expect(fs.readFileSync(notesPath, "utf8")).toBe("Written last session");
+		expect(fs.statSync(notesPath).mtime).toEqual(writtenAt);
 	});
 });

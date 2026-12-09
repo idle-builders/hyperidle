@@ -9,6 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type HyperIdleDb, users } from "@hyperidle/db";
 import { writeAgentRunConfig } from "@hyperidle/run-orchestration";
+import { sessions } from "@hyperidle/runner-db";
 import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
 import { createGitRunner } from "../git-runner.js";
@@ -87,6 +88,7 @@ describe("cleanupFinishedTaskWorktrees", () => {
 			{ id: "task-done", state: "done", branch: "agent/task-done" },
 			{ id: "task-killed", state: "killed", branch: "agent/task-killed" },
 			{ id: "task-active", state: "in_progress", branch: "agent/task-active" },
+			{ id: "task-live-session", state: "done", branch: "agent/task-live-session" },
 		];
 
 		const mountPaths: Record<string, string> = {};
@@ -103,6 +105,15 @@ describe("cleanupFinishedTaskWorktrees", () => {
 			"task-done": "done",
 			"task-killed": "killed",
 			"task-active": "in_progress",
+			"task-live-session": "done",
+		});
+		await runnerDb.insert(sessions).values({
+			id: "session-still-finishing",
+			agentId: "another-run-sharing-the-space",
+			taskId: "task-live-session",
+			state: "active",
+			modelTier: "workhorse",
+			startedAt: new Date().toISOString(),
 		});
 
 		await cleanupFinishedTaskWorktrees(runnerDb, agentId, door, "agent-key");
@@ -113,6 +124,10 @@ describe("cleanupFinishedTaskWorktrees", () => {
 		expect(afterList).not.toContain(mountPaths["task-killed"]);
 		// In-progress task worktree stays.
 		expect(afterList).toContain(mountPaths["task-active"]);
+		expect(afterList).toContain(mountPaths["task-live-session"]);
+		expect(
+			execSync("git branch --list agent/task-done", { cwd: repoPath, encoding: "utf8" }),
+		).toContain("agent/task-done");
 	});
 
 	test("does nothing when the agent has no space configured", async ({ db, runnerDb }) => {

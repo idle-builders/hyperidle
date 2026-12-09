@@ -17,7 +17,7 @@ export {
 	persistAgentRunnerKey,
 	releaseAgentRunnerKey,
 } from "./agent-runner-keys.js";
-export { deriveWorkingFolder, ensureAgentSpace, spacesRoot } from "./agent-space.js";
+export { deriveWorkingFolder, ensureAgentSpace, runSpacePath, spacesRoot } from "./agent-space.js";
 export { classifyRunFailure, type FailureKind } from "./classify-failure.js";
 export {
 	applyProvisioningPlan,

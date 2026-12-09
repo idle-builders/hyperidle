@@ -162,6 +162,8 @@ export type BakedContextBundle =
 			readonly agent: { readonly id: string; readonly name: string; readonly role: string };
 			readonly team: { readonly id: string; readonly name: string };
 			readonly documents: readonly BakedContextDocument[];
+			/** What the last run on the task left for the next one, read from the server so it follows the task to any runner. */
+			readonly handoverNotes: string | null;
 	  }
 	| {
 			/** A subscription's wake. `change` is the row that fired an event subscription, absent for a schedule tick. */

@@ -1,8 +1,10 @@
 # Folders
 
-A folder is any top-level entry in an agent's space directory, except the reserved names the agent uses for its own working folders (`conversations`, `tasks`, `subscriptions`, `.claude`, `.codex`, `.codex-owner`). An entry is either a symlink to a real directory on this computer, or a real directory placed straight in the space.
+A folder is a symlink to a local directory or a directory placed directly in an agent's space (`~/HyperIdle/<name>`). HyperIdle reserves working directory names such as `conversations`, `tasks`, and `subscriptions`, as well as session files and folders such as `.git`, `work`, and `context`. Give a link a different name if its target uses a reserved name.
 
 Source: `layers/agent-orchestration/run-orchestration/src/space-folders.ts`.
+
+Runs of one owner share one space, named after the run: every "Claude for Pat" run works in `~/HyperIdle/Claude-for-Pat/` (`runSpacePath`, `agent-space.ts`). A repo linked there once is seen by every run of that owner; each run still works in its own working folder inside the space.
 
 ## Fields
 
@@ -17,7 +19,7 @@ From `SpaceFolderView` (`@hyperidle/run-orchestration`):
 
 At session start, `mountSpaceFolders` reads every non-reserved entry in the agent's space and mounts it into the working folder:
 
-- **Git repository** (`isGit: true`) → git worktree at `<workingFolder>/<name>/`. The branch is `agent/<spaceBasename>/<taskOrConversationId>` — unique per agent so two agents mounting the same repo for the same task each get their own branch. Reuses an existing worktree on a second mount; re-attaches after `git worktree remove`.
+- **Git repository** (`isGit: true`) → git worktree at `<workingFolder>/<name>/`. The branch is `agent/<spaceBasename>/<workingFolder>` — e.g. `agent/Claude-for-Pat/tasks/<taskId>` — one per task part, so two runs on two parts of one task each get their own worktree and branch, and a later run on the same part picks up the same branch. Reuses an existing worktree on a second mount; re-attaches after `git worktree remove`.
 - **Plain directory** (`isGit: false`) → symlink at `<workingFolder>/<name>` pointing at the real path.
 - **Dangling symlink** (`isMissing: true`) → skipped; other folders still mount.
 
@@ -27,9 +29,7 @@ Git worktrees in a task's working folder are removed when the task is done or ki
 
 ## Add and remove
 
-`edit_user({ folders: { add: [{ path, name? }] } })` adds a symlink for the given path in the agent's space. `name` defaults to the path's basename. The agent's space is created on first add if it does not exist yet.
-
-`edit_user({ folders: { remove: [name] } })` removes the named symlink. Only symlinks may be removed — a directory placed straight in the space refuses with `NOT_A_SYMLINK`; nothing real is ever deleted.
+Folders are linked on the computer that runs the agent, not through the API: put a symlink (or a real directory) in the space. `addSpaceFolder` / `removeSpaceFolder` (`space-folders.ts`) do the same in code (the demo world uses them). Only symlinks may be removed — a directory placed straight in the space refuses with `NOT_A_SYMLINK`; nothing real is ever deleted.
 
 ## Difference from connections and documents
 

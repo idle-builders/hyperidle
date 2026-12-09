@@ -64,7 +64,6 @@ export interface AgentRunConfig {
 	readonly harnessType: string | null;
 	readonly modelId: string | null;
 	readonly modelProvider: string | null;
-	readonly maxConcurrentSessions: number;
 	readonly modelOptions: ModelOptions;
 	/** The agent's space on this computer; null until the first run makes it. */
 	readonly spacePath: string | null;
@@ -77,14 +76,12 @@ export type AgentLogin = "own" | "owner";
 
 /**
  * The effective config of an agent with no `agent_run_config` row — identical
- * to an all-null row, because `max_concurrent_sessions` is the one column with
- * a NOT NULL DEFAULT 1.
+ * to a row left at its column defaults.
  */
 export const DEFAULT_AGENT_RUN_CONFIG: AgentRunConfig = {
 	harnessType: null,
 	modelId: null,
 	modelProvider: null,
-	maxConcurrentSessions: 1,
 	modelOptions: {},
 	spacePath: null,
 	login: "owner",
@@ -106,7 +103,6 @@ const CONFIG_COLUMNS = {
 	harnessType: agentRunConfig.harnessType,
 	modelId: agentRunConfig.modelId,
 	modelProvider: agentRunConfig.modelProvider,
-	maxConcurrentSessions: agentRunConfig.maxConcurrentSessions,
 	modelOptionsJson: agentRunConfig.modelOptionsJson,
 	spacePath: agentRunConfig.spacePath,
 	login: agentRunConfig.login,
@@ -117,7 +113,6 @@ function rowToConfig(row: {
 	harnessType: string | null;
 	modelId: string | null;
 	modelProvider: string | null;
-	maxConcurrentSessions: number;
 	modelOptionsJson: string | null;
 	spacePath: string | null;
 	login: string;
@@ -187,8 +182,6 @@ export async function writeAgentRunConfig(
 		harnessType: patch.harnessType ?? DEFAULT_AGENT_RUN_CONFIG.harnessType,
 		modelId: patch.modelId ?? DEFAULT_AGENT_RUN_CONFIG.modelId,
 		modelProvider: patch.modelProvider ?? DEFAULT_AGENT_RUN_CONFIG.modelProvider,
-		maxConcurrentSessions:
-			patch.maxConcurrentSessions ?? DEFAULT_AGENT_RUN_CONFIG.maxConcurrentSessions,
 		modelOptionsJson: serializeModelOptions(
 			patch.modelOptions ?? DEFAULT_AGENT_RUN_CONFIG.modelOptions,
 		),
@@ -200,8 +193,6 @@ export async function writeAgentRunConfig(
 	if ("harnessType" in patch) updateSet.harnessType = patch.harnessType ?? null;
 	if ("modelId" in patch) updateSet.modelId = patch.modelId ?? null;
 	if ("modelProvider" in patch) updateSet.modelProvider = patch.modelProvider ?? null;
-	if (patch.maxConcurrentSessions !== undefined)
-		updateSet.maxConcurrentSessions = patch.maxConcurrentSessions;
 	if ("modelOptions" in patch)
 		updateSet.modelOptionsJson = serializeModelOptions(patch.modelOptions ?? {});
 	if ("spacePath" in patch) updateSet.spacePath = patch.spacePath ?? null;

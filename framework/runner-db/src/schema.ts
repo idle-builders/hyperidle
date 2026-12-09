@@ -132,7 +132,6 @@ export const agentRunConfig = pgTable(
 		harnessType: text("harness_type"),
 		modelId: text("model_id"),
 		modelProvider: text("model_provider"),
-		maxConcurrentSessions: integer("max_concurrent_sessions").notNull().default(1),
 		modelOptionsJson: text("model_options_json"),
 		spacePath: text("space_path"),
 		login: text("login").notNull().default("owner"),

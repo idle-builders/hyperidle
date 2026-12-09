@@ -7,13 +7,14 @@ import { ConcurrencyLimitError } from "../errors.js";
 const state = vi.hoisted(() => ({
 	failWritebackStart: false,
 	writebackDispose: vi.fn(),
-	runSessionThrows: null as (() => Error) | null,
+	runSessionThrows: null as ((requestId: string) => Error | undefined) | null,
 }));
 
 vi.mock("../context.js", () => ({ createContextAssembler: vi.fn(() => ({})) }));
 vi.mock("../runtime.js", () => ({
-	runSession: vi.fn(async () => {
-		if (state.runSessionThrows) throw state.runSessionThrows();
+	runSession: vi.fn(async (_deps, { request }: { request: AgentSessionRequest }) => {
+		const error = state.runSessionThrows?.(request.id);
+		if (error) throw error;
 		return { mode: "admitted", sessionId: "session-mock" };
 	}),
 }));
@@ -29,6 +30,7 @@ vi.mock("../writeback-processor.js", () => ({
 	})),
 }));
 
+import { runSession } from "../runtime.js";
 import { startRuntime } from "../start-runtime.js";
 
 function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
@@ -50,7 +52,9 @@ function deps(): RuntimeDeps {
 		},
 	} as unknown as RuntimePorts;
 	return {
-		db: {} as RunnerDb,
+		db: {
+			update: () => ({ set: () => ({ where: async () => undefined }) }),
+		} as unknown as RunnerDb,
 		eventBus: new EventBus(),
 		ports,
 		composition: {
@@ -175,18 +179,23 @@ describe("startRuntime resource ownership", () => {
 	/**
 	 * @lore: `MAX_SAFE_CLAIMS` bounds the claim mock so a `for (;;)` reclaim loop on a never-freeing slot fails fast instead of hanging.
 	 */
-	it("does not busy-loop reclaiming a request released with ConcurrencyLimitError", async () => {
+	it("runs another folder for the same agent while a busy request waits for the next wake", async () => {
 		vi.useFakeTimers();
 		const MAX_SAFE_CLAIMS = 25;
 		const runtimeDeps: RuntimeDeps = {
 			...deps(),
 			runtime: {} as NonNullable<RuntimeDeps["runtime"]>,
 		};
-		state.runSessionThrows = () => new ConcurrencyLimitError("agent-concurrency-test", 1);
 		const stuckRequest = {
 			id: "request-concurrency-stuck",
 			agentId: "agent-concurrency-test",
 		} as unknown as AgentSessionRequest;
+		const readyRequest = { ...stuckRequest, id: "request-ready" };
+		state.runSessionThrows = (id) =>
+			id === stuckRequest.id
+				? new ConcurrencyLimitError("agent-concurrency-test", "/spaces/agent/tasks/t1")
+				: undefined;
+		let readyClaimed = false;
 		let claimCalls = 0;
 		if (!runtimeDeps.ports) throw new Error("test runtime ports missing");
 		runtimeDeps.ports.sessionRequests.claimSessionRequest = vi.fn(async (_db, selector) => {
@@ -196,24 +205,29 @@ describe("startRuntime resource ownership", () => {
 					`drainAgentSessionRequests reclaimed a ConcurrencyLimitError-released request ${claimCalls} times in one drain call — busy-loop regression`,
 				);
 			}
-			const skipped = "next" in selector ? (selector.skipAgentIds ?? []) : [];
-			return skipped.includes(stuckRequest.agentId) ? null : stuckRequest;
+			if (!("next" in selector) || selector.skipAgentIds?.includes(stuckRequest.agentId))
+				return null;
+			if (!selector.skipRequestIds?.includes(stuckRequest.id)) return stuckRequest;
+			if (readyClaimed) return null;
+			readyClaimed = true;
+			return readyRequest;
 		});
 		runtimeDeps.ports.sessionRequests.findSessionRequest = vi.fn(
 			async () => undefined,
 		) as unknown as RuntimePorts["sessionRequests"]["findSessionRequest"];
 
-		await startRuntime(runtimeDeps);
-
-		// The boot wake claims the stuck request once, then asks for work from
-		// any other agent (none here) and stops — it never reclaims the stuck one.
-		expect(claimCalls).toBe(2);
-
-		// The retry belongs to the NEXT natural wake() cadence (1s), not the
-		// same drain call — one more attempt per tick, never a burst.
-		await vi.advanceTimersByTimeAsync(1_000);
-		expect(claimCalls).toBe(4);
-		await vi.advanceTimersByTimeAsync(1_000);
-		expect(claimCalls).toBe(6);
+		const runtime = await startRuntime(runtimeDeps);
+		try {
+			expect(runSession).toHaveBeenNthCalledWith(
+				2,
+				expect.anything(),
+				expect.objectContaining({ request: readyRequest }),
+			);
+			expect(claimCalls).toBe(3);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(claimCalls).toBe(5);
+		} finally {
+			await runtime.dispose();
+		}
 	});
 });

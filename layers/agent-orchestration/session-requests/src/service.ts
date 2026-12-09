@@ -113,22 +113,32 @@ export async function cancelPendingForTasks(
 	return cancelled.length;
 }
 
-/** Count the pending or claimed (waiting to start) requests for an agent — used for the concurrency hold-back check.
- * Rows in backoff (retryAfter in the future) are excluded: they cannot be claimed yet and must not occupy a slot. */
-export async function countPendingRunsForAgent(db: RunnerDb, agentId: string): Promise<number> {
+/** Whether a run is waiting, starting or running on this stream — one place takes one turn at a time.
+ * Rows in backoff (retryAfter in the future) are excluded: they cannot be claimed yet and must not hold the stream. */
+export async function hasLiveRunOnStream(
+	db: RunnerDb,
+	agentId: string | undefined,
+	streamId: string,
+): Promise<boolean> {
 	const now = new Date().toISOString();
 	const [row] = await db
-		.select({ count: sql<number>`count(*)` })
+		.select({ id: agentSessionRequests.id })
 		.from(agentSessionRequests)
 		.where(
 			and(
-				eq(agentSessionRequests.agentId, agentId),
-				inArray(agentSessionRequests.status, ["pending", "claimed"]),
-				or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
+				agentId === undefined ? undefined : eq(agentSessionRequests.agentId, agentId),
+				eq(agentSessionRequests.streamId, streamId),
+				or(
+					eq(agentSessionRequests.status, "running"),
+					and(
+						inArray(agentSessionRequests.status, ["pending", "claimed"]),
+						or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
+					),
+				),
 			),
 		)
 		.limit(1);
-	return Number(row?.count ?? 0);
+	return row !== undefined;
 }
 
 /** Cancel all pending and claimed requests for a given agent — called when the agent moves away (401). */
@@ -284,7 +294,7 @@ async function insertRequestInternal(db: RunnerDb, input: AgentSessionRequestInp
 async function claimNextRequestInternal(
 	db: RunnerDb,
 	workerId: string,
-	skipAgentIds: readonly string[],
+	skip: { readonly skipAgentIds?: readonly string[]; readonly skipRequestIds?: readonly string[] },
 	options: Pick<ClaimOptions, "now" | "leaseMs">,
 ) {
 	const now = options.now.toISOString();
@@ -302,8 +312,11 @@ async function claimNextRequestInternal(
 				),
 				// Skip rows whose retry window has not elapsed yet.
 				or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
-				skipAgentIds.length > 0
-					? notInArray(agentSessionRequests.agentId, [...skipAgentIds])
+				skip.skipAgentIds?.length
+					? notInArray(agentSessionRequests.agentId, [...skip.skipAgentIds])
+					: undefined,
+				skip.skipRequestIds?.length
+					? notInArray(agentSessionRequests.id, [...skip.skipRequestIds])
 					: undefined,
 			),
 		)
@@ -828,14 +841,18 @@ export function listSessionRequests(
 export function claimSessionRequest(
 	exec: RunnerDb,
 	selector:
-		| { readonly next: true; readonly skipAgentIds?: readonly string[] }
+		| {
+				readonly next: true;
+				readonly skipAgentIds?: readonly string[];
+				readonly skipRequestIds?: readonly string[];
+		  }
 		| { readonly id: string },
 	options: ClaimOptions,
 ) {
 	const claim = { now: options.now, leaseMs: options.leaseMs };
 	return "id" in selector
 		? claimRequestIdInternal(exec, selector.id, options.workerId, claim)
-		: claimNextRequestInternal(exec, options.workerId, selector.skipAgentIds ?? [], claim);
+		: claimNextRequestInternal(exec, options.workerId, selector, claim);
 }
 export function renewClaim(
 	exec: RunnerDb,

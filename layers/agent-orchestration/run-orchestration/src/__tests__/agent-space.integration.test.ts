@@ -155,7 +155,7 @@ describe("agent spaces", () => {
 		// Insert a row so we can verify it is NOT overwritten.
 		await runnerDb
 			.insert(agentRunConfig)
-			.values({ agentUserId: "agent-shortcut", spacePath: existing, maxConcurrentSessions: 1 });
+			.values({ agentUserId: "agent-shortcut", spacePath: existing });
 
 		const returned = await ensureAgentSpace(runnerDb, "agent-shortcut", "Carol", existing);
 

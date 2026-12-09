@@ -594,7 +594,7 @@ describe("agent session runtime consumer", () => {
 		});
 		const ports = buildTestPorts();
 		vi.mocked(ports.sessionProvisioner!.admitSession).mockRejectedValue(
-			new ConcurrencyLimitError("agent-conc", 1),
+			new ConcurrencyLimitError("agent-conc", "/spaces/agent-conc/tasks/t1"),
 		);
 
 		await expect(
@@ -609,7 +609,7 @@ describe("agent session runtime consumer", () => {
 					request,
 				},
 			),
-		).rejects.toThrow("concurrency limit reached");
+		).rejects.toThrow("already has a live session");
 
 		// The session row reserved before admission must not be left active.
 		const activeSessions = await runnerDb

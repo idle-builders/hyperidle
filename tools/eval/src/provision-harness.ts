@@ -310,6 +310,7 @@ export async function runEvalSession(
 			agent: { id: agent.id, name: agent.name, role: agent.role },
 			team: { id: evalTeam.id, name: evalTeam.name },
 			documents: toBakedContextDocuments(rawDocuments),
+			handoverNotes: null,
 		};
 		// The agent's identity: the `agent_file` document bound to it, read the way
 		// the emit-time pipeline reads it, with the agent as the reader.

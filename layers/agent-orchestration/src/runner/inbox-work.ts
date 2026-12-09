@@ -5,6 +5,7 @@ import {
 	bakeAgentRunnableConfig,
 	type DocumentRow,
 	type InboxRowView,
+	type ServerSession,
 	type SessionResumeReply,
 	type TaskView,
 	type ThreadView,
@@ -21,6 +22,7 @@ import {
 	readAgentRunConfig,
 	recordReviewVerdict,
 	requestRunStopForTasks,
+	runSpacePath,
 	type SessionReporter,
 	stopSessionRun,
 	writeAgentRunConfig,
@@ -29,14 +31,14 @@ import type { RunnerDb } from "@hyperidle/runner-db";
 import {
 	type BakedRunRequest,
 	cancelPendingForTasks,
-	countPendingRunsForAgent,
+	hasLiveRunOnStream,
 	listPendingByStream,
 	queueResume,
 	queueRun,
 	sessionRunRegistry,
 	stopRetryForSession,
 } from "@hyperidle/session-requests";
-import type { CoreDoor } from "./core-door.js";
+import { type CoreDoor, DoorError } from "./core-door.js";
 
 const logger = createLogger({ pkg: "agent-orchestration.runner" });
 
@@ -76,16 +78,14 @@ function selfRow(agent: HeldAgent): UserRow {
 	return agent.self.user;
 }
 
-async function throwIfAtSessionLimit(deps: InboxWorkDeps, agentId: string): Promise<void> {
-	const { maxConcurrentSessions } = await readAgentRunConfig(deps.db, agentId);
-	const active = await listSessions(deps.db, {
-		agentIds: [agentId],
-		state: "active",
-		limit: maxConcurrentSessions,
-	});
-	const pendingCount = await countPendingRunsForAgent(deps.db, agentId);
-	if (active.length + pendingCount >= maxConcurrentSessions)
-		throw new NotYet("agent is at session limit");
+/** One place takes one turn at a time: a new run waits while the agent's last one there is live. */
+async function throwIfStreamBusy(
+	deps: InboxWorkDeps,
+	agentId: string | undefined,
+	streamId: string,
+): Promise<void> {
+	if (await hasLiveRunOnStream(deps.db, agentId, streamId))
+		throw new NotYet("a run is still working there");
 }
 
 async function agentConfigOf(
@@ -94,7 +94,10 @@ async function agentConfigOf(
 ): Promise<BakedAgentRunnableConfig> {
 	const me = selfRow(agent);
 	if (me.run && !(await readAgentRunConfig(deps.db, me.id)).harnessType) {
-		await writeAgentRunConfig(deps.db, me.id, { harnessType: "claude-code" });
+		await writeAgentRunConfig(deps.db, me.id, {
+			harnessType: "claude-code",
+			spacePath: runSpacePath(me.name),
+		});
 	}
 	const identity = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {
 		parent: { kind: "agent", id: me.id },
@@ -238,9 +241,9 @@ async function actOnMessage(
 		);
 		if (delivered === "delivered") return;
 	}
-	// Wait until the agent is free before queuing a new run, so the row stays unread
-	// if the agent moves to another runner before the run starts.
-	await throwIfAtSessionLimit(deps, me.id);
+	// Wait until the thread's last turn is over before queuing a new one, so the row stays
+	// unread if the agent moves to another runner before the run starts.
+	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
 	await queueThreadTurn(deps, agent, row, thread, message.id, senderId);
 }
 
@@ -290,9 +293,9 @@ async function actOnReviewAnswered(
 	);
 	if (outcome.status === "queued") return;
 	// No session can take it back, so the agent reads the answer in a new turn.
-	// Same hold-back rule as messages and task runs: don't start while at the limit.
+	// Same hold-back rule as messages and task runs: one turn at a time in the thread.
 	const me = selfRow(agent);
-	await throwIfAtSessionLimit(deps, me.id);
+	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
 	logger.info("answer starts a new turn", { reviewMessageId, outcome: outcome.status });
 	// Core left an approved task open for the session that asked; with none coming back, the agent
 	// closes it here — by core's own rule, only when every line of it is met.
@@ -339,9 +342,8 @@ async function actOnTaskRun(
 	const queued = await listPendingByStream(deps.db, `task:${task.id}`);
 	if (queued.some((r) => r.agentId === me.id))
 		throw new NothingToDo("a run on the task is waiting");
-	// Do not queue while the agent is at its session limit: the row stays unread so
-	// another runner can pick it up after a move, or this runner retries once a slot frees.
-	await throwIfAtSessionLimit(deps, me.id);
+	// A local handoff must let the prior owner release the checkout and publish its notes.
+	await throwIfStreamBusy(deps, undefined, `task:${task.id}`);
 	const team = me.teams.find((t) => t.id === task.teamId);
 	const people = new Set(me.ownerUserId ? [me.ownerUserId] : []);
 	if (team && task.threadId) {
@@ -376,6 +378,7 @@ async function actOnTaskRun(
 				documents: await documentsFor(deps, agent, task.description ?? task.title, task.teamId, [
 					...people,
 				]),
+				handoverNotes: await handoverNotesFor(deps, agent, task.id),
 			}
 		: undefined;
 	await queue(
@@ -396,6 +399,28 @@ async function actOnTaskRun(
 	);
 }
 
+/** The notes the newest ended run on the task left, wherever it ran. */
+async function handoverNotesFor(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	taskId: string,
+): Promise<string | null> {
+	try {
+		const ended = await deps.door.call<ServerSession[]>(agent.key, "search_sessions", {
+			taskId,
+			state: "ended",
+			withHandoverNotes: true,
+			limit: 1,
+		});
+		if (ended.ok) return ended.data[0]?.handoverNotes ?? null;
+		throw new Error(ended.problems.map((problem) => problem.message).join("; "));
+	} catch (error) {
+		if (error instanceof DoorError && error.status === 401) throw error;
+		logger.warn("handover notes unavailable; the task run will retry", { taskId, error });
+		throw new NotYet("the task's handover notes are unavailable");
+	}
+}
+
 /** A subscription firing: the agent reads its instruction and what changed. */
 async function actOnSubscription(
 	deps: InboxWorkDeps,
@@ -413,7 +438,7 @@ async function actOnSubscription(
 	const team = me.teams[0] ?? null;
 	const sourceId = row.change ? `${sub.id}:${row.change.id}` : `${sub.id}:${row.createdAt}`;
 	// Same hold-back rule as messages and task runs.
-	await throwIfAtSessionLimit(deps, me.id);
+	await throwIfStreamBusy(deps, me.id, `subscription:${sub.id}`);
 	await queue(
 		deps,
 		{
