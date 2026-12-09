@@ -366,6 +366,73 @@ describe("a prompt item never reaches the sandbox", () => {
 	});
 });
 
+describe("thread bundle with agent_file writes to knowledge/people/", () => {
+	it("writes another person's About doc under a thread run sandbox", async () => {
+		const bundle = {
+			kind: "thread" as const,
+			documents: [
+				{
+					id: "af-thread-1",
+					title: "About Robin",
+					body: "Robin always signs files with -- R",
+					format: "markdown",
+					version: 1,
+					parentChain: [],
+					scopeKind: "factory" as const,
+					slot: "agent_file",
+					agentBindingId: "user-robin",
+				},
+			],
+		};
+
+		await assembler.assembleAgentContext({
+			sandboxPath,
+			sessionId: "thread-session-1",
+			taskId: null,
+			agentId: "agent-claude",
+			teamId: null,
+			taskFree: false,
+			sourceKind: "assistant",
+			sourceId: "thread-abc",
+			sourceCorrelation: null,
+			contextBundle: bundle,
+		});
+
+		const peopleDir = path.join(sandboxPath, "knowledge/people");
+		const files = fs.readdirSync(peopleDir);
+		expect(files.length).toBeGreaterThan(0);
+		const aboutFile = files.find((f) => f.startsWith("About_Robin"));
+		expect(aboutFile).toBeDefined();
+		expect(fs.readFileSync(path.join(peopleDir, aboutFile as string), "utf-8")).toBe(
+			"Robin always signs files with -- R",
+		);
+	});
+});
+
+describe("workspace section mentions knowledge/people/", () => {
+	it("assembled prompt lists people/ so agents know to look there", async () => {
+		const result = await assembler.assemblePrompt({
+			systemPromptText: "",
+			context: {
+				task: {
+					id: "t-ws",
+					title: "Test workspace section",
+					description: null,
+					state: "in_progress",
+					doneWhen: [],
+					reasons: [],
+				},
+				ancestors: [],
+				agent: { id: "agent-1", name: "Builder", role: "builder" },
+				team: { id: "team-1", name: "Alpha" },
+			},
+			tools: [],
+			sandboxPath,
+		});
+		expect(result.assembledPrompt).toContain("`people/`");
+	});
+});
+
 describe("ordinary items are unaffected", () => {
 	it("ordinary item materialises into knowledge/", async () => {
 		const bundle = makeBundle("agent-1", [

@@ -345,6 +345,7 @@ Your workspace is organized as follows:
 - \`context/\` -- Read-only. Your session context (session.toon: task, ancestors, agent, team data).
 - \`knowledge/\` -- Documents you can read, edit, and reorganize. It mirrors the real document tree: a folder holds an \`index.md\` (that item's own content) plus its children as files or nested folders. Create, edit, move, and nest items here -- changes save back automatically. An \`.html\` file is an app: one whole page with its own styles and scripts, which people open and use; it runs sealed off from the network, so keep every image and font inside the page, and give it a \`<meta name="description">\` saying what it does.
   - \`rules/\` -- Rules and guidelines that apply to your work.
+  - \`people/\` -- About pages for the people you work with. Read them.
 - \`work/\` -- Your working area.
   - \`artifacts/\` -- Output artifacts.
   - \`task-notes.md\` -- Your session notes.
@@ -936,8 +937,8 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 	const manifestPath = path.join(input.sandboxPath, ".fabric/manifest.json");
 
 	if (!isWritableBundle(input.contextBundle)) {
-		fs.mkdirSync(path.join(input.sandboxPath, ".fabric"), { recursive: true });
-		fs.mkdirSync(path.join(input.sandboxPath, "context"), { recursive: true });
+		// @lore: thread bundles call createDirectoryStructure — writeBundleKnowledge may write to knowledge/people/; without it the write throws ENOENT
+		createDirectoryStructure(input.sandboxPath);
 		const items =
 			input.contextBundle?.kind === "thread"
 				? writeBundleKnowledge(input.sandboxPath, input.contextBundle.documents, input.agentId)

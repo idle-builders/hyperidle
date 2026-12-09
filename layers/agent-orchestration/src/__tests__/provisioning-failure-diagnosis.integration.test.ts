@@ -176,4 +176,24 @@ describe("pre-admission provisioning failure diagnosis", () => {
 		expect(lifecycle[0]).toMatchObject({ state: "failed" });
 		expect(lifecycle[0]?.errorMessage).toContain(POOL_EMPTY);
 	});
+
+	test("carries errorMessage on the admission-failed event so the UI can show the real cause", async ({
+		db,
+		runnerDb,
+	}) => {
+		await seed(db, runnerDb);
+		const eventBus = new EventBus();
+		const admitted: Array<Record<string, unknown>> = [];
+		eventBus.on("agent_run_admission_failed", (event) => {
+			admitted.push(event as unknown as Record<string, unknown>);
+		});
+
+		await runUntilProvisioningFails(runnerDb, eventBus);
+
+		// The runner posts the real cause to the thread; without errorMessage on
+		// this event it can only show the wrong hard-coded message.
+		expect(admitted).toHaveLength(1);
+		expect(admitted[0]?.failureCode).toBe("PROVISIONING_FAILED");
+		expect(admitted[0]?.errorMessage).toContain(POOL_EMPTY);
+	});
 });
