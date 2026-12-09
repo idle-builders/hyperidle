@@ -26,7 +26,7 @@ A thread reads top to bottom and opens at its newest message; new messages come 
   one line too ("Worked 1h 20m · 3 sessions").
 - **Work items** — a task handed off in the thread sits where it started, names its owner, and
   shows its state in words, with "Open ›" to its task page. It never posts status messages.
-- **The session line** — while an agent works, one line says so ("Builder is working · 12m · 8
+- **The session line** — while an agent works, one line says so ("Claude for Tobias is working · 12m · 8
   steps"), with "Peek at session" to show its steps in place. The session itself never enters the
   thread.
 

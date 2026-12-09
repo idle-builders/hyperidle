@@ -56,7 +56,9 @@ Three values: `memory`, `artifact`, `document`. Derived by `documentAs` (`action
 - `memory` — scope `user`, no parent, slot `ordinary`.
 - `document` — everything else.
 
-Moving a document out of a task/thread parent makes it a `document`. Moving it to `user` scope with no parent makes it a `memory`.
+Moving a document out of a task or thread makes it a `document`. Moving it to `user` scope with no parent makes it a `memory`.
+
+A named agent’s memory belongs to its user ID. When a program run writes with `as: "memory"`, the server saves the learning as shared knowledge. A write with a `discipline` goes to factory scope with that discipline. Other writes use the default scope, usually the run’s team. A person’s About document belongs to the person and can be loaded into the [working session](documents-in-sessions.md).
 
 ## Parent kinds
 

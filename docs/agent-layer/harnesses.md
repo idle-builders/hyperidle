@@ -1,19 +1,18 @@
 # Harnesses
 
-A **harness** is a CLI tool or remote endpoint that runs an agent. HyperIdle supports four families.
+A **harness** is the adapter that runs an agent program. Mention `@claude`, `@codex`, `@opencode`, or `@cursor-agent` in a thread to choose its program. The runner maps the run’s `users.program` to an adapter type, with `claude` mapping to `claude-code`. **Start** on a task uses Claude, and `edit_task` with `startRun: true` can supply another `program`. A named agent uses its saved harness settings.
 
 ## Capability descriptor
 
-Each harness adapter declares a `HarnessCapabilityDescriptor` (`framework/harness-capability/src/harness/harness-capability-descriptor.ts`). The key fields:
+Harness discovery reports a `HarnessCapabilityDescriptor` (`framework/harness-capability/src/harness/harness-capability-descriptor.ts`). The key fields:
 
 | Field | What it is |
 |---|---|
 | `type` | `"claude-code"` · `"codex"` · `"opencode"` · `"cursor-agent"` |
-| `kind` | `"local"` · `"remote"` |
 | `authAction` | How to authenticate (kind, label, command) |
 | `discovery` | Readiness state: `missing · installed · unauthenticated · ready · unavailable` |
 | `models` | List of model descriptors the harness accepts |
-| `returnEnforcement` | Non-optional — how HyperIdle provisions the return hook for this adapter |
+| `returnEnforcement` | How HyperIdle enforces the return for this adapter, when reported in the descriptor |
 
 `returnEnforcement` is declared on `HarnessCapabilities` in `framework/harness-protocol/src/harness/harness-adapter.ts` and is the enforcement channel used by the [return gate](./return-gate.md).
 
@@ -31,7 +30,7 @@ The descriptor describes the harness only. What an agent can reach through conne
 | `ready` | Binary present and authenticated |
 | `unavailable` | Cannot be used; explicit reason provided |
 
-The adapter pool (`layers/agent-execution/harness-registry/src/adapter-pool.ts`) selects the first ready adapter when no harness is specified for an agent.
+The adapter pool (`layers/agent-execution/harness-registry/src/adapter-pool.ts`) selects the least-loaded eligible adapter with an open slot. A configured harness type restricts the selection.
 
 ## The four families
 
@@ -39,7 +38,7 @@ The adapter pool (`layers/agent-execution/harness-registry/src/adapter-pool.ts`)
 
 Auth: `native_cli_login` → `codex login`. Discovery: `codex --version`; `codex login status` (checks "Logged in using" on stdout or stderr).
 
-**Headless invocation:** `codex exec --sandbox workspace-write --model {{model}} {{prompt}} --json`. `--sandbox workspace-write` is required — codex defaults to read-only.
+**Session:** `codex app-server --stdio`. The runner starts a thread and sends prompts through JSON-RPC. It sends an answer to a waiting run as a new turn in that thread.
 
 **MCP delivery:** MCP server config is passed as `-c` flags at spawn (`mcp_servers.hyperidle.url`, `bearer_token_env_var`, `default_tools_approval_mode`). The token is delivered via `HYPERIDLE_MCP_TOKEN` env var (never inline).
 
@@ -51,7 +50,7 @@ Auth: `native_cli_login` → `claude auth login`. Discovery: `claude --version`;
 
 **Headless invocation:** `CliHarnessAdapter(CLAUDE_CLI_CONFIG)` — the `claude` CLI; there is no SDK adapter.
 
-**MCP delivery:** `.mcp.json` written into the sandbox at provisioning time (`layers/agent-orchestration/run-orchestration/src/provisioner.ts`) — `{ mcpServers: { hyperidle: { url: "…/api/mcp/${token}", type: "streamable-http" } } }`. Also written as `AGENTS.md` + `CLAUDE.md` (dual-write: `CLAUDE.md` is what current harnesses auto-discover; `AGENTS.md` is the cross-vendor standard).
+**MCP delivery:** The provisioner writes `.mcp.json` in the working folder. It writes session instructions to `AGENTS.md` and `CLAUDE.md`. Claude receives an answer to a waiting run on stdin.
 
 **Return enforcement:** `settings-claude` — `.claude/settings.json` with a `hooks.Stop` entry whose command calls the return-status bridge.
 
@@ -59,11 +58,11 @@ Auth: `native_cli_login` → `claude auth login`. Discovery: `claude --version`;
 
 Auth: `native_cli_login` → `opencode providers login`. Discovery: `opencode --version`; `opencode providers list`.
 
-**Headless invocation:** `opencode run {{prompt}} --dir {{sandbox}} --format json --pure --model {{model}}`. The model id must be provider-prefixed (e.g. `openrouter/...`).
+**Session:** `opencode serve --port 0`. The runner sends prompts and answers through the serve API using the OpenCode session ID. Model IDs include the provider, as in `openrouter/…`.
 
-**MCP delivery:** `writeCliMcpConfig({ dialect: "opencode-json" })` writes `opencode.json` into the sandbox; also injected via `OPENCODE_CONFIG` env var.
+**MCP delivery:** The adapter writes `opencode.json` in the working folder.
 
-**Return enforcement:** `process-reengage` — no native blocking Stop hook. The adapter parses `step_finish` events in the stdout stream at turn end and re-invokes `opencode run <forceMessage>` when the agent has not returned. Bounded by `MAX_FORCE_RETURNS`.
+**Return enforcement:** `process-reengage`. The adapter checks the return gate when OpenCode goes idle and sends a follow-up prompt to the same session when the gate asks for a return.
 
 ### `cursor-agent` (Cursor Agent)
 
@@ -73,7 +72,7 @@ Auth: `native_cli_login` → `cursor-agent login`. Discovery: `cursor-agent --ve
 
 **MCP delivery:** `writeCliMcpConfig({ dialect: "cursor-json" })`.
 
-**Return enforcement:** `none` — no hook artifact written. The drain-gate floor is the only enforcement. See [return-gate.md](./return-gate.md).
+**Return enforcement:** `none`. The runner checks the return when the process exits. An answer goes to the Cursor conversation by resuming its saved ID. See [Return gate](./return-gate.md).
 
 ## Bring your own key
 

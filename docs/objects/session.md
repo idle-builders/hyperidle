@@ -1,10 +1,10 @@
 # Session
 
-A session is one bounded agent run: started, working, finished. Many sessions can happen per task.
+A session is a run of an agent program. It can work on a task, answer in a thread, or start from a subscription. Many sessions can happen per task. A session can wait for a review or question and carry on from the answer.
 
 ## Server session record
 
-The server tracks each session in the `sessions` table. It is created by the runner calling `edit_session` with the agent's key, and updated as the run moves through its lifecycle. Everyone who can see the task or conversation can read sessions via `search_sessions`.
+The runner reports each session to the server through `edit_session`. The server stores it in `agent_sessions`. `agentId` points to the agent’s user row. A program run has `users.run = true` and its program in `users.program`. A named agent’s sessions point to its saved user row and use its runner configuration. The task’s **Runs** list shows its sessions. A thread shows the run as it works.
 
 ### States
 
@@ -25,7 +25,7 @@ Set only when state is `ended`. Four values:
 
 ### Handover notes and failure reason
 
-`handoverNotes` is the agent's last session notes written to `work/session-notes.md`. Shown in the task box after the run ends, newest first. A run with no notes shows "Ended without a summary".
+`handoverNotes` is the agent's last session notes written to `work/session-notes.md`. The task’s **Runs** list shows these notes after the run ends, newest first.
 
 `failureReason` holds the plain-language reason when `outcome = "failed"`. Shown alongside the session in the task box.
 
@@ -35,7 +35,7 @@ Set only when state is `ended`. Four values:
 
 ## Retry on failure
 
-The runner classifies every crash into one of six kinds and applies the matching policy:
+The runner classifies failures and applies the matching retry policy.
 
 | Kind | Examples | Policy |
 |---|---|---|
@@ -55,17 +55,18 @@ Each scope sends at most one desktop notice per pause episode.
 
 ## Lifecycle source
 
-Source: `layers/agent-orchestration/run-orchestration/src/`. The server session record lives in `layers/core-api/session/src/`. Working folders, notes, and token counts: [see docs/objects/session.md > Working folder / Notes / Token counts for the in-process details — documented below].
+Source: `layers/agent-orchestration/run-orchestration/src/`. The server session record lives in `layers/core-api/session/src/`.
 
 ## Working folder
 
-Every task run and subscription run gets a working folder inside the agent's space directory (`~/HyperIdle/<agentName>/` on disk, overridable via `HYPERIDLE_SPACES_DIR`). The path depends on what the session is working on:
+Sessions get working folders inside the agent’s space directory. The default root is `~/HyperIdle/`. Set `HYPERIDLE_SPACES_DIR` to use a different root. The path inside the space depends on the work.
 
 - Task run: `<space>/tasks/<taskId>/`
 - Subscription run: `<space>/subscriptions/<subscriptionId>/`
-- Thread turn: `<space>/conversations/<callingThreadId>/`
+- Program run in a thread: `<space>/conversations/<threadId>/<runId>/`
+- Named agent’s turn in a thread: `<space>/conversations/<threadId>/`
 
-The working folder persists after the session ends. All sessions on the same task share the same working folder.
+Sessions in the same space and task use the same working folder. Only one live session per agent can use a working folder at a time.
 
 The working folder contains four named zones and the agent's space folders:
 
@@ -77,7 +78,7 @@ The working folder contains four named zones and the agent's space folders:
 
 ## Notes
 
-`sessions.notes` is written by the file watcher when the agent edits `work/task-notes.md` or `work/session-notes.md`. At session end the notes are reported to the server as the session's `handoverNotes` (`edit_session`). When a new run starts on the task — on any runner — the newest ended session's handover notes are read from the server (`search_sessions`) and seeded into `work/task-notes.md`, so the agent continues where the last one stopped. With none handed over, notes already in the working folder are kept. `tasks.notes` is a separate field written only via `edit_task({ appendNote })`.
+`sessions.notes` is written by the file watcher when the agent edits `work/task-notes.md` or `work/session-notes.md`. At session end the notes are reported to the server as the session's `handoverNotes` (`edit_session`). When a new run starts on the task — on any runner — the handover notes from the newest ended session that has them are read from the server (`search_sessions`) and seeded into `work/task-notes.md`, so the agent continues where the last one stopped. With none handed over, notes already in the working folder are kept. `tasks.notes` is a separate field written only via `edit_task({ appendNote })`.
 
 ## Token counts
 

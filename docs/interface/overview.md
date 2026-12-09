@@ -17,7 +17,7 @@ The sidebar and the page addresses are in [navigation.md](navigation.md).
   loop — decisions and assumptions, then "Done when" — then the owner's summary, then the part's
   own conversation. A box floating on the right holds Follow, Put on hold / Stop / Start again,
   Ask for a review (adds a "done when" line a person closes), the facts, then Questions, Reviews
-  and Documents each in a section of their own, then sessions. The task model is in
+  and Documents each in a section of their own, then Runs. The task model is in
   [task.md](../objects/task.md).
 - **Document** — Markdown in a rich editor, with view mode and edit mode (Edit / Done). In edit mode
   the format bar floats at the bottom; `/` adds a block, `@` mentions someone. Comments live in the
@@ -40,7 +40,7 @@ The sidebar and the page addresses are in [navigation.md](navigation.md).
   zip file; ones that come with the app show Install. See [plugins.md](../architecture/plugins.md).
 - **First start** — on a fresh install: the agent programs found on this computer and how to make
   one ready, your name and your company's name, Start talking. The desktop app can instead join a team
-  that runs on a server. Then the first conversation opens with the first agent's hello.
+  that runs on a server. Then the first conversation opens with `@claude ` ready in the message box.
 
 ## Rules every page keeps
 

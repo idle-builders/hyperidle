@@ -4,7 +4,7 @@ A folder is a symlink to a local directory or a directory placed directly in an 
 
 Source: `layers/agent-orchestration/run-orchestration/src/space-folders.ts`.
 
-Runs of one owner share one space, named after the run: every "Claude for Pat" run works in `~/HyperIdle/Claude-for-Pat/` (`runSpacePath`, `agent-space.ts`). A repo linked there once is seen by every run of that owner; each run still works in its own working folder inside the space.
+Program runs share a space by owner name. A run displayed as "Claude for Pat" or "Codex for Pat" uses `~/HyperIdle/Claude-for-Pat/` by default. Repositories linked there are available to both programs. Each run works in the folder for its task, conversation, or subscription inside that space.
 
 ## Fields
 

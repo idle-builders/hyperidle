@@ -7,20 +7,19 @@ planner and no fixed workflow: the order comes from what each task needs and who
 
 ## Handing off
 
-Work starts where people already talk. In a thread or a comment on a document, you @mention an
-agent; it wakes and answers there. Work it takes on becomes a task that keeps that thread as its
-own, so the conversation and the work stay together.
+Work starts where people already talk. Mention `@claude` or another program in a thread or
+document comment to start a run there. Use `@claude/<discipline>` to pick a craft or mention a
+named agent by name. A task created from that conversation can keep the same thread.
 
 ---
 
 ## Tasks
 
 A task is a piece of work with a goal. Tasks nest: a task can have parts, and parts can have parts.
-The agent that owns a task owns the work; a person is never assigned a task — a person answers its
-questions and reviews.
+A task can belong to a run or a named agent. People answer its questions and reviews.
 
-**A task runs when it is accepted and has an owner agent.** Both must be true. A task can wait for
-other tasks; it starts when the last one is done.
+**Start** on a task gives it a Claude run as its owner. A task with unfinished dependencies waits
+for them to finish.
 
 **The loop.** A task carries how it can be judged afterwards:
 
@@ -29,8 +28,9 @@ other tasks; it starts when the last one is done.
 - **Done when** — each line closes by itself with evidence (a test, a number), or by a person's
   review. "Ask for a review" on the task page adds a line a person must close.
 
-When the work is finished, the task is done — or waits in review when one of its lines needs a
-person. The owner writes a summary: its notes while it runs, the outcome once it is done.
+The run can ask for a review and carry on once it has the answer. It hands the task over by
+changing the owner or marking it done. That retires the run that owned the task. The next run
+can pick up its handover notes.
 
 **Hold and stop.** A person can put a task on hold — its agents finish what they are doing, then
 wait — or stop it, and its agents stop at once. Either applies to every part not done. A stopped task
@@ -45,17 +45,16 @@ The full task model — states, dependencies, the loop, pausing, what a task nee
 
 ## Sessions
 
-A session is one run of an agent on a task, through the agent program it runs on. The agent works
-in its folders, reads the knowledge it is given, and writes back what it produces. A task can take
-many sessions. While a session runs, its thread shows one line saying so; the task page lists the
-sessions. See [session.md](../objects/session.md).
+A run is a session of an agent program. It works in its folders, reads the knowledge it is given,
+and writes back what it produces. A program run appears as, for example, "Claude for Pat" in its
+thread and on the task’s **Runs** list. A task can take many runs. See [Session](../objects/session.md).
 
 ---
 
 ## Questions and reviews: the agent asks, a person clears
 
 When an agent needs an answer, it asks a **question** with real options. You pick one or write your
-own answer, and the agent goes on with it.
+own answer. HyperIdle sends it to the waiting session or resumes the same program conversation.
 
 When it needs a decision, it sends a **review** into the thread, and its session waits there. A review
 is made of parts the agent picks for the question — a live page, a code diff, an image, numbers, a
@@ -86,9 +85,7 @@ time, such as every Monday at 07:00.
 
 **Following** happens on the thing itself: Follow on a task's page or a document's page.
 
-A fresh install subscribes you to those four notifications and your first agent to every object
-event. Nothing else runs until you add a plugin or hand an agent a task. See
-[user.md](../objects/user.md#subscriptions).
+Follow the work you want updates on. See [User subscriptions](../objects/user.md#subscriptions).
 
 ---
 
