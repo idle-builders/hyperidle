@@ -12,7 +12,11 @@ import {
 	stopSessionRun,
 } from "@hyperidle/run-orchestration";
 import type { RunnerDb } from "@hyperidle/runner-db";
-import { cancelAllPendingForAgent, sessionRunRegistry } from "@hyperidle/session-requests";
+import {
+	cancelAllPendingForAgent,
+	listSessionRequests,
+	sessionRunRegistry,
+} from "@hyperidle/session-requests";
 import { type CoreDoor, DoorError } from "./core-door.js";
 import { actOnInboxRow, NotYet, postFailureNotice } from "./inbox-work.js";
 import { cleanupFinishedTaskWorktrees } from "./task-cleanup.js";
@@ -274,7 +278,10 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 					state: "active",
 					limit: 1,
 				});
-				return active.length === 0;
+				if (active.length > 0) return false;
+				// Session teardown still needs the key to publish the final report and notes.
+				const running = await listSessionRequests(deps.db, { status: "running" });
+				return !running.some((request) => request.agentId === agentId);
 			}
 		}
 	}
@@ -370,6 +377,14 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 				});
 				unsubscribers.set("session_ended", off);
 			}
+			// A request can still hold a stream after its session ends, while it reports notes.
+			// The agent waiting for the stream may be the task's new owner.
+			unsubscribers.set(
+				"agent_run_lifecycle_changed",
+				deps.eventBus.on("agent_run_lifecycle_changed", () => {
+					for (const agentId of keys.keys()) void drain(agentId);
+				}),
+			);
 			await sweep();
 			timer = setInterval(() => {
 				void sweep().catch((error) => {

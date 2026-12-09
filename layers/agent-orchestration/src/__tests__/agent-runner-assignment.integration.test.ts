@@ -277,6 +277,8 @@ test("a task run carries the newest handover notes the server holds for the task
 		endedAt,
 	});
 	const baseDoor = buildDoor();
+	let notesAvailable = false;
+	const readRows: unknown[] = [];
 	const door: AgentRunnerDeps["door"] = {
 		call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
 			if (action === "search_users") {
@@ -284,6 +286,12 @@ test("a task run carries the newest handover notes the server holds for the task
 				return Promise.resolve({ ok: true, data: (runs ? [run] : []) as O });
 			}
 			if (key !== runKey) return baseDoor.call(key, action, input);
+			if (action === "search_sessions" && !notesAvailable)
+				return Promise.resolve({
+					ok: false,
+					problems: [{ code: "unavailable", message: "Session history unavailable" }],
+				});
+			if (action === "edit_user" && (input as { inbox?: unknown }).inbox) readRows.push(input);
 			const answers: Record<string, unknown> = {
 				open_user: {
 					user: run,
@@ -308,9 +316,7 @@ test("a task run carries the newest handover notes the server holds for the task
 				},
 				search_documents: [],
 				search_sessions: [
-					ended("older", "2026-10-01T10:00:00.000Z", "First pass done."),
 					ended("newest", "2026-10-02T10:00:00.000Z", "Tests written; wire the route next."),
-					ended("middle", "2026-10-01T12:00:00.000Z", "Halfway."),
 				],
 			};
 			if (!(action in answers)) return baseDoor.call(key, action, input);
@@ -326,6 +332,21 @@ test("a task run carries the newest handover notes the server holds for the task
 	});
 	try {
 		await runner.start();
+		expect(readRows).toEqual([]);
+		expect(await listPendingByStream(runnerDb, `task:${taskId}`)).toEqual([]);
+		notesAvailable = true;
+		eventBus.emit({
+			type: "agent_run_lifecycle_changed",
+			streamId: `task:${taskId}`,
+			requestId: "prior-request",
+			sourceKind: "task",
+			sourceId: taskId,
+			state: "completed",
+			timestamp: Date.now(),
+		});
+		await expect
+			.poll(async () => (await listPendingByStream(runnerDb, `task:${taskId}`)).length)
+			.toBe(1);
 		const [pending] = await listPendingByStream(runnerDb, `task:${taskId}`);
 		const { contextBundle } = JSON.parse(pending?.payloadJson ?? "{}") as {
 			contextBundle?: Extract<BakedContextBundle, { kind: "task" }>;

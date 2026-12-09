@@ -558,17 +558,24 @@ function toFilename(title: string, suffix: string, extension: string): string {
 	return `${slug}_${suffix}${extension}`;
 }
 
-function cleanDirectory(dirPath: string): void {
+function cleanDirectory(dirPath: string, keepFile?: string): void {
 	if (!fs.existsSync(dirPath)) return;
 
 	const entries = fs.readdirSync(dirPath, { withFileTypes: true, recursive: true });
 	for (const entry of entries) {
 		const fullPath = path.join(entry.parentPath, entry.name);
-		if (entry.isFile()) {
+		if (entry.isFile() && fullPath !== keepFile) {
 			fs.chmodSync(fullPath, 0o644);
 		}
 	}
-	fs.rmSync(dirPath, { recursive: true, force: true });
+	if (!keepFile) {
+		fs.rmSync(dirPath, { recursive: true, force: true });
+		return;
+	}
+	for (const name of fs.readdirSync(dirPath)) {
+		const entryPath = path.join(dirPath, name);
+		if (entryPath !== keepFile) fs.rmSync(entryPath, { recursive: true, force: true });
+	}
 }
 
 const CONTEXT_ASSEMBLY_DIRS = [
@@ -590,12 +597,10 @@ const CONTEXT_ASSEMBLY_ROOTS = [
 	),
 ];
 
-function createDirectoryStructure(sandboxPath: string, taskNotes: string): void {
+function createDirectoryStructure(sandboxPath: string): void {
 	for (const dir of CONTEXT_ASSEMBLY_DIRS) {
 		fs.mkdirSync(path.join(sandboxPath, dir), { recursive: true });
 	}
-
-	fs.writeFileSync(path.join(sandboxPath, "work/task-notes.md"), taskNotes);
 }
 
 function writeItem(
@@ -837,14 +842,14 @@ function writeContextBundle(
 ): ContextAssemblyResult {
 	const start = performance.now();
 
-	// Notes already in this folder outlive the clean when no newer ones were handed over.
 	const notesPath = path.join(sandboxPath, "work/task-notes.md");
-	const notesHere = fs.existsSync(notesPath) ? fs.readFileSync(notesPath, "utf8") : "";
+	const keepNotes = previousSessionNotes == null && fs.existsSync(notesPath);
 	cleanDirectory(path.join(sandboxPath, "context"));
 	cleanDirectory(path.join(sandboxPath, "knowledge"));
-	cleanDirectory(path.join(sandboxPath, "work"));
+	cleanDirectory(path.join(sandboxPath, "work"), keepNotes ? notesPath : undefined);
 	cleanDirectory(path.join(sandboxPath, ".fabric"));
-	createDirectoryStructure(sandboxPath, previousSessionNotes ?? notesHere);
+	createDirectoryStructure(sandboxPath);
+	if (!keepNotes) fs.writeFileSync(notesPath, previousSessionNotes ?? "");
 
 	const manifestItems = writeBundleKnowledge(sandboxPath, bundle.documents, bundle.agent.id);
 

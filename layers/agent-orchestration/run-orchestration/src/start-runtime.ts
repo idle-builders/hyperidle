@@ -6,6 +6,7 @@ import { readAgentRunConfig } from "./agent-run-config-store.js";
 import { classifyRunFailure, isRunNoRetry } from "./classify-failure.js";
 import { createContextAssembler } from "./context.js";
 import type { RuntimeDeps, RuntimeHandle, RuntimePorts } from "./contracts.js";
+import { ConcurrencyLimitError } from "./errors.js";
 import { createProvisioner } from "./provisioner.js";
 import { extractCallingThreadId, runSession, sessionFailureReason } from "./runtime.js";
 import { ScopePauses } from "./scope-pauses.js";
@@ -82,6 +83,12 @@ async function recoverRunningRequests(
 			});
 		}
 	}
+
+	// A crash during admission can leave a folder reserved before its request is running.
+	await db
+		.update(sessions)
+		.set({ state: "crashed", outcome: "crashed", endedAt: new Date().toISOString() })
+		.where(eq(sessions.state, "active"));
 }
 
 function resolveEventBus(deps: RuntimeDeps): EventBus {
@@ -195,11 +202,12 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	async function drainAgentSessionRequests(): Promise<number> {
 		if (!runtime) return 0;
 		let consumed = 0;
-		const atLimit = new Set<string>();
+		const skipAgentIds = new Set<string>();
+		const skipRequestIds = new Set<string>();
 		for (;;) {
 			const request = await ports.sessionRequests.claimSessionRequest(
 				db,
-				{ next: true, skipAgentIds: [...atLimit] },
+				{ next: true, skipAgentIds: [...skipAgentIds], skipRequestIds: [...skipRequestIds] },
 				{ workerId: "agent-layer", now: new Date(), leaseMs: 30_000 },
 			);
 			if (!request) return consumed;
@@ -220,11 +228,10 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			] as const;
 			const allowed = pausedScopes.checkAndOpenProbe(requestScopes, request.id);
 			if (!allowed) {
-				// @lore: ConcurrencyLimitError — skip that agent for this pass so it never blocks others; reclaiming it here busy-spins at 100% CPU; next wake() retries
 				if (request.claimToken) {
 					await ports.sessionRequests.releaseClaim(db, request.id, request.claimToken);
 				}
-				atLimit.add(request.agentId);
+				skipAgentIds.add(request.agentId);
 				continue;
 			}
 
@@ -240,8 +247,9 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				const failure = classifyAdmissionFailure(error);
 				// Admission failure: probe was opened but run never started — release so next drain can probe.
 				pausedScopes.releaseProbe(request.id);
-				// A run waiting for capacity can be claimed again on the next poll.
-				if (failure.code === "CONCURRENCY_LIMIT") atLimit.add(request.agentId);
+				// Released requests are retried on the next wake. A busy folder doesn't hold other jobs.
+				if (error instanceof ConcurrencyLimitError) skipRequestIds.add(request.id);
+				else if (failure.code === "CONCURRENCY_LIMIT") skipAgentIds.add(request.agentId);
 			}
 		}
 	}

@@ -152,6 +152,7 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 			threadId: input.threadId,
 			agentId: input.agentId,
 			state: input.state,
+			withHandoverNotes: input.withHandoverNotes,
 			limit: input.limit,
 		});
 		return { ok: true, data: rows };

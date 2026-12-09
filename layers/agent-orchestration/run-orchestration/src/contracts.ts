@@ -138,7 +138,9 @@ export interface RuntimePorts {
 	readonly sessionRequests: {
 		claimSessionRequest(
 			exec: RunnerDb,
-			selector: { next: true; skipAgentIds?: readonly string[] } | { id: string },
+			selector:
+				| { next: true; skipAgentIds?: readonly string[]; skipRequestIds?: readonly string[] }
+				| { id: string },
 			options: { workerId: string; now: Date; leaseMs: number },
 		): Promise<AgentSessionRequest | null>;
 		findSessionRequest(

@@ -1,6 +1,6 @@
 # Folders
 
-A folder is any top-level entry in an agent's space directory (`~/HyperIdle/<name>`), except the reserved names the agent uses for its own working folders (`conversations`, `tasks`, `subscriptions`, `.claude`, `.codex`, `.codex-owner`). An entry is either a symlink to a real directory on this computer, or a real directory placed straight in the space.
+A folder is a symlink to a local directory or a directory placed directly in an agent's space (`~/HyperIdle/<name>`). HyperIdle reserves working directory names such as `conversations`, `tasks`, and `subscriptions`, as well as session files and folders such as `.git`, `work`, and `context`. Give a link a different name if its target uses a reserved name.
 
 Source: `layers/agent-orchestration/run-orchestration/src/space-folders.ts`.
 

@@ -357,6 +357,15 @@ describe("RUNTIME_LOST session at boot is reported ended to the server", () => {
 			startedAt: RECOVERY_NOW,
 			state: "active",
 		});
+		await runnerDb.insert(sessions).values({
+			id: "session-interrupted-during-admission",
+			agentId: RECOVERY_AGENT,
+			taskId: RECOVERY_TASK,
+			modelTier: "workhorse",
+			startedAt: RECOVERY_NOW,
+			state: "active",
+			sandboxSnapshot: "/spaces/recovery/tasks/task-recovery",
+		});
 
 		const eventBus = new EventBus();
 		const reports: SessionReportInput[] = [];
@@ -386,5 +395,10 @@ describe("RUNTIME_LOST session at boot is reported ended to the server", () => {
 		expect(ended, "RUNTIME_LOST session must be reported ended to the server").toBeDefined();
 		expect(ended?.outcome).toBe("failed");
 		expect(ended?.failureReason).toBeTruthy();
+		const [interrupted] = await runnerDb
+			.select()
+			.from(sessions)
+			.where(eq(sessions.id, "session-interrupted-during-admission"));
+		expect(interrupted?.state).toBe("crashed");
 	});
 });

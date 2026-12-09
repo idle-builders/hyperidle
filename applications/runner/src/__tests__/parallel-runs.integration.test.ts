@@ -222,10 +222,12 @@ describe("runs side by side", () => {
 			await waitFor("the first turn", () => (world.runs.length === 1 ? true : undefined));
 			await asPerson(world, "send_message", { threadId: sent.thread.id, text: "second" });
 
-			await new Promise((resolve) => setTimeout(resolve, 600));
-			expect(world.runs).toHaveLength(1);
-
-			releaseFirst();
+			try {
+				await new Promise((resolve) => setTimeout(resolve, 600));
+				expect(world.runs).toHaveLength(1);
+			} finally {
+				releaseFirst();
+			}
 			await waitFor("the second turn", () => (world.runs.length === 2 ? true : undefined));
 		});
 	}, 40_000);

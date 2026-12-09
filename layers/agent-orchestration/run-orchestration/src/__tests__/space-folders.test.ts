@@ -44,12 +44,15 @@ describe("listSpaceFolders", () => {
 		expect(listSpaceFolders(spacePath)).toEqual([]);
 	});
 
-	test.each(["Tasks", ".Codex"])("excludes reserved name case-insensitively: %s", (name) => {
-		const target = path.join(tmpDir, "real-ci");
-		fs.mkdirSync(target);
-		fs.symlinkSync(target, path.join(spacePath, name));
-		expect(listSpaceFolders(spacePath).map((f) => f.name)).not.toContain(name);
-	});
+	test.each(["Tasks", ".Codex", "Work", "Context", "Knowledge", ".git"])(
+		"excludes reserved name case-insensitively: %s",
+		(name) => {
+			const target = path.join(tmpDir, "real-ci");
+			fs.mkdirSync(target);
+			fs.symlinkSync(target, path.join(spacePath, name));
+			expect(listSpaceFolders(spacePath).map((f) => f.name)).not.toContain(name);
+		},
+	);
 
 	test("excludes plain dot-entries that are not symlinks", () => {
 		fs.mkdirSync(path.join(spacePath, ".hidden"));

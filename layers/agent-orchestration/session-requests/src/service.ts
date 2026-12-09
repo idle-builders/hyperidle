@@ -113,11 +113,11 @@ export async function cancelPendingForTasks(
 	return cancelled.length;
 }
 
-/** Whether the agent has a run waiting, starting or running on this stream — one place takes one turn at a time.
+/** Whether a run is waiting, starting or running on this stream — one place takes one turn at a time.
  * Rows in backoff (retryAfter in the future) are excluded: they cannot be claimed yet and must not hold the stream. */
 export async function hasLiveRunOnStream(
 	db: RunnerDb,
-	agentId: string,
+	agentId: string | undefined,
 	streamId: string,
 ): Promise<boolean> {
 	const now = new Date().toISOString();
@@ -126,7 +126,7 @@ export async function hasLiveRunOnStream(
 		.from(agentSessionRequests)
 		.where(
 			and(
-				eq(agentSessionRequests.agentId, agentId),
+				agentId === undefined ? undefined : eq(agentSessionRequests.agentId, agentId),
 				eq(agentSessionRequests.streamId, streamId),
 				or(
 					eq(agentSessionRequests.status, "running"),
@@ -294,7 +294,7 @@ async function insertRequestInternal(db: RunnerDb, input: AgentSessionRequestInp
 async function claimNextRequestInternal(
 	db: RunnerDb,
 	workerId: string,
-	skipAgentIds: readonly string[],
+	skip: { readonly skipAgentIds?: readonly string[]; readonly skipRequestIds?: readonly string[] },
 	options: Pick<ClaimOptions, "now" | "leaseMs">,
 ) {
 	const now = options.now.toISOString();
@@ -312,8 +312,11 @@ async function claimNextRequestInternal(
 				),
 				// Skip rows whose retry window has not elapsed yet.
 				or(isNull(agentSessionRequests.retryAfter), lte(agentSessionRequests.retryAfter, now)),
-				skipAgentIds.length > 0
-					? notInArray(agentSessionRequests.agentId, [...skipAgentIds])
+				skip.skipAgentIds?.length
+					? notInArray(agentSessionRequests.agentId, [...skip.skipAgentIds])
+					: undefined,
+				skip.skipRequestIds?.length
+					? notInArray(agentSessionRequests.id, [...skip.skipRequestIds])
 					: undefined,
 			),
 		)
@@ -838,14 +841,18 @@ export function listSessionRequests(
 export function claimSessionRequest(
 	exec: RunnerDb,
 	selector:
-		| { readonly next: true; readonly skipAgentIds?: readonly string[] }
+		| {
+				readonly next: true;
+				readonly skipAgentIds?: readonly string[];
+				readonly skipRequestIds?: readonly string[];
+		  }
 		| { readonly id: string },
 	options: ClaimOptions,
 ) {
 	const claim = { now: options.now, leaseMs: options.leaseMs };
 	return "id" in selector
 		? claimRequestIdInternal(exec, selector.id, options.workerId, claim)
-		: claimNextRequestInternal(exec, options.workerId, selector.skipAgentIds ?? [], claim);
+		: claimNextRequestInternal(exec, options.workerId, selector, claim);
 }
 export function renewClaim(
 	exec: RunnerDb,

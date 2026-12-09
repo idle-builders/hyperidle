@@ -164,14 +164,19 @@ async function seedActiveSession(runnerDb: RunnerDb, sessionId: string): Promise
 }
 
 /** A run of the agent's that is live on `streamId`. */
-async function seedLiveRun(runnerDb: RunnerDb, id: string, streamId: string): Promise<void> {
+async function seedLiveRun(
+	runnerDb: RunnerDb,
+	id: string,
+	streamId: string,
+	agentId = AGENT_ID,
+): Promise<void> {
 	await seedActiveSession(runnerDb, `session-${id}`);
 	await runnerDb.insert(agentSessionRequests).values({
 		id,
 		sourceKind: "subscription",
 		sourceId: `fire-${id}`,
 		streamId,
-		agentId: AGENT_ID,
+		agentId,
 		teamId: TEAM_ID,
 		promptMode: "subscription",
 		idempotencyKey: id,
@@ -259,6 +264,22 @@ const taskStopRow: InboxRowView = {
 };
 
 describe("inbox busy check", () => {
+	test("a new owner waits for the old owner's local run to finish handing off the task", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		await seedLiveRun(runnerDb, "handoff", `task:${TASK_ID}`, "prior-owner");
+		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
+		await expect(actOnInboxRow(deps, makeAgent(), taskRunRow)).rejects.toBeInstanceOf(NotYet);
+
+		await runnerDb
+			.update(agentSessionRequests)
+			.set({ status: "completed" })
+			.where(eq(agentSessionRequests.id, "handoff"));
+		await actOnInboxRow(deps, makeAgent(), taskRunRow);
+		expect(await countQueuedRequests(runnerDb)).toBe(1);
+	});
+
 	test.for([
 		["task_run", taskRunRow, `task:${TASK_ID}`],
 		["subscription", subscriptionRow, `subscription:${SUB_ID}`],

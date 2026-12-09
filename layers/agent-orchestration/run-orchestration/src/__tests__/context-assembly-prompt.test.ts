@@ -388,7 +388,10 @@ describe("assembleAgentContext: previous session notes", () => {
 
 	it("keeps the notes already in the folder when none are given", async () => {
 		fs.mkdirSync(path.join(sandboxPath, "work"), { recursive: true });
-		fs.writeFileSync(path.join(sandboxPath, "work/task-notes.md"), "Written last session");
+		const notesPath = path.join(sandboxPath, "work/task-notes.md");
+		const writtenAt = new Date("2026-01-01T00:00:00Z");
+		fs.writeFileSync(notesPath, "Written last session");
+		fs.utimesSync(notesPath, writtenAt, writtenAt);
 		await assembler.assembleAgentContext({
 			sandboxPath,
 			sessionId: "s2",
@@ -402,7 +405,7 @@ describe("assembleAgentContext: previous session notes", () => {
 			contextBundle: minimalBundle,
 		});
 
-		const written = fs.readFileSync(path.join(sandboxPath, "work/task-notes.md"), "utf8");
-		expect(written).toBe("Written last session");
+		expect(fs.readFileSync(notesPath, "utf8")).toBe("Written last session");
+		expect(fs.statSync(notesPath).mtime).toEqual(writtenAt);
 	});
 });

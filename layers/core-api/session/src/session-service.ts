@@ -10,7 +10,7 @@ import type {
 	ServerSessionOutcome,
 	ServerSessionState,
 } from "@hyperidle/domain-model";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, isNotNull, ne } from "drizzle-orm";
 
 export type SessionRow = typeof agentSessions.$inferSelect;
 
@@ -111,6 +111,7 @@ export async function searchSessions(
 		readonly threadId?: string;
 		readonly agentId?: string;
 		readonly state?: string;
+		readonly withHandoverNotes?: boolean;
 		readonly limit?: number;
 	},
 ): Promise<ServerSession[]> {
@@ -119,12 +120,18 @@ export async function searchSessions(
 	if (filter.threadId) conds.push(eq(agentSessions.threadId, filter.threadId));
 	if (filter.agentId) conds.push(eq(agentSessions.agentId, filter.agentId));
 	if (filter.state) conds.push(eq(agentSessions.state, filter.state));
+	if (filter.withHandoverNotes)
+		conds.push(
+			eq(agentSessions.state, "ended"),
+			isNotNull(agentSessions.endedAt),
+			isNotNull(agentSessions.handoverNotes),
+		);
 
 	const rows = await exec
 		.select()
 		.from(agentSessions)
 		.where(conds.length > 0 ? and(...conds) : undefined)
-		.orderBy(desc(agentSessions.queuedAt))
+		.orderBy(desc(filter.withHandoverNotes ? agentSessions.endedAt : agentSessions.queuedAt))
 		.limit(filter.limit ?? 50);
 
 	return rows.map(toServerSession);

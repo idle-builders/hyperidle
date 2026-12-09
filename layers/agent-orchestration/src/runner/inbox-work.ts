@@ -38,7 +38,7 @@ import {
 	sessionRunRegistry,
 	stopRetryForSession,
 } from "@hyperidle/session-requests";
-import type { CoreDoor } from "./core-door.js";
+import { type CoreDoor, DoorError } from "./core-door.js";
 
 const logger = createLogger({ pkg: "agent-orchestration.runner" });
 
@@ -81,11 +81,11 @@ function selfRow(agent: HeldAgent): UserRow {
 /** One place takes one turn at a time: a new run waits while the agent's last one there is live. */
 async function throwIfStreamBusy(
 	deps: InboxWorkDeps,
-	agentId: string,
+	agentId: string | undefined,
 	streamId: string,
 ): Promise<void> {
 	if (await hasLiveRunOnStream(deps.db, agentId, streamId))
-		throw new NotYet("the agent is still working there");
+		throw new NotYet("a run is still working there");
 }
 
 async function agentConfigOf(
@@ -342,9 +342,8 @@ async function actOnTaskRun(
 	const queued = await listPendingByStream(deps.db, `task:${task.id}`);
 	if (queued.some((r) => r.agentId === me.id))
 		throw new NothingToDo("a run on the task is waiting");
-	// Do not queue while the agent's last run on the task is live: the row stays unread so
-	// another runner can pick it up after a move, or this runner retries once it ends.
-	await throwIfStreamBusy(deps, me.id, `task:${task.id}`);
+	// A local handoff must let the prior owner release the checkout and publish its notes.
+	await throwIfStreamBusy(deps, undefined, `task:${task.id}`);
 	const team = me.teams.find((t) => t.id === task.teamId);
 	const people = new Set(me.ownerUserId ? [me.ownerUserId] : []);
 	if (team && task.threadId) {
@@ -406,16 +405,20 @@ async function handoverNotesFor(
 	agent: HeldAgent,
 	taskId: string,
 ): Promise<string | null> {
-	const ended = await deps.door.call<ServerSession[]>(agent.key, "search_sessions", {
-		taskId,
-		state: "ended",
-		limit: 100,
-	});
-	must<ServerSession[]>(ended, "the task's past runs");
-	const [newest] = ended.data
-		.filter((s) => s.handoverNotes && s.endedAt)
-		.sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? ""));
-	return newest?.handoverNotes ?? null;
+	try {
+		const ended = await deps.door.call<ServerSession[]>(agent.key, "search_sessions", {
+			taskId,
+			state: "ended",
+			withHandoverNotes: true,
+			limit: 1,
+		});
+		if (ended.ok) return ended.data[0]?.handoverNotes ?? null;
+		throw new Error(ended.problems.map((problem) => problem.message).join("; "));
+	} catch (error) {
+		if (error instanceof DoorError && error.status === 401) throw error;
+		logger.warn("handover notes unavailable; the task run will retry", { taskId, error });
+		throw new NotYet("the task's handover notes are unavailable");
+	}
 }
 
 /** A subscription firing: the agent reads its instruction and what changed. */

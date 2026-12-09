@@ -7,6 +7,7 @@
  */
 
 import {
+	agentSessions,
 	type HyperIdleDb,
 	taskDispatchAttempts,
 	tasks,
@@ -411,6 +412,42 @@ describe("addTaskTokens concurrent accumulation", () => {
 });
 
 describe("search_sessions action", () => {
+	test("finds the latest handover by end time before applying the limit", async ({ db }) => {
+		await seedWorld(db);
+		await db.insert(agentSessions).values(
+			[
+				{
+					id: "later-start",
+					queuedAt: "2026-12-04T10:20:00Z",
+					endedAt: "2026-12-04T10:30:00Z",
+					handoverNotes: "Older",
+				},
+				{
+					id: "later-end",
+					queuedAt: "2026-12-04T10:10:00Z",
+					endedAt: "2026-12-04T10:40:00Z",
+					handoverNotes: "",
+				},
+				{
+					id: "no-notes",
+					queuedAt: "2026-12-04T10:30:00Z",
+					endedAt: "2026-12-04T10:50:00Z",
+					handoverNotes: null,
+				},
+			].map((row) => ({ ...row, agentId: AGENT_ID, taskId: TASK_ID, state: "ended" })),
+		);
+		const search = createSessionActions(makeDeps(db)).find(
+			(a) => a.declaration.name === "search_sessions",
+		);
+		const result = await search?.run(makeCtx(db, AGENT_ID), {
+			taskId: TASK_ID,
+			state: "ended",
+			withHandoverNotes: true,
+			limit: 1,
+		});
+		expect(result).toMatchObject({ ok: true, data: [{ id: "later-end", handoverNotes: "" }] });
+	});
+
 	test("returns sessions filtered by state", async ({ db }) => {
 		await seedWorld(db);
 		await sessionDb.upsertSession(db, {

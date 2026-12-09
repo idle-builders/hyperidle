@@ -74,6 +74,8 @@ const SearchSessionsInputSchema = z
 		threadId: z.string().optional(),
 		agentId: z.string().optional(),
 		state: z.enum(SERVER_SESSION_STATES).optional(),
+		/** Only ended sessions with handover notes, ordered by most recent end. */
+		withHandoverNotes: z.boolean().optional(),
 		limit: z.number().int().min(1).max(100).optional(),
 	})
 	.strict();

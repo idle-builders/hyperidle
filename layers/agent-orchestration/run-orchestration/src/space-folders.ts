@@ -14,6 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { mountGitWorktree, normalizeLocalPath } from "./mounter.js";
 import type { MountingGitRunnerFactory } from "./mounter-ports.js";
+import { SANDBOX_SCAFFOLDING_PATHS } from "./scaffolding-paths.js";
 
 /**
  * Top-level names that are always reserved in an agent's space directory.
@@ -23,9 +24,9 @@ export const RESERVED_SPACE_NAMES = new Set([
 	"conversations",
 	"tasks",
 	"subscriptions",
-	".claude",
-	".codex",
 	".codex-owner",
+	".git",
+	...SANDBOX_SCAFFOLDING_PATHS.map((name) => name.toLowerCase()),
 ]);
 
 /** Wire view of one folder in an agent's space. */
