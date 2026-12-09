@@ -4,6 +4,7 @@
  * folder for the length of the test, then asks a real run to list its skills.
  */
 
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -40,20 +41,20 @@ const LIST_SKILLS =
 
 async function runSeesPersonSkill(
 	harness: HarnessName,
-): Promise<{ skillName: string; output: string }> {
-	const skillName = `hi-person-skill-${Math.random().toString(36).slice(2, 8)}`;
+): Promise<{ skillName: string; output: string; errors: string[] }> {
+	const skillName = `hi-person-skill-${randomUUID()}`;
 	const skillDir = path.join(PERSON_SKILLS_DIR[harness], skillName);
-	fs.mkdirSync(skillDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(skillDir, "SKILL.md"),
-		`---\nname: ${skillName}\ndescription: A skill the person installed. Use it when asked about ${skillName}.\n---\nReply with ${skillName}.\n`,
-	);
 	const sandbox = createHarnessSandbox(`person-setup-${harness}`);
 	try {
+		fs.mkdirSync(skillDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(skillDir, "SKILL.md"),
+			`---\nname: ${skillName}\ndescription: A skill the person installed. Use it when asked about ${skillName}.\n---\nReply with ${skillName}.\n`,
+		);
 		ensureSandboxGitRepo(sandbox.path);
 		if (harness === "claude") provisionClaudeSandbox(sandbox.path);
 		const config: SessionConfig = {
-			sessionId: `person-setup-${harness}-${Math.random().toString(36).slice(2, 8)}`,
+			sessionId: `person-setup-${harness}-${randomUUID()}`,
 			sandboxPath: sandbox.path,
 			agentSpace: { path: sandbox.path, login: "owner" },
 			assembledPrompt: LIST_SKILLS,
@@ -66,14 +67,14 @@ async function runSeesPersonSkill(
 		const handle = await adapter.startSession(config);
 		track(adapter, handle);
 		const texts: string[] = [];
+		const errors: string[] = [];
 		for await (const ev of adapter.streamEvents(handle)) {
-			if (ev.type === "completion" && typeof (ev as { text?: string }).text === "string") {
-				texts.push((ev as { text: string }).text);
-			}
+			if (ev.type === "completion" && ev.text) texts.push(ev.text);
+			if (ev.type === "error") errors.push(ev.message);
 		}
 		await adapter.stopSession(handle);
 		// Streaming adapters emit one token per event; "" reassembles the skill name.
-		return { skillName, output: texts.join("") };
+		return { skillName, output: texts.join(""), errors };
 	} finally {
 		fs.rmSync(skillDir, { recursive: true, force: true });
 		await sandbox.cleanup();
@@ -86,8 +87,8 @@ describe.each(["claude", "codex", "opencode", "cursor-agent"] as const)(
 		requireHarness(harness);
 		test("sees a skill the person installed outside HyperIdle", async () => {
 			await requireHarnessAuthed(harness);
-			const { skillName, output } = await runSeesPersonSkill(harness);
-			expect(output, `${harness} run must list the person's skill ${skillName}`).toContain(
+			const { skillName, output, errors } = await runSeesPersonSkill(harness);
+			expect(output, `${harness} run must list ${skillName}. ${errors.join("\n")}`).toContain(
 				skillName,
 			);
 		}, 300_000);

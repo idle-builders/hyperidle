@@ -323,7 +323,7 @@ export const CURSOR_AGENT_CLI_CONFIG: CliAdapterConfig = {
 	],
 	envMap: {},
 	eventFormat: "ndjson",
-	envAllowlist: ["PATH", "HOME", "LANG", "USER", "LOGNAME"],
+	envAllowlist: ["PATH", "HOME", "LANG", "USER", "LOGNAME", "CURSOR_CONFIG_DIR"],
 	returnEnforcementChannel: "none",
 	eventDialect: "claude-stream-json",
 	mcpConfig: { dialect: "cursor-json" },

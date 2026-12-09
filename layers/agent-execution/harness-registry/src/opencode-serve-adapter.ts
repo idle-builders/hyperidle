@@ -549,6 +549,11 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 			"OPENROUTER_API_KEY",
 			"XDG_DATA_HOME",
 			"XDG_CONFIG_HOME",
+			"XDG_CACHE_HOME",
+			"XDG_STATE_HOME",
+			"OPENCODE_CONFIG",
+			"OPENCODE_CONFIG_DIR",
+			"OPENCODE_CONFIG_CONTENT",
 		];
 		const env: Record<string, string> = {};
 		for (const key of allowlist) {

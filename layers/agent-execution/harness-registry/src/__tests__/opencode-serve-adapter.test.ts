@@ -736,6 +736,9 @@ describe("OpenCodeServeAdapter", () => {
 
 	test("spawn runs opencode from the person's own config home — no full-env leak", async () => {
 		vi.stubEnv("XDG_CONFIG_HOME", "/home/person/.config");
+		vi.stubEnv("OPENCODE_CONFIG", "/home/person/opencode.json");
+		vi.stubEnv("OPENCODE_CONFIG_DIR", "/home/person/opencode");
+		vi.stubEnv("OPENCODE_CONFIG_CONTENT", '{"theme":"system"}');
 		const sseStream = new FakeSseStream();
 		const fakeFetch = makeFakeFetch(sseStream);
 
@@ -764,7 +767,12 @@ describe("OpenCodeServeAdapter", () => {
 
 		await adapter.startSession(makeConfig());
 
-		expect(capturedEnv?.XDG_CONFIG_HOME).toBe("/home/person/.config");
+		expect(capturedEnv).toMatchObject({
+			XDG_CONFIG_HOME: "/home/person/.config",
+			OPENCODE_CONFIG: "/home/person/opencode.json",
+			OPENCODE_CONFIG_DIR: "/home/person/opencode",
+			OPENCODE_CONFIG_CONTENT: '{"theme":"system"}',
+		});
 		expect(capturedEnv?.OPENCODE_PERMISSION).toBe('{"*":"allow"}');
 
 		// Env must not contain random process env keys (no full-env passthrough)
@@ -775,6 +783,11 @@ describe("OpenCodeServeAdapter", () => {
 			"OPENROUTER_API_KEY",
 			"XDG_DATA_HOME",
 			"XDG_CONFIG_HOME",
+			"XDG_CACHE_HOME",
+			"XDG_STATE_HOME",
+			"OPENCODE_CONFIG",
+			"OPENCODE_CONFIG_DIR",
+			"OPENCODE_CONFIG_CONTENT",
 			"OPENCODE_PERMISSION",
 		];
 		const leakedKeys = Object.keys(process.env).filter(

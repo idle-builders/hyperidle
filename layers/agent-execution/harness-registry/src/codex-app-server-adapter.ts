@@ -141,11 +141,6 @@ function buildArgs(config: SpawnConfig): string[] {
 		cArgs.push("-c", arg);
 	}
 
-	// Prevent the owner's notify program from running after each agent turn.
-	cArgs.push("-c", "notify=[]");
-	// @lore: approvals_reviewer — pinned to codex's default "user" so an owner's "auto_review" never sends agent runs through codex's reviewer agent
-	cArgs.push("-c", 'approvals_reviewer="user"');
-
 	return [...cArgs, "app-server", "--stdio", ...modelOptionArgv("codex", config.modelOptions)];
 }
 
@@ -282,8 +277,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 
 	/**
 	 * Reopen a thread whose app-server is gone (crash, restart, kill) and send
-	 * `message` as its next turn. The thread lives in CODEX_HOME inside the
-	 * agent's space, so the same space and sandbox find it again.
+	 * `message` as its next turn. The same login and sandbox find the saved thread.
 	 */
 	async resumeSession(
 		nativeSessionId: string,

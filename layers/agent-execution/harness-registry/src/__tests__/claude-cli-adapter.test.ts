@@ -11,6 +11,9 @@
 
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import type { HarnessEvent } from "@hyperidle/harness-protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -169,6 +172,66 @@ describe("CliHarnessAdapter(CLAUDE_CLI_CONFIG) spawn behavior", () => {
 		expect(args).toContain("--model");
 		// {{model}} resolved to the session's model
 		expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-4-6");
+	});
+
+	it("adds owner MCP servers to an own-login run and preserves the agent's server overrides", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "claude-own-"));
+		const ownerHome = path.join(root, "owner");
+		const agentHome = path.join(root, ".claude");
+		const inherited = { command: "owner-tool" };
+		fs.mkdirSync(ownerHome);
+		fs.mkdirSync(agentHome);
+		fs.writeFileSync(
+			path.join(ownerHome, ".claude.json"),
+			JSON.stringify({
+				oauthAccount: { accountUuid: "owner" },
+				mcpServers: { inherited, shared: { command: "owner-shared-tool" } },
+			}),
+		);
+		fs.writeFileSync(
+			path.join(agentHome, ".claude.json"),
+			JSON.stringify({
+				oauthAccount: { accountUuid: "agent" },
+				mcpServers: { shared: { command: "agent-shared-tool" } },
+			}),
+		);
+		vi.stubEnv("CLAUDE_CONFIG_DIR", ownerHome);
+
+		const child = makeFakeChild();
+		const spawnSpy = vi.fn();
+		spawnSpy.mockReturnValue(child.proc);
+		const adapter = new CliHarnessAdapter(CLAUDE_CLI_CONFIG, {
+			spawnFn: spawnSpy,
+			killFn: vi.fn(),
+		});
+		try {
+			const session = adapter.startSession({
+				...makeSessionConfig(),
+				sandboxPath: root,
+				agentSpace: { path: root, login: "own" },
+			});
+			await Promise.resolve();
+			try {
+				const [, args, opts] = spawnSpy.mock.calls[0] as [
+					string,
+					string[],
+					{ env: Record<string, string> },
+				];
+				expect(opts.env.CLAUDE_CONFIG_DIR).toBe(agentHome);
+				const configArgs = args.slice(args.indexOf("--mcp-config") + 1);
+				const inheritedPath = configArgs[0] ?? "";
+				expect(configArgs[1]).toBe(".mcp.json");
+				expect(JSON.parse(fs.readFileSync(inheritedPath, "utf-8"))).toEqual({
+					mcpServers: { inherited },
+				});
+			} finally {
+				child.emitExit(0, null);
+				await session;
+			}
+		} finally {
+			vi.unstubAllEnvs();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("passes the model the agent chose", async () => {

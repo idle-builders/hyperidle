@@ -28,7 +28,7 @@ import { isRequiredReturnAction } from "@hyperidle/harness-protocol";
 import type { EnforcementRegistry } from "./enforcement-registry.js";
 import { normalizeHarnessEvent, preMapClaudeEvent } from "./harness-event-normalization.js";
 import { modelOptionArgv } from "./model-options.js";
-import { linkPersonSetup } from "./person-setup.js";
+import { linkPersonSetup, personClaudeMcpFile } from "./person-setup.js";
 
 // @lore: preMapClaudeEvent — per-line in parseStdoutLine when dialect==claude-stream-json; applied here only, not in normalizeHarnessEvent
 
@@ -261,10 +261,16 @@ function buildSandboxedEnv(
 	return env;
 }
 
-/** The agent's own claude login folder, carrying the person's setup. */
-function ownClaudeHome(agentSpacePath: string): string {
+/**
+ * Prepares the agent's own claude login folder with the person's setup and returns it,
+ * adding the person's user MCP servers to `args`' `--mcp-config` list.
+ */
+function ownClaudeHome(agentSpacePath: string, args: string[]): string {
 	const home = path.join(agentSpacePath, ".claude");
 	linkPersonSetup("claude", home);
+	const personMcp = personClaudeMcpFile(home);
+	const flag = args.indexOf("--mcp-config");
+	if (personMcp && flag >= 0) args.splice(flag + 1, 0, personMcp);
 	return home;
 }
 
@@ -495,7 +501,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		// agent's login folder, with the person's setup linked in.
 		let extraArgs: string[] = [];
 		if (config.agentSpace?.login === "own" && this.config.binary === "claude") {
-			resolvedEnvMap.CLAUDE_CONFIG_DIR = ownClaudeHome(config.agentSpace.path);
+			resolvedEnvMap.CLAUDE_CONFIG_DIR = ownClaudeHome(config.agentSpace.path, resolvedArgs);
 		}
 
 		if (this.config.binary === "opencode") {
@@ -889,7 +895,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 					".claude/settings.json",
 				];
 				if (config.agentSpace?.login === "own") {
-					extraEnv.CLAUDE_CONFIG_DIR = ownClaudeHome(config.agentSpace.path);
+					extraEnv.CLAUDE_CONFIG_DIR = ownClaudeHome(config.agentSpace.path, args);
 				}
 				break;
 			}
