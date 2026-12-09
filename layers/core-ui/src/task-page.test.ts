@@ -1,7 +1,16 @@
 /** How the task page says where a task and its parts stand, from what `open_task` returns. */
-import type { Task, TaskNode } from "@hyperidle/domain-model";
+import type { ServerSession, Task, TaskNode } from "@hyperidle/domain-model";
 import { describe, expect, test } from "vitest";
-import { cameFrom, chipWords, closing, indexTree, onePerAsk, standLine, tally } from "./task-page";
+import {
+	cameFrom,
+	chipWords,
+	closing,
+	indexTree,
+	onePerAsk,
+	runsOf,
+	standLine,
+	tally,
+} from "./task-page";
 
 const at = (day: number, hhmm = "09:00") =>
 	`2026-10-${String(day).padStart(2, "0")}T${hhmm}:00.000Z`;
@@ -162,6 +171,71 @@ describe("onePerAsk", () => {
 		expect(onePerAsk(asks).map((a) => [a.task, a.message.id])).toEqual([
 			["root", "r1"],
 			["part-2", "r2"],
+		]);
+	});
+});
+
+const sess = (
+	id: string,
+	agentId: string,
+	overrides: Partial<ServerSession> = {},
+): ServerSession => ({
+	id,
+	agentId,
+	taskId: "t1",
+	threadId: null,
+	state: "ended",
+	outcome: "completed",
+	attempt: 1,
+	failureReason: null,
+	handoverNotes: null,
+	queuedAt: "2026-10-01T08:00:00.000Z",
+	startedAt: "2026-10-01T08:01:00.000Z",
+	endedAt: "2026-10-01T09:00:00.000Z",
+	...overrides,
+});
+
+const people = new Map([
+	["agent-a", { name: "Claude for Finn" }],
+	["agent-b", { name: "Codex for Maya" }],
+]);
+
+describe("runsOf", () => {
+	test("uses the full run name and shows a failure only for a failed outcome", () => {
+		const runs = runsOf(
+			[
+				sess("s1", "agent-a", { handoverNotes: "All done.", failureReason: "Retry finished." }),
+				sess("s2", "agent-b", {
+					outcome: "failed",
+					failureReason: "Timeout.",
+				}),
+			],
+			people,
+		);
+		expect(runs).toMatchObject([
+			{ name: "Claude for Finn", notes: "All done.", failure: null },
+			{ name: "Codex for Maya", failure: "Timeout." },
+		]);
+	});
+
+	test("orders ended, running and queued runs by their latest activity", () => {
+		const ended = sess("ended", "agent-b", { endedAt: at(2) });
+		const running = sess("running", "agent-a", {
+			state: "running",
+			endedAt: null,
+			startedAt: at(3),
+		});
+		const queued = sess("queued", "agent-a", {
+			state: "queued",
+			startedAt: null,
+			endedAt: null,
+			queuedAt: at(4),
+		});
+		const runs = runsOf([ended, queued, running], people);
+		expect(runs.map((r) => [r.id, r.when])).toEqual([
+			["queued", at(4)],
+			["running", at(3)],
+			["ended", at(2)],
 		]);
 	});
 });

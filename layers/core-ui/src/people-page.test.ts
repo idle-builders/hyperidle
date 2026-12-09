@@ -88,6 +88,19 @@ describe("a team's page", () => {
 			["finn", ["builder"]],
 		]);
 	});
+
+	it("run rows in a team do not appear as agents on the team page", () => {
+		const users = [
+			user("finn", { name: "Finn", teams: [product] }),
+			user("builder", { kind: "ai", ownerUserId: "finn", teams: [product] }),
+			user("claude-run", { kind: "ai", run: true, ownerUserId: "finn", teams: [product] }),
+		];
+		const { crews, wholeTeam } = crewOf(users, product.id, "finn");
+		expect(crews.map((c) => [c.person.id, c.agents.map((a) => a.id)])).toEqual([
+			["finn", ["builder"]],
+		]);
+		expect(wholeTeam.map((a) => a.id)).toEqual([]);
+	});
 });
 
 describe("a reason at a time", () => {

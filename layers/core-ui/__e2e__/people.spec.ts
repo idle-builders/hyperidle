@@ -122,6 +122,24 @@ test("the bell's 'Change what you are told about' opens the dialog on your page"
 	await expect(dialog(page, "What you are told about")).toBeVisible();
 });
 
+test("run rows are not listed as agents on the Product team page", async ({ page }) => {
+	await page.goto("/teams/Product");
+	await expect(page.getByRole("heading", { name: "Product", level: 1 })).toBeVisible();
+	await expect(
+		page
+			.getByRole("region", { name: "You and their agents" })
+			.getByRole("button", { name: /Builder/ }),
+	).toBeVisible();
+	const crew = page.locator(
+		'[aria-label$="and their agents"], [aria-label="Works for the whole team"]',
+	);
+	await expect(crew.first()).toBeVisible();
+	await expect(crew.getByText("Claude for Finn", { exact: true })).toHaveCount(0);
+
+	await page.goto("/people/demo-run-claude-founder");
+	await expect(page.getByText("Runs appear on tasks and in conversations.")).toBeVisible();
+});
+
 test("opening what a notification is about reads it, and the bell counts one fewer", async ({
 	page,
 }) => {

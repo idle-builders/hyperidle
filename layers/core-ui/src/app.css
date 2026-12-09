@@ -3292,6 +3292,10 @@ button.tv-where:hover {
 	color: var(--ink-3);
 	font-style: italic;
 }
+.tbox-session__agent {
+	font: var(--t-label);
+	color: var(--ink-2);
+}
 .tbox-session__when {
 	font: var(--t-meta);
 	color: var(--ink-3);
@@ -3412,6 +3416,11 @@ button.tv-where:hover {
 	margin-left: var(--sp-4);
 	padding-left: var(--sp-4);
 	border-left: var(--line-w) solid var(--line-strong);
+}
+.crew-empty {
+	font: var(--t-meta);
+	color: var(--ink-3);
+	margin-top: var(--sp-3);
 }
 .crew-add {
 	display: flex;
