@@ -366,6 +366,72 @@ describe("a prompt item never reaches the sandbox", () => {
 	});
 });
 
+describe("About files for a run", () => {
+	it.each(["thread", "task", "subscription"] as const)(
+		"tells a %s run to read the About files it received before working",
+		async (kind) => {
+			const robinAbout = "Always sign files with -- R";
+			const samAbout = "Use short paragraphs.";
+			const taskBundle = makeBundle("agent-claude", [
+				{
+					id: "robin123",
+					title: "About Robin",
+					body: robinAbout,
+					slot: "agent_file",
+					agentBindingId: "user-robin",
+				},
+				{
+					id: "sam12345",
+					title: "About Sam",
+					body: samAbout,
+					slot: "agent_file",
+					agentBindingId: "user-sam",
+				},
+				{
+					id: "claude12",
+					title: "About Claude",
+					body: "My own identity.",
+					slot: "agent_file",
+					agentBindingId: "agent-claude",
+				},
+			]);
+			const documents = taskBundle.documents;
+			const bundles = {
+				task: taskBundle,
+				thread: { kind: "thread", documents },
+				subscription: {
+					kind: "subscription",
+					subscription: { id: "sub-1", event: null, schedule: "daily" },
+					prompt: null,
+					change: null,
+					agent: taskBundle.agent,
+					team: taskBundle.team,
+					documents,
+				},
+			} as const;
+
+			const result = await assembler.assembleAgentContext({
+				sandboxPath,
+				sessionId: "session-about",
+				taskId: kind === "task" ? taskBundle.task.id : null,
+				agentId: taskBundle.agent.id,
+				teamId: taskBundle.team.id,
+				taskFree: kind === "subscription",
+				sourceKind: kind === "thread" ? "assistant" : kind,
+				sourceId: "source-1",
+				sourceCorrelation: null,
+				contextBundle: bundles[kind],
+			});
+
+			expect(result.peopleInstructions).toMatch(/read .* first/i);
+			const files = [...(result.peopleInstructions ?? "").matchAll(/`knowledge\/people\/[^`]+`/g)];
+			expect(
+				files.map(([file]) => fs.readFileSync(path.join(sandboxPath, file.slice(1, -1)), "utf8")),
+			).toEqual([robinAbout, samAbout]);
+		},
+	);
+});
+
 describe("ordinary items are unaffected", () => {
 	it("ordinary item materialises into knowledge/", async () => {
 		const bundle = makeBundle("agent-1", [

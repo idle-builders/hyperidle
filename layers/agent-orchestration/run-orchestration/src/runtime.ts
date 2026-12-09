@@ -295,6 +295,10 @@ function reportPreAdmissionProvisioningFailure(
 	request: AgentSessionRequest,
 	err: unknown,
 ): void {
+	const failureCode =
+		err instanceof TargetAgentNotRunnableError
+			? "TARGET_AGENT_NOT_RUNNABLE"
+			: "PROVISIONING_FAILED";
 	deps.eventBus.emit({
 		type: "agent_run_admission_failed",
 		streamId: request.streamId,
@@ -303,10 +307,10 @@ function reportPreAdmissionProvisioningFailure(
 		sourceId: request.sourceId,
 		threadId: extractCallingThreadId(request.payloadJson),
 		taskId: request.taskId ?? null,
-		failureCode:
-			err instanceof TargetAgentNotRunnableError
-				? "TARGET_AGENT_NOT_RUNNABLE"
-				: "PROVISIONING_FAILED",
+		failureCode,
+		...(failureCode === "PROVISIONING_FAILED"
+			? { errorMessage: err instanceof Error ? err.message : String(err) }
+			: {}),
 		timestamp: Date.now(),
 	});
 }

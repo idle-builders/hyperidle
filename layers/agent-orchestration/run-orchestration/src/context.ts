@@ -913,6 +913,7 @@ interface AgentContextAssemblyOutcome {
 	readonly itemCount: number;
 	readonly durationMs: number;
 	readonly manifestPath: string;
+	readonly peopleInstructions?: string;
 }
 
 interface AgentWritebackHandle {
@@ -932,12 +933,29 @@ function writeOverwritable(filePath: string, contents: string): void {
 	fs.writeFileSync(filePath, contents);
 }
 
+function buildPeopleInstructions(
+	bundle: BakedContextBundle | undefined,
+	items: Record<string, ManifestEntry>,
+): string | undefined {
+	const files = bundle?.documents.flatMap((doc) => {
+		const entry = items[doc.id];
+		return doc.slot === "agent_file" && entry ? [`- \`${entry.source_path}\``] : [];
+	});
+	if (!files?.length) return undefined;
+	return [
+		"## Working with people",
+		"",
+		"Read these About files first. They explain how to work with the people in this run.",
+		"",
+		...files,
+	].join("\n");
+}
+
 function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAssemblyOutcome {
 	const manifestPath = path.join(input.sandboxPath, ".fabric/manifest.json");
 
 	if (!isWritableBundle(input.contextBundle)) {
-		fs.mkdirSync(path.join(input.sandboxPath, ".fabric"), { recursive: true });
-		fs.mkdirSync(path.join(input.sandboxPath, "context"), { recursive: true });
+		createDirectoryStructure(input.sandboxPath);
 		const items =
 			input.contextBundle?.kind === "thread"
 				? writeBundleKnowledge(input.sandboxPath, input.contextBundle.documents, input.agentId)
@@ -969,6 +987,7 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 			itemCount: Object.keys(items).length,
 			durationMs: 0,
 			manifestPath,
+			peopleInstructions: buildPeopleInstructions(input.contextBundle, items),
 		};
 	}
 
@@ -982,6 +1001,7 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 		itemCount: result.itemCount,
 		durationMs: result.durationMs,
 		manifestPath,
+		peopleInstructions: buildPeopleInstructions(input.contextBundle, result.manifest.items),
 	};
 }
 

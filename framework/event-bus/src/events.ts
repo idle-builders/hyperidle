@@ -24,6 +24,8 @@ export interface AgentRunAdmissionFailedEvent {
 	readonly threadId: string | null;
 	readonly taskId: string | null;
 	readonly failureCode: AgentRunAdmissionFailureCode;
+	/** The actual error message, present for PROVISIONING_FAILED so the UI can show the real cause. */
+	readonly errorMessage?: string;
 	readonly timestamp: number;
 }
 

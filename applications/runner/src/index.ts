@@ -316,11 +316,11 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	// Uses runner-db only — no core DB needed here.
 	const eventBus = new EventBus();
 
-	/** What a person reads when a run could not start. */
+	/** What a person reads when a run could not start, by failure code. */
 	const ADMISSION_FAILURE_REASON: Record<AgentRunAdmissionFailureCode, string> = {
 		TARGET_AGENT_NOT_RUNNABLE: "It is switched off right now.",
-		PROVISIONING_FAILED:
-			"No agent program is signed in on this computer. Sign in to one under [Agent programs](/people/me), then send your message again.",
+		// Generic fallback when no specific errorMessage is available.
+		PROVISIONING_FAILED: "It could not start due to a configuration or infrastructure error.",
 	};
 
 	// When a run permanently fails (retries exhausted or won't-fix-itself), the agent
@@ -357,7 +357,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	});
 
 	eventBus.on("agent_run_admission_failed", (event) => {
-		const { agentId, threadId, taskId, sourceKind, failureCode, sourceId } = event;
+		const { agentId, threadId, taskId, sourceKind, failureCode, sourceId, errorMessage } = event;
 		const key = runner?.keyFor(agentId);
 		if (!key) return;
 
@@ -384,7 +384,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 					await door.call(key, "send_message", {
 						threadId,
 						clientKey: `raf:${sourceId}:${agentId}`,
-						text: `${displayName} could not start. ${ADMISSION_FAILURE_REASON[failureCode]}`,
+						text: `${displayName} could not start. ${failureCode === "PROVISIONING_FAILED" && errorMessage ? errorMessage : ADMISSION_FAILURE_REASON[failureCode]}`,
 					});
 				} catch (err) {
 					logger.warn("could not post admission-failed notice", {

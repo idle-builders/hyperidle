@@ -308,6 +308,7 @@ interface SessionLifecycleContextAssemblyOutcome {
 	readonly itemCount: number;
 	readonly durationMs: number;
 	readonly manifestPath: string;
+	readonly peopleInstructions?: string;
 }
 
 interface SessionLifecycleSessionContextData {
@@ -904,6 +905,7 @@ interface AdmittedSession {
 	readonly sessionContext: SessionContext;
 	readonly teamId: string | undefined;
 	readonly systemPromptText: string;
+	readonly peopleInstructions?: string;
 	readonly modelTier: ModelTier;
 	/**
 	 * The harness options this agent was configured with, read from its run
@@ -1083,7 +1085,6 @@ async function prepareSession(
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
 	// context assembly → start watcher. If any step throws here, the session
 	// row/harness never fully launched.
-	let sessionId: string;
 	let sandboxPath: string;
 	let trustedPaths: string[] = [];
 	// ── Phase 4: ensure agent space and derive working folder.
@@ -1141,7 +1142,7 @@ async function prepareSession(
 				.where(eq(sessions.requestId, params.requestContext.requestId))
 				.limit(1)
 		: [undefined];
-	sessionId = reservedSession?.id ?? randomUUID();
+	const sessionId = reservedSession?.id ?? randomUUID();
 	const startedAt = new Date().toISOString();
 	const sessionValues = {
 		id: sessionId,
@@ -1191,34 +1192,22 @@ async function prepareSession(
 	const previousSessionNotes =
 		params.contextBundle?.kind === "task" ? params.contextBundle.handoverNotes : null;
 
-	if (params.taskId) {
-		await ports.contextAssembly.assembleAgentContext({
-			sandboxPath,
-			sessionId,
-			taskId: params.taskId,
-			agentId: params.agentId,
-			teamId: params.productId,
-			taskFree: params.contextBundle?.kind === "subscription",
-			sourceKind: params.requestContext?.sourceKind ?? null,
-			sourceId: params.requestContext?.sourceId ?? null,
-			sourceCorrelation: params.requestContext?.sourceCorrelation ?? null,
-			contextBundle: params.contextBundle,
-			previousSessionNotes,
-		});
-	} else if (params.requestContext) {
-		await ports.contextAssembly.assembleAgentContext({
-			sandboxPath,
-			sessionId,
-			taskId: null,
-			agentId: params.agentId,
-			teamId: params.productId,
-			taskFree: params.contextBundle?.kind === "subscription",
-			sourceKind: params.requestContext.sourceKind,
-			sourceId: params.requestContext.sourceId,
-			sourceCorrelation: params.requestContext.sourceCorrelation,
-			contextBundle: params.contextBundle,
-		});
-	}
+	const contextAssembly =
+		params.taskId || params.requestContext
+			? await ports.contextAssembly.assembleAgentContext({
+					sandboxPath,
+					sessionId,
+					taskId: params.taskId,
+					agentId: params.agentId,
+					teamId: params.productId,
+					taskFree: params.contextBundle?.kind === "subscription",
+					sourceKind: params.requestContext?.sourceKind ?? null,
+					sourceId: params.requestContext?.sourceId ?? null,
+					sourceCorrelation: params.requestContext?.sourceCorrelation ?? null,
+					contextBundle: params.contextBundle,
+					previousSessionNotes,
+				})
+			: undefined;
 
 	// ── Phase 7: begin writeback ingestion.
 	const manifestPath = path.join(sandboxPath, ".fabric/manifest.json");
@@ -1263,6 +1252,7 @@ async function prepareSession(
 		sessionContext,
 		teamId,
 		systemPromptText,
+		peopleInstructions: contextAssembly?.peopleInstructions,
 		modelTier,
 		modelOptions: runConfig.modelOptions,
 		// The model this agent was configured with, read straight from its own
@@ -1361,6 +1351,7 @@ async function runAdmittedSession(
 		sessionContext,
 		teamId,
 		systemPromptText,
+		peopleInstructions,
 		modelTier,
 		modelOptions,
 		selectedModel,
@@ -1475,6 +1466,7 @@ async function runAdmittedSession(
 
 	// @lore: transcript delivery — SessionConfig.messages unread; assembled prompt section is the only delivery path
 
+	if (peopleInstructions) assembledPrompt = `${peopleInstructions}\n\n${assembledPrompt}`;
 	ports.contextAssembly.writeSandboxAgentsMd(sandboxPath, assembledPrompt);
 
 	// What the agent is asked to do, as opposed to what it is told about
