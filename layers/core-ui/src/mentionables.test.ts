@@ -1,7 +1,7 @@
 /** Who the mention picker offers, what it says about each, and when it opens. */
 import type { UserRow } from "@hyperidle/domain-model";
 import { describe, expect, test } from "vitest";
-import { matching, mentionables, typedMention } from "./mentionables";
+import { matching, mentionables, programMentionables, typedMention } from "./mentionables";
 
 const user = (u: Partial<UserRow> & Pick<UserRow, "id" | "name">): UserRow => ({
 	kind: "ai",
@@ -48,6 +48,18 @@ describe("mentionables", () => {
 		);
 		expect(matching(list, "bu").map((m) => m.name)).toEqual(["Builder", "Rebuild bot"]);
 		expect(matching(list, "zz")).toEqual([]);
+	});
+});
+
+describe("programMentionables", () => {
+	test("offers each agent program to start a run, unless a named agent already answers to its name", () => {
+		const members = mentionables([user({ id: "a", name: "Claude" })], "me");
+		expect(programMentionables(members).map((m) => [m.name, m.what])).toEqual([
+			["codex", "Starts a new Codex run"],
+			["opencode", "Starts a new Opencode run"],
+			["cursor", "Starts a new Cursor run"],
+		]);
+		expect(matching(programMentionables([]), "cl").map((m) => m.name)).toEqual(["claude"]);
 	});
 });
 

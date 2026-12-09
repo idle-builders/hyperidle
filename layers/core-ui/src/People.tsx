@@ -293,6 +293,15 @@ export function TeamScreen({ name }: { name: string }): React.ReactElement {
 							<button type="button" className="btn" onClick={() => setAdding(true)}>
 								Add someone to {name}
 							</button>
+							{team && (
+								<button
+									type="button"
+									className="btn"
+									onClick={() => navigate(`/conversations/new?team=${team.id}`)}
+								>
+									Start a conversation in {name}
+								</button>
+							)}
 						</div>
 					</div>
 

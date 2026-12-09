@@ -54,7 +54,7 @@ import type { Action, ActionContext } from "./action-types.js";
 import { applyHuddleJoin, applyHuddleLeave } from "./huddle-operations.js";
 import { resolveMentionsForMessage } from "./mention-resolver.js";
 import * as store from "./thread-service.js";
-import { resolveThreadTitles } from "./title-ladder.js";
+import { resolveThreadTitles, type TitleLadderDeps } from "./title-ladder.js";
 
 /**
  * The thread module's outward-facing deps — every one a sibling Service, the
@@ -109,6 +109,11 @@ export interface ThreadActionsDeps {
 		input: SearchDocumentsInput,
 	) => Promise<ActionResult<DocumentRow[]>>;
 	readonly org: { getTeam(exec: WriteExecutor, q: { id: string }): Promise<Team | undefined> };
+	/** The title of the top task each thread was made with, by thread id — a task thread's name. */
+	readonly taskTitles: (
+		exec: WriteExecutor,
+		threadIds: readonly string[],
+	) => Promise<ReadonlyMap<string, string>>;
 	/** An agent's inbox: each message for it, and each answer to its review or question. False → the agent cannot run, so nobody was told. */
 	readonly inbox: {
 		tellAgent(db: HyperIdleDb, tell: AgentInboxTell): Promise<boolean>;
@@ -265,18 +270,37 @@ function documentTitleLookup(
 	};
 }
 
+function titleLookups(ctx: ActionContext, deps: ThreadActionsDeps): TitleLadderDeps {
+	return {
+		listUserNames: async (d, ids) => {
+			const rows = await deps.users.listByIds(d, ids);
+			return new Map(
+				rows.map((r) => [
+					r.id,
+					{ name: r.name, ownerUserId: r.ownerUserId, retired: isEndedRun(r) },
+				]),
+			);
+		},
+		getDocumentTitles: documentTitleLookup(ctx, deps),
+		getTaskTitles: (d, threadIds) => deps.taskTitles(d, threadIds),
+	};
+}
+
+function isEndedRun(user: User): boolean {
+	return Boolean(user.run) && user.status === "retired";
+}
+
 async function computeComputedTitle(
 	ctx: ActionContext,
 	row: Parameters<typeof rowToThread>[0],
 	deps: ThreadActionsDeps,
 ): Promise<string> {
-	const titles = await resolveThreadTitles(ctx.db, [row as never], ctx.actor, {
-		listUserNames: async (d, ids) => {
-			const rows = await deps.users.listByIds(d, ids);
-			return new Map(rows.map((r) => [r.id, { name: r.name, ownerUserId: r.ownerUserId }]));
-		},
-		getDocumentTitles: documentTitleLookup(ctx, deps),
-	});
+	const titles = await resolveThreadTitles(
+		ctx.db,
+		[row as never],
+		ctx.actor,
+		titleLookups(ctx, deps),
+	);
 	return titles.get(row.id) ?? "Untitled conversation";
 }
 
@@ -705,13 +729,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		const lastMessageRows = await store.listLastMessagePerThread(ctx.db, threadIds);
 		const lastMessageById = new Map(lastMessageRows.map((m) => [m.threadId, m]));
 
-		const titles = await resolveThreadTitles(ctx.db, readable, ctx.actor, {
-			listUserNames: async (d, ids) => {
-				const users2 = await deps.users.listByIds(d, ids);
-				return new Map(users2.map((u) => [u.id, { name: u.name, ownerUserId: u.ownerUserId }]));
-			},
-			getDocumentTitles: documentTitleLookup(ctx, deps),
-		});
+		const titles = await resolveThreadTitles(ctx.db, readable, ctx.actor, titleLookups(ctx, deps));
 
 		const data: ThreadListRow[] = readable.map((row) => {
 			const thread = rowToThread(row, titles.get(row.id) ?? "Untitled conversation");

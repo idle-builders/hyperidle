@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { CHAT_FORMATS, type Format, FormatBar } from "./FormatBar";
 import { getActiveHuddleId, onCallChange } from "./huddle-call";
 import { MentionPicker, useMentionables } from "./MentionPicker";
-import { type Mentionable, matching, typedMention } from "./mentionables";
+import { type Mentionable, matching, programMentionables, typedMention } from "./mentionables";
 import { addFormat, escapeRegExp } from "./rich-text";
 import { putSpoken } from "./spoken";
 
@@ -31,7 +31,8 @@ export function Composer({
 	/** Resolves to whether it was sent; a message that was not sent stays in the box. */
 	onSend: (text: string, mentioned: readonly Mentionable[]) => Promise<boolean>;
 }) {
-	const people = useMentionables();
+	const members = useMentionables();
+	const people = [...members, ...programMentionables(members)];
 	const box = useRef<HTMLTextAreaElement>(null);
 	const [text, setText] = useState(initialText);
 	const [caret, setCaret] = useState(initialText.length);

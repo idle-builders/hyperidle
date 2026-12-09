@@ -34,7 +34,12 @@ A thread reads top to bottom and opens at its newest message; new messages come 
 
 The chat box sends on ↵ (Shift+↵ for a new line). Its format bar sits beside Send: Mention, Link,
 Bold, Italic, List, Quote, Code. Typing `@` opens the mention picker: people and agents in one list,
-each with what they do and how busy they are right now.
+each with what they do and how busy they are right now, then the agent programs (`@claude`,
+`@codex`, …) — picking one starts a new run of it.
+
+A run speaks under its name, as in "Claude for Tobias", with its program's two letters on its
+avatar. When two runs of one name spoke in a thread they are numbered in the order they first
+spoke; a run's discipline and "ended", once it is retired, follow its name.
 
 **Record** (desktop app on a Mac only) writes down what you say into the box at the cursor, live,
 using Apple's speech recognition on the Mac itself — on-device only, never Apple's servers. It
@@ -45,4 +50,5 @@ leaves the words in the box to fix and send; the box is read-only while it recor
 on becomes a task that keeps that thread as its own; the task page says where it came from.
 
 **A new conversation** starts empty: say what it is about and @mention who should be in it. Its first
-line, without the mentions, becomes its title.
+line, without the mentions, becomes its title. Started from a team's page, it belongs to the team:
+everyone in it can read it, and no mention is needed. A task's own conversation is titled by the task.

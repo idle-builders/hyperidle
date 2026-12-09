@@ -41,7 +41,7 @@ function sanitizeName(name: string): string {
 }
 
 /**
- * The space every run of one owner shares — `<root>/Claude-for-Pat` for "Claude for Pat" — so a
+ * The space every run of one owner shares — `<root>/Runs-for-Pat` for "Runs for Pat" — so a
  * repo linked there once is seen by all of that owner's runs. Each run works in its own folder
  * inside it, so sharing the name is the point, not a collision.
  */

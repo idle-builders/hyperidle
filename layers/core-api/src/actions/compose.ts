@@ -25,6 +25,7 @@ import { createPlatformActions, markDetached, type PlatformActionsDeps } from "@
 import {
 	addTaskTokens,
 	createTaskActions,
+	list as listTasks,
 	type TaskActionsDeps,
 	taskDispatchAttemptStore,
 	transitionTaskToInProgress,
@@ -141,6 +142,16 @@ async function createProgramRun(
 	if (team) await setUserTeams(exec, id, [team.id]);
 }
 
+async function taskTitlesByThread(
+	exec: WriteExecutor,
+	threadIds: readonly string[],
+): Promise<ReadonlyMap<string, string>> {
+	const tops = await listTasks(exec, "task", { threadIds, parentTaskId: null });
+	const titles = new Map<string, string>();
+	for (const t of tops) if (!titles.has(t.threadId)) titles.set(t.threadId, t.title);
+	return titles;
+}
+
 async function retireRun(exec: WriteExecutor, id: string): Promise<boolean> {
 	const user = await findUser(exec, { id });
 	if (!user?.run) return false;
@@ -166,6 +177,7 @@ function buildThreadActionsDeps(
 		},
 		searchDocuments,
 		org: { getTeam: (exec, q) => getTeam(exec, q) },
+		taskTitles: taskTitlesByThread,
 		inbox: { tellAgent: agentInbox(bindings.wsPush) },
 		moveTaskToReview,
 		settleTaskAfterVerdict,
@@ -434,8 +446,8 @@ function buildUserActionsDeps(
  * router, MCP tool adapter, the UI's `call()`, the governance rule) reads.
  *
  * Thread actions are built FIRST — the task bag needs `adjust_thread`'s
- * runner and the thread bag needs nothing from task (`ThreadActionsDeps`
- * names no task). `document` is built next — it needs `open_task`/
+ * runner and the thread bag needs no task action (it reads task titles
+ * straight from the task store). `document` is built next — it needs `open_task`/
  * `open_thread`, both already real arrays by then.
  * `platform` is built fourth, after `document` — it needs `edit_document`/
  * `search_documents`, already real by then. `user` is built FIFTH, after

@@ -5,6 +5,7 @@ import {
 	cameFrom,
 	chipWords,
 	closing,
+	headWords,
 	indexTree,
 	onePerAsk,
 	runsOf,
@@ -79,6 +80,11 @@ describe("the tally of a task's parts", () => {
 		const root = tree.byId.get("trials");
 		expect(root && tally(tree, { ...root, paused }, running)).toBe(words);
 	});
+});
+
+test("the bar above a running task names who is on it", () => {
+	const reminder = indexTree(node("reminder"));
+	expect(headWords(reminder, reminder.root, running, owner)).toBe("Builder is on it");
 });
 
 describe("a part's chip says how it stands", () => {

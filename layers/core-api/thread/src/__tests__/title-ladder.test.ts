@@ -33,6 +33,7 @@ function depsFor(identities: Record<string, ParticipantIdentity>): TitleLadderDe
 	return {
 		listUserNames: async () => new Map(Object.entries(identities)),
 		getDocumentTitles: async () => new Map(),
+		getTaskTitles: async () => new Map(),
 	};
 }
 
@@ -116,6 +117,7 @@ describe("resolveThreadTitles — rung 3 (document-hosted), batched title lookup
 				calls.push(ids);
 				return new Map(ids.map((id) => [id, `Title for ${id}`]));
 			},
+			getTaskTitles: async () => new Map(),
 		};
 		const titles = await resolveThreadTitles(fakeDb, rows, "u1", deps);
 
@@ -138,6 +140,7 @@ describe("resolveThreadTitles — rung 3 (document-hosted), batched title lookup
 			// is what an invisible-to-the-actor OR truly deleted document looks
 			// like from the ladder's side; both fall back identically.
 			getDocumentTitles: async () => new Map(),
+			getTaskTitles: async () => new Map(),
 		};
 		const titles = await resolveThreadTitles(fakeDb, [row], "u1", deps);
 		expect(titles.get("d4")).toBe("Deleted document");
@@ -157,8 +160,41 @@ describe("resolveThreadTitles — rung 3 (document-hosted), batched title lookup
 				calls.push(ids);
 				return new Map();
 			},
+			getTaskTitles: async () => new Map(),
 		};
 		await resolveThreadTitles(fakeDb, [row], "u1", deps);
 		expect(calls.length).toBe(0);
 	});
+});
+
+describe("resolveThreadTitles — a team thread", () => {
+	const people = {
+		finn: { name: "Finn Olsen" },
+		old: { name: "Claude for Finn", retired: true },
+		now: { name: "Codex for Finn" },
+	};
+	const team = (id: string) =>
+		threadRow({
+			id,
+			hostKind: "team",
+			hostId: "product",
+			participants: JSON.stringify(["finn", "old", "now"]),
+		});
+
+	test.each([
+		{ tasks: { t1: "Trials that convert" }, title: "Trials that convert" },
+		{ tasks: {}, title: "Codex for Finn, Finn Olsen" },
+	])(
+		"is titled by its task, else by its members without ended runs → $title",
+		async ({ tasks, title }) => {
+			const deps: TitleLadderDeps = {
+				listUserNames: async () => new Map(Object.entries(people)),
+				getDocumentTitles: async () => new Map(),
+				getTaskTitles: async (_db, ids) =>
+					new Map(Object.entries(tasks).filter(([id]) => ids.includes(id))),
+			};
+			const titles = await resolveThreadTitles(fakeDb, [team("t1")], "finn", deps);
+			expect(titles.get("t1")).toBe(title);
+		},
+	);
 });

@@ -96,8 +96,8 @@ async function agentConfigOf(
 ): Promise<BakedAgentRunnableConfig> {
 	const me = selfRow(agent);
 	if (me.run && !(await readAgentRunConfig(deps.db, me.id)).harnessType) {
-		// @lore: Keep the original Claude directory for each owner so every program sees the repos linked there.
-		const ownerSpaceName = me.name.replace(/^[^ ]+ for /, "Claude for ");
+		// @lore: One folder per owner for every program ("Runs for Pat"), so repos linked there reach Claude and Codex runs alike.
+		const ownerSpaceName = me.name.replace(/^[^ ]+ for /, "Runs for ");
 		const program = me.program as RunProgram | null;
 		await writeAgentRunConfig(deps.db, me.id, {
 			harnessType:

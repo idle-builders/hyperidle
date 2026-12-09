@@ -1,5 +1,5 @@
-import type { UserRow } from "@hyperidle/domain-model";
-import { initials } from "./sidebar-lists";
+import { RUN_PROGRAMS, type RunProgram, type UserRow } from "@hyperidle/domain-model";
+import { initials, programMark, programName } from "./sidebar-lists";
 
 /** Someone you can @mention: agents and people are the same kind of thing, in one list. */
 export interface Mentionable {
@@ -11,6 +11,8 @@ export interface Mentionable {
 	readonly what: string;
 	/** How busy they are: an agent's running sessions; a person only says when away. */
 	readonly load: string;
+	/** Set for `@claude` and the like: an agent program, not a member; mentioning it starts a run. */
+	readonly program?: RunProgram;
 }
 
 export function mentionables(users: readonly UserRow[], you: string): Mentionable[] {
@@ -36,6 +38,25 @@ export function mentionables(users: readonly UserRow[], you: string): Mentionabl
 				load: human ? (u.status === "active" ? "" : "away") : "idle",
 			};
 		});
+}
+
+/**
+ * The agent programs, for the chat box: `@claude` starts a fresh run of Claude there. A named
+ * agent with the same name wins the mention, so its program is left out.
+ */
+export function programMentionables(members: readonly Mentionable[]): Mentionable[] {
+	const taken = new Set(members.map((m) => m.name.toLowerCase()));
+	return (Object.keys(RUN_PROGRAMS) as RunProgram[])
+		.filter((program) => !taken.has(program))
+		.map((program) => ({
+			id: `program:${program}`,
+			name: program,
+			initials: programMark(program),
+			human: false,
+			what: `Starts a new ${programName(program)} run`,
+			load: "",
+			program,
+		}));
 }
 
 /** Names that start with what was typed come first, then names that contain it. */

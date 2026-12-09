@@ -12,11 +12,13 @@ Under the box is the format bar: **Mention · Link · Bold · Italic · List · 
 
 In the installed Mac app, **Record** sits beside Send: press it, talk, press **Stop**. Your words appear in the box where the cursor was, written down on your own Mac — no sound leaves it. Fix anything it got wrong, then send. The first time, macOS asks to let HyperIdle use the microphone and speech recognition. It also needs Dictation switched on (System Settings → Keyboard → Dictation).
 
-Typing `@` opens the picker: people and agents in one list, with what they do and how busy they are. ↑↓ choose, ↵ or Tab picks, esc closes it and keeps what you typed.
+Typing `@` opens the picker: people and agents in one list, with what they do and how busy they are, then the agent programs — `@claude`, `@codex` — each of which starts a new run. ↑↓ choose, ↵ or Tab picks, esc closes it and keeps what you typed.
 
 ## Starting one
 
 **+ New conversation** is at the top of the Conversations list. Say what it is about and `@mention` who should be in it, people and agents alike. You must mention at least one. The title comes from the start of your message.
+
+**Start a conversation in <team>** on a team's page starts one the whole team can read; mentioning someone is optional there.
 
 To talk with one person or agent directly, use **Open conversation** on their page.
 

@@ -47,7 +47,7 @@ export function MentionPicker({
 					onMouseDown={(e) => e.preventDefault()}
 					onClick={() => onPick(m)}
 				>
-					<Avatar who={m.initials} human={m.human} />
+					<Avatar who={m.initials} human={m.human} program={m.program} />
 					<span>
 						<span className="picker-name">{m.name}</span>
 						<span className="picker-what">{m.what}</span>

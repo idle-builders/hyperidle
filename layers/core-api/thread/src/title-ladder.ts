@@ -6,8 +6,9 @@
  *   1. assistant thread (two-party `hostKind:"agent"`, by `users.ownerUserId`) → "Assistant"
  *   2. DM (2-participant, user/agent host) → other participant's name
  *   3. host-scoped (`document`) → entity title
- *   4. group/feed → deterministic participant-name join
- *   5. last resort → "Untitled conversation"
+ *   4. a team thread a task was made with → the task's title
+ *   5. group/feed → deterministic participant-name join, ended runs left out
+ *   6. last resort → "Untitled conversation"
  *
  * Never returns a bare uuid or undefined for any row.
  */
@@ -24,6 +25,8 @@ import { threadParticipantsSchema } from "@hyperidle/domain-model";
 export interface ParticipantIdentity {
 	readonly name: string;
 	readonly ownerUserId?: string | null;
+	/** A run that ended: still a participant, but no longer one worth naming. */
+	readonly retired?: boolean;
 }
 
 export interface TitleLadderDeps {
@@ -41,6 +44,11 @@ export interface TitleLadderDeps {
 	readonly getDocumentTitles: (
 		db: HyperIdleDb,
 		ids: readonly string[],
+	) => Promise<ReadonlyMap<string, string>>;
+	/** Batched: the title of the top task each of these threads was made with, by thread id. */
+	readonly getTaskTitles: (
+		db: HyperIdleDb,
+		threadIds: readonly string[],
 	) => Promise<ReadonlyMap<string, string>>;
 }
 
@@ -70,15 +78,20 @@ export async function resolveThreadTitles(
 	if (rows.length === 0) return titleMap;
 
 	const kiIds: string[] = [];
+	const teamThreadIds: string[] = [];
 	const allParticipantIds = new Set<string>();
 	for (const row of rows) {
 		for (const p of parseParticipants(row.participants)) allParticipantIds.add(p);
 		if (row.hostKind === "document") kiIds.push(row.hostId);
+		if (row.hostKind === "team" && !row.title?.trim()) teamThreadIds.push(row.id);
 	}
 
-	const [kiMap, userNameMap] = await Promise.all([
+	const [kiMap, taskTitleMap, userNameMap] = await Promise.all([
 		kiIds.length > 0
 			? deps.getDocumentTitles(db, kiIds)
+			: Promise.resolve(new Map<string, string>()),
+		teamThreadIds.length > 0
+			? deps.getTaskTitles(db, teamThreadIds)
 			: Promise.resolve(new Map<string, string>()),
 		allParticipantIds.size > 0
 			? deps.listUserNames(db, [...allParticipantIds])
@@ -133,8 +146,16 @@ export async function resolveThreadTitles(
 			continue;
 		}
 
-		// Rung 4: group/feed — deterministic participant-name join.
+		// Rung 4: a task's own thread is named by the task.
+		const taskTitle = row.hostKind === "team" ? taskTitleMap.get(row.id) : undefined;
+		if (taskTitle) {
+			titleMap.set(row.id, taskTitle);
+			continue;
+		}
+
+		// Rung 5: group/feed — deterministic participant-name join.
 		const resolvedNames = parts
+			.filter((p) => !userNameMap.get(p)?.retired)
 			.map((p) => identityName(userNameMap.get(p)))
 			.filter((n): n is string => n !== undefined)
 			.sort();
@@ -145,7 +166,7 @@ export async function resolveThreadTitles(
 			continue;
 		}
 
-		// Rung 5: last resort.
+		// Rung 6: last resort.
 		titleMap.set(row.id, "Untitled conversation");
 	}
 

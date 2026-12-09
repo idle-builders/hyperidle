@@ -14,7 +14,7 @@ import {
 	type VerdictPayload,
 } from "@hyperidle/domain-model";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { AppCard, MadeCard } from "./Apps";
 import { call, type InputOf } from "./api";
 import { APP_SANDBOX, isInlinePage } from "./app-frame";
@@ -35,7 +35,8 @@ import { listen } from "./live";
 import { Avatar, Event, Msg } from "./Msg";
 import { useSealedPage } from "./ReviewPart";
 import { RichText } from "./RichText";
-import { initials, shortName } from "./sidebar-lists";
+import { senderLooks } from "./senders";
+import { initials, shortName, teamsOf } from "./sidebar-lists";
 import { clock, huddleLabel, runBanner, timeline, titleFrom, workState } from "./thread-timeline";
 import { useAction } from "./useAction";
 
@@ -49,6 +50,8 @@ interface Person {
 	readonly human: boolean;
 	readonly run?: boolean;
 	readonly status?: string;
+	readonly program?: string | null;
+	readonly discipline?: string | null;
 }
 export type People = ReadonlyMap<string, Person>;
 
@@ -317,13 +320,22 @@ export function peopleOf(
 		readonly kind: string;
 		readonly run?: boolean;
 		readonly status?: string;
+		readonly program?: string | null;
+		readonly discipline?: string | null;
 	}[],
 ): People {
 	return new Map([
 		[SYSTEM_ACTOR_ID, { name: SYSTEM_ACTOR_NAME, human: false }],
 		...users.map((u): [string, Person] => [
 			u.id,
-			{ name: u.name, human: u.kind === "human", run: u.run, status: u.status },
+			{
+				name: u.name,
+				human: u.kind === "human",
+				run: u.run,
+				status: u.status,
+				program: u.program,
+				discipline: u.discipline,
+			},
 		]),
 	]);
 }
@@ -375,6 +387,11 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 		.filter((m) => m.deletedAt === null)
 		.reverse();
 	const resolving = resolvingOf(messages);
+	const lookOf = senderLooks(
+		messages.map((m) => m.senderId),
+		people,
+		you,
+	);
 	const entries = timeline(messages, tasks, firstName, madeHere.data ?? NO_DOCS);
 	const [openHuddleKeys, setOpenHuddleKeys] = useState<ReadonlySet<string>>(new Set());
 	const [callProblem, setCallProblem] = useState<string | null>(null);
@@ -575,15 +592,8 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 								</button>
 								{isOpen &&
 									e.messages.map((m) => {
-										const sender = people.get(m.senderId);
 										return (
-											<Msg
-												key={m.id}
-												who={initials(sender?.name ?? "")}
-												human={sender?.human}
-												name={m.senderId === you ? "You" : (sender?.name ?? "")}
-												at={clock(m.createdAt)}
-											>
+											<Msg key={m.id} {...lookOf(m.senderId)} at={clock(m.createdAt)}>
 												<Body
 													message={m}
 													threadId={id}
@@ -608,7 +618,7 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 							<WorkItem
 								key={e.key}
 								task={e.task}
-								owner={firstName(e.task.ownerAgentId ?? "")}
+								owner={e.task.ownerAgentId ? firstName(e.task.ownerAgentId) : "Nobody"}
 								openReviews={
 									messages.filter(
 										(m) =>
@@ -619,14 +629,11 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 								}
 							/>
 						);
-					const sender = people.get(e.senderId);
 					const spot = (e.messages[0]?.payload as PlainReadPayload | undefined)?.anchor?.label;
 					const msg = (
 						<Msg
 							key={e.key}
-							who={initials(sender?.name ?? "")}
-							human={sender?.human}
-							name={e.senderId === you ? "You" : (sender?.name ?? "")}
+							{...lookOf(e.senderId)}
 							at={spot ? `${clock(e.at)} · on ${spot}` : clock(e.at)}
 						>
 							{e.messages.map((m) => (
@@ -669,18 +676,24 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 /** A conversation you start yourself: empty until you say what it is about and who is in it. */
 export function NewConversation() {
 	const navigate = useNavigate();
+	const [search] = useSearchParams();
+	const users = useAction("search_users", {}, ["users"]);
 	const [problem, setProblem] = useState<string | null>(null);
+	const teamId = search.get("team");
+	const team = teamId ? teamsOf(users.data ?? []).find((t) => t.id === teamId) : undefined;
 	return (
 		<section className="thread">
 			<header className="thread-head">
 				<span className="chip chip--quiet">Thread</span>
 				<h2>New conversation</h2>
-				<span className="meta">not sent yet</span>
+				<span className="meta">{team ? `in ${team.name} · not sent yet` : "not sent yet"}</span>
 			</header>
 			<div className="thread-scroll">
 				<p className="opened-note">
-					Say what it is about and @mention who should be in it, people and agents alike. Its first
-					line becomes its title; you can change it later.
+					{team
+						? `Everyone in ${team.name} can read it. Say what it is about; @mention who should answer, people and agents alike.`
+						: "Say what it is about and @mention who should be in it, people and agents alike."}{" "}
+					Its first line becomes its title; you can change it later.
 				</p>
 			</div>
 			{problem && <p className="composer-problem">{problem}</p>}
@@ -690,6 +703,7 @@ export function NewConversation() {
 				pickerHead="Bring in"
 				pickerKeys={["bring in", "close"]}
 				onSend={async (text, mentioned) => {
+					const members = mentioned.filter((m) => !m.program);
 					const programs = [...text.matchAll(/(?:^|\s)@([a-z]+)(\/[\p{L}\p{N}_-]+)?(?!\w)/giu)]
 						.map((match) => ({
 							program: match[1]?.toLowerCase() ?? "",
@@ -698,19 +712,20 @@ export function NewConversation() {
 						.filter(
 							({ program }) =>
 								Object.hasOwn(RUN_PROGRAMS, program) &&
-								!mentioned.some(({ name }) => name.toLowerCase() === program),
+								!members.some(({ name }) => name.toLowerCase() === program),
 						);
-					if (mentioned.length === 0 && programs.length === 0) {
+					if (!team && members.length === 0 && programs.length === 0) {
 						setProblem("@mention who should be in it.");
 						return false;
 					}
 					const title = titleFrom(text, [
 						...programs.map((m) => m.name),
-						...mentioned.map((m) => m.name),
+						...members.map((m) => m.name),
 					]);
 					const made = await call("adjust_thread", {
 						title,
-						...(mentioned.length ? { members: mentioned.map((m) => m.id) } : {}),
+						...(team ? { host: { kind: "team", id: team.id } } : {}),
+						...(members.length ? { members: members.map((m) => m.id) } : {}),
 					});
 					if (!made.ok) {
 						setProblem(made.problems[0]?.message ?? "It did not start.");

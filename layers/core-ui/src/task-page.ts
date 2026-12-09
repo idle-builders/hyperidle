@@ -137,13 +137,18 @@ const STATE_WORDS: Record<Task["state"], string> = {
 };
 
 /** The task's state in the bar above the page. */
-export function headWords(tree: Tree, n: TaskNode, running: ReadonlySet<string>): string {
+export function headWords(
+	tree: Tree,
+	n: TaskNode,
+	running: ReadonlySet<string>,
+	owner: (t: Task) => string,
+): string {
 	if (n.paused && !finished(n)) return PAUSE_WORDS[n.paused];
 	if (n.children.length > 0) {
 		const c = counts(tree, n, running);
 		return c.done === c.all ? "Done" : `${c.done} of ${c.all} done`;
 	}
-	return chipWords(tree, n, running, () => "");
+	return chipWords(tree, n, running, owner);
 }
 
 export function closing(t: Task): string {
