@@ -272,25 +272,15 @@ function readContainedFile(root: string, filePath: string): string | null {
 	}
 }
 
-/**
- * Extract the value of a key from YAML frontmatter at the top of a markdown file.
- * Only handles simple `key: value` lines. Returns null when the key is absent or
- * the file has no frontmatter block.
- */
-function frontmatterValue(body: string, key: string): string | null {
-	if (!body.startsWith("---\n")) return null;
-	const end = body.indexOf("\n---\n", 4);
-	if (end === -1) return null;
-	const block = body.slice(4, end);
-	const prefix = `${key}:`;
-	for (const line of block.split("\n")) {
-		const trimmed = line.trimStart();
-		if (trimmed.startsWith(prefix)) {
-			const val = trimmed.slice(prefix.length).trim();
-			return val || null;
-		}
-	}
-	return null;
+/** Read a plain or quoted discipline from a top-level frontmatter line. */
+function skillDiscipline(body: string): string | null {
+	const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(body);
+	if (frontmatter?.index !== 0) return null;
+	const line = /^discipline:[ \t]+([^\r\n]*)$/m.exec(frontmatter[1] ?? "")?.[1]?.trim();
+	if (!line || line.startsWith("#")) return null;
+	const quoted = /^(["'])(.*?)\1(?:[ \t]+#.*)?$/.exec(line);
+	const value = quoted ? quoted[2] : line.split(/[ \t]+#/, 1)[0];
+	return value?.trim() || null;
 }
 
 /**
@@ -321,7 +311,7 @@ function scanSkills(pluginRoot: string): ParsedSkill[] {
 		const body = readContainedFile(pluginRoot, join(skillDir, "SKILL.md"));
 		if (body === null) continue;
 
-		const discipline = frontmatterValue(body, "discipline");
+		const discipline = skillDiscipline(body);
 		skills.push({ dirName, body, discipline });
 	}
 	return skills;

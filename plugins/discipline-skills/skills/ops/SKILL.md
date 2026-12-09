@@ -1,4 +1,6 @@
 ---
+name: ops
+description: Operate services, diagnose failures, and verify deployments.
 discipline: ops
 ---
 

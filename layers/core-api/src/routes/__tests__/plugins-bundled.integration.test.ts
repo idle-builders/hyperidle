@@ -197,24 +197,49 @@ describe("bundled plugins — listed as available per viewer", () => {
 });
 
 describe("bundled plugins — install by name, per team", () => {
-	test("a team install of discipline-skills lands seven skill documents and no agents", async ({
+	test("a team can install and reinstall seven skill documents after the persona plugin was removed", async ({
 		db,
 		eventBus,
 	}) => {
 		await seedPeople(db);
-		const { edit, pluginsBaseDir } = actionsFor(db, eventBus);
+		const { edit } = actionsFor(db, eventBus);
 
-		const result = await edit("u-ada", teamInstall("discipline-skills", "team-a"));
+		await db.insert(plugins).values({
+			id: "role-personas@team-a",
+			name: "role-personas",
+			version: "1.0.0",
+			state: "removed",
+			scopeKind: "team",
+			scopeTeamId: "team-a",
+			sourceKind: "bundled",
+			sourceAddress: "role-personas",
+			installedAt: NOW,
+			updatedAt: NOW,
+			removedAt: NOW,
+		});
+
+		const source = teamInstall("discipline-skills", "team-a");
+		const result = await edit("u-ada", source);
 		if (!result.ok) throw new Error(JSON.stringify(result.problems));
 		expect(result.data.id).toBe("discipline-skills@team-a");
-		expect(result.data.name).toBe("discipline-skills");
 		expect(result.data.scope).toEqual({ kind: "team", teamId: "team-a" });
-		expect(existsSync(join(pluginsBaseDir, "discipline-skills@team-a", "plugin.json"))).toBe(true);
-		expect(existsSync(join(BUNDLED, "discipline-skills", "plugin.json"))).toBe(true);
+		expect(
+			result.data.contributions.map(({ kind, slot, label }) => [kind, slot, label]).sort(),
+		).toEqual(
+			["builder", "designer", "facilitator", "growth", "ops", "product-manager", "qa-engineer"].map(
+				(label) => ["document", "skill", label],
+			),
+		);
 
-		// No agents — discipline-skills is skills only.
-		const agents = await pluginAgents(db, "team-a");
-		expect(agents).toHaveLength(0);
+		const removed = await edit("u-ada", { id: result.data.id, remove: true });
+		if (!removed.ok) throw new Error(JSON.stringify(removed.problems));
+		const reinstalled = await edit("u-ada", source);
+		if (!reinstalled.ok) throw new Error(JSON.stringify(reinstalled.problems));
+		expect(reinstalled.data).toMatchObject({
+			state: "enabled",
+			contributions: result.data.contributions,
+		});
+		expect(await pluginAgents(db, "team-a")).toHaveLength(0);
 	});
 
 	test("two teams install independently; removing one leaves the other", async ({

@@ -88,6 +88,8 @@ describe("first start", () => {
 		expect(runs[0]?.program).toBe("claude");
 
 		// The run joined the thread — no subscriptions needed.
+		const [thread] = await db.select().from(threads).where(eq(threads.id, threadId));
+		expect(JSON.parse(thread?.participants ?? "[]")).toEqual([person.id, runs[0]?.id]);
 		const noSubscriptions = await db.select().from(subscriptions);
 		expect(noSubscriptions.filter((r) => r.userId === runs[0]?.id)).toHaveLength(0);
 	});

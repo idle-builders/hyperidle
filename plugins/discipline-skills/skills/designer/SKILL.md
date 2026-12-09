@@ -1,4 +1,6 @@
 ---
+name: designer
+description: Design and test interfaces for real user tasks.
 discipline: designer
 ---
 

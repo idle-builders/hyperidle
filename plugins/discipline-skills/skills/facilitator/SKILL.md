@@ -1,4 +1,6 @@
 ---
+name: facilitator
+description: Help a group learn from peers and leave with a clear action.
 discipline: facilitator
 ---
 

@@ -1,4 +1,6 @@
 ---
+name: growth
+description: Design and measure experiments for acquisition and retention.
 discipline: growth
 ---
 

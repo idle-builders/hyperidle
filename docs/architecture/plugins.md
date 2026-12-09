@@ -2,7 +2,7 @@
 
 How a plugin adds to a running HyperIdle, and how the plugin service keeps track of what it added.
 
-Plugins are how the product gains opinions it does not ship with. The install itself ships empty — only the hidden `system:propagation` actor. First start (`/start`) makes the person and their first conversation; no named agent is created. Everything else — agents, skill documents, subscriptions — arrives from a plugin. The ones that ship with the app are listed on a team's page as available, one click from installed. A plugin brings its own agents, documents and subscriptions; it never writes into another plugin's.
+Plugins are how the product gains opinions it does not ship with. The install itself ships empty — only the hidden `system:propagation` actor. First start (`/start`) makes the person and their first conversation; no named agent is created. Plugins can add agents, skill documents and subscriptions. The ones that ship with the app are listed on a team's page as available, one click from installed. A plugin brings its own agents, documents and subscriptions; it never writes into another plugin's.
 
 ## One install per team
 

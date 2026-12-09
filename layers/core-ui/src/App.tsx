@@ -49,7 +49,7 @@ function Conversation() {
 	return review ? (
 		<Judge key={review} threadId={id} reviewId={review} />
 	) : (
-		<ThreadPage key={id} id={id} />
+		<ThreadPage key={id} id={id} firstStart={search.get("first") === "1"} />
 	);
 }
 

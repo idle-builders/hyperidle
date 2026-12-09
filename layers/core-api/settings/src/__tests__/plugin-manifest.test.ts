@@ -175,40 +175,21 @@ describe("parsePluginManifest", () => {
 });
 
 describe("scanSkills — discipline frontmatter", () => {
-	it("reads discipline from YAML frontmatter in SKILL.md", () => {
+	it.each([
+		["plain value", "---\ndiscipline: builder\n---\n", "builder"],
+		["double quoted value", '---\ndiscipline: "builder"\n---\n', "builder"],
+		["single quoted value with CRLF", "---\r\ndiscipline: 'builder'\r\n---\r\n", "builder"],
+		["no frontmatter", "", null],
+		["no discipline key", "---\ntitle: Something\n---\n", null],
+		["a nested key", "---\nmetadata:\n  discipline: builder\n---\n", null],
+	])("reads only a top-level discipline from %s", (_case, frontmatter, discipline) => {
 		mkdirSync(join(tempDir, "skills", "builder"), { recursive: true });
-		writeFileSync(
-			join(tempDir, "skills", "builder", "SKILL.md"),
-			"---\ndiscipline: builder\n---\n\n# Builder skill",
-		);
+		const body = `${frontmatter}# Builder skill\n\ndiscipline: in the body`;
+		writeFileSync(join(tempDir, "skills", "builder", "SKILL.md"), body);
 		writeManifest({ $schema: VALID_SCHEMA, name: "my-plugin" });
 		const result = parsePluginManifest(tempDir);
 		if (!result.ok) throw new Error(result.reason);
-		expect(result.manifest.skills).toHaveLength(1);
-		expect(result.manifest.skills[0]?.discipline).toBe("builder");
-		// body is the full file contents (frontmatter + body)
-		expect(result.manifest.skills[0]?.body).toContain("# Builder skill");
-	});
-
-	it("discipline is null when SKILL.md has no frontmatter", () => {
-		mkdirSync(join(tempDir, "skills", "plain"), { recursive: true });
-		writeFileSync(join(tempDir, "skills", "plain", "SKILL.md"), "# Plain skill\n\nNo frontmatter.");
-		writeManifest({ $schema: VALID_SCHEMA, name: "my-plugin" });
-		const result = parsePluginManifest(tempDir);
-		if (!result.ok) throw new Error(result.reason);
-		expect(result.manifest.skills[0]?.discipline).toBeNull();
-	});
-
-	it("discipline is null when frontmatter has no discipline key", () => {
-		mkdirSync(join(tempDir, "skills", "other"), { recursive: true });
-		writeFileSync(
-			join(tempDir, "skills", "other", "SKILL.md"),
-			"---\ntitle: Something\n---\n\n# Skill",
-		);
-		writeManifest({ $schema: VALID_SCHEMA, name: "my-plugin" });
-		const result = parsePluginManifest(tempDir);
-		if (!result.ok) throw new Error(result.reason);
-		expect(result.manifest.skills[0]?.discipline).toBeNull();
+		expect(result.manifest.skills).toEqual([{ dirName: "builder", body, discipline }]);
 	});
 });
 

@@ -1,4 +1,6 @@
 ---
+name: qa-engineer
+description: Find and reproduce defects through real user workflows.
 discipline: qa_engineer
 ---
 

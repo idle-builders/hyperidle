@@ -2,7 +2,7 @@
 
 HyperIdle ships as a signed, notarized macOS desktop app (Electron). The Hono server runs inside the Electron main process; PGlite at `userData/hyperidle-pg` is the database; a 256-bit API key is generated into `userData/secrets.json` on first launch.
 
-**First start.** A fresh install opens `/start`. It shows the agent programs found on this computer (claude-code, codex, opencode, cursor-agent) and how to sign in to one, then asks your name and your company's name. Start talking makes you, the company's team, a first agent called Builder on a signed-in program, and a first conversation where Builder says hello. No API key is entered.
+**First start.** A fresh install opens `/start`. It asks for your name and your company's name. Start talking creates your account and team, then opens an empty "Getting started" conversation with `@claude ` already in the message box.
 
 Install via DMG, or via Homebrew after adding the tap (`brew tap idle-builders/tap && brew install --cask hyperidle`). Node ≥ 24 required for dev.
 

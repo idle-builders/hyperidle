@@ -4,13 +4,15 @@
 
 -- Mark all role-personas plugin installs as removed.
 UPDATE "plugins"
-SET "state" = 'removed'
-WHERE "name" = 'role-personas';
+SET "state" = 'removed',
+    "removed_at" = CURRENT_TIMESTAMP::text,
+    "updated_at" = CURRENT_TIMESTAMP::text
+WHERE "name" = 'role-personas' AND "state" <> 'removed';
 --> statement-breakpoint
 
 -- Retire agents contributed by role-personas plugins.
 UPDATE "users"
-SET "status" = 'inactive'
+SET "status" = 'retired'
 WHERE "id" IN (
   SELECT pc."entity_id"
   FROM "plugin_contributions" pc

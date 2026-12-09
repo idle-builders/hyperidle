@@ -1,4 +1,6 @@
 ---
+name: builder
+description: Implement and verify small software changes.
 discipline: builder
 ---
 

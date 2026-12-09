@@ -18,6 +18,7 @@ export function Composer({
 	pickerHead,
 	pickerKeys,
 	startPicking,
+	initialText = "",
 	onSend,
 }: {
 	label: string;
@@ -26,18 +27,21 @@ export function Composer({
 	pickerKeys: readonly [string, string];
 	/** Open with the picker showing everyone, before anything is typed. */
 	startPicking?: boolean;
+	initialText?: string;
 	/** Resolves to whether it was sent; a message that was not sent stays in the box. */
 	onSend: (text: string, mentioned: readonly Mentionable[]) => Promise<boolean>;
 }) {
 	const people = useMentionables();
 	const box = useRef<HTMLTextAreaElement>(null);
-	const [text, setText] = useState("");
-	const [caret, setCaret] = useState(0);
+	const [text, setText] = useState(initialText);
+	const [caret, setCaret] = useState(initialText.length);
 	const [active, setActive] = useState(0);
 	const [opening, setOpening] = useState(Boolean(startPicking));
 	const [closedAt, setClosedAt] = useState<number | null>(null);
 	const [sending, setSending] = useState(false);
-	const select = useRef<{ start: number; end: number } | null>(null);
+	const select = useRef<{ start: number; end: number } | null>(
+		initialText ? { start: initialText.length, end: initialText.length } : null,
+	);
 	const speech = window.__HYPERIDLE__?.speech;
 	const [recording, setRecording] = useState<"on" | "stopping" | null>(null);
 	const [problem, setProblem] = useState<string | null>(null);
@@ -149,7 +153,7 @@ export function Composer({
 						aria-label={label}
 						readOnly={recording !== null}
 						// biome-ignore lint/a11y/noAutofocus: a new conversation starts in its box
-						autoFocus={startPicking}
+						autoFocus={startPicking || Boolean(initialText)}
 						onChange={(e) => {
 							setText(e.target.value);
 							setCaret(e.target.selectionStart);

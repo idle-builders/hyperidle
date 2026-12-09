@@ -75,13 +75,19 @@ describe("migration 0123: retire role-personas agents and documents — brownfie
 				('pc-builder', 'role-personas@team-a', 'agent', 'pa_builder000000000000', ${NOW}),
 				('pc-designer', 'role-personas@team-a', 'agent', 'pa_designer00000000000', ${NOW})`);
 
-		// Seed: a skill document contributed by the plugin (slot=skill has no parent constraint).
 		await db.execute(sql`
-			INSERT INTO documents (id, scope_kind, scope_id, title, body, format, status, slot, updated_by, created_at, updated_at)
-			VALUES ('doc-builder-skill', 'team', 'team-a', 'Builder skill', 'Build things.', 'markdown', 'active', 'skill', 'u-finn', ${NOW}, ${NOW})`);
+			INSERT INTO documents (id, scope_kind, scope_id, title, body, format, status, slot, parent_kind, parent_id, updated_by, created_at, updated_at)
+			VALUES ('doc-builder-identity', 'user', 'pa_builder000000000000', 'Builder identity', 'Build things.', 'markdown', 'active', 'agent_file', 'agent', 'pa_builder000000000000', 'u-finn', ${NOW}, ${NOW})`);
 		await db.execute(sql`
 			INSERT INTO plugin_contributions (id, plugin_id, kind, entity_id, created_at)
-			VALUES ('pc-doc-builder', 'role-personas@team-a', 'document', 'doc-builder-skill', ${NOW})`);
+			VALUES ('pc-doc-builder', 'role-personas@team-a', 'document', 'doc-builder-identity', ${NOW})`);
+
+		await db.execute(sql`
+			INSERT INTO threads (id, host_kind, host_id, initiator_id, participants, last_active_at, created_at)
+			VALUES ('history', 'team', 'team-a', 'u-finn', '["u-finn","pa_builder000000000000"]', ${NOW}, ${NOW})`);
+		await db.execute(sql`
+			INSERT INTO messages (id, sender_id, thread_id, type, payload, client_key, created_at)
+			VALUES ('old-reply', 'pa_builder000000000000', 'history', 'plain', '{"text":"Already built."}', 'old-reply', ${NOW})`);
 
 		// Seed: an unrelated active agent and document that must not be touched.
 		await db.execute(sql`
@@ -93,7 +99,7 @@ describe("migration 0123: retire role-personas agents and documents — brownfie
 
 		const after = migrationsUpTo(123);
 		tempDirs.push(after);
-		await expect(migrate(db, { migrationsFolder: after })).resolves.not.toThrow();
+		await migrate(db, { migrationsFolder: after });
 
 		// Plugin is removed.
 		const pluginRows = (await db.execute(
@@ -106,11 +112,22 @@ describe("migration 0123: retire role-personas agents and documents — brownfie
 		const agentRows = (await db.execute(
 			sql`SELECT id, status FROM users WHERE id IN ('pa_builder000000000000', 'pa_designer00000000000')`,
 		)) as { rows: Array<{ id: string; status: string }> };
-		expect(agentRows.rows.every((r) => r.status === "inactive")).toBe(true);
+		expect(agentRows.rows).toEqual(
+			expect.arrayContaining([
+				{ id: "pa_builder000000000000", status: "retired" },
+				{ id: "pa_designer00000000000", status: "retired" },
+			]),
+		);
+		const history = await db.execute(
+			sql`SELECT sender_id, payload FROM messages WHERE id = 'old-reply'`,
+		);
+		expect(history.rows).toEqual([
+			{ sender_id: "pa_builder000000000000", payload: '{"text":"Already built."}' },
+		]);
 
 		// Contributed document is archived.
 		const docRows = (await db.execute(
-			sql`SELECT id, status FROM documents WHERE id = 'doc-builder-skill'`,
+			sql`SELECT id, status FROM documents WHERE id = 'doc-builder-identity'`,
 		)) as { rows: Array<{ id: string; status: string }> };
 		expect(docRows.rows[0]?.status).toBe("archived");
 
