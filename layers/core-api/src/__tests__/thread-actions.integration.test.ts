@@ -522,6 +522,142 @@ describe("send_message — membership, read/write/join", () => {
 });
 
 describe("send_message — @mentions", () => {
+	test.for([
+		{ hostKind: "team", hostId: "run-host", expectedTeam: "run-host" },
+		{ hostKind: "user", hostId: "run-sender", expectedTeam: "run-home" },
+	])(
+		"a Codex mention in a $hostKind thread creates, joins, and wakes a run",
+		async ({ hostKind, hostId, expectedTeam }, { db, eventBus }) => {
+			await seedTeam(db, "run-home");
+			await seedTeam(db, "run-host");
+			await seedHuman(db, "run-sender", "run-home");
+			await db.update(users).set({ name: "Ada Lovelace" }).where(eq(users.id, "run-sender"));
+			await seedThreadRow(db, "run-thread", {
+				hostKind,
+				hostId,
+				initiatorId: "run-sender",
+				members: ["run-sender"],
+			});
+
+			const res = await callAs(
+				"send_message",
+				{ threadId: "run-thread", text: "@codex look" },
+				"run-sender",
+				db,
+				eventBus,
+			);
+			expect(res.status).toBe(200);
+			const runs = await db.select().from(users).where(eq(users.run, true));
+			expect(runs).toMatchObject([
+				{ kind: "ai", name: "Codex for Ada", program: "codex", ownerUserId: "run-sender" },
+			]);
+			const runId = runs[0]?.id ?? "";
+			expect(await readThreadMembers(db, "run-thread")).toEqual(["run-sender", runId]);
+			expect(await db.select().from(userTeams).where(eq(userTeams.userId, runId))).toMatchObject([
+				{ teamId: expectedTeam },
+			]);
+			expect(await listInboxRows(db, { userId: runId })).toMatchObject([
+				{ reason: "message", objectId: "run-thread" },
+			]);
+		},
+	);
+
+	test.for([
+		{ text: "@claude look", discipline: "engineering" },
+		{ text: "@claude/design look", discipline: "design" },
+	])(
+		"a document comment '$text' starts a run with discipline $discipline",
+		async ({ text, discipline }, { db, eventBus }) => {
+			await seedTeam(db, "run-team");
+			await seedHuman(db, "run-sender", "run-team");
+			await seedDocument(db, "run-document");
+			await db
+				.update(documents)
+				.set({ discipline: "engineering" })
+				.where(eq(documents.id, "run-document"));
+			await seedThreadRow(db, "run-comment", {
+				hostKind: "document",
+				hostId: "run-document",
+				initiatorId: "run-sender",
+				members: ["run-sender"],
+			});
+			const res = await callAs(
+				"send_message",
+				{ threadId: "run-comment", text },
+				"run-sender",
+				db,
+				eventBus,
+			);
+			expect(res.status).toBe(200);
+			expect(await db.select().from(users).where(eq(users.run, true))).toMatchObject([
+				{ discipline },
+			]);
+		},
+	);
+
+	test("a qualified mention sets discipline and a later mention replaces the run while waking a named agent too", async ({
+		db,
+		eventBus,
+	}) => {
+		await seedTeam(db, "run-team");
+		await seedHuman(db, "run-sender", "run-team");
+		await seedAgent(db, "Nova", "run-team");
+		const threadId = await seedTaskWithThread(db, "run-task", "run-team");
+		const first = await callAs<{ message: { payload: unknown } }>(
+			"send_message",
+			{ threadId, text: "@claude/design look" },
+			"run-sender",
+			db,
+			eventBus,
+		);
+		expect(first.status).toBe(200);
+		const runs = await db.select().from(users).where(eq(users.run, true));
+		expect(runs).toMatchObject([{ program: "claude", discipline: "design", status: "active" }]);
+		const firstId = runs[0]?.id ?? "";
+		expect(first.body.data?.message.payload).toMatchObject({
+			refs: [{ kind: "mention", identityId: firstId, sourceText: "@claude/design" }],
+		});
+
+		const second = await callAs(
+			"send_message",
+			{ threadId, text: "@claude look with @Nova" },
+			"run-sender",
+			db,
+			eventBus,
+		);
+		expect(second.status).toBe(200);
+		const allRuns = await db.select().from(users).where(eq(users.run, true));
+		expect(allRuns).toHaveLength(2);
+		expect(allRuns.find((run) => run.id === firstId)?.status).toBe("retired");
+		const secondId = allRuns.find((run) => run.status === "active")?.id ?? "";
+		expect(secondId).not.toBe(firstId);
+		expect(await readThreadMembers(db, threadId)).toContain(secondId);
+		expect(await listInboxRows(db, { userId: secondId })).toMatchObject([{ reason: "message" }]);
+		expect(await listInboxRows(db, { userId: "Nova" })).toMatchObject([{ reason: "message" }]);
+	});
+
+	test("a named agent called Claude takes precedence over the program", async ({
+		db,
+		eventBus,
+	}) => {
+		await seedTeam(db, "run-team");
+		await seedHuman(db, "run-sender", "run-team");
+		await seedAgent(db, "Claude", "run-team");
+		const threadId = await seedTaskWithThread(db, "run-task", "run-team");
+
+		const res = await callAs(
+			"send_message",
+			{ threadId, text: "@claude look" },
+			"run-sender",
+			db,
+			eventBus,
+		);
+		expect(res.status).toBe(200);
+		expect(await db.select().from(users).where(eq(users.run, true))).toHaveLength(0);
+		expect(await readThreadMembers(db, threadId)).toContain("Claude");
+		expect(await listInboxRows(db, { userId: "Claude" })).toMatchObject([{ reason: "message" }]);
+	});
+
 	test("an @mention adds the mentioned user as a member in the send's transaction; no changed row is appended", async ({
 		db,
 		eventBus,

@@ -124,7 +124,7 @@ function validateDirId(id: string, label: string): void {
  *   1. `resume.sandboxPath` — resumed session reuses the original folder.
  *   2. `taskId`             — `<space>/tasks/<taskId>/`
  *   3. `subscriptionId`     — `<space>/subscriptions/<subscriptionId>/`
- *   4. `callingThreadId`    — `<space>/conversations/<callingThreadId>/`
+ *   4. `callingThreadId`    — `<space>/conversations/<callingThreadId>/`, with a subfolder for each program run
  *
  * Every real run carries one of these; a session with none is a caller bug.
  * taskId, subscriptionId, and callingThreadId must be non-empty and must not
@@ -135,6 +135,7 @@ export function deriveWorkingFolder(
 	params: {
 		taskId?: string | null;
 		callingThreadId?: string;
+		conversationRunId?: string;
 		subscriptionId?: string | null;
 		resumeSandboxPath?: string | null;
 	},
@@ -150,7 +151,10 @@ export function deriveWorkingFolder(
 	}
 	if (params.callingThreadId) {
 		validateDirId(params.callingThreadId, "callingThreadId");
-		return path.join(spacePath, "conversations", params.callingThreadId);
+		const threadPath = path.join(spacePath, "conversations", params.callingThreadId);
+		if (!params.conversationRunId) return threadPath;
+		validateDirId(params.conversationRunId, "conversationRunId");
+		return path.join(threadPath, params.conversationRunId);
 	}
 	throw new Error(
 		"deriveWorkingFolder: session has no taskId, subscriptionId, callingThreadId, or resumeSandboxPath",

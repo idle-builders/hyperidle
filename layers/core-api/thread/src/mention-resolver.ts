@@ -1,5 +1,17 @@
 import type { HyperIdleDb } from "@hyperidle/db";
-import { type InlineRef, RUN_PROGRAMS, resolveMentionsInText } from "@hyperidle/domain-model";
+import {
+	type InlineRef,
+	type MentionRef,
+	RUN_PROGRAMS,
+	type RunProgram,
+	resolveMentionsInText,
+} from "@hyperidle/domain-model";
+
+interface ProgramMention {
+	readonly ref: MentionRef;
+	readonly program: RunProgram;
+	readonly discipline?: string;
+}
 
 export interface MentionResolverDeps {
 	/** Every user in the organisation — there is one, so anyone may be mentioned. */
@@ -23,7 +35,7 @@ async function buildMentionLookup(
 	db: HyperIdleDb,
 	participantIds: readonly string[],
 	deps: MentionResolverDeps,
-): Promise<ReadonlyMap<string, { identityId: string; displayName: string }>> {
+): Promise<Map<string, { identityId: string; displayName: string }>> {
 	const pool = (await deps.listEveryone(db)).filter((r) => r.role !== "system");
 	const participantIdSet = new Set(participantIds);
 	const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
@@ -44,14 +56,6 @@ async function buildMentionLookup(
 			if (!map.has(key)) map.set(key, { identityId: row.id, displayName: row.name });
 		}
 	}
-	// Add synthetic program entries for each run program not already shadowed by a named user.
-	// @lore: program entries let @claude / @codex start a fresh run; a named agent with the same name takes precedence (first-wins already handled above).
-	for (const [programKey] of Object.entries(RUN_PROGRAMS)) {
-		if (!map.has(programKey)) {
-			const displayName = programKey.charAt(0).toUpperCase() + programKey.slice(1);
-			map.set(programKey, { identityId: `program:${programKey}`, displayName });
-		}
-	}
 	return map;
 }
 
@@ -69,29 +73,55 @@ export async function resolveMentionsForMessage(
 	participantIds: readonly string[],
 	senderId: string,
 	deps: MentionResolverDeps,
-): Promise<{ refs: InlineRef[]; newParticipantIds: string[]; mentionedIds: string[] }> {
+): Promise<{
+	refs: InlineRef[];
+	programMentions: ProgramMention[];
+	newParticipantIds: string[];
+	mentionedIds: string[];
+}> {
 	if (!text.includes("@")) {
-		return { refs: [...existingRefs], newParticipantIds: [], mentionedIds: [] };
+		return {
+			refs: [...existingRefs],
+			programMentions: [],
+			newParticipantIds: [],
+			mentionedIds: [],
+		};
 	}
 
 	const nameMap = await buildMentionLookup(db, participantIds, deps);
-	const resolved = resolveMentionsInText(text, nameMap);
-	if (resolved.length === 0) {
-		return { refs: [...existingRefs], newParticipantIds: [], mentionedIds: [] };
+	const programsById = new Map<string, RunProgram>();
+	for (const program of Object.keys(RUN_PROGRAMS) as RunProgram[]) {
+		if (nameMap.has(program)) continue;
+		const identityId = `program:${program}`;
+		const displayName = program.charAt(0).toUpperCase() + program.slice(1);
+		programsById.set(identityId, program);
+		nameMap.set(program, { identityId, displayName });
+	}
+	for (const match of text.matchAll(/(?:^|\s)@([a-z]+)\/([\p{L}\p{N}_-]+)/giu)) {
+		const program = match[1]?.toLowerCase() ?? "";
+		const discipline = match[2]?.toLowerCase() ?? "";
+		const entry = nameMap.get(program);
+		const key = `${program}/${discipline}`;
+		if (entry && programsById.has(entry.identityId) && !nameMap.has(key)) {
+			nameMap.set(key, entry);
+		}
 	}
 
-	const mentionRefs: InlineRef[] = resolved.map((r) => ({
-		kind: "mention" as const,
-		identityId: r.identityId,
-		displayName: r.displayName,
-		sourceText: r.sourceText,
-	}));
-
 	const participantSet = new Set(participantIds);
-	const mentionedIds = resolved.filter((r) => r.identityId !== senderId).map((r) => r.identityId);
-	const newParticipantIds = resolved
-		.filter((r) => r.identityId !== senderId && !participantSet.has(r.identityId))
-		.map((r) => r.identityId);
-
-	return { refs: [...existingRefs, ...mentionRefs], newParticipantIds, mentionedIds };
+	const refs = [...existingRefs];
+	const programMentions: ProgramMention[] = [];
+	const mentionedIds: string[] = [];
+	for (const mention of resolveMentionsInText(text, nameMap)) {
+		const ref: MentionRef = { kind: "mention", ...mention };
+		const program = programsById.get(mention.identityId);
+		if (program) {
+			const discipline = mention.sourceText.split("/")[1]?.toLowerCase();
+			programMentions.push({ ref, program, ...(discipline ? { discipline } : {}) });
+		} else if (mention.identityId !== senderId) {
+			mentionedIds.push(mention.identityId);
+		}
+		refs.push(ref);
+	}
+	const newParticipantIds = mentionedIds.filter((id) => !participantSet.has(id));
+	return { refs, programMentions, newParticipantIds, mentionedIds };
 }

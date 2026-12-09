@@ -6,6 +6,7 @@ import {
 	type PlainReadPayload,
 	type QuestionnairePayload,
 	type ReviewPayload,
+	RUN_PROGRAMS,
 	type ServerSession,
 	SYSTEM_ACTOR_ID,
 	SYSTEM_ACTOR_NAME,
@@ -47,6 +48,7 @@ interface Person {
 	readonly name: string;
 	readonly human: boolean;
 	readonly run?: boolean;
+	readonly status?: string;
 }
 export type People = ReadonlyMap<string, Person>;
 
@@ -314,13 +316,14 @@ export function peopleOf(
 		readonly name: string;
 		readonly kind: string;
 		readonly run?: boolean;
+		readonly status?: string;
 	}[],
 ): People {
 	return new Map([
 		[SYSTEM_ACTOR_ID, { name: SYSTEM_ACTOR_NAME, human: false }],
 		...users.map((u): [string, Person] => [
 			u.id,
-			{ name: u.name, human: u.kind === "human", run: u.run },
+			{ name: u.name, human: u.kind === "human", run: u.run, status: u.status },
 		]),
 	]);
 }
@@ -684,15 +687,28 @@ export function NewConversation() {
 				pickerHead="Bring in"
 				pickerKeys={["bring in", "close"]}
 				onSend={async (text, mentioned) => {
-					if (mentioned.length === 0) {
+					const programs = [...text.matchAll(/(?:^|\s)@([a-z]+)(\/[\p{L}\p{N}_-]+)?(?!\w)/giu)]
+						.map((match) => ({
+							program: match[1]?.toLowerCase() ?? "",
+							name: match[0].trim().slice(1),
+						}))
+						.filter(
+							({ program }) =>
+								Object.hasOwn(RUN_PROGRAMS, program) &&
+								!mentioned.some(({ name }) => name.toLowerCase() === program),
+						);
+					if (mentioned.length === 0 && programs.length === 0) {
 						setProblem("@mention who should be in it.");
 						return false;
 					}
-					const title = titleFrom(
-						text,
-						mentioned.map((m) => m.name),
-					);
-					const made = await call("adjust_thread", { title, members: mentioned.map((m) => m.id) });
+					const title = titleFrom(text, [
+						...programs.map((m) => m.name),
+						...mentioned.map((m) => m.name),
+					]);
+					const made = await call("adjust_thread", {
+						title,
+						...(mentioned.length ? { members: mentioned.map((m) => m.id) } : {}),
+					});
 					if (!made.ok) {
 						setProblem(made.problems[0]?.message ?? "It did not start.");
 						return false;

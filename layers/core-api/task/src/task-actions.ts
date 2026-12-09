@@ -90,6 +90,7 @@ export interface TaskActionsDeps {
 				actorId: string;
 				program: string;
 				discipline?: string | null;
+				sourceDocumentId?: string;
 				now: string;
 			},
 		): Promise<void>;
@@ -957,6 +958,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					actorId: ctx.actor,
 					program: input.program ?? "claude",
 					discipline: input.discipline ?? null,
+					...(next.sourceDocumentId ? { sourceDocumentId: next.sourceDocumentId } : {}),
 					now,
 				});
 			}

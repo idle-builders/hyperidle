@@ -96,13 +96,13 @@ async function agentConfigOf(
 ): Promise<BakedAgentRunnableConfig> {
 	const me = selfRow(agent);
 	if (me.run && !(await readAgentRunConfig(deps.db, me.id)).harnessType) {
-		// @lore: owner-keyed space — all runs for the same owner share one workspace, regardless of which program starts them.
-		const ownerName = me.name.includes(" for ")
-			? me.name.split(" for ").slice(1).join(" for ")
-			: me.name;
+		// @lore: Keep the original Claude directory for each owner so every program sees the repos linked there.
+		const ownerSpaceName = me.name.replace(/^[^ ]+ for /, "Claude for ");
+		const program = me.program as RunProgram | null;
 		await writeAgentRunConfig(deps.db, me.id, {
-			harnessType: RUN_PROGRAMS[me.program as RunProgram] ?? "claude-code",
-			spacePath: runSpacePath(ownerName),
+			harnessType:
+				program && Object.hasOwn(RUN_PROGRAMS, program) ? RUN_PROGRAMS[program] : "claude-code",
+			spacePath: runSpacePath(ownerSpaceName),
 		});
 	}
 	const identity = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {
@@ -173,6 +173,8 @@ async function queueThreadTurn(
 ): Promise<void> {
 	const me = selfRow(agent);
 	const threadId = thread.thread.id;
+	const teamId = me.teams[0]?.id;
+	const messageText = messageOf(row).payload.text;
 	await queue(
 		deps,
 		{
@@ -180,6 +182,7 @@ async function queueThreadTurn(
 			sourceKind: "assistant",
 			sourceId: messageId,
 			streamId: `thread:${threadId}`,
+			...(me.run && teamId ? { teamId } : {}),
 			userId: senderId,
 			sourceCorrelation: { threadId, messageId, userId: senderId, agentId: me.id },
 			transcript: [
@@ -191,6 +194,20 @@ async function queueThreadTurn(
 				...(said ? [{ senderId, payload: JSON.stringify({ text: said }), type: "plain" }] : []),
 			],
 			callingThreadId: threadId,
+			...(me.run
+				? {
+						contextBundle: {
+							kind: "thread",
+							documents: await documentsFor(
+								deps,
+								agent,
+								said ?? (typeof messageText === "string" ? messageText : ""),
+								teamId,
+								[senderId],
+							),
+						},
+					}
+				: {}),
 			agentConfig: await agentConfigOf(deps, agent),
 		},
 		row,

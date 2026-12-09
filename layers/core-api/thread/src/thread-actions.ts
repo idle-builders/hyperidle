@@ -26,8 +26,6 @@ import {
 	huddlePayloadSchema,
 	type Identity,
 	IdentitySchema,
-	type InlineRef,
-	type MentionRef,
 	type Message,
 	MessageSchema,
 	type MessageType,
@@ -94,10 +92,11 @@ export interface ThreadActionsDeps {
 			exec: WriteExecutor,
 			options: {
 				id: string;
-				teamId: string;
+				teamId: string | undefined;
 				actorId: string;
 				program: string;
 				discipline?: string | null;
+				sourceDocumentId?: string;
 				now: string;
 			},
 		): Promise<void>;
@@ -1231,6 +1230,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 
 				// join the sender on a host-scoped thread it is not yet a member of.
 				const hostKind = (creatingThread?.hostKind ?? threadRow?.hostKind) as HostKind;
+				const hostId = creatingThread?.hostId ?? threadRow?.hostId;
 				if (
 					!finalMembers.includes(ctx.actor) &&
 					canReadThread(ctx.actor, { hostKind, members: finalMembers })
@@ -1244,6 +1244,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					const text = (body.payload as { text: string }).text;
 					const {
 						refs,
+						programMentions,
 						newParticipantIds,
 						mentionedIds: resolvedMentionedIds,
 					} = await resolveMentionsForMessage(
@@ -1254,59 +1255,62 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						ctx.actor,
 						{ listEveryone: (d) => deps.users.listEveryone(d) },
 					);
-					// @lore: wake reads every resolved mention (including existing member) — membership only grows for NEW ones.
-					mentionedIds.push(...resolvedMentionedIds);
-
-					// Handle program mentions: "program:X" identityIds become real run rows.
-					const programRefs = refs.filter(
-						(r): r is MentionRef => r.kind === "mention" && r.identityId.startsWith("program:"),
-					);
-					if (programRefs.length > 0) {
-						const threadHostId = creatingThread?.hostId ?? threadRow?.hostId ?? "";
-						const resolvedRefs: InlineRef[] = [...refs];
-						for (const ref of programRefs) {
-							const programKey = ref.identityId.slice("program:".length);
-							const [program, discipline] = programKey.includes("/")
-								? [programKey.split("/")[0] ?? programKey, programKey.split("/")[1] ?? null]
-								: [programKey, null];
-							// Retire the previous active run for the same program+actor if present in this thread.
-							const existingMembers = await deps.users.listByIds(tx, finalMembers);
-							for (const m of existingMembers) {
+					const runIdsByRef = new Map<(typeof refs)[number], string>();
+					const retiredRunIds = new Set<string>();
+					if (programMentions.length > 0) {
+						const sender = await deps.users.getUserById(tx, ctx.actor);
+						const ownerId = sender?.kind === "human" ? sender.id : (sender?.ownerUserId ?? null);
+						const teamId = hostKind === "team" ? hostId : sender?.teamIds[0];
+						const existingMembers = await deps.users.listByIds(tx, finalMembers);
+						const hostDiscipline =
+							hostKind === "agent" && hostId
+								? (await deps.users.getUserById(tx, hostId))?.discipline
+								: undefined;
+						for (const { ref, program, discipline } of programMentions) {
+							for (const member of existingMembers) {
 								if (
-									m.run &&
-									m.program === program &&
-									m.ownerUserId === ctx.actor &&
-									m.status === "active"
+									member.run &&
+									member.program === program &&
+									member.ownerUserId === ownerId &&
+									member.status === "active"
 								) {
-									await deps.users.retireRun(tx, m.id);
-									mentionedIds.splice(mentionedIds.indexOf(m.id), 1);
+									await deps.users.retireRun(tx, member.id);
+									retiredRunIds.add(member.id);
 								}
 							}
 							const runId = randomUUID();
 							await deps.users.createRun(tx, {
 								id: runId,
-								teamId: threadHostId,
+								teamId,
 								actorId: ctx.actor,
 								program,
-								discipline,
+								discipline: discipline ?? hostDiscipline ?? null,
+								...(hostKind === "document" && hostId ? { sourceDocumentId: hostId } : {}),
 								now,
 							});
-							// Replace the synthetic ref with the real run id.
-							const idx = resolvedRefs.indexOf(ref);
-							if (idx !== -1) resolvedRefs[idx] = { ...ref, identityId: runId };
-							mentionedIds.push(runId);
-							finalMembers = [...new Set([...finalMembers, runId])];
-							membersChanged = true;
+							runIdsByRef.set(ref, runId);
 						}
-						refs.splice(0, refs.length, ...resolvedRefs);
 					}
 
-					if (newParticipantIds.length > 0) {
-						finalMembers = [...new Set([...finalMembers, ...newParticipantIds])];
+					const runIds = [...runIdsByRef.values()];
+					// @lore: wake reads every resolved mention (including existing member) — membership only grows for NEW ones.
+					mentionedIds.push(
+						...resolvedMentionedIds.filter((id) => !retiredRunIds.has(id)),
+						...runIds,
+					);
+					if (newParticipantIds.length > 0 || runIds.length > 0) {
+						finalMembers = [...new Set([...finalMembers, ...newParticipantIds, ...runIds])];
 						membersChanged = true;
 					}
-					if (refs.length > 0)
-						body.payload = { ...(body.payload as Record<string, unknown>), refs };
+					if (refs.length > 0) {
+						body.payload = {
+							...(body.payload as Record<string, unknown>),
+							refs: refs.map((ref) => {
+								const runId = runIdsByRef.get(ref);
+								return runId ? { ...ref, identityId: runId } : ref;
+							}),
+						};
+					}
 
 					// Stamp the live huddle's id onto plain messages so they can be folded in the timeline.
 					const liveHuddle = await store.findLiveHuddleForThread(

@@ -42,7 +42,11 @@ async function setup(
 }
 
 describe("startRun — program stored and name formed from program", () => {
-	test("default program is claude and name is 'Claude for Founder'", async ({ db, app, asPerson }) => {
+	test("default program is claude and name is 'Claude for Founder'", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
 		const teamId = "rp-team-default";
 		await setup(db, teamId, asPerson);
 
@@ -64,14 +68,23 @@ describe("startRun — program stored and name formed from program", () => {
 		expect(runs[0]?.program).toBe("claude");
 	});
 
-	test("program codex makes name 'Codex for Founder' and stores program", async ({ db, app, asPerson }) => {
+	test("program codex makes name 'Codex for Founder' and stores program", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
 		const teamId = "rp-team-codex";
 		await setup(db, teamId, asPerson);
 
 		const res = await app.request("/api/actions/edit_task", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ teamId, title: "codex-program task", startRun: true, program: "codex" }),
+			body: JSON.stringify({
+				teamId,
+				title: "codex-program task",
+				startRun: true,
+				program: "codex",
+			}),
 		});
 		expect(res.status).toBe(200);
 		const body = (await res.json()) as { ok: boolean };

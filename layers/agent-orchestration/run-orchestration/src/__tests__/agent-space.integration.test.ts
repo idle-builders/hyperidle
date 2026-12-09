@@ -227,6 +227,15 @@ describe("working folder isolation", () => {
 });
 
 describe("deriveWorkingFolder", () => {
+	test("fresh runs in one thread work in separate folders inside the owner's space", () => {
+		const folders = ["run-one", "run-two"].map((conversationRunId) =>
+			deriveWorkingFolder("/space", { callingThreadId: "thread-42", conversationRunId }),
+		);
+		expect(folders).toEqual([
+			path.join("/space", "conversations", "thread-42", "run-one"),
+			path.join("/space", "conversations", "thread-42", "run-two"),
+		]);
+	});
 	test("resume path wins over all other params", () => {
 		const result = deriveWorkingFolder("/space", {
 			resumeSandboxPath: "/old/path",
