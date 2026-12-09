@@ -1110,7 +1110,7 @@ function TaskBox({
 							) : r.notes ? (
 								<p className="tbox-session__notes">{r.notes}</p>
 							) : (
-								<p className="tbox-session__empty">Ended without a summary</p>
+								<p className="tbox-session__empty">Ended</p>
 							)}
 							{r.when && <span className="tbox-session__when">{ago(r.when)}</span>}
 						</div>
