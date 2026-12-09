@@ -62,12 +62,12 @@ A plain message may carry `refs: InlineRef[]`. `InlineRef` is a discriminated un
 
 A review is resolved by a verdict; a questionnaire is resolved by an answer. Nothing else resolves either. Resolving sets `resolvedAt` on the resolved message.
 
-- **Verdict** — two decisions, `approve` and `reject` (`VERDICT_DECISIONS`, `thread.ts`). A `reject` must carry a non-empty `note` saying why; `send_message` refuses one without (`reject_needs_reason`). There is no "request changes" verdict — to ask for a change, comment. Only a human gives a verdict, and never on their own review. A verdict also settles the review's task in core, with no agent running: `approve` marks its open person-review lines met; if the asking agent is brought back the task returns to `in_progress` and closes when that session completes, and if no agent comes back it moves to `done` once no line is left open; `reject` moves it to `in_progress`.
+- **Verdict** — two decisions, `approve` and `reject` (`VERDICT_DECISIONS`, `thread.ts`). A `reject` must carry a non-empty `note` saying why; `send_message` refuses one without (`reject_needs_reason`). There is no "request changes" verdict — to ask for a change, comment. Only a human gives a verdict, and never on their own review. A verdict also updates the review's task: `approve` marks its open person-review lines met; if the asking agent is brought back the task returns to `in_progress` and the agent hands it over with `edit_task`, and if no agent comes back it moves to `done` once no line is left open; `reject` moves it to `in_progress`.
 - **Answer** — names one of the questionnaire's options (`answer_unknown_option` if it is not one of them) or gives non-empty text of its own. Humans and agents answer the same way.
 
 ## The review flow
 
-An agent asks for a human decision by sending a review or a questionnaire (`send_message({ review: ... })` / `send_message({ questionnaire: ... })`). That session waits, keeping its process. The agent's runner records which session filed it (`review_sessions`). When the verdict or answer arrives, `send_message` (`thread-actions.ts`) writes a `review_answered` row into the asking agent's inbox. Its runner brings the session that asked back — the answer goes into it while it is still live, or it is resumed; if neither can happen, the agent gets a new turn in the thread ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)). The session reads a message that says what came back — approved (with the note), rejected (with the reason), or the option picked or words written (`verdict-message.ts`).
+An agent asks for a human decision by sending a review or a questionnaire (`send_message({ review: ... })` / `send_message({ questionnaire: ... })`). The run waits for the person’s reply. The agent's runner records which session filed it (`review_sessions`). When the verdict or answer arrives, `send_message` (`thread-actions.ts`) writes a `review_answered` row into the asking agent's inbox. Its runner brings the session that asked back — the answer goes into it while it is still live, or it is resumed; if neither can happen, the agent gets a new turn in the thread ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)). The session reads a message that says what came back — approved (with the note), rejected (with the reason), or the option picked or words written (`verdict-message.ts`).
 
 No interception exists. The agent elects to ask; nothing blocks a tool call pending approval.
 
@@ -86,6 +86,8 @@ Anyone who can read a thread may also post to it (`canWriteThread = canReadThrea
 The server auto-leaves any live huddles for a person when their last WebSocket connection closes (handled in `layers/core-api/src/boot.ts`).
 
 ## Wake rule
+
+A program mention such as `@claude` or `@codex` creates a run and adds it to the thread. It retires an earlier active run of the same program and owner in that thread. Use `@claude/<discipline>` to pick a discipline or `@<name>` to reach a named agent. The same rules apply to document comments.
 
 After a message lands, agents are woken if:
 

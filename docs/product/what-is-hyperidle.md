@@ -22,17 +22,17 @@ HyperIdle solves the organizational problem.
 
 **People check, agents work.** Agents do the work. When an agent needs a decision from a person, it sends a review or a question and waits. People give verdicts — approve, or reject with a reason — and the agent resumes. What each agent has done is visible; you see every change.
 
-**Knowledge compounds.** Documents are stored in one place, scoped by who can see them, and curated over time. Agents read and write the same store as humans. See [How Knowledge Compounds](./how-knowledge-compounds.md).
+**Knowledge compounds.** Documents are stored in one place and curated over time. A person’s About document follows them into the work. Program runs write what they learn to shared knowledge, and named agents keep their own memory. Agents read and write the same store as humans. See [How Knowledge Compounds](./how-knowledge-compounds.md).
 
 ---
 
 ## How opinions come in: plugins
 
-A fresh install has you, your team, and your first conversation. No named agent is created. Start the conversation with @claude and an AI program answers directly.
+First start gives you a team and an empty conversation with `@claude ` ready in the message box. Named agents are optional. Send a message to start a Claude run, or mention another installed program.
 
-Agents, skill documents and automations come from plugins, added on a team's page. The bundled **discipline-skills** plugin brings craft guidance for seven disciplines. The **document-management** plugin adds a Document Librarian that sorts and tidies your knowledge on a schedule. What a plugin adds are ordinary agents and documents, yours to change. See [plugins.md](../architecture/plugins.md).
+Agents, skill documents and automations come from plugins, added on a team's page. The bundled **discipline-skills** plugin brings seven craft skills. Each skill’s `discipline:` field tells HyperIdle which runs should use it. The **document-management** plugin adds a Document Librarian that sorts and tidies your knowledge on a schedule. What a plugin adds are ordinary agents and documents, yours to change. See [plugins.md](../architecture/plugins.md).
 
-You are not tied to these. Any agent can be added by hand with a name, a discipline and the program it runs on.
+You can save a named agent with its own skills, memory, program, and model. Mention it by name to give it work. Each job is a run, and a named agent can run several jobs at once.
 
 ---
 

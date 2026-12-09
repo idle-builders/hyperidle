@@ -6,29 +6,24 @@ Source: `layers/core-api/document/src/session-documents.ts`, `layers/agent-orche
 
 ## Which sessions get documents
 
-Only task runs and subscription runs get a `knowledge/` tree with documents.
+Task sessions, subscription sessions, and program runs started in a thread can load a `knowledge/` tree. A named agent’s turn in a thread gets the conversation and its identity. A resumed session uses its working folder.
 
-Turns in a thread and resumed sessions do not. They get only `context/session.toon` and an empty manifest.
-
-The agent's runner asks for the documents through the action door as the agent: `search_documents({ forSession: { about, teamId } })` runs the selection below and answers each document with its parent chain. `about` is the task's description (or title) for a task run, and the subscription's prompt (or its event or schedule) for a subscription run. The runner puts the answer into the run it builds ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
+The runner calls `search_documents({ forSession: { about, teamId, people } })` as the agent. The request uses the task description or title, the subscription prompt or trigger, or the message that starts a program run. For tasks, `people` includes the agent’s owner and the people in the task thread. A program run in a thread asks for the sender’s About document. An owned agent’s subscription asks for its owner’s About document.
 
 ## Selection
 
-`assembleSessionDocuments` (`session-documents.ts`) fetches documents from three scope groups, each filtered by discipline:
+`assembleSessionDocuments` (`session-documents.ts`) collects ordinary documents by scope and adds skills, rules, and identity documents.
 
-1. Factory-scoped ordinary documents (always included, non-negotiable).
+1. Factory-scoped ordinary documents.
 2. Team-scoped ordinary documents (the agent's team, if any).
 3. User-scoped ordinary documents (the agent's own).
 4. Capability documents (`skill`, `rule`, `agent_file` slot) — appended after ranking, not ranked themselves.
 
-A document reaches an agent only if its own `discipline` is empty or matches the agent's, case-insensitively. `agent_file` is exempt — it is already about exactly one agent.
+Ordinary documents, skills, and rules reach an agent when their discipline is empty or matches the agent’s, ignoring case. The agent’s identity and requested people’s About documents are included separately.
 
 ## Scoring
 
-No budget or cutoff: every scope-and-discipline-selected item is returned. Documents are written as real files in the session sandbox, not inlined into a prompt, so there is nothing to fit into a token budget. Ranking (highest first) uses two factors:
-
-- Recency: weight 0.20 — decays over 30 days.
-- Confidence: weight 0.15 — from `documents.confidence` (0–1).
+No budget or cutoff: every scope-and-discipline-selected item is returned. Documents are written as real files in the session sandbox, not inlined into a prompt, so there is nothing to fit into a token budget. Ranking uses matching tags, recency over 30 days, and the stored confidence score.
 
 Factory-scoped items rank alongside team- and user-scoped items; none are held back.
 
@@ -39,9 +34,9 @@ Usage counters (`lastUsedAt`) are bumped in a batched update after selection.
 The assembled documents are written as files into `knowledge/` inside the session sandbox:
 
 - Ordinary documents are materialised shaped like the real tree: a folder per document with `index.md` for the document itself and its children as nested files or folders.
-- Rule and skill documents land in `knowledge/rules` regardless of tree position.
+- Rules land in `knowledge/rules`. Skills are written as `SKILL.md` files under `.claude/skills` and `.agents/skills`.
 - Each file is named `<title>_<id8>.md` (8-char id suffix for move detection); an app is `<title>_<id8>.html`.
-- Skill/rule/agent_file documents are written read-only (chmod 0444).
+- The agent’s identity goes in its instructions. A person’s About document is editable under `knowledge/people`. Changes sync back to the same document.
 
 `context/session.toon` holds a flat key-value summary of task, ancestors, agent, and team. Written from the context the runner built for the run; no DB reads at session start.
 

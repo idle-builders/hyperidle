@@ -1,14 +1,14 @@
 # Agent model
 
-Runs and named agents: identity, categories, lifecycle, and how they run.
+How runs and named agents get work, use knowledge, and report back.
 
-## Two layers
+## Runs and named agents
 
-**A run** is one session of an agent program (`claude`, `codex`, `opencode`, `cursor-agent`) with its own ID. It can own a task. Unnamed. It lives from start to hand-over; a review or question is a tool call it waits on (answer pushed into the open session, or the conversation resumed by ID if the process died). Gets its own git worktree and branch when it writes code.
+**A run** is a session of an agent program: `claude`, `codex`, `opencode`, or `cursor-agent`. A run started directly with a program gets its own user ID and can own a task.
 
-**A named agent** is an optional saved setup: name, owner, own skills, own memory, program and model, own logins. Each job it takes is a run; several can run at once.
+**A named agent** is an optional saved setup with its own name, skills, memory, program, model, and login settings. Its jobs are runs under its saved user ID. Several can run at once.
 
-Both are `users` rows (kind `'ai'`). The difference is `users.run`: a run row has `run = true`, is display-named `<Program> for <owner>` (e.g. `Claude for Tobias`), and is hidden from people listings and pickers unless queried by id or with `runs: true`. Named agents have `run = false` and show in the agents page and mention picker.
+Both identities use `users` rows with `kind = 'ai'`. A program run has `run = true` and records its choice in `program`. Its display name uses the owner's first name, as in `Claude for Tobias`. Without an owner it uses the team name, falling back to `Team`. Runs appear in the thread and on the task's **Runs** list. People listings hide them by default. Look up a run by ID or pass `runs: true` to include runs in a search. Named agents have `run = false` and appear in people listings and the mention picker.
 
 Agent identity has two parts:
 
@@ -17,15 +17,21 @@ Agent identity has two parts:
 
 ## Starting a run
 
-`@claude` / `@codex` (any installed program) in a thread or comment, or **Start** on a task, starts a plain run. `@claude/<discipline>` names a discipline; skills come from the place's discipline by default otherwise. A second `@program` in a thread starts a fresh run and retires the earlier one. `@<name>` starts a run of a named agent.
+Mention a program such as `@claude` or `@codex` in a thread or comment to start a run there. `@claude/<discipline>` picks a discipline. A run can also take its discipline from the named agent hosting the thread or from the source document. Mention the same program again to start a fresh run and retire the earlier active run of that program for the same owner in that thread. Use `@<name>` to reach a named agent.
 
-A task run retires at hand-over: when its task changes owner or moves to `done`.
+**Start** on a task creates a Claude run that owns the task. An `edit_task` call with `startRun: true` can pick another `program`. A task run returns with `edit_task` by changing the owner or marking its task `done`. Either action retires the run that owned the task. Reviews and questionnaires leave it waiting for an answer. See [Return gate](./return-gate.md).
+
+On first start the conversation opens with `@claude ` ready to send. Named agents are added by hand or through plugins. The bundled `discipline-skills` plugin adds skill documents and uses their `discipline:` frontmatter to match them to runs.
 
 ### Identity document
 
 Who an agent is lives in a document: an `agent_file` document with `parentKind = 'agent'` and `parentId = agent.id`, `slot = 'agent_file'`. Its body loads into every session as the `## Identity` section. An agent with no identity document runs without that section — a valid state.
 
-The identity is seeded at agent creation. The bundled discipline skills give matching runs craft guidance. Teams can add a named agent and give it an identity. See [plugins](../architecture/plugins.md).
+A team can give a named agent an identity document. See [Plugins](../architecture/plugins.md).
+
+### Memory
+
+Task sessions load the About documents of the agent's owner and the people in the task thread when those documents exist. A program run in a conversation loads the sender's About document. Edits sync back to the person's About document. Named agents keep their own memory. When a program run saves a learning as memory, it goes to the team by default or to the named discipline if the write specifies one. See [Documents in sessions](../objects/documents-in-sessions.md).
 
 ### Status
 
@@ -40,20 +46,20 @@ Every AI agent has exactly one category, stored in `users.agentCategory`:
 | `team` | Works for a team | You or a plugin |
 | `individual` | Owned by a person (`ownerUserId` non-null) | Added by hand, or a plugin |
 
-Every agent is in exactly one team — an owned agent in one of its owner's teams, a plugin agent in the team the plugin was installed for. A person may be in several. `edit_user` keeps these rules (see [User](../objects/user.md#teams)).
+An owned agent works in one of its owner’s teams. A plugin agent can work for one team or for everyone. A person may be in several teams. See [User](../objects/user.md#teams).
 
 Creating a team does not create an agent. You staff the team, or install a plugin that does.
 
 ## Several runs at once
 
-An agent — named, or a plain run — has as many sessions at once as it has work in different places. The one rule is one live session per agent per working folder (`<space>/tasks/<id>`, `<space>/conversations/<id>`, `<space>/subscriptions/<id>`): a second turn in the same thread, or a second run on the same task, waits until the first ends (`hasLiveRunOnStream` in the inbox, the folder check in `provisioner.ts`). The machine-wide limit is the adapter pool (`maxConcurrent` per program). Each task part gets its own git worktree and branch — see [folders](../objects/folders.md).
+A named agent can work in several places at once, with one live session per agent per working folder. When an agent mounts a linked Git repository, each task part has its own worktree and branch at `agent/<space>/tasks/<partId>`. The next run in the same space and task part picks up that branch. A task run reads the latest handover notes from the server, even when the previous run used another runner. See [Folders](../objects/folders.md) and [Session](../objects/session.md).
 
 ## Model
 
-Model is per agent: `agent_run_config.model_id` and `agent_run_config.model_provider`. At session start the provisioner reads these and passes them to the harness as `selectedModel` in `SessionConfig`. The tier label is recorded on `sessions.model_tier` (used for token-usage bucketing in `TokenUsage.byTier`), not for routing.
+The provisioner passes `agent_run_config.model_id` to the harness as `SessionConfig.selectedModel` when a model is set. The runner records the session’s tier in `sessions.model_tier` for reporting token use.
 
 HyperIdle holds no model API key. The harness brings its own login. See [harnesses.md](./harnesses.md).
 
 ## Trust
 
-Agents hold their own credentials, run their own tools, and work with broad self-permission. Humans step in at consequential moments via review — a collaboration checkpoint, not a cage. Every review waits for a human's verdict; an agent's verdict-history approval rate (`layers/core-api/policy/src/approval-rate.ts`) is shown on its profile, never used to auto-resolve or skip a review.
+Agents hold their own credentials, run their own tools, and work with broad self-permission. Humans step in at consequential moments via review — a collaboration checkpoint, not a cage. A person gives the verdict on each review.

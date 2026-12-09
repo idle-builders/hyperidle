@@ -28,7 +28,7 @@ Full transition map in `TASK_STATE_TRANSITIONS` (`actions/task.ts`). Key edges:
 - `proposed → hold` — entering the dependency-wait chain.
 - `hold → accepted` — dependency watcher fires when all deps are `done`.
 - `hold → proposed` — a dependency was killed; the task returns for re-planning.
-- `in_progress → review` or `→ done` — session ends; `review` when any `doneWhen` line has `by:"review"`, else `done`.
+- `in_progress → review` when the run requests a review. The run waits for the verdict. It can mark the task `done` with `edit_task`.
 - `done → killed` — only terminal edge; killing is always a subtree operation.
 
 ## Dependencies
@@ -41,12 +41,7 @@ A cycle, a self-dependency, or a dependency on a non-existent task is refused at
 
 `tasks.doneWhen` is a JSON array of `DoneWhenLine` objects. Each line has an `id`, a `what` description, a `by` field (`"check"` or `"review"`), a `state` (`"open"`, `"met"`, or `"failed"`), and an optional `how`.
 
-| Event | No `by:"review"` line | At least one `by:"review"` line |
-|---|---|---|
-| Session on task ends (`completed` outcome) | task → `done` | task → `review` |
-| All children reach terminal state | parent → `done` | parent → `review` |
-
-With most tasks going straight to `done`, completion cascades up the tree automatically. A task with a `by:"review"` line is where the chain stops until a person acts.
+A run finishes its task with `edit_task` by marking it `done` or changing its owner. A review with a task attached moves the task to `review` and leaves the run waiting. Approval marks open review lines met. If the run is brought back, it carries on and hands the task over itself. If nobody comes back and every line is met, the task goes to `done`. Rejection moves the task to `in_progress`.
 
 `tasks.reasons` is a JSON array of `Reason` objects — decisions and assumptions the task records. Each reason has a `kind` (`"decision"` or `"assumption"`), a `what`, a `state` (decision: `"made"` or `"waiting"`; assumption: `"held"`, `"open"`, or `"broke"`), and an optional `why`.
 
@@ -54,19 +49,21 @@ Code: `layers/core-api/policy/src/lifecycle-propagation.ts`.
 
 ## Upward propagation
 
-When a task reaches `done` or `killed`, `propagateTaskToParent` walks up the ancestor chain. At each level it checks whether all direct children are terminal. If yes, it transitions that ancestor (`done` or `review` depending on whether it has a `by:"review"` line in its `doneWhen`). The cascade continues upward until it reaches a `review`, terminal, or non-all-terminal ancestor.
+When a child reaches a terminal state, `propagateTaskToParent` checks its ancestors. An ancestor can close once all of its direct children are `done` or `killed`. An unmet review line keeps it open. For an ancestor below the root, the agent sends the review. For the root, the system sends the shipping review.
 
 A race (two children finishing at once) produces an `InvalidTransitionError` from the second one — swallowed silently. The first finisher wins.
 
 ## Ship-confirmation message
 
-When a root task (`parentTaskId = null`) auto-completes, `system:propagation` posts a review message ("Confirm shipping?") into the task's thread. Idempotent: the `clientKey` is stable so a retriggered event posts the same message, not a second one.
+When all children of a root task finish and the cascade reaches it, `system:propagation` posts a review message ("Confirm shipping?") into the task's thread. Idempotent: the `clientKey` is stable so a retriggered event posts the same message, not a second one.
 
 Code: `createShipConfirmationThread`, `lifecycle-propagation.ts`.
 
-## Handoff
+## Ownership and handoff
 
-Setting `ownerAgentId` on an `accepted` or `in_progress` task is a handoff. A new `task_dispatch_attempts` row with `occasion: "owner_handoff"` is inserted; the previous owner gets a `task_stop` row in its inbox, so its run ends, and the new owner gets a `task_run` row, so its run begins ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)). Code: `task-actions.ts`.
+Only a program run or named agent can own a task. Both use `ownerAgentId`. **Start** creates a Claude run and assigns it to the task. In `edit_task`, `startRun: true` creates the run, and `program` can override Claude. Use `ownerAgentId` to assign an existing agent or run. Start is available once the previous program run retires or the task has no program run owner.
+
+Changing the owner or marking the task `done` retires the program run that owned it. The runner gets a `task_stop` inbox row for the old owner. When an `accepted` or `in_progress` task changes hands, the new owner gets a `task_run` row. The task’s **Runs** list shows its sessions and handover notes. See [How an agent gets work](../architecture/overview.md#how-an-agent-gets-work).
 
 ## Hold and stop
 

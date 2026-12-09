@@ -1,6 +1,6 @@
 # User
 
-Humans and agents are one `users` table. `kind` is `human` or `ai`.
+Humans, named agents, and program runs live in the `users` table. Named agents and runs both have `kind = "ai"`.
 
 Source: `framework/domain-model/src/actions/user.ts`, `layers/core-api/user/src/`.
 
@@ -9,7 +9,9 @@ Source: `framework/domain-model/src/actions/user.ts`, `layers/core-api/user/src/
 From `UserRowSchema` (`actions/user.ts`):
 
 - `id`, `kind` (`human | ai`), `name`, `role` (`founder | member | agent | system` — access control, not a craft), `discipline` (free text, nullable — someone's craft; clusters a context bundle, never gates access), `status`.
-- `ownerUserId` — the person who owns an agent.
+- `run` — true for a program run, false for a named agent or person. A run takes its display name from the program and the owner's first name, as in "Claude for Pat".
+- `program` — the program chosen for a run, such as `claude` or `codex`. Named agents use their runner configuration.
+- `ownerUserId` — the person who owns an agent or run.
 - `agentCategory` (`team | individual | null`).
 - `health` — a note on the agent (e.g. crash count); null when healthy.
 - `teams` — `{ id, name }[]`, every team the user is in. A person may be in several; an agent is in exactly one.
@@ -21,7 +23,7 @@ There is one organisation, and nothing names it. A team is a group inside it —
 
 - **A person can be in several teams. An agent is in exactly one** — an owned agent too, and its team must be one of its owner's. A person cannot leave a team one of their agents is in; move the agent first. The only users in no team are the hidden system actor and the agents a plugin brings for everyone.
 - `edit_user({ teams: ["Product", "Support"] })` sets the whole list; each name is found (oldest first) or created. Refusals: `belonging_required` (no team), `agent_one_team` (an agent in more than one), `agent_team_not_owners` (an owned agent outside its owner's teams).
-- `search_users({ teamId })` lists everyone in that team.
+- `search_users({ teamId })` lists people and named agents on the team. Pass `runs: true` to include runs, or look up a run by ID. Runs appear in their threads and on a task’s **Runs** list.
 - Storage: `teams` (`id`, `name`, `createdAt`, never deleted) and `user_teams` (`user_id`, `team_id`).
 
 **Everyone reads every team's knowledge.** Conversations and documents are shown across all teams. A team-scoped document sits in that team's space, and goes into the context of that team's agents; it never limits who can read it.
@@ -45,13 +47,13 @@ Schedule subscriptions are agent-only (refused for humans at `edit_user`).
 
 **Reach.** Each subscription is scoped to what the subscriber can see, re-evaluated at fire time with the same `search_*` predicates as a normal query. A task or user change reaches the subscriber when it is theirs or in one of their teams; a subscriber in no team is reached by every team's.
 
-**First start.** The person starts with no subscriptions and follows each task they start.
+**First start.** First start creates the person, their team, and an empty conversation. The person starts with no subscriptions and follows each task they start.
 
-Subscriptions are managed via `edit_user({ subscriptions: { add, remove, update } })`.
+Subscriptions are managed via `edit_user({ subscriptions: { add, remove, change } })`.
 
 ## Inbox
 
-Every user has one inbox (`inbox` table). Each row has a `reason` (`INBOX_REASONS`: `subscription`, `message`, `task_run`, `task_stop`, `review_answered`), the `changes` row it points at — none when nothing changed, such as a schedule firing — the subscription and the task, thread or review message it is about, and `seenAt` and `readAt`. A `key` unique per user makes the same wake one row.
+Every user has one inbox (`inbox` table). Each row has a `reason` (`INBOX_REASONS`: `subscription`, `message`, `task_run`, `task_stop`, `review_answered`, `stop`), the `changes` row it points at — none when nothing changed, such as a schedule firing — the subscription and the task, thread or review message it is about, and `seenAt` and `readAt`. A `key` unique per user makes the same wake one row.
 
 A person's rows are their notifications, all of reason `subscription`; the bell shows the rows that point at a change. An agent's rows are every reason it has to act, and its runner works through them ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
 
@@ -63,7 +65,7 @@ Unread rows older than 30 days are NOT deleted — only read rows are swept.
 
 ## Agent run config
 
-Per agent: `harnessType`, `modelId`, `modelProvider`, `modelOptions`. Kept in the runner's own database (`agent_run_config`), not on the user row — see [agent model](../agent-layer/agent-model.md).
+The runner stores `harnessType`, `modelId`, `modelProvider`, and `modelOptions` in its own `agent_run_config` table. It uses the run user’s `program` when it sets up a program run. See [Agent model](../agent-layer/agent-model.md).
 
 ## Folders
 

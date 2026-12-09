@@ -1,6 +1,6 @@
 # Return gate
 
-Every agent turn that completes normally must invoke one of two return actions — or ask a person and wait (see [Waiting](#waiting)) — before stopping. A turn that does not is never recorded as `completed` — enforcement is provisioned per-harness at sandbox setup time, adjudicated via a real HTTP route, and backstopped by a drain-end gate that no harness can bypass.
+A task run returns by handing over its task. A conversation run returns by posting its result. A run can ask a person a question and wait for the answer. It can request a review on a task and wait for a verdict. The runner checks for a return when the program finishes.
 
 ## The accepted-return set
 
@@ -13,13 +13,13 @@ Two tool names form the closed accepted-return set (`RETURN_ACTION_NAMES` in `fr
 
 A session on a task must hand it over: its required set is `["edit_task"]`, so a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id.
 
-The set is closed: `isReturnAction(toolName, args, taskId)` is the single runtime check. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix and the `hyperidle_` OpenCode prefix before the membership check.
+A subscription run without a task returns through `return_status`. The gate checks the tool against the return required for the session using `isRequiredReturnAction`. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix and the `hyperidle_` OpenCode prefix before the membership check.
 
 ## Waiting
 
-An ask — `send_message` carrying a `review` or a `questionnaire` (`isAsk` in `return-actions.ts`) — is not a return. After core accepts the message, the gate marks the run `waiting`: the turn may end (`shouldForceReturn` never forces a waiting run, and `evaluateReturn` counts it as returned), but the session stays open. Each adapter reads `SessionConfig.holdOpen` at turn end and keeps its process instead of ending it — claude keeps stdin open after `result`, codex keeps the app-server and its thread, opencode keeps the serve session. There is no hold timeout: the process waits until the answer arrives.
+Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. The program can finish its current turn and wait for the answer in the same session. Claude keeps stdin open, Codex keeps its app-server thread, and OpenCode keeps its serve session.
 
-The answer goes into the same session: `recordReviewVerdict` calls `deliverToSession`, the adapter resets the gate's wait and force budget as it sends the answer. The next turn must return or ask again. If the process died while waiting (crash, runner restart, kill), the stream ends with the run `returned`, and the answer queues a resume of the same harness conversation by its `harnessSessionId` (`resumeSession`: claude `--resume`, codex `thread/resume`, opencode a new prompt on the same session id). cursor-agent has no live delivery, so its answer always resumes. A resumed or reconnected program is a new MCP client on the run's same bridge token; the bridge gives each client that initializes its own MCP session, so it keeps its HyperIdle tools.
+The runner pushes the answer into the live session through Claude stdin, a Codex turn, or an OpenCode prompt. It resets the wait and the return budget for that turn. If live delivery is unavailable, the runner resumes the program conversation by its saved ID. Cursor uses this resume path. If no session can take the answer, the runner can start a new turn in the thread.
 
 Handing over a run's task or marking it `done` retires the run. The runner stops any held process and releases its key and inbox subscription.
 
@@ -36,12 +36,12 @@ Handing over a run's task or marking it `done` retires the run. The runner stops
 |---|---|---|
 | `claude-code` | `settings-claude` | `.claude/settings.json` Stop hook calling `.claude/return-check.sh` (curl → `/api/mcp/:token/return-status`); exit-2 + stderr blocks |
 | `codex` | `settings-codex` | No artifact written; `CodexAppServerAdapter` calls the return-status route after each `turn/completed` and starts a follow-up turn when it blocks |
-| `opencode` | `process-reengage` | No native hook; adapter re-invokes `opencode run <forceMessage>` after detecting `step_finish` on stdout |
+| `opencode` | `process-reengage` | Adapter checks the return gate when the session goes idle and sends a follow-up prompt when needed |
 | `cursor-agent` | `none` | No artifact written; drain-gate floor only |
 
 ## Adjudication: `POST /api/mcp/:token/return-status`
 
-Claude-code and codex hooks call this route:
+Claude, Codex, and OpenCode use this route.
 
 ```
 POST /api/mcp/:token/return-status
@@ -50,10 +50,10 @@ Body: {} (ignored)
 
 Response 200 empty body     → allow stop
 Response 200 non-empty body → force message; hook must block
-Response 401                → Authorization header missing the token
+Response 401                → Token missing, incorrect, or unknown
 ```
 
-An unknown or already-ended token returns 200 empty (allow stop). The route resolves the token to a session, reads the `EnforcementEntry` from the `EnforcementRegistry`, calls `shouldForceReturn(entry.gate, entry.forceCount)`, and if a force is needed increments `forceCount` and returns the message.
+A known token with no enforcement entry returns an empty 200. Otherwise the route resolves the token to a session and calls `shouldForceReturn`. When it needs to prompt the agent again, it increments the force count and returns the message.
 
 The `return_status` tool (`layers/agent-execution/harness-registry/src/return-status-tool.ts`) is an agent-only MCP tool that lets an agent check its own return status before stopping.
 
