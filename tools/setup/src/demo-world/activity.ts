@@ -260,9 +260,9 @@ export async function seedActivity(
 			outcome: "completed",
 			attempt: 1,
 			handoverNotes: "Stripe fits best: existing account, solid docs, lowest fees.",
-			queuedAt: clock.daysAgo(0),
-			startedAt: clock.daysAgo(0),
-			endedAt: clock.daysAgo(0),
+			queuedAt: clock.at(0, "14:30"),
+			startedAt: clock.at(0, "14:31"),
+			endedAt: clock.at(0, "14:48"),
 		})
 		.onConflictDoNothing();
 }

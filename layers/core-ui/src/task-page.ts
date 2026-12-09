@@ -212,18 +212,18 @@ export function runsOf(
 	sessions: readonly ServerSession[],
 	people: ReadonlyMap<string, { readonly name: string }>,
 ): Run[] {
-	const when = (s: ServerSession): number =>
-		Date.parse(s.endedAt ?? s.startedAt ?? s.queuedAt ?? "0");
+	const when = (s: ServerSession) => s.endedAt ?? s.startedAt ?? s.queuedAt;
+	const timestamp = (s: ServerSession) => Date.parse(when(s) ?? "") || 0;
 	return sessions
 		.slice()
-		.sort((a, b) => when(b) - when(a))
+		.sort((a, b) => timestamp(b) - timestamp(a))
 		.map((s) => ({
 			id: s.id,
 			name: people.get(s.agentId)?.name ?? s.agentId,
 			state: s.state,
 			notes: s.handoverNotes,
-			failure: s.failureReason,
-			when: s.endedAt ?? s.startedAt ?? s.queuedAt,
+			failure: s.outcome === "failed" ? s.failureReason : null,
+			when: when(s),
 		}));
 }
 

@@ -745,8 +745,8 @@ function otherRoots(clock: DemoClock): TaskSpec[] {
 			summary: [
 				"Stripe fits best: we already have an account, the docs are good, and the fees are the lowest.",
 			],
-			createdAt: clock.daysAgo(0),
-			updatedAt: clock.daysAgo(0),
+			createdAt: clock.at(0, "14:29"),
+			updatedAt: clock.at(0, "14:48"),
 		},
 	];
 }

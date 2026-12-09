@@ -3293,8 +3293,7 @@ button.tv-where:hover {
 	font-style: italic;
 }
 .tbox-session__agent {
-	font: var(--t-meta);
-	font-weight: 600;
+	font: var(--t-label);
 	color: var(--ink-2);
 }
 .tbox-session__when {

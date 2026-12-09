@@ -404,7 +404,6 @@ export async function seedCast(
 		await setRunConfig(runnerDb, agent.id, agent.harness);
 	}
 
-	// @lore run rows are attached to their owner's team so the UI can resolve the agent name on tasks.
 	await db
 		.insert(users)
 		.values({
@@ -416,8 +415,8 @@ export async function seedCast(
 			ownerUserId: FOUNDER_ID,
 			program: "claude",
 			run: true,
-			status: "active",
-			createdAt: clock.daysAgo(0),
+			status: "retired",
+			createdAt: clock.at(0, "14:30"),
 		})
 		.onConflictDoNothing();
 	await db

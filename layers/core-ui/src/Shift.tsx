@@ -163,9 +163,10 @@ function TaskScreen({
 	const root = tree.root;
 	const sel = (part && tree.byId.get(part)) || root;
 	const around = useAround(view);
-	const users = useAction("search_users", { runs: true }, ["users", `task:${root.id}`]);
+	const taskTopic = `task:${sel.id}`;
+	const users = useAction("search_users", { runs: true }, ["users", `task:${root.id}`, taskTopic]);
 	const me = useAction("open_user", {});
-	const taskSessions = useAction("search_sessions", { taskId: sel.id }, [`sessions:${sel.id}`]);
+	const taskSessions = useAction("search_sessions", { taskId: sel.id }, [taskTopic]);
 	const runningSessions = useAction("search_sessions", { state: "running" }, ["sessions:running"]);
 	const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
 	const [focus, setFocus] = useState<string | null>(null);
@@ -195,7 +196,7 @@ function TaskScreen({
 	const first = Math.max(1, deepest - 2);
 	const from = [root.id, ...path, sel.id].find((id) => depthOf(tree, id) === first - 1) ?? root.id;
 
-	const sessions = taskSessions.data ?? [];
+	const sessions = (taskSessions.data ?? []).filter((s) => s.taskId === sel.id);
 	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
 	const runs = runsOf(sessions, people);
 	// Build the set of task IDs that have a running session, so parts of the tree can show "running".
@@ -1095,12 +1096,16 @@ function TaskBox({
 			})}
 
 			{runs.length > 0 && (
-				<section className="tbox-sec">
+				<section className="tbox-sec" aria-label="Runs">
 					<h4>Runs</h4>
 					{runs.map((r) => (
 						<div key={r.id} className="tbox-session">
 							<span className="tbox-session__agent">{r.name}</span>
-							{r.failure ? (
+							{r.state !== "ended" ? (
+								<p className="tbox-session__notes">
+									{r.state === "running" ? "Running" : "Queued"}
+								</p>
+							) : r.failure ? (
 								<p className="tbox-session__failure">{r.failure}</p>
 							) : r.notes ? (
 								<p className="tbox-session__notes">{r.notes}</p>

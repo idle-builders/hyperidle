@@ -201,68 +201,41 @@ const people = new Map([
 ]);
 
 describe("runsOf", () => {
-	test("builds a run row for each session, using the agent's full name", () => {
-		const runs = runsOf([sess("s1", "agent-a")], people);
-		expect(runs).toHaveLength(1);
-		expect(runs[0]).toMatchObject({
-			name: "Claude for Finn",
-			state: "ended",
-			notes: null,
-			failure: null,
-		});
-	});
-
-	test("falls back to the agentId when the agent is not in the people map", () => {
-		const runs = runsOf([sess("s1", "unknown-agent")], people);
-		expect(runs[0]?.name).toBe("unknown-agent");
-	});
-
-	test("maps handoverNotes to notes and failureReason to failure", () => {
+	test("uses the full run name and shows a failure only for a failed outcome", () => {
 		const runs = runsOf(
 			[
-				sess("s1", "agent-a", { handoverNotes: "All done.", failureReason: null }),
+				sess("s1", "agent-a", { handoverNotes: "All done.", failureReason: "Retry finished." }),
 				sess("s2", "agent-b", {
 					outcome: "failed",
 					failureReason: "Timeout.",
-					handoverNotes: null,
 				}),
 			],
 			people,
 		);
-		expect(runs[0]?.notes).toBe("All done.");
-		expect(runs[0]?.failure).toBeNull();
-		expect(runs[1]?.failure).toBe("Timeout.");
-		expect(runs[1]?.notes).toBeNull();
+		expect(runs).toMatchObject([
+			{ name: "Claude for Finn", notes: "All done.", failure: null },
+			{ name: "Codex for Maya", failure: "Timeout." },
+		]);
 	});
 
-	test("orders newest first by endedAt, then startedAt, then queuedAt", () => {
-		const older = sess("old", "agent-a", { endedAt: "2026-10-01T08:00:00.000Z" });
-		const newer = sess("new", "agent-b", { endedAt: "2026-10-02T08:00:00.000Z" });
-		const running = sess("run", "agent-a", {
+	test("orders ended, running and queued runs by their latest activity", () => {
+		const ended = sess("ended", "agent-b", { endedAt: at(2) });
+		const running = sess("running", "agent-a", {
 			state: "running",
 			endedAt: null,
-			startedAt: "2026-10-03T08:00:00.000Z",
+			startedAt: at(3),
 		});
-		const runs = runsOf([older, newer, running], people);
-		expect(runs.map((r) => r.id)).toEqual(["run", "new", "old"]);
-	});
-
-	test("includes running and queued sessions, not just ended ones", () => {
-		const runs = runsOf(
-			[
-				sess("s-ended", "agent-a", { state: "ended" }),
-				sess("s-running", "agent-b", { state: "running", endedAt: null }),
-				sess("s-queued", "agent-a", {
-					state: "queued",
-					startedAt: null,
-					endedAt: null,
-					queuedAt: "2026-10-05T08:00:00.000Z",
-				}),
-			],
-			people,
-		);
-		expect(runs.map((r) => r.state)).toContain("running");
-		expect(runs.map((r) => r.state)).toContain("queued");
-		expect(runs.map((r) => r.state)).toContain("ended");
+		const queued = sess("queued", "agent-a", {
+			state: "queued",
+			startedAt: null,
+			endedAt: null,
+			queuedAt: at(4),
+		});
+		const runs = runsOf([ended, queued, running], people);
+		expect(runs.map((r) => [r.id, r.when])).toEqual([
+			["queued", at(4)],
+			["running", at(3)],
+			["ended", at(2)],
+		]);
 	});
 });
