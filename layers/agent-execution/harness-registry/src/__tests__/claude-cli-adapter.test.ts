@@ -57,10 +57,6 @@ describe("CLAUDE_CLI_CONFIG shape", () => {
 		expect(args[idx + 1]).toBe(".mcp.json");
 	});
 
-	it("args include --strict-mcp-config", () => {
-		expect(CLAUDE_CLI_CONFIG.args).toContain("--strict-mcp-config");
-	});
-
 	it("args include --permission-mode bypassPermissions", () => {
 		const args = CLAUDE_CLI_CONFIG.args;
 		const idx = args.indexOf("--permission-mode");

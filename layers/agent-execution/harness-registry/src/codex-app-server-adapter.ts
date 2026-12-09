@@ -12,8 +12,6 @@
 
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
-import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import type {
 	HarnessAdapter,
@@ -26,6 +24,7 @@ import type {
 } from "@hyperidle/harness-protocol";
 import { escapeTomlString } from "./cli-mcp-config.js";
 import { modelOptionArgv } from "./model-options.js";
+import { linkPersonSetup } from "./person-setup.js";
 
 interface PendingRequest {
 	resolve(result: unknown): void;
@@ -100,48 +99,18 @@ interface CodexAppServerAdapterDeps {
 
 let nextSessionId = 1;
 
-/**
- * Owner login: a codex home holding only a link to the owner's auth.json, so a run
- * signs in as the owner without loading the owner's plugins, tool servers or settings.
- * @lore: owner codex home — never point CODEX_HOME at ~/.codex; codex then loads the owner's plugins, tool servers and settings into agent runs
- */
-function linkOwnerLogin(codexHome: string): void {
-	fs.mkdirSync(codexHome, { recursive: true });
-	const ownerHome = process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
-	const ownerAuth = path.join(ownerHome, "auth.json");
-	const link = path.join(codexHome, "auth.json");
-	if (readLinkOrNull(link) === ownerAuth) return;
-	// Link under a temp name, then rename over: two processes on one space never see a missing link.
-	const temp = `${link}.${process.pid}.tmp`;
-	fs.rmSync(temp, { force: true });
-	fs.symlinkSync(ownerAuth, temp);
-	fs.renameSync(temp, link);
-}
-
-function readLinkOrNull(p: string): string | null {
-	try {
-		return fs.readlinkSync(p);
-	} catch {
-		return null;
-	}
-}
-
 function buildEnv(config: SpawnConfig): Record<string, string> {
-	const allowlist = ["PATH", "HOME", "LANG"];
+	// CODEX_HOME passes through: the owner's login runs from the owner's own codex home.
+	const allowlist = ["PATH", "HOME", "LANG", "CODEX_HOME"];
 	const env: Record<string, string> = {};
 	for (const key of allowlist) {
 		const val = process.env[key];
 		if (val !== undefined) env[key] = val;
 	}
-	const space = config.agentSpace?.path ?? config.sandboxPath;
 	if (config.agentSpace?.login === "own") {
-		const ownCodexDir = path.join(space, ".codex");
-		fs.mkdirSync(ownCodexDir, { recursive: true });
+		const ownCodexDir = path.join(config.agentSpace.path, ".codex");
+		linkPersonSetup("codex", ownCodexDir);
 		env.CODEX_HOME = ownCodexDir;
-	} else {
-		const ownerLoginDir = path.join(space, ".codex-owner");
-		linkOwnerLogin(ownerLoginDir);
-		env.CODEX_HOME = ownerLoginDir;
 	}
 	// MCP token env var (codex bearer_token_env_var mechanism)
 	if (config.mcpTokenEnv) {
@@ -299,7 +268,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
 			sandbox: "workspace-write",
 			// @lore: approvalPolicy never — prevents server-initiated approval requests during tests and production sessions
 			approvalPolicy: "never",
-			// @lore: ephemeral false is safe — CODEX_HOME is always a folder in the agent's space, so history never lands in the owner's ~/.codex
+			// Kept history makes a run's thread show up in the codex home like any terminal session.
 			ephemeral: false,
 		})) as {
 			thread: { id: string };

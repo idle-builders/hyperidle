@@ -40,7 +40,6 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import * as path from "node:path";
 import type { HarnessAdapter, HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
 import { describe, expect, test } from "vitest";
 import { CliHarnessAdapter } from "../cli-harness-adapter.js";
@@ -52,6 +51,7 @@ import {
 } from "./harness-sandbox.js";
 import {
 	codexTurnContext,
+	personCodexHome,
 	productionCliConfig,
 	productionHarnessAdapter,
 } from "./production-cli-config.js";
@@ -306,9 +306,7 @@ describe("[harness:codex] the model asked for is the model codex runs", () => {
 			provisionCodexRepo(sandboxPath);
 
 			// CodexAppServerAdapter — production adapter (codex app-server --stdio).
-			// Model is read from the session JSONL turn_context entry (ephemeral: false
-			// is the production default, and CODEX_HOME is per-sandbox so the JSONL
-			// stays in the sandbox, not in the user's ~/.codex).
+			// Model is read from the session JSONL turn_context entry in the person's codex home.
 			const adapter = productionHarnessAdapter("codex");
 			const { nativeSessionId } = await runSessionWithAdapter(adapter, {
 				sessionId: sessionId("model-sel-codex"),
@@ -321,7 +319,7 @@ describe("[harness:codex] the model asked for is the model codex runs", () => {
 				tools: [],
 			});
 
-			const ctx = codexTurnContext(nativeSessionId, path.join(sandboxPath, ".codex-owner"));
+			const ctx = codexTurnContext(nativeSessionId, personCodexHome());
 			expect(ctx, "codex recorded no turn context in session JSONL").toBeDefined();
 			expect(ctx?.model).toBe(model);
 		} finally {

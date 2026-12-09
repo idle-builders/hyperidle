@@ -271,8 +271,7 @@ export const CLAUDE_CLI_CONFIG: CliAdapterConfig = {
 	// deliver() calls write additional user messages while claude is running.
 	// The first user message is written as a JSON line immediately after spawn.
 	// `--output-format stream-json --verbose` emits one JSON object per line;
-	// `--model {{model}}` sets the model; `--mcp-config .mcp.json` wires MCP;
-	// `--strict-mcp-config` enforces MCP config (no auto-discovery from other dirs);
+	// `--model {{model}}` sets the model; `--mcp-config .mcp.json` adds HyperIdle's MCP server to the person's own;
 	// @lore: --mcp-config .mcp.json is unconditional — crashes "MCP config file not found" if no file; provisionSession always writes it
 	args: [
 		"--input-format",
@@ -285,7 +284,6 @@ export const CLAUDE_CLI_CONFIG: CliAdapterConfig = {
 		"{{model}}",
 		"--mcp-config",
 		".mcp.json",
-		"--strict-mcp-config",
 		"--permission-mode",
 		"bypassPermissions",
 		"--settings",
@@ -296,9 +294,10 @@ export const CLAUDE_CLI_CONFIG: CliAdapterConfig = {
 	envMap: {},
 	eventFormat: "ndjson",
 	// PATH + HOME needed for binary resolution and credential loading.
-	// LANG for locale-sensitive output correctness.
+	// LANG for locale-sensitive output correctness. CLAUDE_CONFIG_DIR passes through:
+	// the owner's login runs from the owner's own claude home.
 	// @lore: USER + LOGNAME required on macOS — OAuth token in login Keychain; Security framework needs USER/LOGNAME; without them claude returns "Not logged in"
-	envAllowlist: ["PATH", "HOME", "LANG", "USER", "LOGNAME"],
+	envAllowlist: ["PATH", "HOME", "LANG", "USER", "LOGNAME", "CLAUDE_CONFIG_DIR"],
 	// returnEnforcementChannel: settings-claude — provisionReturnHook writes
 	// .claude/settings.json + return-check.sh Stop hook before session start.
 	returnEnforcementChannel: "settings-claude",
