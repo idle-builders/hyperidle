@@ -1,5 +1,5 @@
 import type { HyperIdleDb } from "@hyperidle/db";
-import { type InlineRef, resolveMentionsInText } from "@hyperidle/domain-model";
+import { type InlineRef, RUN_PROGRAMS, resolveMentionsInText } from "@hyperidle/domain-model";
 
 export interface MentionResolverDeps {
 	/** Every user in the organisation — there is one, so anyone may be mentioned. */
@@ -42,6 +42,14 @@ async function buildMentionLookup(
 		} else {
 			const key = row.name.toLowerCase();
 			if (!map.has(key)) map.set(key, { identityId: row.id, displayName: row.name });
+		}
+	}
+	// Add synthetic program entries for each run program not already shadowed by a named user.
+	// @lore: program entries let @claude / @codex start a fresh run; a named agent with the same name takes precedence (first-wins already handled above).
+	for (const [programKey] of Object.entries(RUN_PROGRAMS)) {
+		if (!map.has(programKey)) {
+			const displayName = programKey.charAt(0).toUpperCase() + programKey.slice(1);
+			map.set(programKey, { identityId: `program:${programKey}`, displayName });
 		}
 	}
 	return map;

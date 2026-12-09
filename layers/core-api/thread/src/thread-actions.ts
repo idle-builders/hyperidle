@@ -26,6 +26,8 @@ import {
 	huddlePayloadSchema,
 	type Identity,
 	IdentitySchema,
+	type InlineRef,
+	type MentionRef,
 	type Message,
 	MessageSchema,
 	type MessageType,
@@ -87,6 +89,20 @@ export interface ThreadActionsDeps {
 		soleHumanForAgent(exec: WriteExecutor, agentId: string): Promise<User | undefined>;
 		/** Everyone — `resolveMentionsForMessage`'s pool; a nested Service may not import `@hyperidle/user` directly. */
 		listEveryone(exec: WriteExecutor): Promise<readonly User[]>;
+		/** Create the user row for one session of an agent program. */
+		createRun(
+			exec: WriteExecutor,
+			options: {
+				id: string;
+				teamId: string;
+				actorId: string;
+				program: string;
+				discipline?: string | null;
+				now: string;
+			},
+		): Promise<void>;
+		/** Retire `id` when it is a run; a named agent is left as it is. */
+		retireRun(exec: WriteExecutor, id: string): Promise<boolean>;
 	};
 	/** The ONE door onto `document` — thread never imports `@hyperidle/document`, never opens a document, and never calls this inside its own open transaction (a runner call inside `ctx.db.transaction` hangs PGlite). */
 	readonly searchDocuments: (
@@ -1240,6 +1256,51 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					);
 					// @lore: wake reads every resolved mention (including existing member) — membership only grows for NEW ones.
 					mentionedIds.push(...resolvedMentionedIds);
+
+					// Handle program mentions: "program:X" identityIds become real run rows.
+					const programRefs = refs.filter(
+						(r): r is MentionRef => r.kind === "mention" && r.identityId.startsWith("program:"),
+					);
+					if (programRefs.length > 0) {
+						const threadHostId = creatingThread?.hostId ?? threadRow?.hostId ?? "";
+						const resolvedRefs: InlineRef[] = [...refs];
+						for (const ref of programRefs) {
+							const programKey = ref.identityId.slice("program:".length);
+							const [program, discipline] = programKey.includes("/")
+								? [programKey.split("/")[0] ?? programKey, programKey.split("/")[1] ?? null]
+								: [programKey, null];
+							// Retire the previous active run for the same program+actor if present in this thread.
+							const existingMembers = await deps.users.listByIds(tx, finalMembers);
+							for (const m of existingMembers) {
+								if (
+									m.run &&
+									m.program === program &&
+									m.ownerUserId === ctx.actor &&
+									m.status === "active"
+								) {
+									await deps.users.retireRun(tx, m.id);
+									mentionedIds.splice(mentionedIds.indexOf(m.id), 1);
+								}
+							}
+							const runId = randomUUID();
+							await deps.users.createRun(tx, {
+								id: runId,
+								teamId: threadHostId,
+								actorId: ctx.actor,
+								program,
+								discipline,
+								now,
+							});
+							// Replace the synthetic ref with the real run id.
+							const idx = resolvedRefs.indexOf(ref);
+							if (idx !== -1) resolvedRefs[idx] = { ...ref, identityId: runId };
+							mentionedIds.push(runId);
+							finalMembers = [...new Set([...finalMembers, runId])];
+							membersChanged = true;
+						}
+						refs.splice(0, refs.length, ...resolvedRefs);
+					}
+
 					if (newParticipantIds.length > 0) {
 						finalMembers = [...new Set([...finalMembers, ...newParticipantIds])];
 						membersChanged = true;

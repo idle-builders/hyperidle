@@ -153,17 +153,17 @@ describe("resolveMentionsForMessage", () => {
 
 describe("run rows in mention resolution", () => {
 	test("a run user is not mentionable by name — name collisions excluded from pool", async () => {
-		// Two users share the name "Claude for Anna"; one is a run row.
-		// The run row should be excluded from the name pool entirely.
+		// Run rows are excluded from the name pool entirely; @-mention by name does not resolve them.
+		// Using a non-program name ("Aria for Anna") to avoid matching synthetic program entries.
 		const result = await resolveMentionsForMessage(
 			fakeDb,
-			"@Claude for Anna please help",
+			"@Aria for Anna please help",
 			[],
 			["human-1"],
 			"human-1",
 			depsFor([
 				{ id: "human-1", name: "human-1" },
-				{ id: "run-id-123", name: "Claude for Anna", run: true },
+				{ id: "run-id-123", name: "Aria for Anna", run: true },
 			]),
 		);
 		// Run row excluded from name pool → not resolvable by name

@@ -981,6 +981,20 @@ function TaskBox({
 						Start again
 					</button>
 				)}
+				{!(done || stopped || (n.ownerAgentId && people.get(n.ownerAgentId)?.run)) && (
+					<button
+						type="button"
+						className="btn btn--accent"
+						onClick={() =>
+							onEdit({
+								startRun: true,
+								...(n.state === "proposed" ? { state: "accepted" } : {}),
+							})
+						}
+					>
+						Start
+					</button>
+				)}
 				{!(done || stopped) && (
 					<button
 						type="button"

@@ -227,6 +227,9 @@ export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadAc
 				const [human] = await exec.select().from(users).where(scope);
 				return human;
 			},
+			// @lore: fakes for cross-module ports — real createRun is composed at layers/core-api/src
+			createRun: vi.fn(async () => undefined),
+			retireRun: vi.fn(async () => false),
 		},
 		searchDocuments: async () => ({ ok: true, data: [] }),
 		org: {

@@ -5,6 +5,8 @@ import {
 	bakeAgentRunnableConfig,
 	type DocumentRow,
 	type InboxRowView,
+	RUN_PROGRAMS,
+	type RunProgram,
 	type ServerSession,
 	type SessionResumeReply,
 	type TaskView,
@@ -94,9 +96,13 @@ async function agentConfigOf(
 ): Promise<BakedAgentRunnableConfig> {
 	const me = selfRow(agent);
 	if (me.run && !(await readAgentRunConfig(deps.db, me.id)).harnessType) {
+		// @lore: owner-keyed space — all runs for the same owner share one workspace, regardless of which program starts them.
+		const ownerName = me.name.includes(" for ")
+			? me.name.split(" for ").slice(1).join(" for ")
+			: me.name;
 		await writeAgentRunConfig(deps.db, me.id, {
-			harnessType: "claude-code",
-			spacePath: runSpacePath(me.name),
+			harnessType: RUN_PROGRAMS[me.program as RunProgram] ?? "claude-code",
+			spacePath: runSpacePath(ownerName),
 		});
 	}
 	const identity = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {

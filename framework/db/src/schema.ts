@@ -61,6 +61,8 @@ export const users = pgTable("users", {
 	keyHash: text("key_hash").unique(),
 	/** True for a run row — one session of an agent program, hidden from listings unless requested by id or runs:true. */
 	run: boolean("run").notNull().default(false),
+	/** The program key this run was started from (e.g. "claude", "codex"). Null for named agents. */
+	program: text("program"),
 });
 
 /**

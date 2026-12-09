@@ -251,6 +251,87 @@ describe("task run assignment", () => {
 			await runner.stop();
 		}
 	});
+
+	test("a codex run row writes harnessType codex into the run config", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		const runId = "run-codex";
+		const runKey = `key-for-${runId}`;
+		const taskId = "task-for-codex-run";
+		const run = {
+			...agents[0],
+			id: runId,
+			name: "Codex for Person",
+			run: true,
+			program: "codex",
+			status: "active",
+		};
+		let taskState = "accepted";
+		let nudge: (() => void) | undefined;
+		const unsubscribe = vi.fn();
+		const baseDoor = buildDoor();
+		const door: AgentRunnerDeps["door"] = {
+			call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+				if (action === "search_users") {
+					const { runs } = input as { runs?: boolean };
+					return Promise.resolve({ ok: true, data: (runs ? [run] : []) as O });
+				}
+				if (action === "open_user" && key === runKey) {
+					return Promise.resolve({
+						ok: true,
+						data: {
+							user: run,
+							subscriptions: [],
+							documentIds: [],
+							inbox: [{ id: "codex-inbox", reason: "task_run", objectId: taskId }],
+						} as O,
+					});
+				}
+				if (action === "open_task" && key === runKey) {
+					return Promise.resolve({
+						ok: true,
+						data: {
+							task: {
+								id: taskId,
+								state: taskState,
+								paused: null,
+								ownerAgentId: runId,
+								teamId: "team-1",
+								threadId: null,
+							},
+							ancestors: [],
+						} as O,
+					});
+				}
+				return baseDoor.call(key, action, input);
+			},
+		};
+		const runner = createAgentRunner({
+			db: runnerDb,
+			eventBus,
+			door,
+			personKey: () => PERSON_KEY,
+			subscribeInbox: (_agentId, onNudge) => {
+				nudge = onNudge;
+				return unsubscribe;
+			},
+		});
+		try {
+			await runner.start();
+			expect(runner.keyFor(runId)).toBe(runKey);
+			expect(await readAgentRunConfig(runnerDb, runId)).toMatchObject({
+				harnessType: "codex",
+			});
+
+			run.status = "retired";
+			taskState = "done";
+			nudge?.();
+			await vi.waitFor(() => expect(runner.keyFor(runId)).toBeUndefined());
+		} finally {
+			await runner.stop();
+		}
+	});
 });
 
 test("a task run carries the newest handover notes the server holds for the task, in its own space", async ({
@@ -353,7 +434,7 @@ test("a task run carries the newest handover notes the server holds for the task
 		};
 		expect(contextBundle?.handoverNotes).toBe("Tests written; wire the route next.");
 		expect((await readAgentRunConfig(runnerDb, runId)).spacePath).toBe(
-			join(spacesRoot(), "Claude-for-Person"),
+			join(spacesRoot(), "Person"),
 		);
 	} finally {
 		await runner.stop();
