@@ -146,7 +146,7 @@ describe("runs side by side", () => {
 		await withWorld(script, async (world) => {
 			const spacesDir = process.env.HYPERIDLE_SPACES_DIR;
 			if (!spacesDir) throw new Error("the world sets no spaces folder");
-			const ownerSpace = path.join(spacesDir, "Runs-for-Pat");
+			const ownerSpace = path.join(spacesDir, "Claude-for-Pat");
 			fs.mkdirSync(ownerSpace, { recursive: true });
 			fs.symlinkSync(repoDir, path.join(ownerSpace, "repo"));
 
@@ -174,7 +174,7 @@ describe("runs side by side", () => {
 			const branches = git(repoDir, "branch", "--list", "agent/*", "--format=%(refname:short)")
 				.split("\n")
 				.sort();
-			expect(branches).toEqual(parts.map((id) => `agent/Runs-for-Pat/tasks/${id}`).sort());
+			expect(branches).toEqual(parts.map((id) => `agent/Claude-for-Pat/tasks/${id}`).sort());
 			const written = branches.map((branch) => git(repoDir, "show", `${branch}:notes.txt`));
 			expect(new Set(written).size).toBe(2);
 			expect(git(repoDir, "rev-parse", "main")).toBe(mainBefore);

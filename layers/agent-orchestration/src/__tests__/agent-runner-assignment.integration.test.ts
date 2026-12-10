@@ -322,7 +322,7 @@ describe("task run assignment", () => {
 			expect(runner.keyFor(runId)).toBe(runKey);
 			expect(await readAgentRunConfig(runnerDb, runId)).toMatchObject({
 				harnessType: "codex",
-				spacePath: join(spacesRoot(), "Runs-for-Person"),
+				spacePath: join(spacesRoot(), "Claude-for-Person"),
 			});
 
 			run.status = "retired";
@@ -435,7 +435,7 @@ test("a task run carries the newest handover notes the server holds for the task
 		};
 		expect(contextBundle?.handoverNotes).toBe("Tests written; wire the route next.");
 		expect((await readAgentRunConfig(runnerDb, runId)).spacePath).toBe(
-			join(spacesRoot(), "Runs-for-Person"),
+			join(spacesRoot(), "Claude-for-Person"),
 		);
 	} finally {
 		await runner.stop();

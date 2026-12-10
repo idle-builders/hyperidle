@@ -4,7 +4,7 @@ A folder is a symlink to a local directory or a directory placed directly in an 
 
 Source: `layers/agent-orchestration/run-orchestration/src/space-folders.ts`.
 
-Program runs share a space by owner name. A run displayed as "Claude for Pat" or "Codex for Pat" uses `~/HyperIdle/Runs-for-Pat/` by default. Repositories linked there are available to every program. Each run works in the folder for its task, conversation, or subscription inside that space.
+Program runs share a space by owner name. A run displayed as "Claude for Pat" or "Codex for Pat" uses `~/HyperIdle/Claude-for-Pat/` by default. Repositories linked there are available to both programs. Each run works in the folder for its task, conversation, or subscription inside that space.
 
 ## Fields
 
@@ -19,7 +19,7 @@ From `SpaceFolderView` (`@hyperidle/run-orchestration`):
 
 At session start, `mountSpaceFolders` reads every non-reserved entry in the agent's space and mounts it into the working folder:
 
-- **Git repository** (`isGit: true`) → git worktree at `<workingFolder>/<name>/`. The branch is `agent/<spaceBasename>/<workingFolder>` — e.g. `agent/Runs-for-Pat/tasks/<taskId>` — one per task part, so two runs on two parts of one task each get their own worktree and branch, and a later run on the same part picks up the same branch. Reuses an existing worktree on a second mount; re-attaches after `git worktree remove`.
+- **Git repository** (`isGit: true`) → git worktree at `<workingFolder>/<name>/`. The branch is `agent/<spaceBasename>/<workingFolder>` — e.g. `agent/Claude-for-Pat/tasks/<taskId>` — one per task part, so two runs on two parts of one task each get their own worktree and branch, and a later run on the same part picks up the same branch. Reuses an existing worktree on a second mount; re-attaches after `git worktree remove`.
 - **Plain directory** (`isGit: false`) → symlink at `<workingFolder>/<name>` pointing at the real path.
 - **Dangling symlink** (`isMissing: true`) → skipped; other folders still mount.
 
