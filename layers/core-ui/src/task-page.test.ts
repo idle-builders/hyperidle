@@ -8,6 +8,7 @@ import {
 	headWords,
 	indexTree,
 	onePerAsk,
+	runningTaskIds,
 	runsOf,
 	standLine,
 	tally,
@@ -85,6 +86,24 @@ describe("the tally of a task's parts", () => {
 test("the bar above a running task names who is on it", () => {
 	const reminder = indexTree(node("reminder"));
 	expect(headWords(reminder, reminder.root, running, owner)).toBe("Builder is on it");
+});
+
+test("starting a run updates the task header while held and blocked work keeps its own status", () => {
+	const work = indexTree(
+		node("root", {}, [
+			node("start", { state: "accepted" }),
+			node("held", { state: "hold" }),
+			node("paused", { state: "accepted", paused: "hold" }),
+			node("blocked", { state: "blocked" }),
+			node("killed", { state: "killed" }),
+			node("ended"),
+		]),
+	);
+	const active = runningTaskIds(work, [], () => true);
+	expect([...active]).toEqual(["start"]);
+	const start = work.byId.get("start") ?? work.root;
+	expect(headWords(work, start, active, owner)).toBe("Builder is on it");
+	expect(tally(work, work.root, active)).toBe("0 of 6 done · 1 running");
 });
 
 describe("a part's chip says how it stands", () => {

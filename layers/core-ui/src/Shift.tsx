@@ -34,6 +34,7 @@ import {
 	onePerAsk,
 	type Run,
 	rootNode,
+	runningTaskIds,
 	runsOf,
 	standLine,
 	type Tree,
@@ -200,17 +201,10 @@ function TaskScreen({
 	const sessions = (taskSessions.data ?? []).filter((s) => s.taskId === sel.id);
 	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
 	const runs = runsOf(sessions, people);
-	// A part is running while a session runs it, or from the moment a run owns it: a run is one
-	// session, so Start shows it at once rather than when the runner picks it up.
-	const runningTaskIds: ReadonlySet<string> = new Set([
-		...(runningSessions.data ?? []).flatMap((s) =>
-			s.taskId && tree.byId.has(s.taskId) ? [s.taskId] : [],
-		),
-		...[...tree.byId.values()].flatMap((t) => {
-			const by = t.ownerAgentId ? people.get(t.ownerAgentId) : undefined;
-			return by?.run && by.status !== "retired" && !finished(t) && !t.need ? [t.id] : [];
-		}),
-	]);
+	const running = runningTaskIds(tree, runningSessions.data ?? [], (id) => {
+		const owner = people.get(id);
+		return Boolean(owner?.run && owner.status !== "retired");
+	});
 
 	const graph: View = {
 		tree,
@@ -218,7 +212,7 @@ function TaskScreen({
 		path: new Set(path),
 		open,
 		unfolded,
-		running: runningTaskIds,
+		running,
 		owner,
 		docs: around.docs,
 		asks: around.asks,
@@ -262,20 +256,20 @@ function TaskScreen({
 		<section className="detail">
 			<header className="detail-head">
 				<span className="chip chip--quiet">Task</span>
-				<span className="doc-state">{headWords(tree, root, runningTaskIds, owner)}</span>
+				<span className="doc-state">{headWords(tree, root, running, owner)}</span>
 			</header>
 
 			<div className="detail-scroll">
 				<article className="tk-page">
 					<div className="tk-main">
 						<h1 className="page-title">{root.title}</h1>
-						<Stand tree={tree} n={root} running={runningTaskIds} owner={owner} />
+						<Stand tree={tree} n={root} running={running} owner={owner} />
 						<Description task={root} />
 
 						{root.children.length > 0 && (
 							<section className="tk-map" aria-label="Parts of this task">
 								<h3>
-									Parts <span>{tally(tree, root, runningTaskIds)}</span>
+									Parts <span>{tally(tree, root, running)}</span>
 								</h3>
 								{sel !== root && (
 									<nav className="crumbs" aria-label="Where you are in this task">
@@ -298,7 +292,7 @@ function TaskScreen({
 							{sel !== root && (
 								<>
 									<h2 className="tk-part-title">{sel.title}</h2>
-									<Stand tree={tree} n={sel} running={runningTaskIds} owner={owner} />
+									<Stand tree={tree} n={sel} running={running} owner={owner} />
 									<Description task={sel} />
 								</>
 							)}
@@ -313,7 +307,7 @@ function TaskScreen({
 						key={sel.id}
 						tree={tree}
 						n={sel}
-						running={runningTaskIds}
+						running={running}
 						owner={owner}
 						people={people}
 						you={you}
@@ -944,9 +938,11 @@ function TaskBox({
 		`${owner(n)} owns this`,
 		done
 			? `Finished ${ago(n.completedAt ?? n.updatedAt)}`
-			: (n.state !== "proposed" && n.state !== "accepted") || running.has(n.id)
+			: n.state !== "proposed" && n.state !== "accepted"
 				? `Started ${ago(n.createdAt)}`
-				: "Not started",
+				: running.has(n.id)
+					? "Starting"
+					: "Not started",
 	].filter((f): f is string => Boolean(f));
 	const came = thread.data && cameFrom(n, thread.data.thread) ? thread.data.thread : null;
 

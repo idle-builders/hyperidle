@@ -1,4 +1,9 @@
-import { RUN_PROGRAMS, type RunProgram, type UserRow } from "@hyperidle/domain-model";
+import {
+	RUN_PROGRAMS,
+	type RunProgram,
+	resolveMentionsInText,
+	type UserRow,
+} from "@hyperidle/domain-model";
 import { initials, programMark, programName } from "./sidebar-lists";
 
 /** Someone you can @mention: agents and people are the same kind of thing, in one list. */
@@ -15,9 +20,13 @@ export interface Mentionable {
 	readonly program?: RunProgram;
 }
 
-export function mentionables(users: readonly UserRow[], you: string): Mentionable[] {
+export function mentionables(
+	users: readonly UserRow[],
+	you: string,
+	includePrograms = false,
+): Mentionable[] {
 	const byId = new Map(users.map((u) => [u.id, u]));
-	return users
+	const members = users
 		.filter((u) => u.id !== you && u.role !== "system" && u.status !== "retired")
 		.map((u) => {
 			const human = u.kind === "human";
@@ -38,14 +47,17 @@ export function mentionables(users: readonly UserRow[], you: string): Mentionabl
 				load: human ? (u.status === "active" ? "" : "away") : "idle",
 			};
 		});
+	return includePrograms ? [...members, ...programMentionables(users)] : members;
 }
 
 /**
  * The agent programs, for the chat box: `@claude` starts a fresh run of Claude there. A named
  * agent with the same name wins the mention, so its program is left out.
  */
-export function programMentionables(members: readonly Mentionable[]): Mentionable[] {
-	const taken = new Set(members.map((m) => m.name.toLowerCase()));
+function programMentionables(users: readonly UserRow[]): Mentionable[] {
+	const taken = new Set(
+		users.filter((u) => u.role !== "system" && !u.run).map((u) => u.name.toLowerCase()),
+	);
 	return (Object.keys(RUN_PROGRAMS) as RunProgram[])
 		.filter((program) => !taken.has(program))
 		.map((program) => ({
@@ -59,14 +71,39 @@ export function programMentionables(members: readonly Mentionable[]): Mentionabl
 		}));
 }
 
-/** Names that start with what was typed come first, then names that contain it. */
+export type Mentioned = Mentionable & { readonly sourceText: string };
+
+export function mentionedIn(text: string, options: readonly Mentionable[]): Mentioned[] {
+	const byId = new Map(options.map((m) => [m.id, m]));
+	const names = new Map<string, { identityId: string; displayName: string }>();
+	for (const m of [...options].sort((a, b) => a.id.localeCompare(b.id))) {
+		const key = m.name.toLowerCase();
+		if (!names.has(key)) names.set(key, { identityId: m.id, displayName: m.name });
+	}
+	for (const match of text.matchAll(/(?:^|\s)@([a-z]+)\/([\p{L}\p{N}_-]+)/giu)) {
+		const program = match[1]?.toLowerCase() ?? "";
+		const key = `${program}/${match[2]?.toLowerCase()}`;
+		const entry = names.get(program);
+		if (entry && byId.get(entry.identityId)?.program && !names.has(key)) names.set(key, entry);
+	}
+	return resolveMentionsInText(text, names).flatMap(({ identityId, sourceText }) => {
+		const option = byId.get(identityId);
+		return option ? [{ ...option, sourceText }] : [];
+	});
+}
+
+/** Exact matches lead, then prefixes, then names containing the query. */
 export function matching(all: readonly Mentionable[], query: string): Mentionable[] {
 	const q = query.toLowerCase();
-	const starts = all.filter((m) => m.name.toLowerCase().startsWith(q));
+	const exact = all.filter((m) => m.name.toLowerCase() === q);
+	const starts = all.filter((m) => {
+		const name = m.name.toLowerCase();
+		return name !== q && name.startsWith(q);
+	});
 	const contains = all.filter(
 		(m) => !m.name.toLowerCase().startsWith(q) && m.name.toLowerCase().includes(q),
 	);
-	return [...starts, ...contains];
+	return [...exact, ...starts, ...contains];
 }
 
 /** The `@query` being typed right before the caret, if any. */

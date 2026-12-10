@@ -146,9 +146,13 @@ async function taskTitlesByThread(
 	exec: WriteExecutor,
 	threadIds: readonly string[],
 ): Promise<ReadonlyMap<string, string>> {
-	const tops = await listTasks(exec, "task", { threadIds, parentTaskId: null });
+	const tasks = await listTasks(exec, "task", { threadIds });
+	const threadByTask = new Map(tasks.map((t) => [t.id, t.threadId]));
 	const titles = new Map<string, string>();
-	for (const t of tops) if (!titles.has(t.threadId)) titles.set(t.threadId, t.title);
+	for (const t of tasks) {
+		if (t.parentTaskId && threadByTask.get(t.parentTaskId) === t.threadId) continue;
+		if (!titles.has(t.threadId)) titles.set(t.threadId, t.title);
+	}
 	return titles;
 }
 

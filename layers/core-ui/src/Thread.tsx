@@ -6,7 +6,6 @@ import {
 	type PlainReadPayload,
 	type QuestionnairePayload,
 	type ReviewPayload,
-	RUN_PROGRAMS,
 	type ServerSession,
 	SYSTEM_ACTOR_ID,
 	SYSTEM_ACTOR_NAME,
@@ -342,8 +341,8 @@ export function peopleOf(
 
 export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean }) {
 	const me = useAction("open_user", {});
-	const users = useAction("search_users", { runs: true }, ["users", `thread:${id}`]);
-	const view = useAction("open_thread", { id }, [`thread:${id}`]);
+	const users = useAction("search_users", { runs: true }, ["users", "tasks", `thread:${id}`]);
+	const view = useAction("open_thread", { id }, [`thread:${id}`, "tasks", "users"]);
 	const inThread = useAction("search_tasks", { threadId: id }, ["tasks"]);
 	const tasks = (inThread.data ?? []).filter(
 		(t, _, all) => !all.some((p) => p.id === t.parentTaskId),
@@ -703,25 +702,21 @@ export function NewConversation() {
 				pickerHead="Bring in"
 				pickerKeys={["bring in", "close"]}
 				onSend={async (text, mentioned) => {
-					const members = mentioned.filter((m) => !m.program);
-					const programs = [...text.matchAll(/(?:^|\s)@([a-z]+)(\/[\p{L}\p{N}_-]+)?(?!\w)/giu)]
-						.map((match) => ({
-							program: match[1]?.toLowerCase() ?? "",
-							name: match[0].trim().slice(1),
-						}))
-						.filter(
-							({ program }) =>
-								Object.hasOwn(RUN_PROGRAMS, program) &&
-								!members.some(({ name }) => name.toLowerCase() === program),
+					if (teamId && !team) {
+						setProblem(
+							users.data ? "This team could not be found." : "The team isn't available yet.",
 						);
-					if (!team && members.length === 0 && programs.length === 0) {
+						return false;
+					}
+					const members = mentioned.filter((m) => !m.program);
+					if (!team && mentioned.length === 0) {
 						setProblem("@mention who should be in it.");
 						return false;
 					}
-					const title = titleFrom(text, [
-						...programs.map((m) => m.name),
-						...members.map((m) => m.name),
-					]);
+					const title = titleFrom(
+						text,
+						mentioned.map((m) => m.sourceText.slice(1)),
+					);
 					const made = await call("adjust_thread", {
 						title,
 						...(team ? { host: { kind: "team", id: team.id } } : {}),

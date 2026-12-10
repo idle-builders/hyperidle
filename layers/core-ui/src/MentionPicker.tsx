@@ -5,10 +5,14 @@ import { useAction } from "./useAction";
 const NONE: readonly never[] = [];
 
 /** Everyone you can @mention. */
-export function useMentionables(): readonly Mentionable[] {
+export function useMentionables(includePrograms = false): readonly Mentionable[] {
 	const me = useAction("open_user", {});
 	const users = useAction("search_users", {}, ["users"]);
-	return mentionables(users.data ?? NONE, me.data?.user?.id ?? "");
+	return mentionables(
+		users.data ?? NONE,
+		me.data?.user?.id ?? "",
+		includePrograms && users.data !== null,
+	);
 }
 
 /**

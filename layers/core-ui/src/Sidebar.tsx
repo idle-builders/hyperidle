@@ -352,7 +352,7 @@ export function Sidebar() {
 	const you = me.data?.user?.id ?? "";
 	// A new run owner arrives with a task update.
 	const users = useAction("search_users", { runs: true }, ["users", "tasks"]);
-	const threads = useAction("search_threads", {}, ["conversations"]);
+	const threads = useAction("search_threads", {}, ["conversations", "tasks", "users"]);
 	const tasks = useAction("search_tasks", {}, ["tasks"]);
 	const docs = useAction(
 		"search_documents",

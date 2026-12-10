@@ -37,6 +37,29 @@ export function leaves(n: TaskNode): TaskNode[] {
 
 export const finished = (n: TaskNode): boolean => leaves(n).every((l) => l.state === "done");
 
+/** Start assigns the run before the runner opens its session. */
+export function runningTaskIds(
+	tree: Tree,
+	sessions: readonly Pick<ServerSession, "taskId">[],
+	hasRunOwner: (id: string) => boolean,
+): ReadonlySet<string> {
+	const active = new Set(
+		sessions.flatMap(({ taskId }) => (taskId && tree.byId.has(taskId) ? [taskId] : [])),
+	);
+	for (const task of tree.byId.values()) {
+		if (
+			task.state === "accepted" &&
+			!task.paused &&
+			!task.need &&
+			task.ownerAgentId &&
+			hasRunOwner(task.ownerAgentId)
+		) {
+			active.add(task.id);
+		}
+	}
+	return active;
+}
+
 /** The parts this one waits for. */
 export function waitsFor(t: Task): string[] {
 	if (!t.dependencies) return [];
@@ -121,7 +144,10 @@ export function chipWords(
 		return `${c.done} of ${c.all} done`;
 	}
 	if (n.need) return NEED_WORDS[n.need];
-	if (running.has(n.id)) return `${owner(n)} is on it`;
+	if (running.has(n.id) && n.state !== "killed") {
+		const name = n.ownerAgentId ? owner(n) : "";
+		return name ? `${name} is on it` : "Under way";
+	}
 	return STATE_WORDS[n.state];
 }
 

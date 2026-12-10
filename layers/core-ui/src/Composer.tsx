@@ -2,8 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { CHAT_FORMATS, type Format, FormatBar } from "./FormatBar";
 import { getActiveHuddleId, onCallChange } from "./huddle-call";
 import { MentionPicker, useMentionables } from "./MentionPicker";
-import { type Mentionable, matching, programMentionables, typedMention } from "./mentionables";
-import { addFormat, escapeRegExp } from "./rich-text";
+import {
+	type Mentionable,
+	type Mentioned,
+	matching,
+	mentionedIn,
+	typedMention,
+} from "./mentionables";
+import { addFormat } from "./rich-text";
 import { putSpoken } from "./spoken";
 
 /**
@@ -29,10 +35,9 @@ export function Composer({
 	startPicking?: boolean;
 	initialText?: string;
 	/** Resolves to whether it was sent; a message that was not sent stays in the box. */
-	onSend: (text: string, mentioned: readonly Mentionable[]) => Promise<boolean>;
+	onSend: (text: string, mentioned: readonly Mentioned[]) => Promise<boolean>;
 }) {
-	const members = useMentionables();
-	const people = [...members, ...programMentionables(members)];
+	const people = useMentionables(true);
 	const box = useRef<HTMLTextAreaElement>(null);
 	const [text, setText] = useState(initialText);
 	const [caret, setCaret] = useState(initialText.length);
@@ -83,6 +88,7 @@ export function Composer({
 		const name = `@${m.name} `;
 		const lead = typedAt === null && from > 0 && !/\s/.test(text[from - 1] ?? "") ? " " : "";
 		change(text.slice(0, from) + lead + name + text.slice(caret), from + lead.length + name.length);
+		setClosedAt(from + lead.length);
 		setOpening(false);
 		box.current?.focus();
 	};
@@ -116,12 +122,13 @@ export function Composer({
 	const send = async () => {
 		if (text.trim() === "" || sending || recording) return;
 		setSending(true);
-		const mentioned = people.filter((m) =>
-			new RegExp(`(^|\\s)@${escapeRegExp(m.name)}(?!\\w)`, "i").test(text),
-		);
-		const sent = await onSend(text.trim(), mentioned);
+		const message = text.trim();
+		const sent = await onSend(message, mentionedIn(message, people));
 		setSending(false);
-		if (sent) change("", 0);
+		if (sent) {
+			setClosedAt(null);
+			change("", 0);
+		}
 	};
 
 	const format = (kind: Format) => {
