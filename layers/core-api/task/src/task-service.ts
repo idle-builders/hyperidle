@@ -156,6 +156,8 @@ export interface WorkFilter {
 	state?: string;
 	/** The task's own `thread_id` column — every branch honours it. */
 	threadId?: string;
+	/** Tasks of any of these threads; the plain list only. */
+	threadIds?: readonly string[];
 	/** Direct children of this task. `null` selects ROOT tasks (no parent). */
 	parentTaskId?: string | null;
 	ownerAgentId?: string;
@@ -290,6 +292,7 @@ export async function list(
 		if (f.startedBy !== undefined) conditions.push(eq(tasks.startedBy, f.startedBy));
 		if (f.teamId !== undefined) conditions.push(eq(tasks.teamId, f.teamId));
 		if (f.threadId !== undefined) conditions.push(eq(tasks.threadId, f.threadId));
+		if (f.threadIds !== undefined) conditions.push(inArray(tasks.threadId, [...f.threadIds]));
 		// Siblings come back in display order, always. `position` alone is not
 		// a total order (it defaults to 0 and nothing forces uniqueness), so
 		// createdAt then id break ties — otherwise the tree can render in a

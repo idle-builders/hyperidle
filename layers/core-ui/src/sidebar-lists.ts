@@ -1,6 +1,7 @@
 import {
 	type ChangeRow,
 	type DocumentRow,
+	type RunProgram,
 	SYSTEM_ACTOR_ID,
 	SYSTEM_ACTOR_NAME,
 	type Task,
@@ -92,6 +93,23 @@ export function initials(name: string): string {
 	const letters = words.length > 1 ? words.map((w) => w[0] ?? "").join("") : (words[0] ?? "");
 	return letters.slice(0, 2).toUpperCase();
 }
+
+/** The program as a run's name spells it: "claude" → "Claude", as in "Claude for Finn". */
+export function programName(program: string): string {
+	return program.charAt(0).toUpperCase() + program.slice(1).toLowerCase();
+}
+
+/** A program's two letters on its runs' avatars, so a Claude run and a Codex run look different. */
+export function programMark(program: string): string {
+	return PROGRAM_MARKS[program] ?? program.slice(0, 2).toUpperCase();
+}
+
+const PROGRAM_MARKS: Readonly<Record<string, string>> = {
+	claude: "CL",
+	codex: "CX",
+	opencode: "OC",
+	cursor: "CU",
+} satisfies Record<RunProgram, string>;
 
 /** A run's full name identifies the program and the person it works for. */
 export function shortName(u: { readonly name: string; readonly run?: boolean }): string {

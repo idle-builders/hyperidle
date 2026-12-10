@@ -1,7 +1,7 @@
 /** Who the mention picker offers, what it says about each, and when it opens. */
 import type { UserRow } from "@hyperidle/domain-model";
 import { describe, expect, test } from "vitest";
-import { matching, mentionables, typedMention } from "./mentionables";
+import { matching, mentionables, mentionedIn, typedMention } from "./mentionables";
 
 const user = (u: Partial<UserRow> & Pick<UserRow, "id" | "name">): UserRow => ({
 	kind: "ai",
@@ -48,6 +48,37 @@ describe("mentionables", () => {
 		);
 		expect(matching(list, "bu").map((m) => m.name)).toEqual(["Builder", "Rebuild bot"]);
 		expect(matching(list, "zz")).toEqual([]);
+	});
+});
+
+describe("programMentionables", () => {
+	test("a longer person mention wins over a program with the same prefix", () => {
+		const options = mentionables([user({ id: "person", name: "Claude Smith" })], "me", true);
+		expect(matching(options, "claude").map((m) => m.name)).toEqual(["claude", "Claude Smith"]);
+		expect(mentionedIn("@Claude Smith can you look?", options).map((m) => m.id)).toEqual([
+			"person",
+		]);
+		expect(mentionedIn("@claude/design can you look?", options).map((m) => m.program)).toEqual([
+			"claude",
+		]);
+	});
+
+	test("a hidden user still takes precedence over a program with the same name", () => {
+		const users = [
+			user({ id: "me", name: "Claude", kind: "human" }),
+			user({ id: "old", name: "Codex", status: "retired" }),
+		];
+		expect(mentionables(users, "me", true).map((m) => m.name)).toEqual(["opencode", "cursor"]);
+	});
+
+	test("offers each agent program to start a run, unless a named agent already answers to its name", () => {
+		const options = mentionables([user({ id: "a", name: "Claude" })], "me", true);
+		expect(options.filter((m) => m.program).map((m) => [m.name, m.what])).toEqual([
+			["codex", "Starts a new Codex run"],
+			["opencode", "Starts a new Opencode run"],
+			["cursor", "Starts a new Cursor run"],
+		]);
+		expect(matching(mentionables([], "me", true), "cl").map((m) => m.name)).toEqual(["claude"]);
 	});
 });
 

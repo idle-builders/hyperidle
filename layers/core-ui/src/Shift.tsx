@@ -19,6 +19,7 @@ import { Closes, Reasons, toClose, toReason } from "./Loop";
 import { Event, Msg } from "./Msg";
 import { type Need, NeedIcon } from "./NeedIcon";
 import { RichText } from "./RichText";
+import { senderLooks } from "./senders";
 import { initials } from "./sidebar-lists";
 import { Body, type People, peopleOf, resolvingOf } from "./Thread";
 import {
@@ -33,6 +34,7 @@ import {
 	onePerAsk,
 	type Run,
 	rootNode,
+	runningTaskIds,
 	runsOf,
 	standLine,
 	type Tree,
@@ -199,12 +201,10 @@ function TaskScreen({
 	const sessions = (taskSessions.data ?? []).filter((s) => s.taskId === sel.id);
 	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
 	const runs = runsOf(sessions, people);
-	// Build the set of task IDs that have a running session, so parts of the tree can show "running".
-	const runningTaskIds: ReadonlySet<string> = new Set(
-		(runningSessions.data ?? []).flatMap((s) =>
-			s.taskId && tree.byId.has(s.taskId) ? [s.taskId] : [],
-		),
-	);
+	const running = runningTaskIds(tree, runningSessions.data ?? [], (id) => {
+		const owner = people.get(id);
+		return Boolean(owner?.run && owner.status !== "retired");
+	});
 
 	const graph: View = {
 		tree,
@@ -212,7 +212,7 @@ function TaskScreen({
 		path: new Set(path),
 		open,
 		unfolded,
-		running: runningTaskIds,
+		running,
 		owner,
 		docs: around.docs,
 		asks: around.asks,
@@ -256,20 +256,20 @@ function TaskScreen({
 		<section className="detail">
 			<header className="detail-head">
 				<span className="chip chip--quiet">Task</span>
-				<span className="doc-state">{headWords(tree, root, runningTaskIds)}</span>
+				<span className="doc-state">{headWords(tree, root, running, owner)}</span>
 			</header>
 
 			<div className="detail-scroll">
 				<article className="tk-page">
 					<div className="tk-main">
 						<h1 className="page-title">{root.title}</h1>
-						<Stand tree={tree} n={root} running={runningTaskIds} owner={owner} />
+						<Stand tree={tree} n={root} running={running} owner={owner} />
 						<Description task={root} />
 
 						{root.children.length > 0 && (
 							<section className="tk-map" aria-label="Parts of this task">
 								<h3>
-									Parts <span>{tally(tree, root, runningTaskIds)}</span>
+									Parts <span>{tally(tree, root, running)}</span>
 								</h3>
 								{sel !== root && (
 									<nav className="crumbs" aria-label="Where you are in this task">
@@ -292,7 +292,7 @@ function TaskScreen({
 							{sel !== root && (
 								<>
 									<h2 className="tk-part-title">{sel.title}</h2>
-									<Stand tree={tree} n={sel} running={runningTaskIds} owner={owner} />
+									<Stand tree={tree} n={sel} running={running} owner={owner} />
 									<Description task={sel} />
 								</>
 							)}
@@ -307,7 +307,7 @@ function TaskScreen({
 						key={sel.id}
 						tree={tree}
 						n={sel}
-						running={runningTaskIds}
+						running={running}
 						owner={owner}
 						people={people}
 						you={you}
@@ -414,6 +414,11 @@ function Conversation({
 	const first = (uid: string) =>
 		uid === you ? "You" : (people.get(uid)?.name.split(" ")[0] ?? "Someone");
 	const entries = timeline(messages, [], first);
+	const lookOf = senderLooks(
+		messages.map((m) => m.senderId),
+		people,
+		you,
+	);
 
 	useLayoutEffect(() => {
 		if (focus && messages.length > 0)
@@ -445,15 +450,8 @@ function Conversation({
 			{entries.map((e) => {
 				if (e.kind === "event") return <Event key={e.key}>{e.text}</Event>;
 				if (e.kind !== "said") return null;
-				const sender = people.get(e.senderId);
 				return (
-					<Msg
-						key={e.key}
-						who={initials(sender?.name ?? "")}
-						human={sender?.human}
-						name={e.senderId === you ? "You" : (sender?.name ?? "")}
-						at={clock(e.at)}
-					>
+					<Msg key={e.key} {...lookOf(e.senderId)} at={clock(e.at)}>
 						{e.messages.map((m) => (
 							<div key={m.id} id={`m-${m.id}`}>
 								<Body
@@ -478,7 +476,11 @@ function Conversation({
 			<div className="task-reply">
 				<Composer
 					label="Reply"
-					placeholder={`Tell ${owner} something, or @someone…`}
+					placeholder={
+						task.ownerAgentId && owner
+							? `Tell ${owner} something, or @someone…`
+							: "Reply, or @someone…"
+					}
 					pickerHead="Hand to"
 					pickerKeys={["hand off", "keep it"]}
 					onSend={(text) => send({ threadId: task.threadId, text })}
@@ -938,7 +940,9 @@ function TaskBox({
 			? `Finished ${ago(n.completedAt ?? n.updatedAt)}`
 			: n.state !== "proposed" && n.state !== "accepted"
 				? `Started ${ago(n.createdAt)}`
-				: "Not started",
+				: running.has(n.id)
+					? "Starting"
+					: "Not started",
 	].filter((f): f is string => Boolean(f));
 	const came = thread.data && cameFrom(n, thread.data.thread) ? thread.data.thread : null;
 
@@ -972,7 +976,7 @@ function TaskBox({
 		<aside className="tbox" aria-label="About this task">
 			<div className="tbox-head">
 				<span className="tbox-name">{n.title}</span>
-				<span className="tbox-state">{headWords(tree, n, running)}</span>
+				<span className="tbox-state">{headWords(tree, n, running, owner)}</span>
 			</div>
 
 			<div className="tbox-acts">

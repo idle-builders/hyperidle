@@ -1543,6 +1543,35 @@ describe("open_thread", () => {
 // ============================================================================
 
 describe("edit_task — every task gets a thread", () => {
+	test("a task part titles its own thread and leaves a shared root thread's title alone", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		const teamId = "et-part-titles";
+		await seedTeam(db, teamId);
+		await asPerson(FOUNDER_ID);
+		type Created = { task: { id: string; threadId: string } };
+		const root = await call<Created>(app, "edit_task", { teamId, title: "Root task" });
+		expect(root.status).toBe(200);
+		const parentTaskId = root.body.data?.task.id;
+		const rootThreadId = root.body.data?.task.threadId;
+		const part = await call<Created>(app, "edit_task", { parentTaskId, title: "Own part" });
+		expect(part.status).toBe(200);
+		const shared = await call<Created>(app, "edit_task", {
+			parentTaskId,
+			threadId: rootThreadId,
+			title: "Shared part",
+		});
+		expect(shared.status).toBe(200);
+		const partThread = await call<ThreadView>(app, "open_thread", {
+			id: part.body.data?.task.threadId,
+		});
+		const rootThread = await call<ThreadView>(app, "open_thread", { id: rootThreadId });
+		expect(partThread.body.data?.thread.computedTitle).toBe("Own part");
+		expect(rootThread.body.data?.thread.computedTitle).toBe("Root task");
+	});
+
 	test("with no threadId, creates a task whose threadId is a real thread with creator and owner as members", async ({
 		db,
 		app,

@@ -96,7 +96,7 @@ async function agentConfigOf(
 ): Promise<BakedAgentRunnableConfig> {
 	const me = selfRow(agent);
 	if (me.run && !(await readAgentRunConfig(deps.db, me.id)).harnessType) {
-		// @lore: Keep the original Claude directory for each owner so every program sees the repos linked there.
+		// @lore: Every program shares the owner's "Claude for Pat" folder; renaming it strands linked repos and breaks Claude/Cursor resume (keyed on path).
 		const ownerSpaceName = me.name.replace(/^[^ ]+ for /, "Claude for ");
 		const program = me.program as RunProgram | null;
 		await writeAgentRunConfig(deps.db, me.id, {
