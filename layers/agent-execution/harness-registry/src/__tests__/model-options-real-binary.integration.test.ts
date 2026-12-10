@@ -33,7 +33,6 @@
  */
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import * as path from "node:path";
 import { promisify } from "node:util";
 import type { HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
 import { describe, expect, test } from "vitest";
@@ -41,6 +40,7 @@ import { CliHarnessAdapter } from "../cli-harness-adapter.js";
 import { createHarnessSandbox, provisionClaudeSandbox } from "./harness-sandbox.js";
 import {
 	codexTurnContext,
+	personCodexHome,
 	productionCliConfig,
 	productionHarnessAdapter,
 } from "./production-cli-config.js";
@@ -172,8 +172,7 @@ describe("[harness:codex] the configured reasoning effort is the effort codex ru
 		// from each other, is what makes a dropped option impossible to miss.
 		//
 		// effort is delivered via -c model_reasoning_effort=<v> (modelOptionArgv).
-		// Model and effort are verified from the JSONL turn_context entry (ephemeral: false
-		// is the production default; with no agent space the owner-login CODEX_HOME is <sandbox>/.codex-owner).
+		// Model and effort are verified from the JSONL turn_context entry in the person's codex home.
 		const seen: string[] = [];
 		for (const effort of ["low", "xhigh"]) {
 			const sandbox = createHarnessSandbox("model-opt-codex");
@@ -201,7 +200,7 @@ describe("[harness:codex] the configured reasoning effort is the effort codex ru
 				// getNativeSessionId BEFORE stopSession — stopSession removes the session entry
 				const nativeSessionId = adapter.getNativeSessionId?.(handle);
 				await adapter.stopSession(handle);
-				const ctx = codexTurnContext(nativeSessionId, path.join(sandboxPath, ".codex-owner"));
+				const ctx = codexTurnContext(nativeSessionId, personCodexHome());
 				expect(ctx, "codex recorded no turn context").toBeDefined();
 				expect(ctx?.model).toBe("gpt-5.6-luna");
 				expect(ctx?.effort, `codex ran at ${ctx?.effort}, not the requested ${effort}`).toBe(

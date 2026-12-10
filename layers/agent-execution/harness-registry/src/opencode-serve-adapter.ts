@@ -17,9 +17,6 @@
 
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import type {
 	HarnessAdapter,
 	HarnessCapabilities,
@@ -88,8 +85,6 @@ interface OpenCodeServeAdapterDeps {
 	readonly spawnFn?: typeof spawn;
 	readonly killFn?: (pid: number, signal: NodeJS.Signals) => void;
 	readonly fetchFn?: typeof globalThis.fetch;
-	/** Override the per-adapter XDG config dir (for tests). */
-	readonly xdgConfigHome?: string;
 	/** Max ms to wait for the abort POST before giving up (default 2000). */
 	readonly abortTimeoutMs?: number;
 }
@@ -154,7 +149,6 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 
 	// Shared serve process for this adapter instance
 	private server?: ServeServer;
-	private readonly xdgConfigHome: string;
 	private readonly abortTimeoutMs: number;
 
 	constructor(deps?: OpenCodeServeAdapterDeps) {
@@ -162,10 +156,6 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 		this.killFn = deps?.killFn ?? ((pid, signal) => process.kill(pid, signal));
 		this.fetchFn = deps?.fetchFn ?? globalThis.fetch.bind(globalThis);
 		this.abortTimeoutMs = deps?.abortTimeoutMs ?? 2_000;
-
-		// @lore: XDG_CONFIG_HOME isolates opencode config — prevents user's global ~/.config/opencode plugins from loading into sessions
-		this.xdgConfigHome =
-			deps?.xdgConfigHome ?? fs.mkdtempSync(path.join(os.tmpdir(), "hyperidle-opencode-xdg-cfg-"));
 	}
 
 	startSession(config: SessionConfig): Promise<SessionHandle> {
@@ -551,15 +541,25 @@ export class OpenCodeServeAdapter implements HarnessAdapter {
 	}
 
 	private buildServerEnv(): Record<string, string> {
-		// @lore: XDG_DATA_HOME passed through so opencode finds the user's auth.json at its real path
-		const allowlist = ["PATH", "HOME", "LANG", "OPENROUTER_API_KEY", "XDG_DATA_HOME"];
+		// XDG homes pass through so opencode finds the person's own login, plugins, skills and config.
+		const allowlist = [
+			"PATH",
+			"HOME",
+			"LANG",
+			"OPENROUTER_API_KEY",
+			"XDG_DATA_HOME",
+			"XDG_CONFIG_HOME",
+			"XDG_CACHE_HOME",
+			"XDG_STATE_HOME",
+			"OPENCODE_CONFIG",
+			"OPENCODE_CONFIG_DIR",
+			"OPENCODE_CONFIG_CONTENT",
+		];
 		const env: Record<string, string> = {};
 		for (const key of allowlist) {
 			const val = process.env[key];
 			if (val !== undefined) env[key] = val;
 		}
-		// Isolated config dir: prevents user's global ~/.config/opencode plugins from loading.
-		env.XDG_CONFIG_HOME = this.xdgConfigHome;
 		// @lore: OPENCODE_PERMISSION — without it opencode asks before each tool call; non-TTY auto-rejects; {"*":"allow"} grants headless approval
 		env.OPENCODE_PERMISSION = '{"*":"allow"}';
 		return env;

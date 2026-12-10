@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { HarnessAdapter } from "@hyperidle/harness-protocol";
 import { CLAUDE_CLI_CONFIG, CURSOR_AGENT_CLI_CONFIG } from "../adapter-pool.js";
@@ -60,8 +61,6 @@ function jsonLines(text: string): Record<string, unknown>[] {
 /**
  * Reads the codex session JSONL to find the turn_context entry for a given thread id.
  * Requires ephemeral: false (the default in CodexAppServerAdapter) so the JSONL is written.
- * CODEX_HOME is a folder in the agent's space (CodexAppServerAdapter.buildEnv), so the
- * history never lands in the owner's ~/.codex.
  */
 export function codexTurnContext(
 	threadId: string | undefined,
@@ -91,4 +90,9 @@ export function codexTurnContext(
 		}
 	}
 	return undefined;
+}
+
+/** The codex home an owner-login run writes its history to. */
+export function personCodexHome(): string {
+	return process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
 }
