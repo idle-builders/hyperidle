@@ -13,10 +13,10 @@
  *             → replies { type: "state", reqId: string, held: boolean, movedAway: boolean }
  */
 
-import * as path from "node:path";
 import { bootAgentExecution } from "@hyperidle/agent-execution";
 import { createLogger } from "@hyperidle/diagnostics";
 import { resolveFreePort, startRunner } from "./index.js";
+import { runnerSpacesDirDefault } from "./runner-spaces-default.js";
 
 const logger = createLogger({ pkg: "runner.entry" });
 
@@ -30,8 +30,11 @@ const serverUrl = needEnv("HYPERIDLE_SERVER_URL");
 const personKey = needEnv("HYPERIDLE_API_KEY");
 const dataDir = needEnv("HYPERIDLE_DATA_DIR");
 
-// @lore: HYPERIDLE_SPACES_DIR defaults to <dataDir>/spaces so runners don't write into ~/HyperIdle; set it explicitly to ~/HyperIdle to restore the old default
-process.env.HYPERIDLE_SPACES_DIR ??= path.join(dataDir, "spaces");
+const mode = process.env.NODE_ENV ?? process.env.npm_lifecycle_event;
+const devSpacesDefault = runnerSpacesDirDefault(mode, dataDir);
+if (devSpacesDefault !== undefined) {
+	process.env.HYPERIDLE_SPACES_DIR ??= devSpacesDefault;
+}
 
 // IPC channel for Electron utilityProcess.fork — handle messages from main.ts.
 // @lore: process.parentPort — injected by Electron utility process runtime; absent in CLI; not in @types/node.

@@ -51,7 +51,7 @@ curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1
 Once the health check passes, start the runner and web app. The runner uses the demo runner database and puts new run spaces under `$smoke_dir/spaces`.
 
 ```bash
-HYPERIDLE_SERVER_URL=http://127.0.0.1:3001 \
+env -u HYPERIDLE_SPACES_DIR NODE_ENV=development HYPERIDLE_SERVER_URL=http://127.0.0.1:3001 \
   HYPERIDLE_DATA_DIR="$smoke_dir" HYPERIDLE_RUNNER_DRIZZLE_DIR="$PWD/framework/runner-db/drizzle" \
   node --import tsx applications/runner/src/runner-entry.ts > "$smoke_dir/runner.log" 2>&1 &
 runner_pid=$!
