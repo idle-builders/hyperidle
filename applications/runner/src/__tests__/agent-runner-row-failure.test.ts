@@ -7,7 +7,11 @@
 import type { CoreDoor, DoorResult } from "@hyperidle/agent-orchestration";
 import { type AgentRunnerDeps, createAgentRunner } from "@hyperidle/agent-orchestration";
 import { EventBus } from "@hyperidle/event-bus";
-import { type AgentSessionRequest, agentRunnerKeys, agentSessionRequests } from "@hyperidle/runner-db";
+import {
+	type AgentSessionRequest,
+	agentRunnerKeys,
+	agentSessionRequests,
+} from "@hyperidle/runner-db";
 import { describe, expect, test } from "@hyperidle/runner-db/test-fixtures";
 import { eq } from "drizzle-orm";
 
