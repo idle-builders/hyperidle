@@ -99,7 +99,7 @@ export function Start() {
 	const [starting, setStarting] = useState(false);
 
 	const agentList = agents.data ?? [];
-	const anyAgentReady = agentList.some((u) => u.run && u.program);
+	const anyAgentReady = agentList.some((u) => u.run && u.program && u.hasKey === true);
 
 	if (me.data?.user) return <Navigate to="/conversations" replace />;
 
@@ -144,8 +144,7 @@ export function Start() {
 						</p>
 						{agents.data !== undefined && !anyAgentReady && (
 							<p className="found-fix">
-								No agent program is ready. After you start, sign in to one from your profile page
-								under <code>Agent programs</code>.
+								No agent program is ready. After you start, install Claude Code and sign in to it.
 							</p>
 						)}
 						{problem && <p className="composer-problem">{problem}</p>}

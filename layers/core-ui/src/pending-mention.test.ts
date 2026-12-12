@@ -19,25 +19,89 @@ const msg = (id: string, senderId: string, type: Message["type"], payload: unkno
 	createdAt: at,
 });
 
-const people = (entries: Array<{ id: string; name: string; run?: boolean }>): People =>
-	new Map(entries.map((e) => [e.id, { name: e.name, human: !e.run, run: e.run }]));
+const people = (
+	entries: Array<{
+		id: string;
+		name: string;
+		run?: boolean;
+		hasKey?: boolean;
+		program?: string | null;
+	}>,
+): People =>
+	new Map(
+		entries.map((e) => [
+			e.id,
+			{ name: e.name, human: !e.run, run: e.run, hasKey: e.hasKey, program: e.program },
+		]),
+	);
 
 describe("pendingAgentMention", () => {
-	test("returns agent name when newest message is human plain with agent mention", () => {
+	test("returns display name and why for program mention with no runner", () => {
+		// Real program mention shape: identityId is "program:claude", NOT in People map
 		const msgs: readonly Message[] = [
-			// newest first (reversed)
 			msg("m1", "human-1", "plain", {
 				text: "@claude hi",
 				refs: [
-					{ kind: "mention", identityId: "agent-1", displayName: "Claude", sourceText: "@claude" },
+					{
+						kind: "mention",
+						identityId: "program:claude",
+						displayName: "claude",
+						sourceText: "@claude",
+					},
+				],
+			}),
+		];
+		const p = people([{ id: "human-1", name: "Alice" }]);
+		expect(pendingAgentMention(msgs, p)).toEqual({
+			displayName: "claude",
+			why: "No runner is connected. Install Claude Code and sign in to it.",
+		});
+	});
+
+	test("returns why when runner connected but program not signed in", () => {
+		const msgs: readonly Message[] = [
+			msg("m1", "human-1", "plain", {
+				text: "@claude hi",
+				refs: [
+					{
+						kind: "mention",
+						identityId: "program:claude",
+						displayName: "claude",
+						sourceText: "@claude",
+					},
+				],
+			}),
+		];
+		// Runner is connected (run row for "codex" with hasKey=true) but no "claude" program
+		const p = people([
+			{ id: "human-1", name: "Alice" },
+			{ id: "run-1", name: "codex", run: true, hasKey: true, program: "codex" },
+		]);
+		expect(pendingAgentMention(msgs, p)).toEqual({
+			displayName: "claude",
+			why: "No claude program is signed in.",
+		});
+	});
+
+	test("returns empty why when program is signed in and runner is connected", () => {
+		const msgs: readonly Message[] = [
+			msg("m1", "human-1", "plain", {
+				text: "@claude hi",
+				refs: [
+					{
+						kind: "mention",
+						identityId: "program:claude",
+						displayName: "claude",
+						sourceText: "@claude",
+					},
 				],
 			}),
 		];
 		const p = people([
 			{ id: "human-1", name: "Alice" },
-			{ id: "agent-1", name: "Claude", run: true },
+			{ id: "run-1", name: "claude", run: true, hasKey: true, program: "claude" },
 		]);
-		expect(pendingAgentMention(msgs, p)).toBe("Claude");
+		expect(pendingAgentMention(msgs, p)).toEqual({ displayName: "claude", why: "" });
 	});
 
 	test("returns null when no messages", () => {

@@ -48,6 +48,7 @@ interface Person {
 	readonly name: string;
 	readonly human: boolean;
 	readonly run?: boolean;
+	readonly hasKey?: boolean;
 	readonly status?: string;
 	readonly program?: string | null;
 	readonly discipline?: string | null;
@@ -301,10 +302,14 @@ export function Body({
 }
 
 /**
- * Returns the display name of the first mentioned agent if the newest message is a plain message
- * from a human with an @agent ref. Used to show a "waiting" banner when no session is active.
+ * Returns display name and why for the first mentioned agent if the newest message is a plain
+ * message from a human with an @agent ref. Used to show a "waiting" banner when no session is
+ * active.
  */
-export function pendingAgentMention(messages: readonly Message[], people: People): string | null {
+export function pendingAgentMention(
+	messages: readonly Message[],
+	people: People,
+): { displayName: string; why: string } | null {
 	const newest = messages[0];
 	if (!newest) return null;
 	if (newest.type !== "plain") return null;
@@ -316,9 +321,31 @@ export function pendingAgentMention(messages: readonly Message[], people: People
 	};
 	const refs = p.refs ?? [];
 	for (const r of refs) {
+		if (r.kind !== "mention") continue;
+		// @lore: program mentions use "program:<name>" as identityId — a virtual id never in the People map
+		if (r.identityId.startsWith("program:")) {
+			const programName = r.identityId.slice("program:".length);
+			// @lore: hasKey=true means runner currently holds a key; run=true alone only means a run-row exists
+			const anyRunner = [...people.values()].some((person) => person.run && person.hasKey === true);
+			const programSignedIn =
+				anyRunner &&
+				[...people.values()].some(
+					(person) => person.run && person.hasKey === true && person.program === programName,
+				);
+			let why: string;
+			if (!anyRunner) {
+				why = "No runner is connected. Install Claude Code and sign in to it.";
+			} else if (!programSignedIn) {
+				why = `No ${programName} program is signed in.`;
+			} else {
+				why = "";
+			}
+			return { displayName: r.displayName, why };
+		}
+		// Named agent: identityId is a real user ID in the People map
 		const mentioned = people.get(r.identityId);
-		if (r.kind === "mention" && mentioned && !mentioned.human) {
-			return r.displayName;
+		if (mentioned && !mentioned.human) {
+			return { displayName: r.displayName, why: "" };
 		}
 	}
 	return null;
@@ -342,6 +369,7 @@ export function peopleOf(
 		readonly name: string;
 		readonly kind: string;
 		readonly run?: boolean;
+		readonly hasKey?: boolean;
 		readonly status?: string;
 		readonly program?: string | null;
 		readonly discipline?: string | null;
@@ -355,6 +383,7 @@ export function peopleOf(
 				name: u.name,
 				human: u.kind === "human",
 				run: u.run,
+				hasKey: u.hasKey,
 				status: u.status,
 				program: u.program,
 				discipline: u.discipline,
@@ -594,7 +623,10 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 			)}
 			{pendingMention && (
 				<div className="session-banner session-banner--waiting">
-					<span>Waiting for {pendingMention} to respond</span>
+					<span>
+						Waiting for {pendingMention.displayName} to respond
+						{pendingMention.why ? ` — ${pendingMention.why}` : ""}
+					</span>
 				</div>
 			)}
 
