@@ -27,6 +27,7 @@ import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
 import type { LogRotator } from "./log-rotation.js";
 import { createLogRotator } from "./log-rotation.js";
+import { versionFits } from "@hyperidle/domain-model";
 import { resolveMigrationsFolder, runMigrations } from "./migrate.js";
 import { keepPersonKey, readPersonKey } from "./safe-credentials.js";
 import { cancelSignIn, type Provider, SignInCancelled, signIn } from "./sign-in.js";
@@ -60,7 +61,11 @@ export function resolveDataDir(userDataDir: string): string {
 	return path.join(userDataDir, "hyperidle-pg");
 }
 
-export async function waitForRemoteHealth(serverUrl: string, timeoutMs = 30_000): Promise<void> {
+export async function waitForRemoteHealth(
+	serverUrl: string,
+	timeoutMs = 30_000,
+	clientVersion?: string,
+): Promise<void> {
 	const url = `${serverUrl.replace(/\/$/, "")}/api/health`;
 	const deadline = Date.now() + timeoutMs;
 
@@ -68,9 +73,19 @@ export async function waitForRemoteHealth(serverUrl: string, timeoutMs = 30_000)
 		try {
 			const response = await fetch(url);
 			if (response.ok) {
+				if (clientVersion) {
+					const body = (await response.json()) as { version?: string };
+					if (body.version && !versionFits(clientVersion, body.version)) {
+						throw new Error(
+							`Please update HyperIdle to work with this server. (desktop: ${clientVersion}, server: ${body.version})`,
+						);
+					}
+				}
 				return;
 			}
-		} catch {
+		} catch (err) {
+			// Re-throw version mismatch immediately — no retry.
+			if (err instanceof Error && err.message.startsWith("Please update")) throw err;
 			// Server not ready yet; retry after a short delay.
 		}
 		if (Date.now() + 100 < deadline) {
@@ -556,6 +571,7 @@ function forkRunner(serverUrl: string, apiKey: string, dataDir: string): (() => 
 		env.HYPERIDLE_API_KEY = apiKey;
 		env.HYPERIDLE_DATA_DIR = dataDir;
 		env.HYPERIDLE_RUNNER_DRIZZLE_DIR = runnerDrizzleDir;
+		env.HYPERIDLE_VERSION = app.getVersion();
 
 		const forkOptions: Electron.ForkOptions = { env };
 		if (entry.endsWith(".ts")) {
@@ -655,7 +671,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 
 	let handle: Awaited<ReturnType<typeof startServer>>;
 	try {
-		handle = await startServer(IS_DEV ? 3001 : 0);
+		handle = await startServer(IS_DEV ? 3001 : 0, app.getVersion());
 	} catch (err) {
 		log("boot:local server start FAILED", {
 			error: (err as Error).message,
@@ -854,11 +870,15 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	}
 
 	try {
-		await waitForRemoteHealth(serverUrl, 30_000);
-	} catch {
+		await waitForRemoteHealth(serverUrl, 30_000, app.getVersion());
+	} catch (err) {
+		const isVersionMismatch =
+			err instanceof Error && err.message.startsWith("Please update");
 		await showStartupError(
-			"Remote server not responding.",
-			`Could not connect to ${serverUrl} within 30 seconds.`,
+			isVersionMismatch ? "Version mismatch." : "Remote server not responding.",
+			err instanceof Error
+				? err.message
+				: `Could not connect to ${serverUrl} within 30 seconds.`,
 			ctx.logDir,
 		);
 		return;

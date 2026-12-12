@@ -37,6 +37,14 @@ A deploy **never provisions** — it consumes what the platform created and appl
 
 The server calls it on every boot (`applications/remote-server/src/create-server.ts`), so both the VPS Docker Compose stack and the Helm chart get the required row without a separate bootstrap step.
 
+## Version compatibility
+
+The desktop and its runner compare their version against the server's before connecting. The rule is simple: **same `major.minor` = compatible** (e.g. `1.0.3` fits `1.0.5`; `1.0.3` does not fit `1.1.0`). Patch differences are allowed; minor or major differences are not.
+
+If the versions do not fit, the desktop shows "Please update HyperIdle to work with this server." instead of a confusing validation error. Update the desktop (or the server) to a matching `major.minor` to reconnect.
+
+The server reports its version on `GET /api/health` (`version` field). The desktop and runner read their own version from the packaged app. Unknown or malformed versions are treated as compatible (fail-open) so a version check can never permanently block access.
+
 ## Artifacts (this repo)
 
 - `Dockerfile.deploy` — the server image (web SPA built in, server via tsx, non-root, read-only-rootfs safe), published per commit on `main`.

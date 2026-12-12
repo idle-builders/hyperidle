@@ -34,6 +34,7 @@ import {
 	TASK_ACTIONS,
 	THREAD_ACTIONS,
 	USER_ACTIONS,
+	versionFits,
 } from "@hyperidle/domain-model";
 import { type AgentRunAdmissionFailureCode, EventBus } from "@hyperidle/event-bus";
 import { applyRunnerMigrations, createPgliteRunnerDb, type RunnerDb } from "@hyperidle/runner-db";
@@ -59,6 +60,11 @@ export interface StartRunnerDeps {
 	 * so the host can show a desktop notice. Called at most once per agent per episode.
 	 */
 	readonly notifyDesktop?: (text: string) => void;
+	/**
+	 * Optional: the desktop/runner's own version. When provided, it is compared against
+	 * the server's version at startup; a mismatch sends a notice and aborts.
+	 */
+	readonly clientVersion?: string;
 }
 
 export interface RunnerHandle {
@@ -496,6 +502,27 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	async function doStart(): Promise<void> {
 		if (started) return;
 		started = true;
+		// @lore: version check before connecting — compare our version against the server's /api/health; mismatch sends a plain notice and exits cleanly rather than crashing with confusing validation errors.
+		if (deps.clientVersion) {
+			try {
+				const healthUrl = `${deps.serverUrl.replace(/\/$/, "")}/api/health`;
+				const res = await fetch(healthUrl);
+				if (res.ok) {
+					const body = (await res.json()) as { version?: string };
+					if (body.version && !versionFits(deps.clientVersion, body.version)) {
+						const msg = `Please update HyperIdle to work with this server. (runner: ${deps.clientVersion}, server: ${body.version})`;
+						deps.notifyDesktop?.(msg);
+						throw new Error(msg);
+					}
+				}
+			} catch (err) {
+				if (err instanceof Error && err.message.startsWith("Please update")) throw err;
+				// Health check failed — proceed; a later action will surface the error naturally.
+				logger.warn("version pre-check skipped: health unreachable", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
 		await runner?.start();
 		await flushPendingReports();
 	}

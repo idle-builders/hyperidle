@@ -1,6 +1,7 @@
 // @lore: Hono notFound — two layers mount on same /api router; parent notFound fires, not sub-app's; composeApiApplication builds the canonical 404 on root app
 
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as path from "node:path";
 import { type ServerType, serve, upgradeWebSocket } from "@hono/node-server";
 import {
@@ -16,6 +17,12 @@ import { createPgliteDb, createPostgresDb, type DbHandle, type HyperIdleDb } fro
 import { EventBus } from "@hyperidle/event-bus";
 import { WebSocketServer } from "ws";
 import { resolveProfile } from "./profiles.js";
+
+// @lore: server version — read from monorepo root package.json (the canonical version source); createRequire resolves relative to this file at src/ level.
+const _require = createRequire(import.meta.url);
+const SERVER_VERSION: string =
+	process.env.npm_package_version ??
+	((_require("../../../package.json") as { version?: string }).version ?? "0.0.0");
 
 export interface CreateServerDeps {
 	readonly db?: HyperIdleDb;
@@ -141,6 +148,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		sharedServer: profile.profile !== "laptop",
 		...(deps.signIn ? { signIn: deps.signIn } : {}),
 		serviceBootstrap: (ctx) => registerCoreDomainServices(ctx),
+		serverVersion: SERVER_VERSION,
 	});
 
 	const app = composeApiApplication({

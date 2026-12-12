@@ -56,6 +56,7 @@ void (async () => {
 		notifyDesktop: parentPort
 			? (text) => parentPort.postMessage({ type: "notice", text })
 			: undefined,
+		clientVersion: process.env.HYPERIDLE_VERSION,
 	});
 	await runner.start();
 
