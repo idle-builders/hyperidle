@@ -79,7 +79,7 @@ async function recoverRunningRequests(
 				threadId: extractCallingThreadId(request.payloadJson),
 				state: "ended",
 				outcome: "failed",
-				failureReason: "It stopped when the app closed.",
+				failureReason: "The runner stopped unexpectedly.",
 			});
 		}
 	}
