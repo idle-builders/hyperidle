@@ -27,7 +27,12 @@ import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
 import type { LogRotator } from "./log-rotation.js";
 import { createLogRotator } from "./log-rotation.js";
-import { resolveMigrationsFolder, runMigrations } from "./migrate.js";
+import {
+	latestBackupPath,
+	prepareBackupIfNeeded,
+	resolveMigrationsFolder,
+	runMigrations,
+} from "./migrate.js";
 import { keepPersonKey, readPersonKey } from "./safe-credentials.js";
 import { cancelSignIn, type Provider, SignInCancelled, signIn } from "./sign-in.js";
 import { registerSpeechHandlers } from "./speech.js";
@@ -409,14 +414,16 @@ function bindWindowStatePersistence(mainWindow: BrowserWindow, configPath: strin
 	mainWindow.on("leave-full-screen", saveState);
 }
 
-async function runMigrationsWithRetry(
+export async function runMigrationsWithRetry(
 	dbPath: string,
 	migrationsFolder: string,
 	logDir: string,
 ): Promise<boolean> {
+	let backupPath: string | null = null;
 	let migrated = false;
 	while (!migrated) {
 		try {
+			backupPath ??= await prepareBackupIfNeeded(dbPath, migrationsFolder);
 			await runMigrations(dbPath, migrationsFolder);
 			migrated = true;
 		} catch (err) {
@@ -435,25 +442,34 @@ async function runMigrationsWithRetry(
 					return false;
 				}
 			} else if (err instanceof Error && /downgrade/i.test(err.message)) {
+				backupPath ??= await latestBackupPath(dbPath).catch(() => null);
+				const backupDetail =
+					backupPath != null
+						? `A backup of your data is at:\n${backupPath}`
+						: "There are no automatic backups available in the data folder.";
 				const response = await dialog.showMessageBox({
 					type: "error",
 					title: "HyperIdle",
 					message: "This database was used with a newer version of HyperIdle.",
-					detail: "Please update the application or restore from a backup.",
+					detail: `Please update the application.\n\n${backupDetail}`,
 					buttons: ["Reveal in Finder", "Quit"],
 					defaultId: 1,
 				});
 				if (response.response === 0) {
-					shell.showItemInFolder(dbPath);
+					shell.showItemInFolder(backupPath ?? dbPath);
 				}
 				app.quit();
 				return false;
 			} else {
+				const backupDetail =
+					backupPath != null
+						? `\n\nA backup of your data before this upgrade is at:\n${backupPath}`
+						: "";
 				await showStartupError(
 					"Database migration failed.",
-					`${(err as Error).message}\n\nYour data is safe.`,
+					`${(err as Error).message}${backupDetail}`,
 					logDir,
-					dbPath,
+					backupPath ?? dbPath,
 				);
 				return false;
 			}

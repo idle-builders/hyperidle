@@ -9,7 +9,7 @@ export interface MigrationResult {
 	readonly schemaVersion: number;
 }
 
-async function countAppliedMigrations(client: PGlite): Promise<number> {
+async function hasMigrationTable(client: PGlite): Promise<boolean> {
 	const checkResult = await client.query<{ exists: boolean }>(
 		`SELECT EXISTS (
 			SELECT 1 FROM information_schema.tables
@@ -17,8 +17,11 @@ async function countAppliedMigrations(client: PGlite): Promise<number> {
 			AND table_name = '__drizzle_migrations'
 		) AS exists`,
 	);
-	const exists = checkResult.rows[0]?.exists ?? false;
-	if (!exists) return 0;
+	return checkResult.rows[0]?.exists ?? false;
+}
+
+async function countAppliedMigrations(client: PGlite): Promise<number> {
+	if (!(await hasMigrationTable(client))) return 0;
 
 	const countResult = await client.query<{ count: string }>(
 		`SELECT COUNT(*) AS count FROM drizzle.__drizzle_migrations`,
@@ -50,6 +53,33 @@ export async function applyMigrations(
 		const applied = countAfter - countBefore;
 		const schemaVersion = countAfter;
 		return { applied, schemaVersion };
+	} finally {
+		await client.close();
+	}
+}
+
+/** Returns the number of migrations Drizzle will apply. */
+export async function getPendingCount(dataDir: string, migrationsFolder: string): Promise<number> {
+	const journalPath = path.join(migrationsFolder, "meta", "_journal.json");
+	const { entries } = JSON.parse(fs.readFileSync(journalPath, "utf-8")) as {
+		entries: { when: number }[];
+	};
+
+	if (!fs.existsSync(dataDir)) {
+		return entries.length;
+	}
+
+	const client = new PGlite(dataDir);
+	await client.waitReady;
+	try {
+		if (!(await hasMigrationTable(client))) return entries.length;
+		const { rows } = await client.query<{ created_at: string | null }>(
+			"SELECT created_at FROM drizzle.__drizzle_migrations ORDER BY created_at DESC LIMIT 1",
+		);
+		const latest = rows[0];
+		return latest
+			? entries.filter(({ when }) => when > Number(latest.created_at)).length
+			: entries.length;
 	} finally {
 		await client.close();
 	}

@@ -2,12 +2,20 @@
  * runMigrations() calls applyMigrations from @hyperidle/db and throws when isDowngrade() returns
  * true; resolveMigrationsFolder() returns a path ending with drizzle, resolving to
  * process.resourcesPath/drizzle in a packaged app. The mock surface here is derived from the real
- * `@hyperidle/db` barrel (`applyMigrations`/`isDowngrade` only), so it cannot invent a symbol the
- * barrel does not export.
+ * `@hyperidle/db` barrel (`applyMigrations`/`isDowngrade`/`getPendingCount` only), so it cannot
+ * invent a symbol the barrel does not export.
  */
 
-import { describe, expect, it, vi } from "vitest";
-import { resolveMigrationsFolder, runMigrations } from "../src/migrate.js";
+import * as nodeFsPromises from "node:fs/promises";
+import * as nodeOs from "node:os";
+import * as nodePath from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	backupDataDir,
+	prepareBackupIfNeeded,
+	resolveMigrationsFolder,
+	runMigrations,
+} from "../src/migrate.js";
 
 // ---------------------------------------------------------------------------
 // Mock electron — app.isPackaged defaults to false (dev mode). The packaged-app
@@ -20,7 +28,7 @@ vi.mock("electron", () => ({
 }));
 
 // ---------------------------------------------------------------------------
-// Mock @hyperidle/db — applyMigrations and isDowngrade live there
+// Mock @hyperidle/db — applyMigrations, isDowngrade, getPendingCount live there
 // ---------------------------------------------------------------------------
 vi.mock("@hyperidle/db", async (importOriginal) => {
 	const original = await importOriginal<typeof import("@hyperidle/db")>();
@@ -28,6 +36,7 @@ vi.mock("@hyperidle/db", async (importOriginal) => {
 		...original,
 		applyMigrations: vi.fn(async () => ({ applied: 2, schemaVersion: 2 })),
 		isDowngrade: vi.fn(async () => false),
+		getPendingCount: vi.fn(async () => 0),
 	};
 });
 
@@ -141,5 +150,117 @@ describe("resolveMigrationsFolder — packaged app", () => {
 
 		vi.doUnmock("electron");
 		vi.resetModules();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Backup helpers — real filesystem, temp dirs
+// ---------------------------------------------------------------------------
+
+describe("backupDataDir", () => {
+	let tmpDir = "";
+	beforeEach(async () => {
+		tmpDir = await nodeFsPromises.mkdtemp(nodePath.join(nodeOs.tmpdir(), "hi-backup-test-"));
+	});
+	afterEach(async () => {
+		await nodeFsPromises.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("creates a dated backup sibling and copies all contents", async () => {
+		const dataDir = nodePath.join(tmpDir, "hyperidle-pg");
+		await nodeFsPromises.mkdir(dataDir);
+		await nodeFsPromises.writeFile(nodePath.join(dataDir, "data.bin"), "original");
+
+		const backupPath = await backupDataDir(dataDir);
+
+		const backupContent = await nodeFsPromises.readFile(
+			nodePath.join(backupPath, "data.bin"),
+			"utf-8",
+		);
+		expect(backupContent).toBe("original");
+	});
+
+	it("names the backup after the data dir basename with a timestamp suffix", async () => {
+		const dataDir = nodePath.join(tmpDir, "hyperidle-pg");
+		await nodeFsPromises.mkdir(dataDir);
+
+		const backupPath = await backupDataDir(dataDir);
+
+		expect(nodePath.basename(backupPath)).toMatch(
+			/^hyperidle-pg-backup-\d{8}T\d{9}-[a-zA-Z0-9]{6}$/,
+		);
+	});
+
+	it("places the backup next to the data dir", async () => {
+		const dataDir = nodePath.join(tmpDir, "hyperidle-pg");
+		await nodeFsPromises.mkdir(dataDir);
+
+		const backupPath = await backupDataDir(dataDir);
+
+		expect(nodePath.dirname(backupPath)).toBe(tmpDir);
+	});
+});
+
+describe("prepareBackupIfNeeded", () => {
+	let tmpDir = "";
+	beforeEach(async () => {
+		tmpDir = await nodeFsPromises.mkdtemp(nodePath.join(nodeOs.tmpdir(), "hi-prepare-test-"));
+	});
+	afterEach(async () => {
+		await nodeFsPromises.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("backs up pending migrations and retains the three newest automatic backups", async () => {
+		const { getPendingCount } = await import("@hyperidle/db");
+		(getPendingCount as ReturnType<typeof vi.fn>).mockResolvedValueOnce(2);
+
+		const dataDir = nodePath.join(tmpDir, "hyperidle-pg");
+		await nodeFsPromises.mkdir(dataDir);
+		await nodeFsPromises.writeFile(nodePath.join(dataDir, "data.bin"), "original");
+		for (let i = 1; i <= 3; i++) {
+			await nodeFsPromises.mkdir(
+				nodePath.join(tmpDir, `hyperidle-pg-backup-2026010${i}T000000000-aaaaaa`),
+			);
+		}
+		const manual = "hyperidle-pg-backup-20250101T000000000-manual-copy";
+		await nodeFsPromises.mkdir(nodePath.join(tmpDir, manual));
+
+		const backupPath = await prepareBackupIfNeeded(dataDir, "/tmp/drizzle");
+
+		expect(typeof backupPath).toBe("string");
+		await expect(
+			nodeFsPromises.readFile(nodePath.join(backupPath ?? "", "data.bin"), "utf-8"),
+		).resolves.toBe("original");
+		expect((await nodeFsPromises.readdir(tmpDir)).sort()).toEqual([
+			"hyperidle-pg",
+			manual,
+			"hyperidle-pg-backup-20260102T000000000-aaaaaa",
+			"hyperidle-pg-backup-20260103T000000000-aaaaaa",
+			nodePath.basename(backupPath ?? ""),
+		]);
+	});
+
+	it("returns null when nothing is pending", async () => {
+		const { getPendingCount } = await import("@hyperidle/db");
+		(getPendingCount as ReturnType<typeof vi.fn>).mockResolvedValueOnce(0);
+
+		const dataDir = nodePath.join(tmpDir, "hyperidle-pg");
+		await nodeFsPromises.mkdir(dataDir);
+
+		const backupPath = await prepareBackupIfNeeded(dataDir, "/tmp/drizzle");
+
+		expect(backupPath).toBeNull();
+		expect(await nodeFsPromises.readdir(tmpDir)).toEqual(["hyperidle-pg"]);
+	});
+
+	it("returns null when data dir does not exist (fresh install)", async () => {
+		const { getPendingCount } = await import("@hyperidle/db");
+		(getPendingCount as ReturnType<typeof vi.fn>).mockResolvedValueOnce(5);
+
+		const dataDir = nodePath.join(tmpDir, "hyperidle-pg-nonexistent");
+
+		const backupPath = await prepareBackupIfNeeded(dataDir, "/tmp/drizzle");
+
+		expect(backupPath).toBeNull();
 	});
 });

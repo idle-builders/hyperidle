@@ -4,7 +4,7 @@ export {
 	type DbHandle,
 	type HyperIdleDb,
 } from "./connection.js";
-export { applyMigrations, isDowngrade, type MigrationResult } from "./migrate.js";
+export { applyMigrations, getPendingCount, isDowngrade, type MigrationResult } from "./migrate.js";
 export * as schema from "./schema.js";
 export {
 	agentSessions,

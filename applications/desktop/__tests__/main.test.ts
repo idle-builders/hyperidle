@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { applyMigrations } from "@hyperidle/db";
+import { dialog } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // ---------------------------------------------------------------------------
@@ -89,11 +92,6 @@ vi.mock("../src/boot-server.js", () => ({
 	waitForHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("../src/migrate.js", () => ({
-	runMigrations: vi.fn(() => ({ applied: 0, schemaVersion: 1 })),
-	resolveMigrationsFolder: vi.fn(() => "/tmp/drizzle"),
-}));
-
 vi.mock("../src/log-rotation.js", () => ({
 	createLogRotator: vi.fn(() => ({
 		logPath: "/tmp/test-logs/server.log",
@@ -145,6 +143,7 @@ import {
 	nameTheApp,
 	readOrGenerateApiKey,
 	resolveDataDir,
+	runMigrationsWithRetry,
 	shouldRegisterLoginItem,
 	waitForRemoteHealth,
 } from "../src/main.js";
@@ -158,6 +157,93 @@ beforeEach(() => {
 
 afterEach(() => {
 	fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+function writeMigrations(migrationsFolder: string, entries: { when: number; sql: string }[]): void {
+	const meta = path.join(migrationsFolder, "meta");
+	fs.mkdirSync(meta, { recursive: true });
+	const journal = entries.map(({ when, sql }) => {
+		const tag = `migration_${when}`;
+		fs.writeFileSync(path.join(migrationsFolder, `${tag}.sql`), sql);
+		return { tag, when, breakpoints: false };
+	});
+	fs.writeFileSync(path.join(meta, "_journal.json"), JSON.stringify({ entries: journal }));
+}
+
+describe("desktop launch migrations", () => {
+	const original = { when: 1, sql: "CREATE TABLE original AS SELECT 'saved'::text AS value;" };
+
+	it.each([
+		{ outcome: "upgrades", sql: "DROP TABLE original;", succeeds: true },
+		{ outcome: "fails", sql: "DROP TABLE missing_table;", succeeds: false },
+	])(
+		"keeps the original data when the migration $outcome",
+		{ timeout: 30_000 },
+		async ({ sql, succeeds }) => {
+			const dbPath = resolveDataDir(tmpDir);
+			const migrationsFolder = path.join(tmpDir, "migrations");
+			writeMigrations(migrationsFolder, [original]);
+			await applyMigrations(dbPath, migrationsFolder);
+			expect(await runMigrationsWithRetry(dbPath, migrationsFolder, tmpDir)).toBe(true);
+			expect(fs.readdirSync(tmpDir).sort()).toEqual(["hyperidle-pg", "migrations"]);
+
+			// Drizzle applies the newer timestamp even when the journal length is unchanged.
+			writeMigrations(migrationsFolder, [{ when: 2, sql }]);
+			expect(await runMigrationsWithRetry(dbPath, migrationsFolder, tmpDir)).toBe(succeeds);
+
+			const backups = fs
+				.readdirSync(tmpDir)
+				.filter((entry) => entry.startsWith("hyperidle-pg-backup-"));
+			expect(backups).toHaveLength(1);
+			const backupPath = path.join(tmpDir, backups[0]);
+			const restored = new PGlite(backupPath);
+			try {
+				expect((await restored.query("SELECT value FROM original")).rows).toEqual([
+					{ value: "saved" },
+				]);
+			} finally {
+				await restored.close();
+			}
+			const live = new PGlite(dbPath);
+			try {
+				const result = await live.query(
+					"SELECT to_regclass('public.original') IS NOT NULL AS present",
+				);
+				expect(result.rows).toEqual([{ present: !succeeds }]);
+			} finally {
+				await live.close();
+			}
+			expect(
+				vi
+					.mocked(dialog.showMessageBox)
+					.mock.calls.map(([options]) => options.detail?.includes(backupPath)),
+			).toEqual(succeeds ? [] : [true]);
+		},
+	);
+
+	it("points a downgrade to the latest existing backup and creates no new backup", {
+		timeout: 30_000,
+	}, async () => {
+		const dbPath = resolveDataDir(tmpDir);
+		const migrationsFolder = path.join(tmpDir, "migrations");
+		writeMigrations(migrationsFolder, [original]);
+		await applyMigrations(dbPath, migrationsFolder);
+		writeMigrations(migrationsFolder, [original, { when: 2, sql: "DROP TABLE original;" }]);
+		expect(await runMigrationsWithRetry(dbPath, migrationsFolder, tmpDir)).toBe(true);
+		const backups = fs
+			.readdirSync(tmpDir)
+			.filter((entry) => entry.startsWith("hyperidle-pg-backup-"));
+		expect(backups).toHaveLength(1);
+
+		writeMigrations(migrationsFolder, [original]);
+		expect(await runMigrationsWithRetry(dbPath, migrationsFolder, tmpDir)).toBe(false);
+		expect(dialog.showMessageBox).toHaveBeenCalledWith(
+			expect.objectContaining({ detail: expect.stringContaining(path.join(tmpDir, backups[0])) }),
+		);
+		expect(
+			fs.readdirSync(tmpDir).filter((entry) => entry.startsWith("hyperidle-pg-backup-")),
+		).toEqual(backups);
+	});
 });
 
 // ---------------------------------------------------------------------------

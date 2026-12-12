@@ -23,6 +23,12 @@ export HYPERIDLE_API_KEY=your-key-here
 
 The server entry point is `applications/remote-server/src/index.ts` (the `@hyperidle/remote-server` application). Like `npm run dev`, it runs no agents — see [where agents run](index.md).
 
+## Automatic desktop database backups
+
+Before the desktop app upgrades an existing local database on launch, it copies `hyperidle-pg` to a dated sibling named `hyperidle-pg-backup-…`. Both folders are in the directory opened by **Help → Open Data Folder**. HyperIdle keeps the three newest automatic backups.
+
+If the upgrade fails, the error shows the path to the backup when available. If HyperIdle is still running, choose **Stop HyperIdle** from the menu-bar icon. Rename the current `hyperidle-pg` folder, then copy the backup into the same directory and name the copy `hyperidle-pg`. Launch the version that last used the backup successfully, or a newer release with the migration fixed.
+
 ## Desktop app: menu-bar mode
 
 The packaged desktop app in local mode keeps its server and agents running after the window closes (`applications/desktop/src/main.ts`).

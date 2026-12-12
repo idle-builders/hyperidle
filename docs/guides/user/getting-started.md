@@ -53,6 +53,12 @@ For server setup, see [Self-hosting](../../deployment/self-hosting.md).
 
 The desktop app has no settings menu; [your page](./your-page.md) holds your settings. The **Help** menu has **Open Logs Folder** and **Open Data Folder**.
 
+## Your data and backups
+
+In local mode, choose **Help → Open Data Folder** to find `hyperidle-pg` and its dated `hyperidle-pg-backup-…` folders. The app makes a backup before upgrading your database and keeps the three newest. If an upgrade fails and a backup is available, the error shows its path.
+
+To restore, use **Stop HyperIdle** from the menu-bar icon if the app is still running. Rename the current `hyperidle-pg` folder, then copy the backup into the same directory and name the copy `hyperidle-pg`. Open the version of HyperIdle you used before the failed upgrade, or a newer release with the migration fixed.
+
 ## Closing, quitting, and the menu-bar icon
 
 HyperIdle and its runner keep going when you close the window or press ⌘Q, even when you're using a shared server. Pressing ⌘Q hides the Dock icon. A small icon stays in the macOS menu bar.
