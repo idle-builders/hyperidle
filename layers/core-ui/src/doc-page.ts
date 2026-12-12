@@ -6,6 +6,7 @@ import {
 	type ProposedChange,
 	type Task,
 } from "@hyperidle/domain-model";
+import type { Node } from "@tiptap/pm/model";
 
 /**
  * How the document page reads its comments out of the document's thread. A comment is the
@@ -171,11 +172,15 @@ export function tasksIn(
 	return placed;
 }
 
-/** True when the body's first heading is an H1 whose text equals the document title. */
-export function bodyLeadsWithTitle(title: string, body: string): boolean {
-	if (!title) return false;
-	const first = body.trimStart().split("\n")[0].trimEnd();
-	return first === `# ${title}`;
+/** True when the first rendered block is an H1 with the document title as its text. */
+export function bodyLeadsWithTitle(title: string, body: Node | undefined): boolean {
+	const first = body?.firstChild;
+	return (
+		title !== "" &&
+		first?.type.name === "heading" &&
+		first.attrs.level === 1 &&
+		first.textContent === title
+	);
 }
 
 /** Every discipline someone has or a document is marked for, once each, ignoring case. */

@@ -1001,14 +1001,13 @@ export function Think({ id }: { id: string }) {
 								}}
 							/>
 						</div>
+					) : bodyLeadsWithTitle(doc?.title ?? "", text.editor?.state.doc) ? (
+						doc?.icon && <div className="page-title">{doc.icon}</div>
 					) : (
-						// @lore: suppress the title when the body already opens with an identical heading — agents often write the doc heading first
-						!bodyLeadsWithTitle(doc?.title ?? "", body) && (
-							<h1 className="page-title">
-								{doc?.icon && `${doc.icon} `}
-								{doc?.title}
-							</h1>
-						)
+						<h1 className="page-title">
+							{doc?.icon && `${doc.icon} `}
+							{doc?.title}
+						</h1>
 					)}
 
 					{/* biome-ignore lint/a11y/noStaticElementInteractions: the comment buttons in the margin are the keyboard way in; this only follows the pointer */}
