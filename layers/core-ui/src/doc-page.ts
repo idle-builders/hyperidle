@@ -171,6 +171,13 @@ export function tasksIn(
 	return placed;
 }
 
+/** True when the body's first heading is an H1 whose text equals the document title. */
+export function bodyLeadsWithTitle(title: string, body: string): boolean {
+	if (!title) return false;
+	const first = body.trimStart().split("\n")[0].trimEnd();
+	return first === `# ${title}`;
+}
+
 /** Every discipline someone has or a document is marked for, once each, ignoring case. */
 export function disciplinesOf(
 	users: readonly { readonly discipline: string | null }[],

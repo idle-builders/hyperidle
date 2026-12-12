@@ -2,6 +2,7 @@
 import type { Message, Task } from "@hyperidle/domain-model";
 import { describe, expect, it } from "vitest";
 import {
+	bodyLeadsWithTitle,
 	changeAt,
 	commentsOf,
 	type DocComment,
@@ -202,5 +203,30 @@ describe("the disciplines in use", () => {
 				[{ discipline: "growth" }, { discipline: "Support" }],
 			),
 		).toEqual(["engineering", "Growth", "Support"]);
+	});
+});
+
+describe("bodyLeadsWithTitle", () => {
+	it.each([
+		["body starts with matching H1", "How we onboard", "# How we onboard\nSome text.", true],
+		["body is only the matching H1", "How we onboard", "# How we onboard", true],
+		[
+			"body starts with matching H1 and leading blank line",
+			"How we onboard",
+			"\n# How we onboard\nText",
+			true,
+		],
+		["body starts with different H1", "How we onboard", "# Introduction\nSome text.", false],
+		[
+			"body starts with H2 matching title",
+			"How we onboard",
+			"## How we onboard\nSome text.",
+			false,
+		],
+		["body has text before the H1", "How we onboard", "Some intro.\n# How we onboard", false],
+		["body is empty", "How we onboard", "", false],
+		["title is empty", "", "# \nSome text.", false],
+	])("%s", (_label, title, body, expected) => {
+		expect(bodyLeadsWithTitle(title, body)).toBe(expected);
 	});
 });
