@@ -1,6 +1,7 @@
 import type { ReviewPart as Part, Spot } from "@hyperidle/domain-model";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { APP_SANDBOX, appSrcdoc, isInlinePage } from "./app-frame";
+import { DocEditor, useDocText } from "./DocEditor";
 import { ask, type Box, POINTER, readTold } from "./page-pointer";
 import type { PinThread } from "./review-page";
 
@@ -461,6 +462,15 @@ function Image({
 	);
 }
 
+/** A document's body, rendered as it appears in Knowledge. */
+function Document({ part }: { part: Extract<Part, { kind: "document" }> }) {
+	// onChange is a no-op: the editor is read-only (editable=false).
+	const text = useDocText(part.body, false, () => {
+		/* read-only */
+	});
+	return <DocEditor text={text} people={[]} />;
+}
+
 function Content({
 	part,
 	width,
@@ -491,6 +501,8 @@ function Content({
 			return <Image part={part} onPoint={onPoint} />;
 		case "text":
 			return <Text part={part} onPoint={onPoint} />;
+		case "document":
+			return <Document part={part} />;
 		case "numbers":
 			return (
 				<div className="kpis">

@@ -127,6 +127,12 @@ export const reviewPartSchema = z.discriminatedUnion("kind", [
 		to: z.string().max(512).optional(),
 		body: z.string().min(1).max(20_000),
 	}),
+	/** A document's body as stored Markdown. */
+	z.object({
+		...partBase,
+		kind: z.literal("document"),
+		body: z.string().min(1).max(20_000),
+	}),
 	/** A batch of the same kind of thing, such as three replies to customers. */
 	z.object({
 		...partBase,
@@ -145,6 +151,7 @@ const SPOT_FOR: Record<ReviewPart["kind"], Spot["kind"]> = {
 	image: "region",
 	numbers: "figure",
 	text: "range",
+	document: "range",
 	items: "item",
 };
 
@@ -192,7 +199,11 @@ export function pinProblems(pin: Pin, parts: readonly ReviewPart[], path = "anch
 			case "figure":
 				return part.kind === "numbers" && part.figures.some((f) => f.label === spot.label);
 			case "range":
-				return part.kind === "text" && spot.start < spot.end && spot.end <= part.body.length;
+				return (
+					(part.kind === "text" || part.kind === "document") &&
+					spot.start < spot.end &&
+					spot.end <= part.body.length
+				);
 			case "item":
 				return part.kind === "items" && part.items.some((i) => i.id === spot.item);
 		}

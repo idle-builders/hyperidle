@@ -69,6 +69,13 @@ const PARTS: readonly ReviewPart[] = [
 		title: "Three replies",
 		items: [{ id: "zd-1", title: "To Priya", body: "You were charged on 2 September." }],
 	},
+	{
+		id: "doc",
+		kind: "document",
+		label: "Document",
+		title: "How we onboard a new customer",
+		body: "## Welcome\n\nWe send a **welcome** email on day 1.\n\n- Activate account\n- Book onboarding call",
+	},
 ];
 
 const pin = (rest: Partial<Pin> & Pick<Pin, "part">): Pin => ({ id: "p", label: "here", ...rest });
@@ -94,6 +101,7 @@ describe("a pin points into its part the way that part is pointed at", () => {
 		],
 		["a figure", pin({ part: "tickets", spot: { kind: "figure", label: "Refund requests" } })],
 		["a piece of text", pin({ part: "mail", spot: { kind: "range", start: 0, end: 7 } })],
+		["a stretch of a document", pin({ part: "doc", spot: { kind: "range", start: 0, end: 10 } })],
 		["one of the items", pin({ part: "replies", spot: { kind: "item", item: "zd-1" } })],
 	])("%s is fine", (_, p) => {
 		expect(pinProblems(p, PARTS)).toEqual([]);
@@ -147,6 +155,11 @@ describe("a pin points into its part the way that part is pointed at", () => {
 		[
 			"a range that ends before it starts",
 			pin({ part: "mail", spot: { kind: "range", start: 5, end: 5 } }),
+			"pin_range_outside",
+		],
+		[
+			"a range past the end of a document",
+			pin({ part: "doc", spot: { kind: "range", start: 0, end: 9999 } }),
 			"pin_range_outside",
 		],
 		[

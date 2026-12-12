@@ -318,3 +318,21 @@ fetch("/api/actions/open_user", { method: "POST" })
 		page.frameLocator('iframe[title="Live preview"]').frameLocator("iframe").locator("#out"),
 	).toHaveText("parent: blocked · storage: blocked · network: blocked");
 });
+
+const ONBOARDING = "/conversations/demo-thread-onboarding-emails";
+const DOC_REVIEW = `${ONBOARDING}?review=demo-msg-onboarding-doc-review`;
+
+test("a document review part renders headings and bold as HTML, not raw markdown", async ({
+	page,
+}) => {
+	await page.goto(DOC_REVIEW);
+	// The TipTap editor renders ## as an <h2>, not as the literal "## First day".
+	await expect(page.getByRole("heading", { name: "First day", level: 2 })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Week one", level: 2 })).toBeVisible();
+	// The raw ## marker must not appear as text.
+	await expect(page.getByText("## First day")).not.toBeVisible();
+	// Bold renders as <strong>, not raw **.
+	const bold = page.getByText("welcome email");
+	await expect(bold).toBeVisible();
+	await expect(bold.locator("xpath=ancestor-or-self::strong")).toHaveCount(1);
+});
