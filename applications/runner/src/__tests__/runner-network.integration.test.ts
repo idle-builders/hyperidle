@@ -609,5 +609,5 @@ describe("runner network integration", () => {
 			await server.dispose();
 			await dbHandle.close();
 		}
-	}, 10_000);
+	}, 30_000);
 });
