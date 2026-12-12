@@ -34,25 +34,33 @@ vi.mock("electron", () => ({
 		setLoginItemSettings: vi.fn(),
 	},
 	BrowserWindow: Object.assign(
-		vi.fn(() => ({
-			loadFile: vi.fn(),
-			loadURL: vi.fn(),
-			isMinimized: vi.fn(() => false),
-			isDestroyed: vi.fn(() => false),
-			restore: vi.fn(),
-			focus: vi.fn(),
-			on: vi.fn(),
-			getBounds: vi.fn(() => ({ x: 0, y: 0, width: 1280, height: 800 })),
-			isMaximized: vi.fn(() => false),
-			isFullScreen: vi.fn(() => false),
-			maximize: vi.fn(),
-			setFullScreen: vi.fn(),
-			show: vi.fn(),
-			webContents: {
-				executeJavaScript: vi.fn(() => Promise.resolve()),
-				send: vi.fn(),
+		vi.fn(
+			class {
+				loadFile = vi.fn();
+				loadURL = vi.fn();
+				isMinimized = vi.fn(() => false);
+				isDestroyed = vi.fn(() => false);
+				restore = vi.fn();
+				focus = vi.fn();
+				on = vi.fn();
+				getBounds = vi.fn(() => ({ x: 0, y: 0, width: 1280, height: 800 }));
+				isMaximized = vi.fn(() => false);
+				isFullScreen = vi.fn(() => false);
+				maximize = vi.fn();
+				setFullScreen = vi.fn();
+				show = vi.fn();
+				webContents = {
+					executeJavaScript: vi.fn(() => Promise.resolve()),
+					send: vi.fn(),
+					on: vi.fn(),
+					setWindowOpenHandler: vi.fn(),
+					session: {
+						setPermissionRequestHandler: vi.fn(),
+						setPermissionCheckHandler: vi.fn(),
+					},
+				};
 			},
-		})),
+		),
 		{ getAllWindows: vi.fn(() => []) },
 	),
 	dialog: {
@@ -64,8 +72,20 @@ vi.mock("electron", () => ({
 		showItemInFolder: vi.fn(),
 	},
 	Menu: {
+		buildFromTemplate: vi.fn(),
 		setApplicationMenu: vi.fn(),
 	},
+	nativeImage: { createFromPath: vi.fn(() => ({ setTemplateImage: vi.fn() })) },
+	nativeTheme: { shouldUseDarkColors: false },
+	powerMonitor: { on: vi.fn() },
+	Tray: vi.fn(
+		class {
+			setToolTip = vi.fn();
+			setContextMenu = vi.fn();
+			on = vi.fn();
+		},
+	),
+	utilityProcess: { fork: vi.fn(() => ({ on: vi.fn() })) },
 	screen: {
 		getPrimaryDisplay: vi.fn(() => ({
 			bounds: { x: 0, y: 0, width: 1920, height: 1080 },
@@ -73,6 +93,7 @@ vi.mock("electron", () => ({
 	},
 	ipcMain: {
 		handle: vi.fn(),
+		on: vi.fn(),
 		removeHandler: vi.fn(),
 	},
 	safeStorage: {
@@ -112,6 +133,10 @@ vi.mock("../src/safe-credentials.js", () => ({
 	readPersonKey: vi.fn(() => null),
 }));
 
+vi.mock("../src/shell-path.js", () => ({
+	resolveShellPath: vi.fn(),
+}));
+
 vi.mock("../src/client-config.js", () => ({
 	loadClientConfig: vi.fn(() => ({
 		backendMode: null,
@@ -134,6 +159,8 @@ vi.mock("../src/client-config.js", () => ({
 	},
 }));
 
+import { app, utilityProcess } from "electron";
+import { loadClientConfig } from "../src/client-config.js";
 // ---------------------------------------------------------------------------
 // Import functions under test
 // ---------------------------------------------------------------------------
@@ -146,8 +173,11 @@ import {
 	readOrGenerateApiKey,
 	resolveDataDir,
 	shouldRegisterLoginItem,
+	startApp,
 	waitForRemoteHealth,
 } from "../src/main.js";
+import { readPersonKey } from "../src/safe-credentials.js";
+import { resolveShellPath } from "../src/shell-path.js";
 
 let tmpDir: string;
 
@@ -158,6 +188,48 @@ beforeEach(() => {
 
 afterEach(() => {
 	fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe("desktop startup", () => {
+	const finderPath = "/usr/bin:/bin:/usr/sbin:/sbin";
+	const loginPath = `/opt/homebrew/bin:/Users/test/.local/bin:${finderPath}`;
+
+	it.each([
+		{ shellPath: loginPath, runnerPath: loginPath },
+		{ shellPath: undefined, runnerPath: finderPath },
+	])("forks the runner with PATH=$runnerPath", async ({ shellPath, runnerPath }) => {
+		const config = {
+			...loadClientConfig(""),
+			backendMode: "shared" as const,
+			serverUrl: "https://server.test",
+		};
+		const getPath = vi.spyOn(app, "getPath").mockReturnValue(tmpDir);
+		vi.mocked(loadClientConfig).mockReturnValueOnce(config).mockReturnValueOnce(config);
+		vi.mocked(readPersonKey).mockReturnValue("test-key");
+		vi.mocked(resolveShellPath).mockResolvedValueOnce(shellPath);
+		vi.stubEnv("PATH", finderPath);
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true }));
+		const existingSignalHandlers = new Set(process.listeners("SIGTERM"));
+
+		try {
+			await startApp();
+
+			expect(resolveShellPath).toHaveBeenCalledOnce();
+			expect(utilityProcess.fork).toHaveBeenCalledExactlyOnceWith(
+				expect.any(String),
+				[],
+				expect.objectContaining({ env: expect.objectContaining({ PATH: runnerPath }) }),
+			);
+		} finally {
+			for (const handler of process.listeners("SIGTERM")) {
+				if (!existingSignalHandlers.has(handler)) process.off("SIGTERM", handler);
+			}
+			getPath.mockRestore();
+			vi.mocked(readPersonKey).mockReturnValue(null);
+			vi.unstubAllEnvs();
+			vi.unstubAllGlobals();
+		}
+	});
 });
 
 // ---------------------------------------------------------------------------
