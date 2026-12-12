@@ -1,3 +1,20 @@
+/**
+ * Thrown when one or more git repos attached to an agent's space could not be
+ * mounted as a worktree. The session does not start — working in an empty
+ * folder would silently discard the agent's work.
+ */
+export class GitMountError extends Error {
+	constructor(public readonly failures: ReadonlyArray<{ name: string; error: string }>) {
+		const list = failures.map((f) => `'${f.name}'`).join(", ");
+		super(
+			`Could not attach ${failures.length === 1 ? "repo" : "repos"} ${list} to this run. ` +
+				`Check that the branch is not already open in another run, the repo is accessible, and there is enough disk space. ` +
+				`Details: ${failures.map((f) => `${f.name}: ${f.error}`).join("; ")}`,
+		);
+		this.name = "GitMountError";
+	}
+}
+
 export class ConcurrencyLimitError extends Error {
 	constructor(
 		public readonly agentId: string,

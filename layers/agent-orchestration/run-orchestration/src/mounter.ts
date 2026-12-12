@@ -98,6 +98,25 @@ export function normalizeLocalPath(raw: string): string {
 	}
 }
 
+// @lore: repoWorktreeLocks — serialize concurrent worktree-add calls per repo; git takes a config lock that rejects parallel adds on the same repo
+const repoWorktreeLocks = new Map<string, Promise<void>>();
+
+function withRepoWorktreeLock(repo: string, fn: () => Promise<void>): Promise<void> {
+	const previous = repoWorktreeLocks.get(repo) ?? Promise.resolve();
+	const current: Promise<void> = previous.then(
+		() => fn(),
+		() => fn(),
+	);
+	repoWorktreeLocks.set(
+		repo,
+		current.then(
+			() => undefined,
+			() => undefined,
+		),
+	);
+	return current;
+}
+
 /**
  * Mount a local git repo into a working folder as a git worktree.
  *
@@ -114,7 +133,6 @@ export async function mountGitWorktree(
 	deps: { gitRunnerFactory: MountingGitRunnerFactory },
 ): Promise<MountResult> {
 	const repo = normalizeLocalPath(repoPath);
-	fs.mkdirSync(mountAt, { recursive: true });
 	const branch = sanitizeBranch(workBranch);
 	try {
 		// Case 1: mountAt is already a registered worktree for this repo — reuse it.
@@ -124,9 +142,12 @@ export async function mountGitWorktree(
 		// Case 2: branch exists but its worktree was removed — re-attach without -b.
 		// Case 3: neither exists — create a new branch and worktree.
 		const branchExists = branchExistsInRepo(repo, branch);
-		await deps.gitRunnerFactory(repo).worktreeAdd(mountAt, branch, {
-			createBranch: !branchExists,
-		});
+		// Serialize per-repo to avoid git config-lock contention on concurrent adds.
+		await withRepoWorktreeLock(repo, () =>
+			deps.gitRunnerFactory(repo).worktreeAdd(mountAt, branch, {
+				createBranch: !branchExists,
+			}),
+		);
 		const pointer = fs
 			.readFileSync(path.join(mountAt, ".git"), "utf8")
 			.trim()
@@ -138,6 +159,14 @@ export async function mountGitWorktree(
 		}
 		return { success: true };
 	} catch (error) {
+		// Clean up any partial directory left by a failed worktree add.
+		try {
+			if (fs.existsSync(mountAt) && !fs.existsSync(path.join(mountAt, ".git"))) {
+				fs.rmSync(mountAt, { recursive: true, force: true });
+			}
+		} catch {
+			// Ignore cleanup errors — the mount already failed.
+		}
 		return { success: false, error: String(error) };
 	}
 }

@@ -274,4 +274,66 @@ describe("mountSpaceFolders", () => {
 		expect(fs.existsSync(path.join(workA, "myrepo", ".git"))).toBe(true);
 		expect(fs.existsSync(path.join(workB, "myrepo", ".git"))).toBe(true);
 	});
+
+	test("worktree-add failure does not create an empty folder and is reported in failedMounts", async () => {
+		const repoDir = path.join(tmpdir, "fail-repo");
+		fs.mkdirSync(repoDir);
+		initRepo(repoDir);
+
+		// Checkout the same branch in another worktree first so the add will fail
+		const blockingWt = path.join(tmpdir, "blocking-wt");
+		execFileSync("git", ["worktree", "add", "-b", "conflict-branch", blockingWt], {
+			cwd: repoDir,
+			stdio: "pipe",
+		});
+
+		fs.symlinkSync(repoDir, path.join(spacePath, "fail-repo"));
+
+		const result = await mountSpaceFolders(spacePath, workingFolder, {
+			...deps,
+			workBranch: "conflict-branch",
+		});
+
+		// No empty folder left behind
+		expect(fs.existsSync(path.join(workingFolder, "fail-repo"))).toBe(false);
+		// Failure is surfaced, not silently swallowed
+		expect(result.failedMounts).toHaveLength(1);
+		expect(result.failedMounts[0]?.name).toBe("fail-repo");
+		expect(result.failedMounts[0]?.error).toBeTruthy();
+		// Repo is not in trustedPaths
+		expect(result.trustedPaths).not.toContain(repoDir);
+	});
+
+	test("two concurrent worktree-add calls on the same repo both succeed", async () => {
+		const repoDir = path.join(tmpdir, "concurrent-repo");
+		fs.mkdirSync(repoDir);
+		initRepo(repoDir);
+
+		const spaceA = path.join(tmpdir, "space-conc-a");
+		const spaceB = path.join(tmpdir, "space-conc-b");
+		const workA = path.join(tmpdir, "work-conc-a");
+		const workB = path.join(tmpdir, "work-conc-b");
+		fs.mkdirSync(spaceA);
+		fs.mkdirSync(spaceB);
+		fs.mkdirSync(workA);
+		fs.mkdirSync(workB);
+		fs.symlinkSync(repoDir, path.join(spaceA, "repo"));
+		fs.symlinkSync(repoDir, path.join(spaceB, "repo"));
+
+		const depsA = { gitRunnerFactory: deps.gitRunnerFactory, workBranch: "concurrent-branch-a" };
+		const depsB = { gitRunnerFactory: deps.gitRunnerFactory, workBranch: "concurrent-branch-b" };
+
+		// Both mount concurrently — without serialization one may fail on git's config lock
+		const [resultA, resultB] = await Promise.all([
+			mountSpaceFolders(spaceA, workA, depsA),
+			mountSpaceFolders(spaceB, workB, depsB),
+		]);
+
+		expect(resultA.trustedPaths).toContain(repoDir);
+		expect(resultB.trustedPaths).toContain(repoDir);
+		expect(resultA.failedMounts).toHaveLength(0);
+		expect(resultB.failedMounts).toHaveLength(0);
+		expect(fs.existsSync(path.join(workA, "repo", ".git"))).toBe(true);
+		expect(fs.existsSync(path.join(workB, "repo", ".git"))).toBe(true);
+	});
 });
