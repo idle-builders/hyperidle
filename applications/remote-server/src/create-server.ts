@@ -19,10 +19,11 @@ import { WebSocketServer } from "ws";
 import { resolveProfile } from "./profiles.js";
 
 // @lore: server version — read from monorepo root package.json (the canonical version source); createRequire resolves relative to this file at src/ level.
-const _require = createRequire(import.meta.url);
+const localRequire = createRequire(import.meta.url);
 const SERVER_VERSION: string =
 	process.env.npm_package_version ??
-	((_require("../../../package.json") as { version?: string }).version ?? "0.0.0");
+	(localRequire("../../../package.json") as { version?: string }).version ??
+	"0.0.0";
 
 export interface CreateServerDeps {
 	readonly db?: HyperIdleDb;
