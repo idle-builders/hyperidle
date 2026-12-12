@@ -1,6 +1,14 @@
 /** The agents' runner on this computer: their keys, their inboxes, and their tools through the door. */
 
 export { createGitRunner } from "./git-runner.js";
+export {
+	computeNextRetryAt,
+	deletePendingReport,
+	loadDuePendingReports,
+	type PendingReportRow,
+	persistPendingReport,
+	recordPendingReportFailure,
+} from "./pending-report-relay.js";
 export { type ActionToolDeclaration, actionToolsThroughDoor } from "./runner/action-tools.js";
 export {
 	type AgentRunner,
@@ -22,11 +30,3 @@ export type {
 	SessionReportInput,
 } from "./services/run-orchestration-composition.js";
 export { buildRunOrchestrationComposition } from "./services/run-orchestration-composition.js";
-export {
-	computeNextRetryAt,
-	deletePendingReport,
-	loadDuePendingReports,
-	type PendingReportRow,
-	persistPendingReport,
-	recordPendingReportFailure,
-} from "./pending-report-relay.js";
