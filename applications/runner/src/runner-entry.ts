@@ -5,6 +5,7 @@
  *   HYPERIDLE_SERVER_URL  — the core-api server to connect to
  *   HYPERIDLE_API_KEY     — the person's API key
  *   HYPERIDLE_DATA_DIR    — directory for runner-db and logs
+ * Optional: HYPERIDLE_SPACES_DIR overrides the agent spaces directory.
  *
  * IPC (Electron utilityProcess.fork):
  *   Receives  { type: "take", agentId: string }
@@ -12,6 +13,7 @@
  *             → replies { type: "state", reqId: string, held: boolean, movedAway: boolean }
  */
 
+import * as path from "node:path";
 import { bootAgentExecution } from "@hyperidle/agent-execution";
 import { createLogger } from "@hyperidle/diagnostics";
 import { resolveFreePort, startRunner } from "./index.js";
@@ -27,6 +29,9 @@ function needEnv(name: string): string {
 const serverUrl = needEnv("HYPERIDLE_SERVER_URL");
 const personKey = needEnv("HYPERIDLE_API_KEY");
 const dataDir = needEnv("HYPERIDLE_DATA_DIR");
+
+// @lore: HYPERIDLE_SPACES_DIR defaults to <dataDir>/spaces so runners don't write into ~/HyperIdle; set it explicitly to ~/HyperIdle to restore the old default
+process.env.HYPERIDLE_SPACES_DIR ??= path.join(dataDir, "spaces");
 
 // IPC channel for Electron utilityProcess.fork — handle messages from main.ts.
 // @lore: process.parentPort — injected by Electron utility process runtime; absent in CLI; not in @types/node.
