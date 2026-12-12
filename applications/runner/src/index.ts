@@ -502,7 +502,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	async function doStart(): Promise<void> {
 		if (started) return;
 		started = true;
-		// @lore: version check before connecting — compare our version against the server's /api/health; mismatch sends a plain notice and exits cleanly rather than crashing with confusing validation errors.
+		// @lore: version check before connecting — mismatch sends a plain notice and aborts cleanly instead of crashing with confusing validation errors.
 		if (deps.clientVersion) {
 			try {
 				const healthUrl = `${deps.serverUrl.replace(/\/$/, "")}/api/health`;

@@ -21,13 +21,13 @@ import {
 const Dirname =
 	typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
+import { versionFits } from "@hyperidle/domain-model";
 import { buildAppMenuTemplate } from "./app-menu.js";
 import { getPort, startServer, waitForHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
 import type { LogRotator } from "./log-rotation.js";
 import { createLogRotator } from "./log-rotation.js";
-import { versionFits } from "@hyperidle/domain-model";
 import { resolveMigrationsFolder, runMigrations } from "./migrate.js";
 import { keepPersonKey, readPersonKey } from "./safe-credentials.js";
 import { cancelSignIn, type Provider, SignInCancelled, signIn } from "./sign-in.js";
@@ -872,13 +872,10 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	try {
 		await waitForRemoteHealth(serverUrl, 30_000, app.getVersion());
 	} catch (err) {
-		const isVersionMismatch =
-			err instanceof Error && err.message.startsWith("Please update");
+		const isVersionMismatch = err instanceof Error && err.message.startsWith("Please update");
 		await showStartupError(
 			isVersionMismatch ? "Version mismatch." : "Remote server not responding.",
-			err instanceof Error
-				? err.message
-				: `Could not connect to ${serverUrl} within 30 seconds.`,
+			err instanceof Error ? err.message : `Could not connect to ${serverUrl} within 30 seconds.`,
 			ctx.logDir,
 		);
 		return;
