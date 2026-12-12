@@ -1,5 +1,15 @@
 import { sql } from "drizzle-orm";
-import { check, index, integer, pgTable, primaryKey, text, uniqueIndex } from "drizzle-orm/pg-core";
+import {
+	check,
+	index,
+	integer,
+	pgTable,
+	primaryKey,
+	serial,
+	text,
+	uniqueIndex,
+	uuid,
+} from "drizzle-orm/pg-core";
 
 // --- Run tables (no FK to server tables: users/tasks/teams/threads live on the server) ---
 
@@ -196,14 +206,12 @@ export const agentRunnerKeys = pgTable("agent_runner_keys", {
 	updatedAt: text("updated_at").notNull(),
 });
 
-/**
- * Session reports that could not be delivered to the server (server unreachable or error).
- * The runner retries these with backoff until delivery succeeds, then deletes the row.
- * sessionId is the primary key — a later report for the same session replaces the earlier one.
- */
+/** Reports awaiting server acceptance, in the order the runner recorded them. */
 export const pendingSessionReports = pgTable("pending_session_reports", {
+	sequence: serial("sequence").primaryKey(),
+	reportId: uuid("report_id").notNull().defaultRandom(),
 	/** The server session id — same as SessionReportInput.sessionId. */
-	sessionId: text("session_id").primaryKey(),
+	sessionId: text("session_id").notNull(),
 	agentId: text("agent_id").notNull(),
 	/** JSON of all SessionReportInput fields except agentId and sessionId. */
 	payloadJson: text("payload_json").notNull(),

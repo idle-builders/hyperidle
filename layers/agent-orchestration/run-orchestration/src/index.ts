@@ -52,10 +52,8 @@ export {
 } from "./mounter.js";
 export type { MountingGitRunnerFactory } from "./mounter-ports.js";
 export {
-	computeNextRetryAt,
 	deletePendingReport,
-	loadDuePendingReports,
-	type PendingReportRow,
+	loadPendingReports,
 	persistPendingReport,
 	recordPendingReportFailure,
 } from "./pending-reports.js";

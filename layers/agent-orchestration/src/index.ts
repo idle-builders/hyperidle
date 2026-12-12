@@ -2,10 +2,8 @@
 
 export { createGitRunner } from "./git-runner.js";
 export {
-	computeNextRetryAt,
 	deletePendingReport,
-	loadDuePendingReports,
-	type PendingReportRow,
+	loadPendingReports,
 	persistPendingReport,
 	recordPendingReportFailure,
 } from "./pending-report-relay.js";
