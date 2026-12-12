@@ -51,9 +51,14 @@ const SPEECH_HELPER = IS_DEV
 	? path.resolve(Dirname, "..", "native", "speech", "build", "speech-helper")
 	: path.join(process.resourcesPath ?? "", "speech-helper");
 
-/** What the preload reads from its own argv: the key, and whether this app can write down speech. */
+/** What the preload reads from its own argv: the key, version, and whether this app can write down speech. */
 function windowArguments(apiKey: string): string[] {
-	return [`--api-key=${apiKey}`, ...(fs.existsSync(SPEECH_HELPER) ? ["--speech"] : [])];
+	return [
+		`--api-key=${apiKey}`,
+		`--app-version=${app.getVersion()}`,
+		`--platform=${process.platform}`,
+		...(fs.existsSync(SPEECH_HELPER) ? ["--speech"] : []),
+	];
 }
 
 export function resolveDataDir(userDataDir: string): string {
@@ -752,6 +757,8 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 		isDev: IS_DEV,
 		logDir: ctx.logDir,
 		dataDir: ctx.userDataDir,
+		version: app.getVersion(),
+		platform: process.platform,
 	});
 	Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
@@ -921,6 +928,8 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 		isDev: IS_DEV,
 		logDir: ctx.logDir,
 		dataDir: ctx.userDataDir,
+		version: app.getVersion(),
+		platform: process.platform,
 	});
 	Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
