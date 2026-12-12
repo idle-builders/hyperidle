@@ -617,7 +617,11 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 							<WorkItem
 								key={e.key}
 								task={e.task}
-								owner={e.task.ownerAgentId ? firstName(e.task.ownerAgentId) : "Nobody"}
+								owner={(() => {
+									if (e.task.ownerAgentId) return firstName(e.task.ownerAgentId);
+									const s = sessions.find((sess) => sess.taskId === e.task.id);
+									return s ? firstName(s.agentId) : "Nobody";
+								})()}
 								openReviews={
 									messages.filter(
 										(m) =>
