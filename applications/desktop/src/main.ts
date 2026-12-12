@@ -585,8 +585,13 @@ function forkRunner(serverUrl: string, apiKey: string, dataDir: string): (() => 
 		runnerChild = child;
 		child.on("message", (msg: unknown) => {
 			const m = msg as { type?: string; text?: string } | null;
-			if (m?.type === "notice" && typeof m.text === "string" && Notification.isSupported()) {
-				new Notification({ title: "HyperIdle", body: m.text }).show();
+			if (m?.type === "notice" && typeof m.text === "string") {
+				if (Notification.isSupported()) {
+					new Notification({ title: "HyperIdle", body: m.text }).show();
+				}
+				if (m.text.startsWith("Please update")) {
+					void dialog.showMessageBox({ type: "warning", title: "HyperIdle", message: m.text });
+				}
 			}
 		});
 		child.on("exit", (code) => {

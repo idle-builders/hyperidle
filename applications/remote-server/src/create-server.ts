@@ -18,12 +18,10 @@ import { EventBus } from "@hyperidle/event-bus";
 import { WebSocketServer } from "ws";
 import { resolveProfile } from "./profiles.js";
 
-// @lore: server version — read from monorepo root package.json (the canonical version source); createRequire resolves relative to this file at src/ level.
+// @lore: npm workspace scripts set npm_package_version to the workspace version. The root package owns the release version.
 const localRequire = createRequire(import.meta.url);
 const SERVER_VERSION: string =
-	process.env.npm_package_version ??
-	(localRequire("../../../package.json") as { version?: string }).version ??
-	"0.0.0";
+	(localRequire("../../../package.json") as { version?: string }).version ?? "";
 
 export interface CreateServerDeps {
 	readonly db?: HyperIdleDb;
