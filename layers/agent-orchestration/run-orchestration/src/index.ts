@@ -86,3 +86,11 @@ export { startRuntime } from "./start-runtime.js";
 export { transitionRun } from "./transition-run.js";
 export { buildVerdictMessage } from "./verdict-message.js";
 export { createWritebackProcessor } from "./writeback-processor.js";
+export {
+	computeNextRetryAt,
+	deletePendingReport,
+	loadDuePendingReports,
+	type PendingReportRow,
+	persistPendingReport,
+	recordPendingReportFailure,
+} from "./pending-reports.js";

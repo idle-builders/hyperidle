@@ -196,6 +196,24 @@ export const agentRunnerKeys = pgTable("agent_runner_keys", {
 	updatedAt: text("updated_at").notNull(),
 });
 
+/**
+ * Session reports that could not be delivered to the server (server unreachable or error).
+ * The runner retries these with backoff until delivery succeeds, then deletes the row.
+ * sessionId is the primary key — a later report for the same session replaces the earlier one.
+ */
+export const pendingSessionReports = pgTable("pending_session_reports", {
+	/** The server session id — same as SessionReportInput.sessionId. */
+	sessionId: text("session_id").primaryKey(),
+	agentId: text("agent_id").notNull(),
+	/** JSON of all SessionReportInput fields except agentId and sessionId. */
+	payloadJson: text("payload_json").notNull(),
+	createdAt: text("created_at").notNull(),
+	/** ISO timestamp of the next allowed retry attempt. */
+	nextRetryAt: text("next_retry_at").notNull(),
+	/** How many delivery attempts have been made so far. */
+	attemptCount: integer("attempt_count").notNull().default(0),
+});
+
 // --- Inferred types ---
 
 export type Session = typeof sessions.$inferSelect;
@@ -211,3 +229,6 @@ export type ServiceConnectionRow = typeof serviceConnections.$inferSelect;
 export type NewServiceConnectionRow = typeof serviceConnections.$inferInsert;
 
 export type AgentRunnerKey = typeof agentRunnerKeys.$inferSelect;
+
+export type PendingSessionReport = typeof pendingSessionReports.$inferSelect;
+export type NewPendingSessionReport = typeof pendingSessionReports.$inferInsert;

@@ -18,6 +18,10 @@ import {
 	createAgentRunner,
 	createCoreDoor,
 	createGitRunner,
+	deletePendingReport,
+	loadDuePendingReports,
+	persistPendingReport,
+	recordPendingReportFailure,
 	type SessionReportInput,
 } from "@hyperidle/agent-orchestration";
 import { createLogger } from "@hyperidle/diagnostics";
@@ -59,6 +63,11 @@ export interface StartRunnerDeps {
 	 * so the host can show a desktop notice. Called at most once per agent per episode.
 	 */
 	readonly notifyDesktop?: (text: string) => void;
+	/**
+	 * Override the report-retry polling interval (ms). Defaults to 10 000.
+	 * Set to a small value in integration tests so retries fire fast.
+	 */
+	readonly reportRetryIntervalMs?: number;
 }
 
 export interface RunnerHandle {
@@ -419,7 +428,8 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				pendingReports.push(input);
 				return;
 			}
-			await sendReport(input, key);
+			const ok = await trySendReport(input, key);
+			if (!ok) await storeFailedReport(input);
 		},
 		onAccountTrouble: deps.notifyDesktop
 			? (agentId, reason) => {
@@ -461,9 +471,13 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		},
 	});
 
-	async function sendReport(input: SessionReportInput, key: string): Promise<void> {
+	/** Attempt one delivery; returns true on success, false on any error. */
+	async function trySendReport(input: SessionReportInput, key: string): Promise<boolean> {
 		const { agentId, sessionId, ...rest } = input;
-		await door.call(key, "edit_session", { id: sessionId, ...rest }).catch((err: unknown) => {
+		try {
+			await door.call(key, "edit_session", { id: sessionId, ...rest });
+			return true;
+		} catch (err: unknown) {
 			logger.error("edit_session report failed", {
 				agentId,
 				sessionId,
@@ -471,7 +485,22 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				errorName: err instanceof Error ? err.name : typeof err,
 				errorMessage: err instanceof Error ? err.message : String(err),
 			});
-		});
+			return false;
+		}
+	}
+
+	/** Persist a failed report to the DB so it survives a restart and is retried with backoff. */
+	async function storeFailedReport(input: SessionReportInput): Promise<void> {
+		const { agentId, sessionId, ...rest } = input;
+		try {
+			await persistPendingReport(runnerDb, sessionId, agentId, JSON.stringify(rest));
+		} catch (err: unknown) {
+			logger.error("could not persist failed session report", {
+				agentId,
+				sessionId,
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
 	}
 
 	async function flushPendingReports(): Promise<void> {
@@ -486,7 +515,36 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				});
 				continue;
 			}
-			await sendReport(report, key);
+			const ok = await trySendReport(report, key);
+			if (!ok) await storeFailedReport(report);
+		}
+	}
+
+	// @lore: report retry interval — 10 s balances prompt delivery against sweep overhead; reports survive restarts in pending_session_reports.
+	const REPORT_RETRY_INTERVAL_MS = 10_000;
+	let retryTimer: ReturnType<typeof setInterval> | undefined;
+
+	/** Retry all DB-persisted reports whose next-retry time has arrived. */
+	async function retryPendingReports(): Promise<void> {
+		const due = await loadDuePendingReports(runnerDb);
+		for (const row of due) {
+			const key = runner?.keyFor(row.agentId);
+			if (!key) continue; // Key not loaded yet; will be retried later.
+			const payload = JSON.parse(row.payloadJson) as Omit<
+				SessionReportInput,
+				"agentId" | "sessionId"
+			>;
+			const input: SessionReportInput = {
+				agentId: row.agentId,
+				sessionId: row.sessionId,
+				...payload,
+			};
+			const ok = await trySendReport(input, key);
+			if (ok) {
+				await deletePendingReport(runnerDb, row.sessionId);
+			} else {
+				await recordPendingReportFailure(runnerDb, row.sessionId, row.attemptCount);
+			}
 		}
 	}
 
@@ -498,6 +556,16 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		started = true;
 		await runner?.start();
 		await flushPendingReports();
+		// Flush any reports that were persisted to DB in a previous run (before this start).
+		await retryPendingReports();
+		retryTimer = setInterval(() => {
+			void retryPendingReports().catch((err: unknown) => {
+				logger.error("retryPendingReports failed", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			});
+		}, deps.reportRetryIntervalMs ?? REPORT_RETRY_INTERVAL_MS);
+		if (retryTimer.unref) retryTimer.unref();
 	}
 
 	return {
@@ -511,6 +579,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		async stop() {
 			if (stopping) return;
 			stopping = true;
+			clearInterval(retryTimer);
 			await runner?.stop();
 			await runRuntime.dispose();
 			// agentExecution is caller-owned; the caller disposes it after stop().

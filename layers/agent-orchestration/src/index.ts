@@ -22,3 +22,11 @@ export type {
 	SessionReportInput,
 } from "./services/run-orchestration-composition.js";
 export { buildRunOrchestrationComposition } from "./services/run-orchestration-composition.js";
+export {
+	computeNextRetryAt,
+	deletePendingReport,
+	loadDuePendingReports,
+	type PendingReportRow,
+	persistPendingReport,
+	recordPendingReportFailure,
+} from "./pending-report-relay.js";
