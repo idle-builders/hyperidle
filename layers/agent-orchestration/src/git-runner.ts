@@ -54,6 +54,18 @@ interface GitRunner {
 	): Promise<void>;
 	worktreeRemove(worktreePath: string, opts?: { force?: boolean }): Promise<void>;
 	/**
+	 * True when the branch has commits that are not reachable from any other ref
+	 * in the repository. Returns false when the branch does not exist.
+	 *
+	 * @lore: branchHasUniqueCommits — `--exclude=refs/heads/<branch> --all` isolates commits
+	 *   reachable only from this branch; a fresh agent branch with no work reads count=0
+	 */
+	branchHasUniqueCommits(branch: string): Promise<boolean>;
+	/**
+	 * Force-delete a local branch. No-op when the branch does not exist.
+	 */
+	branchDelete(branch: string): Promise<void>;
+	/**
 	 * Restores tracked files to HEAD state in the index (unstage).
 	 */
 	restoreStaged(paths: readonly string[]): Promise<void>;
@@ -305,6 +317,35 @@ export function createGitRunner(repoPath: string): GitRunner {
 			if (opts?.force) args.push("--force");
 			args.push("--", worktreePath);
 			await runExpectOk(args, longLocalMs);
+		},
+		async branchHasUniqueCommits(branch: string): Promise<boolean> {
+			if (branch.startsWith("-")) return false;
+			// @lore: branchHasUniqueCommits — `--exclude` must immediately precede `--all`;
+			//   counts commits in `branch` not reachable from any other ref in the repo
+			const result = await run(
+				[
+					"rev-list",
+					"--count",
+					`refs/heads/${branch}`,
+					"--not",
+					`--exclude=refs/heads/${branch}`,
+					"--all",
+				],
+				localMs,
+			);
+			if (result.exitCode !== 0) return false;
+			return Number.parseInt(result.stdout.trim(), 10) > 0;
+		},
+		async branchDelete(branch: string): Promise<void> {
+			if (branch.startsWith("-"))
+				throw new Error("git branch delete: branch name must not start with '-'");
+			const result = await run(["branch", "-D", branch], localMs);
+			if (result.exitCode === 0) return;
+			// Branch already gone — not an error worth surfacing.
+			if (result.stderr.includes("not found")) return;
+			throw new Error(
+				`git branch -D ${branch} failed (${result.exitCode}): ${result.stderr.trim()}`,
+			);
 		},
 		async restoreStaged(paths: readonly string[]): Promise<void> {
 			if (paths.length === 0) return;
