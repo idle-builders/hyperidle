@@ -9,6 +9,6 @@ export function versionFits(clientVersion: string, serverVersion: string): boole
 	const [cMaj, cMin] = clientVersion.split(".");
 	const [sMaj, sMin] = serverVersion.split(".");
 	// Malformed or missing → assume compatible.
-	if (!(cMaj && cMin) || !(sMaj && sMin)) return true;
+	if (!(cMaj && cMin && sMaj && sMin)) return true;
 	return cMaj === sMaj && cMin === sMin;
 }
