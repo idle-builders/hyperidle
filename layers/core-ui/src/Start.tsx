@@ -91,11 +91,15 @@ function Join({ onBack }: { onBack: () => void }) {
 export function Start() {
 	const navigate = useNavigate();
 	const me = useAction("open_user", {});
+	const agents = useAction("search_users", { runs: true });
 	const [joining, setJoining] = useState(false);
 	const [name, setName] = useState("");
 	const [company, setCompany] = useState("");
 	const [problem, setProblem] = useState<string | null>(null);
 	const [starting, setStarting] = useState(false);
+
+	const agentList = agents.data ?? [];
+	const anyAgentReady = agentList.some((u) => u.run && u.program);
 
 	if (me.data?.user) return <Navigate to="/conversations" replace />;
 
@@ -138,6 +142,12 @@ export function Start() {
 						<p className="first-note">
 							Folders, GitHub and teammates can come later, when you need them.
 						</p>
+						{agents.data !== undefined && !anyAgentReady && (
+							<p className="found-fix">
+								No agent program is ready. After you start, sign in to one from your profile page
+								under <code>Agent programs</code>.
+							</p>
+						)}
 						{problem && <p className="composer-problem">{problem}</p>}
 						<div className="first-acts">
 							<button

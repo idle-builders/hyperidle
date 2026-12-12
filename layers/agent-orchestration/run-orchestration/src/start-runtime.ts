@@ -250,6 +250,20 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				// Released requests are retried on the next wake. A busy folder doesn't hold other jobs.
 				if (error instanceof ConcurrencyLimitError) skipRequestIds.add(request.id);
 				else if (failure.code === "CONCURRENCY_LIMIT") skipAgentIds.add(request.agentId);
+				else if (failure.code === "NO_ELIGIBLE_HARNESS") {
+					// Pause the agent scope for 1 hour so this doesn't retry every second.
+					const scope = `agent:${request.agentId}`;
+					pausedScopes.pause(scope, AGENT_BACKOFF_MS, request.agentId);
+					skipAgentIds.add(request.agentId);
+					const entry = pausedScopes.get(scope);
+					if (entry && !entry.noticeSent) {
+						entry.noticeSent = true;
+						ports.agentNotify?.accountTrouble(
+							request.agentId,
+							"No agent program is signed in. Open Agent programs on your profile page to set one up.",
+						);
+					}
+				}
 			}
 		}
 	}

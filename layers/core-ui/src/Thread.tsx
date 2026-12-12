@@ -300,6 +300,30 @@ export function Body({
 	return <RichText text={p.text} mentions={mentions} />;
 }
 
+/**
+ * Returns the display name of the first mentioned agent if the newest message is a plain message
+ * from a human with an @agent ref. Used to show a "waiting" banner when no session is active.
+ */
+export function pendingAgentMention(messages: readonly Message[], people: People): string | null {
+	const newest = messages[0];
+	if (!newest) return null;
+	if (newest.type !== "plain") return null;
+	if (newest.senderId === SYSTEM_ACTOR_ID) return null;
+	const sender = people.get(newest.senderId);
+	if (!sender?.human) return null; // only show when a human sent the last message
+	const p = newest.payload as {
+		refs?: Array<{ kind: string; identityId: string; displayName: string }>;
+	};
+	const refs = p.refs ?? [];
+	for (const r of refs) {
+		const mentioned = people.get(r.identityId);
+		if (r.kind === "mention" && mentioned && !mentioned.human) {
+			return r.displayName;
+		}
+	}
+	return null;
+}
+
 /** Each answered question or decided review, by the message that answered or decided it. */
 export function resolvingOf(messages: readonly Message[]): ReadonlyMap<string, Message> {
 	return new Map(
@@ -385,6 +409,9 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 	const messages = [...(view.data?.messages ?? NO_MESSAGES)]
 		.filter((m) => m.deletedAt === null)
 		.reverse();
+	const pendingMention = !(runningSession || queuedSession)
+		? pendingAgentMention(messages, people)
+		: null;
 	const resolving = resolvingOf(messages);
 	const lookOf = senderLooks(
 		messages.map((m) => m.senderId),
@@ -563,6 +590,11 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 			{!runningSession && queuedSession && (
 				<div className="session-banner session-banner--waiting">
 					<span>{firstName(queuedSession.agentId)} is waiting to work on this</span>
+				</div>
+			)}
+			{pendingMention && (
+				<div className="session-banner session-banner--waiting">
+					<span>Waiting for {pendingMention} to respond</span>
 				</div>
 			)}
 
