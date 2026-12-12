@@ -1,3 +1,21 @@
+function gitMountReason(error: string): string {
+	const branch = error.match(/'([^']+)' is already (?:checked out|used by worktree)/i)?.[1];
+	if (branch) return `The branch '${branch}' is already checked out elsewhere.`;
+	if (/no space left on device|ENOSPC/i.test(error)) return "The disk is full.";
+	if (/could not lock config file|\.lock['"]?: File exists/i.test(error)) {
+		return "Git could not lock the repo. Another Git operation may be in progress.";
+	}
+	if (/already exists and is not an empty directory|fatal: '[^']+' already exists$/im.test(error)) {
+		return "A folder or file already occupies the repo's destination.";
+	}
+	const detail = error
+		.trim()
+		.split("\n")
+		.at(-1)
+		?.replace(/^(?:error|fatal):\s*/i, "");
+	return detail ? `Git reported: ${detail}` : "Git did not give a reason.";
+}
+
 /**
  * Thrown when one or more git repos attached to an agent's space could not be
  * mounted as a worktree. The session does not start — working in an empty
@@ -5,11 +23,13 @@
  */
 export class GitMountError extends Error {
 	constructor(public readonly failures: ReadonlyArray<{ name: string; error: string }>) {
-		const list = failures.map((f) => `'${f.name}'`).join(", ");
 		super(
-			`Could not attach ${failures.length === 1 ? "repo" : "repos"} ${list} to this run. ` +
-				`Check that the branch is not already open in another run, the repo is accessible, and there is enough disk space. ` +
-				`Details: ${failures.map((f) => `${f.name}: ${f.error}`).join("; ")}`,
+			failures
+				.map(
+					({ name, error }) =>
+						`Could not attach repo '${name}' to this run. ${gitMountReason(error)}`,
+				)
+				.join(" "),
 		);
 		this.name = "GitMountError";
 	}

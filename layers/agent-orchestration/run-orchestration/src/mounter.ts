@@ -37,10 +37,10 @@ function resolveCommonGitDir(repoPath: string): string {
 
 /**
  * Returns true when mountAt is already a live git worktree that belongs to
- * the given sourceRepo. Detects the `.git` file pointer and verifies the
- * gitdir falls under sourceRepo's own worktrees directory.
+ * the repo. Detects the `.git` file pointer and verifies the gitdir falls
+ * under the repo's shared worktrees directory.
  */
-function isExistingWorktree(mountAt: string, sourceRepo: string): boolean {
+function isExistingWorktree(mountAt: string, commonGitDir: string): boolean {
 	const gitFile = path.join(mountAt, ".git");
 	if (!fs.existsSync(gitFile) || fs.statSync(gitFile).isDirectory()) return false;
 	const content = fs.readFileSync(gitFile, "utf8").trim();
@@ -48,8 +48,7 @@ function isExistingWorktree(mountAt: string, sourceRepo: string): boolean {
 	if (!match?.[1]) return false;
 	try {
 		const gitDir = fs.realpathSync(path.resolve(mountAt, match[1]));
-		const common = resolveCommonGitDir(sourceRepo);
-		return gitDir.startsWith(`${path.join(common, "worktrees")}${path.sep}`);
+		return gitDir.startsWith(`${path.join(commonGitDir, "worktrees")}${path.sep}`);
 	} catch {
 		return false;
 	}
@@ -98,23 +97,22 @@ export function normalizeLocalPath(raw: string): string {
 	}
 }
 
-// @lore: repoWorktreeLocks — serialize concurrent worktree-add calls per repo; git takes a config lock that rejects parallel adds on the same repo
+// @lore: repoWorktreeLocks — linked checkouts share Git locks in the common Git directory, so they share a queue
 const repoWorktreeLocks = new Map<string, Promise<void>>();
 
-function withRepoWorktreeLock(repo: string, fn: () => Promise<void>): Promise<void> {
+async function withRepoWorktreeLock(repo: string, fn: () => Promise<void>): Promise<void> {
 	const previous = repoWorktreeLocks.get(repo) ?? Promise.resolve();
-	const current: Promise<void> = previous.then(
-		() => fn(),
-		() => fn(),
+	const current = previous.then(fn);
+	const settled = current.then(
+		() => undefined,
+		() => undefined,
 	);
-	repoWorktreeLocks.set(
-		repo,
-		current.then(
-			() => undefined,
-			() => undefined,
-		),
-	);
-	return current;
+	repoWorktreeLocks.set(repo, settled);
+	try {
+		await current;
+	} finally {
+		if (repoWorktreeLocks.get(repo) === settled) repoWorktreeLocks.delete(repo);
+	}
 }
 
 /**
@@ -135,38 +133,25 @@ export async function mountGitWorktree(
 	const repo = normalizeLocalPath(repoPath);
 	const branch = sanitizeBranch(workBranch);
 	try {
-		// Case 1: mountAt is already a registered worktree for this repo — reuse it.
-		if (isExistingWorktree(mountAt, repo)) {
-			return { success: true };
-		}
-		// Case 2: branch exists but its worktree was removed — re-attach without -b.
-		// Case 3: neither exists — create a new branch and worktree.
-		const branchExists = branchExistsInRepo(repo, branch);
-		// Serialize per-repo to avoid git config-lock contention on concurrent adds.
-		await withRepoWorktreeLock(repo, () =>
-			deps.gitRunnerFactory(repo).worktreeAdd(mountAt, branch, {
-				createBranch: !branchExists,
-			}),
-		);
-		const pointer = fs
-			.readFileSync(path.join(mountAt, ".git"), "utf8")
-			.trim()
-			.match(/^gitdir:\s*(.+)$/)?.[1];
-		if (pointer) {
-			const gitDir = fs.realpathSync(path.resolve(mountAt, pointer));
-			const common = resolveCommonGitDir(repo);
-			if (gitDir.startsWith(`${path.join(common, "worktrees")}${path.sep}`)) writeExclude(gitDir);
-		}
+		const commonGitDir = resolveCommonGitDir(repo);
+		await withRepoWorktreeLock(commonGitDir, async () => {
+			if (isExistingWorktree(mountAt, commonGitDir)) return;
+			await deps.gitRunnerFactory(repo).worktreeAdd(mountAt, branch, {
+				createBranch: !branchExistsInRepo(repo, branch),
+			});
+			const pointer = fs
+				.readFileSync(path.join(mountAt, ".git"), "utf8")
+				.trim()
+				.match(/^gitdir:\s*(.+)$/)?.[1];
+			if (pointer) {
+				const gitDir = fs.realpathSync(path.resolve(mountAt, pointer));
+				if (gitDir.startsWith(`${path.join(commonGitDir, "worktrees")}${path.sep}`)) {
+					writeExclude(gitDir);
+				}
+			}
+		});
 		return { success: true };
 	} catch (error) {
-		// Clean up any partial directory left by a failed worktree add.
-		try {
-			if (fs.existsSync(mountAt) && !fs.existsSync(path.join(mountAt, ".git"))) {
-				fs.rmSync(mountAt, { recursive: true, force: true });
-			}
-		} catch {
-			// Ignore cleanup errors — the mount already failed.
-		}
 		return { success: false, error: String(error) };
 	}
 }

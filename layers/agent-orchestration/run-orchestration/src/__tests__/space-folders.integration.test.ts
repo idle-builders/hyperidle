@@ -304,6 +304,41 @@ describe("mountSpaceFolders", () => {
 		expect(result.trustedPaths).not.toContain(repoDir);
 	});
 
+	test("failed attach preserves files already in the destination", async () => {
+		const repoDir = path.join(tmpdir, "repo");
+		fs.mkdirSync(repoDir);
+		initRepo(repoDir);
+		fs.symlinkSync(repoDir, path.join(spacePath, "repo"));
+		const destination = path.join(workingFolder, "repo");
+		fs.mkdirSync(destination);
+		const draft = path.join(destination, "draft.txt");
+		fs.writeFileSync(draft, "Saved work");
+
+		const result = await mountSpaceFolders(spacePath, workingFolder, deps);
+
+		expect(result.failedMounts).toEqual([
+			{ name: "repo", error: expect.stringMatching(/already exists|not an empty directory/) },
+		]);
+		expect(fs.readFileSync(draft, "utf8")).toBe("Saved work");
+	});
+
+	test("parallel attaches to the same destination reuse the finished worktree", async () => {
+		const repoDir = path.join(tmpdir, "repo");
+		fs.mkdirSync(repoDir);
+		initRepo(repoDir);
+		fs.symlinkSync(repoDir, path.join(spacePath, "repo"));
+
+		const results = await Promise.all([
+			mountSpaceFolders(spacePath, workingFolder, deps),
+			mountSpaceFolders(spacePath, workingFolder, deps),
+		]);
+
+		expect(results).toEqual([
+			{ trustedPaths: [repoDir], failedMounts: [] },
+			{ trustedPaths: [repoDir], failedMounts: [] },
+		]);
+	});
+
 	test("two concurrent worktree-add calls on the same repo both succeed", async () => {
 		const repoDir = path.join(tmpdir, "concurrent-repo");
 		fs.mkdirSync(repoDir);
