@@ -19,7 +19,7 @@ mac:
   category: public.app-category.productivity
   target:
     - target: dmg
-      arch: [arm64]
+      arch: [arm64, x64]
   # Required for macOS notarization. Hardened runtime restricts what code can
   # execute — see build/entitlements.mac.plist for the required exceptions.
   hardenedRuntime: true
@@ -86,6 +86,6 @@ dmg:
 # Pattern: HyperIdle-0.0.1-arm64.dmg / HyperIdle-0.0.1-x64.dmg
 artifactName: "${productName}-${version}-${arch}.${ext}"
 
-# No auto-update server — distribution is via Homebrew only (v1).
+# No auto-update server — distribution is via GitHub Releases; stable releases also go to Homebrew.
 # @lore: publish null — CI also omits --publish; both are required to prevent an accidental release
 publish: null

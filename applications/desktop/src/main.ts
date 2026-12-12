@@ -31,6 +31,7 @@ import { resolveMigrationsFolder, runMigrations } from "./migrate.js";
 import { keepPersonKey, readPersonKey } from "./safe-credentials.js";
 import { cancelSignIn, type Provider, SignInCancelled, signIn } from "./sign-in.js";
 import { registerSpeechHandlers } from "./speech.js";
+import { checkForUpdate } from "./update-check/index.js";
 import { guardContents } from "./window-guard.js";
 
 /** Current runner child process; updated each time forkRunner succeeds. */
@@ -981,5 +982,42 @@ async function startApp(): Promise<void> {
 		const apiKey = readOrGenerateApiKey(secretsPath);
 		log("startApp booting local mode");
 		await bootLocalMode(ctx, apiKey);
+	}
+
+	if (app.isPackaged && process.platform === "darwin" && Notification.isSupported()) {
+		void notifyIfUpdateAvailable(app.getVersion(), userDataDir);
+	}
+}
+
+// Keep the notification alive while macOS can still deliver its click event.
+let updateNotice: Notification | undefined;
+
+async function notifyIfUpdateAvailable(currentVersion: string, stateDir: string): Promise<void> {
+	try {
+		const result = await checkForUpdate(currentVersion, stateDir);
+		if (!result) return;
+
+		updateNotice = new Notification({
+			title: "HyperIdle update available",
+			body: `Version ${result.version} is ready. Click to download.`,
+			silent: true,
+		});
+		updateNotice.once("click", () => {
+			void shell.openExternal(result.downloadUrl).catch((error) => {
+				log("Could not open update download", { error: String(error) });
+			});
+			updateNotice = undefined;
+		});
+		updateNotice.once("close", () => {
+			updateNotice = undefined;
+		});
+		updateNotice.once("failed", (_event, error) => {
+			log("Could not show update notification", { error });
+			updateNotice = undefined;
+		});
+		updateNotice.show();
+	} catch (error) {
+		updateNotice = undefined;
+		log("Could not show update notification", { error: String(error) });
 	}
 }

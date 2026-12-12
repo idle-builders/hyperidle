@@ -1,7 +1,7 @@
 name: Desktop Release — Distribute
 
 # Triggered when a release is published on this repo (by the local release script).
-# Downloads the signed+notarized DMG from this release, computes its sha256,
+# Downloads the signed+notarized DMGs from this release, computes their checksums,
 # and updates the Homebrew tap. Runs on ubuntu — no macOS minutes needed.
 on:
   # Direct trigger for manual/local PAT-published releases (back-compat).
@@ -44,28 +44,29 @@ jobs:
           esac
           echo "Distributing HyperIdle v$VERSION"
 
-      - name: Download DMG from this release
+      - name: Download and checksum DMGs
+        id: sha
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
         run: |
-          VERSION="${{ steps.release.outputs.version }}"
-          DMG_NAME="HyperIdle-${VERSION}-arm64.dmg"
-
-          gh release download "${{ steps.release.outputs.tag }}" \
-            --repo "${{ github.repository }}" \
-            --pattern "$DMG_NAME" \
-            --dir .
-
-          echo "Downloaded: $DMG_NAME ($(du -sh "$DMG_NAME" | cut -f1))"
-
-      - name: Compute sha256 checksum
-        id: sha
-        run: |
-          VERSION="${{ steps.release.outputs.version }}"
-          DMG_NAME="HyperIdle-${VERSION}-arm64.dmg"
-          ARM64_SHA=$(sha256sum "$DMG_NAME" | cut -d' ' -f1)
+          set -euo pipefail
+          # arm64 is always required.
+          ARM64_DMG="HyperIdle-${VERSION}-arm64.dmg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ARM64_DMG" --dir .
+          ARM64_SHA=$(sha256sum "$ARM64_DMG" | cut -d' ' -f1)
           echo "arm64_sha=${ARM64_SHA}" >> "$GITHUB_OUTPUT"
-          echo "SHA256: ${ARM64_SHA}"
+          echo "arm64 SHA256: ${ARM64_SHA}"
+          # x64 is optional until __scripts__/release.sh is updated to build it.
+          X64_DMG="HyperIdle-${VERSION}-x64.dmg"
+          if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$X64_DMG" --dir . 2>/dev/null; then
+            X64_SHA=$(sha256sum "$X64_DMG" | cut -d' ' -f1)
+            echo "x64_sha=${X64_SHA}" >> "$GITHUB_OUTPUT"
+            echo "x64 SHA256: ${X64_SHA}"
+          else
+            echo "x64 DMG not present — release.sh not yet updated for x64"
+          fi
 
       - name: Dispatch cask update to Homebrew tap
         if: steps.release.outputs.prerelease == 'false'
@@ -77,5 +78,6 @@ jobs:
           client-payload: |
             {
               "version": "${{ steps.release.outputs.version }}",
-              "arm64_sha256": "${{ steps.sha.outputs.arm64_sha }}"
+              "arm64_sha256": "${{ steps.sha.outputs.arm64_sha }}",
+              "x64_sha256": "${{ steps.sha.outputs.x64_sha }}"
             }
