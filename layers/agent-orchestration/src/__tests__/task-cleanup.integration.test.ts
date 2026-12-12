@@ -212,9 +212,9 @@ describe("cleanupFinishedTaskWorktrees", () => {
 		const afterWorktrees = execSync("git worktree list", { cwd: repoPath, encoding: "utf8" });
 		expect(afterWorktrees).not.toContain(mountAt);
 		// Branch with commits is kept.
-		expect(
-			execSync("git branch --list 'agent/*'", { cwd: repoPath, encoding: "utf8" }),
-		).toContain("agent/task-with-work");
+		expect(execSync("git branch --list 'agent/*'", { cwd: repoPath, encoding: "utf8" })).toContain(
+			"agent/task-with-work",
+		);
 	});
 
 	test("second cleanup call is a no-op after first cleanup succeeds", async ({ db, runnerDb }) => {
