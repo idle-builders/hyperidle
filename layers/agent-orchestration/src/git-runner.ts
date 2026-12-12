@@ -57,8 +57,7 @@ interface GitRunner {
 	 * True when the branch has commits that are not reachable from any other ref
 	 * in the repository. Returns false when the branch does not exist.
 	 *
-	 * @lore: branchHasUniqueCommits — `--exclude=refs/heads/<branch> --all` isolates commits
-	 *   reachable only from this branch; a fresh agent branch with no work reads count=0
+	 * @lore: branchHasUniqueCommits — `--exclude=refs/heads/<branch> --all` leaves only commits unique to this branch; count=0 means no agent work
 	 */
 	branchHasUniqueCommits(branch: string): Promise<boolean>;
 	/**
@@ -320,8 +319,7 @@ export function createGitRunner(repoPath: string): GitRunner {
 		},
 		async branchHasUniqueCommits(branch: string): Promise<boolean> {
 			if (branch.startsWith("-")) return false;
-			// @lore: branchHasUniqueCommits — `--exclude` must immediately precede `--all`;
-			//   counts commits in `branch` not reachable from any other ref in the repo
+			// @lore: branchHasUniqueCommits — `--exclude` must immediately precede `--all`; counts commits in `branch` not reachable from any other ref in the repo
 			const result = await run(
 				[
 					"rev-list",
