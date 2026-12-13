@@ -64,7 +64,13 @@ describe("pendingAgentMention — real program mention shape", () => {
 		// Run-row exists (created when message was sent) but runner has no live WS connection
 		const p = people([
 			{ id: "human-1", name: "Alice", human: true },
-			{ id: "run-uuid-1", name: "Claude for Alice", run: true, runnerConnected: false, program: "claude" },
+			{
+				id: "run-uuid-1",
+				name: "Claude for Alice",
+				run: true,
+				runnerConnected: false,
+				program: "claude",
+			},
 		]);
 		expect(pendingAgentMention(msgs, p)).toEqual({
 			displayName: "claude",
@@ -89,7 +95,13 @@ describe("pendingAgentMention — real program mention shape", () => {
 		// Runner is live-connected as this run-row agent
 		const p = people([
 			{ id: "human-1", name: "Alice", human: true },
-			{ id: "run-uuid-1", name: "Claude for Alice", run: true, runnerConnected: true, program: "claude" },
+			{
+				id: "run-uuid-1",
+				name: "Claude for Alice",
+				run: true,
+				runnerConnected: true,
+				program: "claude",
+			},
 		]);
 		expect(pendingAgentMention(msgs, p)).toEqual({ displayName: "claude", why: "" });
 	});

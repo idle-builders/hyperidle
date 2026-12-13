@@ -331,9 +331,7 @@ export function pendingAgentMention(
 		if (!mentioned || mentioned.human) continue;
 		// For run-rows: show why based on live runner connection (from WsConnectionHub via search_users).
 		if (mentioned.run) {
-			const why = mentioned.runnerConnected
-				? ""
-				: "Open the HyperIdle app to let it reply.";
+			const why = mentioned.runnerConnected ? "" : "Open the HyperIdle app to let it reply.";
 			return { displayName: r.displayName, why };
 		}
 		// Named agent (not a run-row): just show waiting with no explanation.
