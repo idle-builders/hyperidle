@@ -12,7 +12,6 @@ import { AppFrame } from "./Apps";
 import { call, type InputOf } from "./api";
 import { activeFormat, addFormat, DocEditor, useDocText } from "./DocEditor";
 import {
-	bodyLeadsWithTitle,
 	changeAt,
 	changeOf,
 	commentsOf,
@@ -1001,8 +1000,6 @@ export function Think({ id }: { id: string }) {
 								}}
 							/>
 						</div>
-					) : bodyLeadsWithTitle(doc?.title ?? "", text.editor?.state.doc) ? (
-						doc?.icon && <div className="page-title">{doc.icon}</div>
 					) : (
 						<h1 className="page-title">
 							{doc?.icon && `${doc.icon} `}

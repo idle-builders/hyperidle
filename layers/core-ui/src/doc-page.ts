@@ -6,8 +6,6 @@ import {
 	type ProposedChange,
 	type Task,
 } from "@hyperidle/domain-model";
-import type { Node } from "@tiptap/pm/model";
-
 /**
  * How the document page reads its comments out of the document's thread. A comment is the
  * messages that share one pin on the document's text; the newest message's pin is what it covers
@@ -170,17 +168,6 @@ export function tasksIn(
 		if (home) placed.set(home.id, [...(placed.get(home.id) ?? []), task]);
 	}
 	return placed;
-}
-
-/** True when the first rendered block is an H1 with the document title as its text. */
-export function bodyLeadsWithTitle(title: string, body: Node | undefined): boolean {
-	const first = body?.firstChild;
-	return (
-		title !== "" &&
-		first?.type.name === "heading" &&
-		first.attrs.level === 1 &&
-		first.textContent === title
-	);
 }
 
 /** Every discipline someone has or a document is marked for, once each, ignoring case. */

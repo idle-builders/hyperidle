@@ -221,6 +221,20 @@ function visibleAncestors(
 }
 
 /**
+ * Strips a leading `# Title` heading from a markdown body when the heading
+ * text matches the document title exactly. The title is stored separately;
+ * repeating it as the first heading in the body is redundant and produces a
+ * visible duplicate when the page renders the title unconditionally.
+ */
+function stripLeadingTitleHeading(body: string, title: string): string {
+	if (!title) return body;
+	const heading = `# ${title}`;
+	if (body === heading) return "";
+	if (body.startsWith(`${heading}\n`)) return body.slice(heading.length).replace(/^\n+/, "");
+	return body;
+}
+
+/**
  * Builds the `DocumentView` for an already-loaded row. Counts nothing —
  * `open_document.run` is the visibility check plus this plus `bumpRead`;
  * `edit_document.run` calls this directly on the row it just wrote, so
@@ -599,8 +613,10 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 		}
 
 		const effectiveTitle = input.title ?? prev?.title ?? "";
-		const effectiveBody = input.body ?? prev?.body ?? "";
 		const effectiveFormat = input.format ?? prev?.format ?? "markdown";
+		const rawBody = input.body ?? prev?.body ?? "";
+		const effectiveBody =
+			effectiveFormat !== "html" ? stripLeadingTitleHeading(rawBody, effectiveTitle) : rawBody;
 		const effectiveStatus = input.status ?? prev?.status ?? "proposed";
 		// Explicit only — never inherited from a parent folder (founder ruling).
 		const effectiveDiscipline =

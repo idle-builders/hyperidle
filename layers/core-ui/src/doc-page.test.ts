@@ -1,10 +1,7 @@
 /** How the document page reads its comments out of the thread and finds their text again. */
 import type { Message, Task } from "@hyperidle/domain-model";
-import { getSchema } from "@tiptap/core";
-import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
 import {
-	bodyLeadsWithTitle,
 	changeAt,
 	commentsOf,
 	type DocComment,
@@ -205,33 +202,5 @@ describe("the disciplines in use", () => {
 				[{ discipline: "growth" }, { discipline: "Support" }],
 			),
 		).toEqual(["engineering", "Growth", "Support"]);
-	});
-});
-
-describe("bodyLeadsWithTitle", () => {
-	const schema = getSchema([StarterKit]);
-	const title = "How we onboard";
-	const heading = (words: string, level = 1) =>
-		schema.node("heading", { level }, schema.text(words));
-	const paragraph = schema.node("paragraph", null, schema.text("Some text."));
-
-	it.each([
-		["body starts with matching H1", [heading(title), paragraph], true],
-		[
-			"body starts with a matching bold H1",
-			[schema.node("heading", { level: 1 }, schema.text(title, [schema.mark("bold")]))],
-			true,
-		],
-		["body starts with different H1", [heading("Introduction"), paragraph], false],
-		["body starts with H2 matching title", [heading(title, 2)], false],
-		["body has text before the H1", [paragraph, heading(title)], false],
-		[
-			"body starts with a code block matching the Markdown for the title",
-			[schema.node("codeBlock", null, schema.text(`# ${title}`))],
-			false,
-		],
-		["body is empty", [schema.node("paragraph")], false],
-	])("%s", (_label, blocks, expected) => {
-		expect(bodyLeadsWithTitle(title, schema.node("doc", null, blocks))).toBe(expected);
 	});
 });

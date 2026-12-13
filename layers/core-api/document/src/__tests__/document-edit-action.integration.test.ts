@@ -1089,3 +1089,56 @@ describe("edit_document — the icon, and who follows", () => {
 		expect(view.ok && view.data.followers).toBe(2);
 	});
 });
+
+describe("edit_document — leading title heading stripped from body", () => {
+	test("body starting with an H1 equal to the title does not store that heading", async ({
+		db,
+	}) => {
+		await seedUser(db, "writer-strip-1");
+		const edit = editAction(writeDeps());
+		const ctx = ctxFor(db, "writer-strip-1");
+
+		const result = await edit.run(ctx, {
+			id: "doc-strip-1",
+			title: "How we onboard",
+			body: "# How we onboard\n\nBody text",
+		});
+
+		expect(result.ok && result.data.document.body).toBe("Body text");
+	});
+
+	test("body starting with a different H1 is stored unchanged", async ({ db }) => {
+		await seedUser(db, "writer-strip-2");
+		const edit = editAction(writeDeps());
+		const ctx = ctxFor(db, "writer-strip-2");
+
+		const result = await edit.run(ctx, {
+			id: "doc-strip-2",
+			title: "How we onboard",
+			body: "# Introduction\n\nBody text",
+		});
+
+		expect(result.ok && result.data.document.body).toBe("# Introduction\n\nBody text");
+	});
+
+	test("body starting with an H1 equal to the title on an edit is stripped", async ({ db }) => {
+		await seedUser(db, "writer-strip-3");
+		const edit = editAction(writeDeps());
+		const ctx = ctxFor(db, "writer-strip-3");
+
+		const created = await edit.run(ctx, {
+			id: "doc-strip-3",
+			title: "Deploy rule",
+			body: "Details here",
+		});
+		expect(created.ok).toBe(true);
+		if (!created.ok) throw new Error("expected success");
+
+		const updated = await edit.run(ctx, {
+			id: "doc-strip-3",
+			body: "# Deploy rule\n\nRevised details",
+		});
+
+		expect(updated.ok && updated.data.document.body).toBe("Revised details");
+	});
+});
