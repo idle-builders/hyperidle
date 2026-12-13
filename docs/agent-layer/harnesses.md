@@ -32,6 +32,14 @@ The descriptor describes the harness only. What an agent can reach through conne
 
 The adapter pool (`layers/agent-execution/harness-registry/src/adapter-pool.ts`) selects the least-loaded eligible adapter with an open slot. A configured harness type restricts the selection.
 
+## The person's own setup
+
+HyperIdle is the coordination layer on top of these programs, not a replacement for how they are set up. A run loads everything the person installed outside HyperIdle — plugins, skills, settings, tool servers, global instructions — as in their own terminal, and HyperIdle adds its own pieces (its MCP server, the return hook) on top.
+
+- **Owner's login** (the default): the run uses the person's own harness home — `~/.claude` (or `CLAUDE_CONFIG_DIR`), `~/.codex` (or `CODEX_HOME`), `~/.config/opencode` (or `XDG_CONFIG_HOME` and opencode's config variables), `~/.cursor` (or `CURSOR_CONFIG_DIR`). Its history lands there too, like any terminal session.
+- **Agent's own login** (claude, codex): the run uses a login folder in the agent's space (`<agentSpace>/.claude` or `<agentSpace>/.codex`) holding the agent's own credentials, with the person's setup linked in from their harness home (`layers/agent-execution/harness-registry/src/person-setup.ts`). An entry the agent's folder already holds stays the agent's own. Claude keeps user MCP servers in the same file as the signed-in account, so the person's servers reach an own-login claude run as an extra `--mcp-config` file instead.
+- A run gets a fixed set of environment variables, not the person's whole shell. A tool that needs another variable from the shell does not see it.
+
 ## The four families
 
 ### `codex` (OpenAI Codex CLI)
@@ -42,7 +50,7 @@ Auth: `native_cli_login` → `codex login`. Discovery: `codex --version`; `codex
 
 **MCP delivery:** MCP server config is passed as `-c` flags at spawn (`mcp_servers.hyperidle.url`, `bearer_token_env_var`, `default_tools_approval_mode`). The token is delivered via `HYPERIDLE_MCP_TOKEN` env var (never inline).
 
-**Return enforcement:** `settings-codex` — in-process gate. The adapter calls the return-status bridge after each `turn/completed` event. `CODEX_HOME` is always a folder in the agent's space: `<agentSpace>/.codex` for its own login, or `<agentSpace>/.codex-owner` for the owner's login. The owner-login folder links to the owner's `auth.json` and keeps the agent's own codex history, so a run signs in as the owner but never loads the owner's plugins, tool servers or settings from `~/.codex`.
+**Return enforcement:** `settings-codex` — in-process gate. The adapter calls the return-status bridge after each `turn/completed` event.
 
 ### `claude-code` (Claude Code CLI)
 

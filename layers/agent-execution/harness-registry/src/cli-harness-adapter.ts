@@ -28,6 +28,7 @@ import { isRequiredReturnAction } from "@hyperidle/harness-protocol";
 import type { EnforcementRegistry } from "./enforcement-registry.js";
 import { normalizeHarnessEvent, preMapClaudeEvent } from "./harness-event-normalization.js";
 import { modelOptionArgv } from "./model-options.js";
+import { linkPersonSetup, personClaudeMcpFile } from "./person-setup.js";
 
 // @lore: preMapClaudeEvent — per-line in parseStdoutLine when dialect==claude-stream-json; applied here only, not in normalizeHarnessEvent
 
@@ -260,6 +261,19 @@ function buildSandboxedEnv(
 	return env;
 }
 
+/**
+ * Prepares the agent's own claude login folder with the person's setup and returns it,
+ * adding the person's user MCP servers to `args`' `--mcp-config` list.
+ */
+function ownClaudeHome(agentSpacePath: string, args: string[]): string {
+	const home = path.join(agentSpacePath, ".claude");
+	linkPersonSetup("claude", home);
+	const personMcp = personClaudeMcpFile(home);
+	const flag = args.indexOf("--mcp-config");
+	if (personMcp && flag >= 0) args.splice(flag + 1, 0, personMcp);
+	return home;
+}
+
 let nextId = 1;
 
 // ── Process-exit backstop ───────────────────────────────────────────────────
@@ -483,34 +497,14 @@ export class CliHarnessAdapter implements HarnessAdapter {
 
 		// @lore: no API key injection — harness authenticates itself; an injected key can shadow the person's existing login
 
-		// ── Login-based config dir injection.
-		//
-		// "own" login: agent's isolated dir inside its space (CLAUDE_CONFIG_DIR for claude).
-		// "owner" login (or no agentSpace): default dir unchanged — no env var injected.
-		//
-		// @lore: CLAUDE_CONFIG_DIR — isolates claude's config for "own" login; owner login uses default ~/.claude
+		// The owner's login runs from the person's own claude home; "own" login from the
+		// agent's login folder, with the person's setup linked in.
 		let extraArgs: string[] = [];
 		if (config.agentSpace?.login === "own" && this.config.binary === "claude") {
-			const ownClaudeDir = path.join(config.agentSpace.path, ".claude");
-			fs.mkdirSync(ownClaudeDir, { recursive: true });
-			resolvedEnvMap.CLAUDE_CONFIG_DIR = ownClaudeDir;
+			resolvedEnvMap.CLAUDE_CONFIG_DIR = ownClaudeHome(config.agentSpace.path, resolvedArgs);
 		}
 
-		// ── Per-session opencode gate env injection.
-		//
-		// XDG_CONFIG_HOME isolates opencode's config dir so the return-signal plugin
-		// in <sandbox>/.opencode/ loads while the user's global plugins do not.
-		//
 		if (this.config.binary === "opencode") {
-			// Always inject XDG_CONFIG_HOME for opencode, so the user's global
-			// ~/.config/opencode plugins and config cannot reach into the session.
-			const xdgConfigDir = path.join(config.sandboxPath, ".hyperidle", "opencode-xdg-config");
-			try {
-				fs.mkdirSync(xdgConfigDir, { recursive: true });
-				resolvedEnvMap.XDG_CONFIG_HOME = xdgConfigDir;
-			} catch {
-				// sandbox dir not yet created (test harness with fake path) — skip XDG isolation
-			}
 			// @lore: OPENCODE_PERMISSION — without it opencode asks before each tool call; non-TTY auto-rejects every tool; {"*":"allow"} grants non-interactive approval
 			resolvedEnvMap.OPENCODE_PERMISSION = '{"*":"allow"}';
 		}
@@ -895,20 +889,13 @@ export class CliHarnessAdapter implements HarnessAdapter {
 					...(model ? ["--model", model] : []),
 					"--mcp-config",
 					".mcp.json",
-					"--strict-mcp-config",
 					"--permission-mode",
 					"bypassPermissions",
 					"--settings",
 					".claude/settings.json",
 				];
 				if (config.agentSpace?.login === "own") {
-					const ownClaudeDir = path.join(config.agentSpace.path, ".claude");
-					try {
-						fs.mkdirSync(ownClaudeDir, { recursive: true });
-					} catch {
-						/* sandbox may not exist */
-					}
-					extraEnv.CLAUDE_CONFIG_DIR = ownClaudeDir;
+					extraEnv.CLAUDE_CONFIG_DIR = ownClaudeHome(config.agentSpace.path, args);
 				}
 				break;
 			}
@@ -933,7 +920,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 				break;
 			}
 			case "opencode": {
-				// opencode run <msg> --dir <sandbox> --format json --pure [--model <m>]
+				// opencode run <msg> --dir <sandbox> --format json [--model <m>]
 				//   --session <id>
 				// @lore: opencode-dir-pairing — --dir must match start-time usage; mixing (--dir at start, no --dir at resume) hangs forever with zero output
 				args = [
@@ -943,7 +930,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 					sandboxPath,
 					"--format",
 					"json",
-					"--pure",
 					...(model ? ["--model", model] : []),
 					"--session",
 					nativeSessionId,

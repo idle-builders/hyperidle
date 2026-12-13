@@ -507,57 +507,60 @@ async function spawnedWith(
 	return captured;
 }
 
-describe("buildArgs agent-run overrides", () => {
-	test("notify=[] and approvals_reviewer overrides are always present", async () => {
-		const { args } = await spawnedWith(BASE_CONFIG);
-
-		const cPairs: string[] = [];
-		for (let i = 0; i < args.length - 1; i++) {
-			if (args[i] === "-c") cPairs.push(args[i + 1] ?? "");
-		}
-
-		expect(cPairs).toContain("notify=[]");
-		expect(cPairs).toContain('approvals_reviewer="user"');
-	});
-});
-
 describe("codex home per login", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
 	});
 
-	test.each([
-		{ login: "owner" as const, dir: ".codex-owner", linksOwnerAuth: true },
-		{ login: "own" as const, dir: ".codex", linksOwnerAuth: false },
-	])("$login login runs codex from <space>/$dir", async ({ login, dir, linksOwnerAuth }) => {
-		const ownerHome = tempDir("codex-owner-home-");
-		fs.writeFileSync(path.join(ownerHome, "auth.json"), "{}");
-		vi.stubEnv("CODEX_HOME", ownerHome);
+	test("owner login runs codex from the person's own codex home", async () => {
+		const personHome = tempDir("codex-person-home-");
+		vi.stubEnv("CODEX_HOME", personHome);
 		const space = tempDir("codex-space-");
 
-		const { env } = await spawnedWith({ ...BASE_CONFIG, agentSpace: { path: space, login } });
+		const { args, env } = await spawnedWith({
+			...BASE_CONFIG,
+			agentSpace: { path: space, login: "owner" },
+		});
 
-		expect(env.CODEX_HOME).toBe(path.join(space, dir));
-		const authPath = path.join(space, dir, "auth.json");
-		const linked = fs.existsSync(authPath) && fs.lstatSync(authPath).isSymbolicLink();
-		expect(linked).toBe(linksOwnerAuth);
-		expect(linked ? fs.readlinkSync(authPath) : null).toBe(
-			linksOwnerAuth ? path.join(ownerHome, "auth.json") : null,
-		);
+		expect(env.CODEX_HOME).toBe(personHome);
+		expect(args.filter((arg) => /^(notify|approvals_reviewer)=/.test(arg))).toEqual([]);
 	});
 
-	test("an owner home whose auth.json was replaced is linked to the owner's login again", async () => {
-		const ownerHome = tempDir("codex-owner-home-");
-		fs.writeFileSync(path.join(ownerHome, "auth.json"), "{}");
-		vi.stubEnv("CODEX_HOME", ownerHome);
+	test("own login runs codex from <space>/.codex with the person's setup linked in, not their login", async () => {
+		const personHome = tempDir("codex-person-home-");
+		fs.writeFileSync(path.join(personHome, "auth.json"), "{}");
+		fs.writeFileSync(path.join(personHome, "config.toml"), "");
+		fs.mkdirSync(path.join(personHome, "skills"));
+		fs.writeFileSync(path.join(personHome, "hooks.json"), "{}");
+		fs.writeFileSync(path.join(personHome, "AGENTS.override.md"), "owner instructions");
+		vi.stubEnv("CODEX_HOME", personHome);
 		const space = tempDir("codex-space-");
-		fs.mkdirSync(path.join(space, ".codex-owner"));
-		fs.writeFileSync(path.join(space, ".codex-owner", "auth.json"), "stale");
+		const agentHome = path.join(space, ".codex");
+		fs.mkdirSync(agentHome);
+		fs.writeFileSync(path.join(agentHome, "auth.json"), "agent login");
+		fs.writeFileSync(path.join(space, "agent-hooks.json"), "{}");
+		fs.symlinkSync("../agent-hooks.json", path.join(agentHome, "hooks.json"));
 
-		await spawnedWith({ ...BASE_CONFIG, agentSpace: { path: space, login: "owner" } });
+		const { env } = await spawnedWith({
+			...BASE_CONFIG,
+			agentSpace: { path: space, login: "own" },
+		});
 
-		expect(fs.readlinkSync(path.join(space, ".codex-owner", "auth.json"))).toBe(
-			path.join(ownerHome, "auth.json"),
-		);
+		expect(env.CODEX_HOME).toBe(agentHome);
+		expect({
+			config: fs.readlinkSync(path.join(agentHome, "config.toml")),
+			skills: fs.readlinkSync(path.join(agentHome, "skills")),
+			auth: fs.readFileSync(path.join(agentHome, "auth.json"), "utf-8"),
+			override: fs.readlinkSync(path.join(agentHome, "AGENTS.override.md")),
+			hooks: fs.readlinkSync(path.join(agentHome, "hooks.json")),
+			entries: fs.readdirSync(agentHome).sort(),
+		}).toEqual({
+			config: path.join(personHome, "config.toml"),
+			skills: path.join(personHome, "skills"),
+			auth: "agent login",
+			override: path.join(personHome, "AGENTS.override.md"),
+			hooks: "../agent-hooks.json",
+			entries: ["AGENTS.override.md", "auth.json", "config.toml", "hooks.json", "skills"],
+		});
 	});
 });

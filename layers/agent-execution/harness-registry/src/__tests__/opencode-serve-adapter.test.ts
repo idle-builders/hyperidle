@@ -5,10 +5,7 @@
 
 import type { ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { OpenCodeServeAdapter } from "../opencode-serve-adapter.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -162,14 +159,8 @@ function makeFakeFetch(sseStream: FakeSseStream) {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe("OpenCodeServeAdapter", () => {
-	let xdgCfgDir: string;
-
-	beforeEach(() => {
-		xdgCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-test-cfg-"));
-	});
-
 	afterEach(() => {
-		fs.rmSync(xdgCfgDir, { recursive: true, force: true });
+		vi.unstubAllEnvs();
 		vi.restoreAllMocks();
 	});
 
@@ -181,7 +172,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig({ instruction: "say HELLO" }));
@@ -213,7 +203,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -254,7 +243,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -297,7 +285,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -337,7 +324,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -386,7 +372,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -423,7 +408,6 @@ describe("OpenCodeServeAdapter", () => {
 			const adapter = new OpenCodeServeAdapter({
 				spawnFn: makeFakeSpawn(),
 				fetchFn: makeFakeFetch(sseStream) as typeof globalThis.fetch,
-				xdgConfigHome: xdgCfgDir,
 			});
 			const handle = await adapter.startSession(makeConfig());
 
@@ -450,7 +434,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -493,7 +476,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -532,7 +514,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(
@@ -563,7 +544,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -579,7 +559,7 @@ describe("OpenCodeServeAdapter", () => {
 	});
 
 	test("getCapabilities returns sdk-inprocess and opencode-json", () => {
-		const adapter = new OpenCodeServeAdapter({ xdgConfigHome: xdgCfgDir });
+		const adapter = new OpenCodeServeAdapter();
 		const caps = adapter.getCapabilities();
 		expect(caps.returnEnforcement).toBe("sdk-inprocess");
 		expect(caps.cliMcpDialect).toBe("opencode-json");
@@ -594,7 +574,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -639,7 +618,6 @@ describe("OpenCodeServeAdapter", () => {
 			const adapter = new OpenCodeServeAdapter({
 				spawnFn: fakeSpawn,
 				fetchFn: plainFetch as typeof globalThis.fetch,
-				xdgConfigHome: xdgCfgDir,
 				// Short timeout so the test does not wait for the 2s default
 				abortTimeoutMs: 100,
 			});
@@ -666,7 +644,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		await adapter.startSession(makeConfig({ selectedModel: "openrouter/z-ai/glm-4.7-flash" }));
@@ -728,7 +705,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fetchFn as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(
@@ -758,7 +734,11 @@ describe("OpenCodeServeAdapter", () => {
 		expect(adapter.getForceReturnCount("test-session-1")).toBeGreaterThanOrEqual(1);
 	});
 
-	test("spawn receives isolated XDG env — no full-env leak", async () => {
+	test("spawn runs opencode from the person's own config home — no full-env leak", async () => {
+		vi.stubEnv("XDG_CONFIG_HOME", "/home/person/.config");
+		vi.stubEnv("OPENCODE_CONFIG", "/home/person/opencode.json");
+		vi.stubEnv("OPENCODE_CONFIG_DIR", "/home/person/opencode");
+		vi.stubEnv("OPENCODE_CONFIG_CONTENT", '{"theme":"system"}');
 		const sseStream = new FakeSseStream();
 		const fakeFetch = makeFakeFetch(sseStream);
 
@@ -783,13 +763,16 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn as unknown as typeof spawn,
 			fetchFn: fakeFetch as typeof globalThis.fetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		await adapter.startSession(makeConfig());
 
-		// XDG_CONFIG_HOME must be the isolated dir; XDG_DATA_HOME is passed through from process.env
-		expect(capturedEnv?.XDG_CONFIG_HOME).toBe(xdgCfgDir);
+		expect(capturedEnv).toMatchObject({
+			XDG_CONFIG_HOME: "/home/person/.config",
+			OPENCODE_CONFIG: "/home/person/opencode.json",
+			OPENCODE_CONFIG_DIR: "/home/person/opencode",
+			OPENCODE_CONFIG_CONTENT: '{"theme":"system"}',
+		});
 		expect(capturedEnv?.OPENCODE_PERMISSION).toBe('{"*":"allow"}');
 
 		// Env must not contain random process env keys (no full-env passthrough)
@@ -800,6 +783,11 @@ describe("OpenCodeServeAdapter", () => {
 			"OPENROUTER_API_KEY",
 			"XDG_DATA_HOME",
 			"XDG_CONFIG_HOME",
+			"XDG_CACHE_HOME",
+			"XDG_STATE_HOME",
+			"OPENCODE_CONFIG",
+			"OPENCODE_CONFIG_DIR",
+			"OPENCODE_CONFIG_CONTENT",
 			"OPENCODE_PERMISSION",
 		];
 		const leakedKeys = Object.keys(process.env).filter(
@@ -833,7 +821,6 @@ describe("OpenCodeServeAdapter", () => {
 		const adapter = new OpenCodeServeAdapter({
 			spawnFn: fakeSpawn,
 			fetchFn: fakeFetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -890,7 +877,6 @@ describe("OpenCodeServeAdapter", () => {
 			spawnFn: makeFakeSpawn(19808),
 			killFn: killSpy,
 			fetchFn: fakeFetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle1 = await adapter.startSession(makeConfig({ sessionId: "s1" }));
@@ -983,7 +969,6 @@ describe("OpenCodeServeAdapter", () => {
 			spawnFn: fakeSpawn,
 			killFn: killSpy,
 			fetchFn: fakeFetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		// Session 1: start, run, end — this kills server 1.
@@ -1025,7 +1010,6 @@ describe("OpenCodeServeAdapter", () => {
 			spawnFn: makeFakeSpawn(),
 			fetchFn: fakeFetch,
 			killFn: kill,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(
@@ -1056,7 +1040,6 @@ describe("OpenCodeServeAdapter", () => {
 					? Promise.resolve(new Response(null, { status: 503 }))
 					: fetch(url, init),
 			killFn: kill,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		await expect(adapter.startSession(makeConfig())).rejects.toThrow("HTTP 503");
@@ -1102,7 +1085,6 @@ describe("OpenCodeServeAdapter", () => {
 			spawnFn: makeFakeSpawn(),
 			fetchFn: fetchFn as typeof globalThis.fetch,
 			killFn: vi.fn(),
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(
@@ -1135,7 +1117,6 @@ describe("OpenCodeServeAdapter", () => {
 			spawnFn: makeFakeSpawn(),
 			fetchFn: fetch,
 			killFn: vi.fn(),
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const first = adapter.startSession(makeConfig()).catch((error: unknown) => error);
@@ -1163,7 +1144,6 @@ describe("OpenCodeServeAdapter", () => {
 				return fetch(url, init);
 			},
 			killFn: vi.fn(),
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(
@@ -1194,7 +1174,6 @@ describe("OpenCodeServeAdapter", () => {
 			fetchFn: (url, init) =>
 				String(init?.body).includes("answer") ? answerResponse.promise : fetch(url, init),
 			killFn: vi.fn(),
-			xdgConfigHome: xdgCfgDir,
 		});
 		let waiting = true;
 		const handle = await adapter.startSession({ ...makeConfig(), holdOpen: () => waiting });
@@ -1236,7 +1215,6 @@ describe("OpenCodeServeAdapter", () => {
 				return fetch(url, init);
 			},
 			killFn: vi.fn(),
-			xdgConfigHome: xdgCfgDir,
 		});
 		const handle = await adapter.startSession({
 			...makeConfig({
@@ -1278,7 +1256,6 @@ describe("OpenCodeServeAdapter", () => {
 				return fetch(url, init);
 			},
 			killFn: vi.fn(),
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle = await adapter.startSession(makeConfig());
@@ -1324,7 +1301,6 @@ describe("OpenCodeServeAdapter", () => {
 				spawnFn: spawnFn as unknown as typeof spawn,
 				killFn,
 				fetchFn,
-				xdgConfigHome: xdgCfgDir,
 			});
 			const held = await adapter.startSession({
 				...makeConfig({ sandboxPath: "/waiting" }),
@@ -1417,7 +1393,6 @@ describe("OpenCodeServeAdapter", () => {
 			spawnFn: fakeSpawn,
 			killFn: killSpy,
 			fetchFn: fakeFetch,
-			xdgConfigHome: xdgCfgDir,
 		});
 
 		const handle1 = await adapter.startSession(makeConfig({ sessionId: "s1" }));

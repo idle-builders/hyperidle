@@ -24,7 +24,6 @@ export const RESERVED_SPACE_NAMES = new Set([
 	"conversations",
 	"tasks",
 	"subscriptions",
-	".codex-owner",
 	".git",
 	...SANDBOX_SCAFFOLDING_PATHS.map((name) => name.toLowerCase()),
 ]);
