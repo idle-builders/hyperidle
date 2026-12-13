@@ -40,7 +40,7 @@ The page shows how the plugin stands and what it adds: its agents, skills, reaso
 
 ## When something is off
 
-**Nothing is happening on a task.** Open the task. If it says **On hold** or **Stopped**, press **Take off hold** or **Start again** in its box. Open the owner's page. If it says **Paused**, press **Let it work**. Make sure the desktop app that runs the agent is running and its agent program is signed in.
+**Nothing is happening on a task.** Open the task. If it says **On hold** or **Stopped**, press **Take off hold** or **Start again** in its box. If one of your named agents or a named team agent owns the task, open its page. If it says **Paused**, press **Let it work**. Make sure the desktop app that runs the agent is running and its agent program is signed in.
 
 **An agent is stuck.** Look for **Stuck** near the top of your Conversations list. Open the thread and answer the question.
 
