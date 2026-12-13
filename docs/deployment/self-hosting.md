@@ -29,7 +29,11 @@ The app asks the provider to let the person pick an account (`prompt=select_acco
 
 Serve the server behind HTTPS (a proxy or tunnel); the server itself speaks plain HTTP.
 
+The [integration test](../../applications/desktop/__tests__/join-oidc-flow.integration.test.ts) runs the desktop sign-in client, loopback callback, and server join for two people against a local test provider. The Auth0 and Zitadel setup steps below come from their documentation. Live provider setup and the desktop UI still need a manual run.
+
 ### Provider setup: Auth0
+
+Auth0 classifies the desktop loopback callback as non-verifiable. Depending on your tenant settings and the sign-in flow, Auth0 may ask teammates to confirm that they want to open HyperIdle. If prompted, confirm to return to the desktop app. [Auth0 callback confirmation](https://auth0.com/docs/secure/security-guidance/measures-against-app-impersonation)
 
 Start with an [Auth0 free tenant](https://auth0.com/pricing).
 
@@ -55,12 +59,11 @@ Use a [free Zitadel Cloud instance](https://zitadel.com/pricing) or a [self-host
 
 1. Create a Zitadel instance (self-hosted or cloud) and open the management console.
 2. Create a **Project** (or use an existing one).
-3. Inside the project, click **New** in the Applications section. Enter a name and choose **Native**.
-4. Select **PKCE** as the authentication method. Click **Continue**.
-5. On the **Redirect URIs** step, enable **Development Mode** to allow the desktop app's HTTP loopback callback. Add `http://127.0.0.1:52817/callback` exactly, then click **Continue → Create**.
-6. Copy the **Client ID**. Open the application's **Token Settings**, enable **User Info inside ID Token**, and save.
-7. For each teammate, go to **Users → New → Human User** and send an invitation for authentication setup and email verification. Have them finish the invitation before joining.
-8. Set the two variables on your HyperIdle server. Use your full Zitadel instance domain, including `.zitadel.cloud` for the default cloud domain.
+3. Inside the project, click **New** in the Applications section. Enter a name and choose **Native**. Zitadel skips the authentication method step for Native apps and uses PKCE for user sign-in.
+4. On the **Redirect URIs** step, enable **Development Mode** to allow the desktop app's HTTP loopback callback. Add `http://127.0.0.1:52817/callback` exactly, then click **Continue → Create**.
+5. Copy the **Client ID**. Open the application's **Token Settings**, enable **User Info inside ID Token**, and save.
+6. For each teammate, go to **Users → New → Human User** and send an invitation for authentication setup and email verification. Have them finish the invitation before joining.
+7. Set the two variables on your HyperIdle server. Use your full Zitadel instance domain, including `.zitadel.cloud` for the default cloud domain.
    ```dotenv
    HYPERIDLE_SIGN_IN_ISSUER=https://YOUR_ZITADEL_DOMAIN
    HYPERIDLE_SIGN_IN_CLIENT_ID=YOUR_ZITADEL_CLIENT_ID
