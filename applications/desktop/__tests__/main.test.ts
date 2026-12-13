@@ -21,6 +21,7 @@ vi.mock("electron", () => ({
 			};
 			return map[name] ?? `/tmp/test-${name}`;
 		}),
+		getVersion: vi.fn(() => "1.0.0-test"),
 		on: vi.fn(),
 		setName: vi.fn(),
 		setPath: vi.fn(),
@@ -208,7 +209,10 @@ describe("desktop startup", () => {
 		vi.mocked(readPersonKey).mockReturnValue("test-key");
 		vi.mocked(resolveShellPath).mockResolvedValueOnce(shellPath);
 		vi.stubEnv("PATH", finderPath);
-		vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true }));
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) }),
+		);
 		const existingSignalHandlers = new Set(process.listeners("SIGTERM"));
 
 		try {

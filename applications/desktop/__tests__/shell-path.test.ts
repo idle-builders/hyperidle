@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,9 +25,9 @@ afterEach(() => {
 });
 
 describe("resolveShellPath", () => {
-	it("reads PATH from the login shell, ignoring startup and logout messages", async () => {
+	it("runs the shell as interactive login (-ilc) so rc-only PATH entries like ~/.local/bin are found", async () => {
 		useShell(`
-			[ "$1" = "-lc" ] || exit 1
+			[ "$1" = "-ilc" ] || exit 1
 			[ "$PATH" = "${finderPath}" ] || exit 1
 			export PATH="${loginPath}:$PATH"
 			echo "Starting shell"
@@ -35,7 +35,7 @@ describe("resolveShellPath", () => {
 			echo "Leaving shell"
 		`);
 
-		await expect(resolveShellPath({ platform: "darwin" })).resolves.toBe(
+		await expect(resolveShellPath({ platform: "darwin", fallbackDirs: [] })).resolves.toBe(
 			`${loginPath}:${finderPath}`,
 		);
 	});
@@ -44,24 +44,72 @@ describe("resolveShellPath", () => {
 		{ name: "exits unsuccessfully", script: "exit 1" },
 		{ name: "exits before running the command", script: "echo 'Starting shell'; exit 0" },
 		{ name: "exports an empty PATH", script: 'export PATH=""; /bin/sh -c "$2"' },
-	])("falls back when the shell $name", async ({ script }) => {
+	])("returns undefined when the shell %s and no fallback dirs exist", async ({ script }) => {
 		useShell(script);
-		await expect(resolveShellPath({ platform: "darwin" })).resolves.toBeUndefined();
+		await expect(
+			resolveShellPath({ platform: "darwin", fallbackDirs: [] }),
+		).resolves.toBeUndefined();
 	});
 
-	it("falls back when the shell cannot be started", async () => {
+	it("returns undefined when the shell cannot be started and no fallback dirs exist", async () => {
 		vi.stubEnv("SHELL", join(directory, "missing-shell"));
-		await expect(resolveShellPath({ platform: "darwin" })).resolves.toBeUndefined();
+		await expect(
+			resolveShellPath({ platform: "darwin", fallbackDirs: [] }),
+		).resolves.toBeUndefined();
 	});
 
-	it("falls back when the shell hangs and ignores SIGTERM", async () => {
+	it("returns undefined when the shell hangs and ignores SIGTERM and no fallback dirs exist", async () => {
 		useShell("trap '' TERM; exec /bin/sleep 30");
-
-		await expect(resolveShellPath({ platform: "darwin", timeoutMs: 200 })).resolves.toBeUndefined();
+		await expect(
+			resolveShellPath({ platform: "darwin", timeoutMs: 200, fallbackDirs: [] }),
+		).resolves.toBeUndefined();
 	}, 2_000);
 
 	it("skips shell lookup on platforms other than macOS", async () => {
 		useShell(`export PATH="${loginPath}"; /bin/sh -c "$2"`);
-		await expect(resolveShellPath({ platform: "linux" })).resolves.toBeUndefined();
+		await expect(
+			resolveShellPath({ platform: "linux", fallbackDirs: [] }),
+		).resolves.toBeUndefined();
+	});
+
+	it("appends fallback dirs that exist on disk when the shell fails", async () => {
+		useShell("exit 1");
+		const fallbackA = join(directory, "fallback-a");
+		const fallbackB = join(directory, "fallback-b");
+		mkdirSync(fallbackA);
+		mkdirSync(fallbackB);
+
+		await expect(
+			resolveShellPath({
+				platform: "darwin",
+				fallbackDirs: [fallbackA, fallbackB, join(directory, "missing")],
+			}),
+		).resolves.toBe(`${finderPath}:${fallbackA}:${fallbackB}`);
+	});
+
+	it("appends fallback dirs not already in the shell PATH", async () => {
+		const extra = join(directory, "extra-bin");
+		mkdirSync(extra);
+		useShell(`
+			export PATH="${loginPath}:$PATH"
+			/bin/sh -c "$2"
+		`);
+
+		await expect(resolveShellPath({ platform: "darwin", fallbackDirs: [extra] })).resolves.toBe(
+			`${loginPath}:${finderPath}:${extra}`,
+		);
+	});
+
+	it("does not duplicate dirs already in the shell PATH", async () => {
+		const alreadyIn = join(directory, "already-bin");
+		mkdirSync(alreadyIn);
+		useShell(`
+			export PATH="${alreadyIn}:$PATH"
+			/bin/sh -c "$2"
+		`);
+
+		await expect(resolveShellPath({ platform: "darwin", fallbackDirs: [alreadyIn] })).resolves.toBe(
+			`${alreadyIn}:${finderPath}`,
+		);
 	});
 });
