@@ -49,6 +49,7 @@ interface Person {
 	readonly human: boolean;
 	readonly run?: boolean;
 	readonly hasKey?: boolean;
+	readonly runnerConnected?: boolean;
 	readonly status?: string;
 	readonly program?: string | null;
 	readonly discipline?: string | null;
@@ -305,6 +306,10 @@ export function Body({
  * Returns display name and why for the first mentioned agent if the newest message is a plain
  * message from a human with an @agent ref. Used to show a "waiting" banner when no session is
  * active.
+ *
+ * @lore: program mentions (@claude, @codex) are stored as the run-row UUID, not "program:<name>".
+ * thread-actions.ts creates a run-row on send and replaces the ref's identityId with that UUID.
+ * So the real check is: find the run-row agent in People, then check runnerConnected.
  */
 export function pendingAgentMention(
 	messages: readonly Message[],
@@ -322,31 +327,17 @@ export function pendingAgentMention(
 	const refs = p.refs ?? [];
 	for (const r of refs) {
 		if (r.kind !== "mention") continue;
-		// @lore: program mentions use "program:<name>" as identityId — a virtual id never in the People map
-		if (r.identityId.startsWith("program:")) {
-			const programName = r.identityId.slice("program:".length);
-			// @lore: hasKey=true means runner currently holds a key; run=true alone only means a run-row exists
-			const anyRunner = [...people.values()].some((person) => person.run && person.hasKey === true);
-			const programSignedIn =
-				anyRunner &&
-				[...people.values()].some(
-					(person) => person.run && person.hasKey === true && person.program === programName,
-				);
-			let why: string;
-			if (!anyRunner) {
-				why = "No runner is connected. Install Claude Code and sign in to it.";
-			} else if (!programSignedIn) {
-				why = `No ${programName} program is signed in.`;
-			} else {
-				why = "";
-			}
+		const mentioned = people.get(r.identityId);
+		if (!mentioned || mentioned.human) continue;
+		// For run-rows: show why based on live runner connection (from WsConnectionHub via search_users).
+		if (mentioned.run) {
+			const why = mentioned.runnerConnected
+				? ""
+				: "Open the HyperIdle app to let it reply.";
 			return { displayName: r.displayName, why };
 		}
-		// Named agent: identityId is a real user ID in the People map
-		const mentioned = people.get(r.identityId);
-		if (mentioned && !mentioned.human) {
-			return { displayName: r.displayName, why: "" };
-		}
+		// Named agent (not a run-row): just show waiting with no explanation.
+		return { displayName: r.displayName, why: "" };
 	}
 	return null;
 }
@@ -370,6 +361,7 @@ export function peopleOf(
 		readonly kind: string;
 		readonly run?: boolean;
 		readonly hasKey?: boolean;
+		readonly runnerConnected?: boolean;
 		readonly status?: string;
 		readonly program?: string | null;
 		readonly discipline?: string | null;
@@ -384,6 +376,7 @@ export function peopleOf(
 				human: u.kind === "human",
 				run: u.run,
 				hasKey: u.hasKey,
+				runnerConnected: u.runnerConnected,
 				status: u.status,
 				program: u.program,
 				discipline: u.discipline,

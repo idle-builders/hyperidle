@@ -99,7 +99,8 @@ export function Start() {
 	const [starting, setStarting] = useState(false);
 
 	const agentList = agents.data ?? [];
-	const anyAgentReady = agentList.some((u) => u.run && u.program && u.hasKey === true);
+	// @lore: runnerConnected reflects live WS state from WsConnectionHub; hasKey only says a key was once issued
+	const anyAgentReady = agentList.some((u) => u.run && u.program && u.runnerConnected === true);
 
 	if (me.data?.user) return <Navigate to="/conversations" replace />;
 

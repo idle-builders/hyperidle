@@ -23,101 +23,114 @@ const people = (
 	entries: Array<{
 		id: string;
 		name: string;
+		human?: boolean;
 		run?: boolean;
-		hasKey?: boolean;
+		runnerConnected?: boolean;
 		program?: string | null;
 	}>,
 ): People =>
 	new Map(
 		entries.map((e) => [
 			e.id,
-			{ name: e.name, human: !e.run, run: e.run, hasKey: e.hasKey, program: e.program },
+			{
+				name: e.name,
+				human: e.human ?? !e.run,
+				run: e.run,
+				runnerConnected: e.runnerConnected,
+				program: e.program,
+			},
 		]),
 	);
 
-describe("pendingAgentMention", () => {
-	test("returns display name and why for program mention with no runner", () => {
-		// Real program mention shape: identityId is "program:claude", NOT in People map
+/**
+ * Real @claude path: thread-actions.ts creates a run-row ("Claude for Pat", UUID "run-uuid-1")
+ * and replaces the ref's identityId with that UUID. So refs never carry "program:claude".
+ */
+describe("pendingAgentMention — real program mention shape", () => {
+	test("shows why when run-row agent exists but runner not connected", () => {
 		const msgs: readonly Message[] = [
 			msg("m1", "human-1", "plain", {
 				text: "@claude hi",
 				refs: [
 					{
 						kind: "mention",
-						identityId: "program:claude",
+						identityId: "run-uuid-1",
 						displayName: "claude",
 						sourceText: "@claude",
 					},
 				],
 			}),
 		];
-		const p = people([{ id: "human-1", name: "Alice" }]);
-		expect(pendingAgentMention(msgs, p)).toEqual({
-			displayName: "claude",
-			why: "No runner is connected. Install Claude Code and sign in to it.",
-		});
-	});
-
-	test("returns why when runner connected but program not signed in", () => {
-		const msgs: readonly Message[] = [
-			msg("m1", "human-1", "plain", {
-				text: "@claude hi",
-				refs: [
-					{
-						kind: "mention",
-						identityId: "program:claude",
-						displayName: "claude",
-						sourceText: "@claude",
-					},
-				],
-			}),
-		];
-		// Runner is connected (run row for "codex" with hasKey=true) but no "claude" program
+		// Run-row exists (created when message was sent) but runner has no live WS connection
 		const p = people([
-			{ id: "human-1", name: "Alice" },
-			{ id: "run-1", name: "codex", run: true, hasKey: true, program: "codex" },
+			{ id: "human-1", name: "Alice", human: true },
+			{ id: "run-uuid-1", name: "Claude for Alice", run: true, runnerConnected: false, program: "claude" },
 		]);
 		expect(pendingAgentMention(msgs, p)).toEqual({
 			displayName: "claude",
-			why: "No claude program is signed in.",
+			why: "Open the HyperIdle app to let it reply.",
 		});
 	});
 
-	test("returns empty why when program is signed in and runner is connected", () => {
+	test("shows no why when run-row agent has connected runner", () => {
 		const msgs: readonly Message[] = [
 			msg("m1", "human-1", "plain", {
 				text: "@claude hi",
 				refs: [
 					{
 						kind: "mention",
-						identityId: "program:claude",
+						identityId: "run-uuid-1",
 						displayName: "claude",
 						sourceText: "@claude",
 					},
 				],
 			}),
 		];
+		// Runner is live-connected as this run-row agent
 		const p = people([
-			{ id: "human-1", name: "Alice" },
-			{ id: "run-1", name: "claude", run: true, hasKey: true, program: "claude" },
+			{ id: "human-1", name: "Alice", human: true },
+			{ id: "run-uuid-1", name: "Claude for Alice", run: true, runnerConnected: true, program: "claude" },
 		]);
 		expect(pendingAgentMention(msgs, p)).toEqual({ displayName: "claude", why: "" });
 	});
 
+	test("shows waiting for named agent (non-run-row) with no why", () => {
+		const msgs: readonly Message[] = [
+			msg("m1", "human-1", "plain", {
+				text: "@aria look at this",
+				refs: [
+					{
+						kind: "mention",
+						identityId: "agent-aria",
+						displayName: "Aria",
+						sourceText: "@aria",
+					},
+				],
+			}),
+		];
+		const p = people([
+			{ id: "human-1", name: "Alice", human: true },
+			{ id: "agent-aria", name: "Aria", run: false, human: false },
+		]);
+		expect(pendingAgentMention(msgs, p)).toEqual({ displayName: "Aria", why: "" });
+	});
+});
+
+describe("pendingAgentMention — null cases", () => {
 	test("returns null when no messages", () => {
 		expect(pendingAgentMention([], new Map())).toBeNull();
 	});
 
 	test("returns null when newest message is from an agent", () => {
 		const msgs: readonly Message[] = [
-			msg("m1", "agent-1", "plain", {
+			msg("m1", "run-uuid-1", "plain", {
 				text: "I will help",
 				refs: [],
 			}),
 		];
 		const p = people([
-			{ id: "agent-1", name: "Claude", run: true },
-			{ id: "human-1", name: "Alice" },
+			{ id: "run-uuid-1", name: "Claude for Alice", run: true },
+			{ id: "human-1", name: "Alice", human: true },
 		]);
 		expect(pendingAgentMention(msgs, p)).toBeNull();
 	});
@@ -126,7 +139,7 @@ describe("pendingAgentMention", () => {
 		const msgs: readonly Message[] = [
 			msg("m1", SYSTEM_ACTOR_ID, "plain", { text: "notice", refs: [] }),
 		];
-		const p = people([{ id: "human-1", name: "Alice" }]);
+		const p = people([{ id: "human-1", name: "Alice", human: true }]);
 		expect(pendingAgentMention(msgs, p)).toBeNull();
 	});
 
@@ -145,8 +158,8 @@ describe("pendingAgentMention", () => {
 			}),
 		];
 		const p = people([
-			{ id: "human-1", name: "Alice" },
-			{ id: "human-2", name: "Bob" },
+			{ id: "human-1", name: "Alice", human: true },
+			{ id: "human-2", name: "Bob", human: true },
 		]);
 		expect(pendingAgentMention(msgs, p)).toBeNull();
 	});
@@ -154,8 +167,8 @@ describe("pendingAgentMention", () => {
 	test("returns null when newest message has no refs", () => {
 		const msgs: readonly Message[] = [msg("m1", "human-1", "plain", { text: "hello" })];
 		const p = people([
-			{ id: "human-1", name: "Alice" },
-			{ id: "agent-1", name: "Claude", run: true },
+			{ id: "human-1", name: "Alice", human: true },
+			{ id: "run-uuid-1", name: "Claude for Alice", run: true },
 		]);
 		expect(pendingAgentMention(msgs, p)).toBeNull();
 	});
@@ -163,8 +176,8 @@ describe("pendingAgentMention", () => {
 	test("returns null when newest message is not type plain", () => {
 		const msgs: readonly Message[] = [msg("m1", "human-1", "review", { text: "review body" })];
 		const p = people([
-			{ id: "human-1", name: "Alice" },
-			{ id: "agent-1", name: "Claude", run: true },
+			{ id: "human-1", name: "Alice", human: true },
+			{ id: "run-uuid-1", name: "Claude for Alice", run: true },
 		]);
 		expect(pendingAgentMention(msgs, p)).toBeNull();
 	});

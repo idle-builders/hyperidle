@@ -97,6 +97,8 @@ export interface UserActionsDeps {
 		actor: string,
 		at: string,
 	) => Promise<void>;
+	/** Returns the number of live WS connections the given agent currently holds. Used to populate `runnerConnected`. */
+	readonly getRunnerConnectionCount?: (agentId: string) => number;
 }
 
 type Result<T> = { ok: true; data: T } | { ok: false; problems: Problem[] };
@@ -172,7 +174,11 @@ async function membershipProblemsFor(
 
 /** Batch-builds `UserRow`s — the teams and outgoing org edges of every row,
  * in a fixed number of queries regardless of how many rows. */
-async function toUserRows(db: HyperIdleDb, rows: readonly UserWithTeams[]): Promise<UserRow[]> {
+async function toUserRows(
+	db: HyperIdleDb,
+	rows: readonly UserWithTeams[],
+	getRunnerConnectionCount?: (agentId: string) => number,
+): Promise<UserRow[]> {
 	if (rows.length === 0) return [];
 	const allTeamIds = [...new Set(rows.flatMap((r) => r.teamIds))];
 	const teamRows: Team[] = await listTeams(db, { ids: allTeamIds });
@@ -235,6 +241,7 @@ async function toUserRows(db: HyperIdleDb, rows: readonly UserWithTeams[]): Prom
 			run: r.run ?? false,
 			program: r.program ?? null,
 			hasKey: r.keyHash !== null && r.keyHash !== undefined,
+			runnerConnected: getRunnerConnectionCount ? getRunnerConnectionCount(r.id) > 0 : undefined,
 			teams,
 			edges: edgesByUser.get(r.id) ?? [],
 		};
@@ -255,30 +262,32 @@ function stringifyChange(row: {
 // search_users
 // ---------------------------------------------------------------------------
 
-async function searchUsersRun(
-	ctx: ActionContext,
-	input: SearchUsersInput,
-): Promise<Result<UserRow[]>> {
-	const rows = await listUsers(ctx.db, {
-		ids: input.ids,
-		kind: input.kind,
-		ownerUserId: input.ownerUserId,
-		status: input.status,
-		nameContains: input.name,
-		discipline: input.discipline,
-		...(input.teamId !== undefined ? { teamIds: [input.teamId] } : {}),
-	});
-	const requestedIds = input.ids ?? [];
-	const listed = rows.filter(
-		(r) =>
-			(r.role !== "system" || requestedIds.includes(r.id)) &&
-			// Run rows are hidden unless explicitly requested by id or runs:true.
-			(!r.run || input.runs === true || requestedIds.includes(r.id)),
-	);
-	const views = await toUserRows(ctx.db, listed);
-	views.sort((a, b) => a.name.localeCompare(b.name));
-	const limit = input.limit ?? (input.runs ? views.length : 500);
-	return { ok: true, data: views.slice(0, limit) };
+function makeSearchUsersRun(deps: UserActionsDeps) {
+	return async function searchUsersRun(
+		ctx: ActionContext,
+		input: SearchUsersInput,
+	): Promise<Result<UserRow[]>> {
+		const rows = await listUsers(ctx.db, {
+			ids: input.ids,
+			kind: input.kind,
+			ownerUserId: input.ownerUserId,
+			status: input.status,
+			nameContains: input.name,
+			discipline: input.discipline,
+			...(input.teamId !== undefined ? { teamIds: [input.teamId] } : {}),
+		});
+		const requestedIds = input.ids ?? [];
+		const listed = rows.filter(
+			(r) =>
+				(r.role !== "system" || requestedIds.includes(r.id)) &&
+				// Run rows are hidden unless explicitly requested by id or runs:true.
+				(!r.run || input.runs === true || requestedIds.includes(r.id)),
+		);
+		const views = await toUserRows(ctx.db, listed, deps.getRunnerConnectionCount);
+		views.sort((a, b) => a.name.localeCompare(b.name));
+		const limit = input.limit ?? (input.runs ? views.length : 500);
+		return { ok: true, data: views.slice(0, limit) };
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -1139,7 +1148,7 @@ export function createUserActions(deps: UserActionsDeps): readonly Action[] {
 	}
 
 	return [
-		{ declaration: searchUsersDeclaration, run: searchUsersRun } as Action,
+		{ declaration: searchUsersDeclaration, run: makeSearchUsersRun(deps) } as Action,
 		{ declaration: openUserDeclaration, run: makeOpenUserRun(deps) } as Action,
 		{ declaration: editUserDeclaration, run: editUserRun } as Action,
 	];
