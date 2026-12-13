@@ -55,6 +55,7 @@ export type ServerSession = z.infer<typeof ServerSessionSchema>;
 const EditSessionInputSchema = z
 	.object({
 		id: z.string(),
+		reportId: z.uuid().optional(),
 		taskId: z.string().nullable().optional(),
 		threadId: z.string().nullable().optional(),
 		state: z.enum(SERVER_SESSION_STATES),

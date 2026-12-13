@@ -18,6 +18,10 @@ import {
 	createAgentRunner,
 	createCoreDoor,
 	createGitRunner,
+	deletePendingReport,
+	loadPendingReports,
+	persistPendingReport,
+	recordPendingReportFailure,
 	type SessionReportInput,
 } from "@hyperidle/agent-orchestration";
 import { createLogger } from "@hyperidle/diagnostics";
@@ -59,6 +63,11 @@ export interface StartRunnerDeps {
 	 * so the host can show a desktop notice. Called at most once per agent per episode.
 	 */
 	readonly notifyDesktop?: (text: string) => void;
+	/**
+	 * Override the report-retry polling interval (ms). Defaults to 10 000.
+	 * Set to a small value in integration tests so retries fire fast.
+	 */
+	readonly reportRetryIntervalMs?: number;
 }
 
 export interface RunnerHandle {
@@ -257,19 +266,17 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	// Real network door.
 	const apiBase = `${deps.serverUrl.replace(/\/$/, "")}/api`;
 	const door = createCoreDoor((req: Request) => fetch(req), apiBase);
+	const reportDoor = createCoreDoor(
+		(req) => fetch(req, { signal: AbortSignal.timeout(5_000) }),
+		apiBase,
+	);
 
 	// WS-based subscribeInbox: one connection per agent, using the agent's key.
 	const wsSubscribe = createWsSubscribeInbox(deps.serverUrl);
 	const unsubscribers = new Map<string, () => void>();
 
-	// Forward reference: keyFor is called inside tool handlers and subscribeInbox
-	// only after runner is fully initialized (activateAgent sets the key first).
-	// @lore: undefined at boot — reportSession is called before runner is assigned; pending reports flush after runner.start() loads persisted keys.
+	// Recovery can record reports before the runner loads its persisted agent keys.
 	let runner: AgentRunner | undefined;
-
-	// Reports that couldn't be sent because runner wasn't initialized yet (called during
-	// recoverRunningRequests at boot). Flushed after runner.start() loads persisted keys.
-	const pendingReports: SessionReportInput[] = [];
 
 	// Build the action catalog from domain-model declarations; tools call the door as the agent.
 	// @lore: runner action catalog — built from domain-model declarations; every action goes through the door to the server.
@@ -411,15 +418,19 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		actionTools: () => coreTools,
 		editDocument,
 		searchDocuments,
-		reportSession: async (input) => {
-			// runner may not be initialized yet when this is called during recoverRunningRequests
-			// at boot (before runner = createAgentRunner(...)). Queue for flush after start().
-			const key = runner?.keyFor(input.agentId);
-			if (!key) {
-				pendingReports.push(input);
+		reportSession: async ({ agentId, sessionId, ...payload }) => {
+			try {
+				await persistPendingReport(runnerDb, sessionId, agentId, JSON.stringify(payload));
+			} catch (err: unknown) {
+				// @lore: runner is stopping — PGlite closed before this in-flight run finished its cleanup; drop the report rather than surface an unhandled rejection.
+				logger.warn("session report persist failed; runner stopping", {
+					agentId,
+					sessionId,
+					errorName: err instanceof Error ? err.name : typeof err,
+				});
 				return;
 			}
-			await sendReport(input, key);
+			if (runner?.keyFor(agentId)) await retryPendingReports();
 		},
 		onAccountTrouble: deps.notifyDesktop
 			? (agentId, reason) => {
@@ -461,9 +472,28 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		},
 	});
 
-	async function sendReport(input: SessionReportInput, key: string): Promise<void> {
+	async function trySendReport(
+		input: SessionReportInput,
+		key: string,
+		reportId: string,
+	): Promise<boolean> {
 		const { agentId, sessionId, ...rest } = input;
-		await door.call(key, "edit_session", { id: sessionId, ...rest }).catch((err: unknown) => {
+		try {
+			const result = await reportDoor.call(key, "edit_session", {
+				id: sessionId,
+				reportId,
+				...rest,
+			});
+			if (result.ok) return true;
+			// 4xx — permanent rejection; log and treat as delivered so it is not retried forever.
+			logger.warn("edit_session report permanently refused; dropping", {
+				agentId,
+				sessionId,
+				state: input.state,
+				problems: result.problems,
+			});
+			return true;
+		} catch (err: unknown) {
 			logger.error("edit_session report failed", {
 				agentId,
 				sessionId,
@@ -471,39 +501,77 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				errorName: err instanceof Error ? err.name : typeof err,
 				errorMessage: err instanceof Error ? err.message : String(err),
 			});
-		});
+		}
+		return false;
 	}
 
-	async function flushPendingReports(): Promise<void> {
-		while (pendingReports.length > 0) {
-			const report = pendingReports.shift();
-			if (!report) break;
-			const key = runner?.keyFor(report.agentId);
-			if (!key) {
-				logger.warn("lost session report: no key available for agent", {
-					agentId: report.agentId,
-					sessionId: report.sessionId,
-				});
+	const REPORT_RETRY_INTERVAL_MS = 10_000;
+	let retryTimer: ReturnType<typeof setInterval> | undefined;
+	let activeRetry: Promise<void> | undefined;
+	let started = false;
+	let stopping = false;
+
+	async function deliverPendingReports(): Promise<void> {
+		const reports = await loadPendingReports(runnerDb);
+		const blockedSessions = new Set<string>();
+		const now = new Date().toISOString();
+		for (const row of reports) {
+			if (stopping) break;
+			if (blockedSessions.has(row.sessionId)) continue;
+			const key = runner?.keyFor(row.agentId);
+			if (!key || row.nextRetryAt > now) {
+				blockedSessions.add(row.sessionId);
 				continue;
 			}
-			await sendReport(report, key);
+			const payload = JSON.parse(row.payloadJson) as Omit<
+				SessionReportInput,
+				"agentId" | "sessionId"
+			>;
+			const delivered = await trySendReport(
+				{ agentId: row.agentId, sessionId: row.sessionId, ...payload },
+				key,
+				row.reportId,
+			);
+			if (delivered) {
+				await deletePendingReport(runnerDb, row.sequence);
+			} else {
+				await recordPendingReportFailure(runnerDb, row.sequence, row.attemptCount);
+				blockedSessions.add(row.sessionId);
+			}
 		}
 	}
 
-	let started = false;
-	let stopping = false;
+	function retryPendingReports(): Promise<void> {
+		if (stopping) return Promise.resolve();
+		// A sweep can outlast the interval. Join it so only one writer acknowledges reports.
+		activeRetry ??= deliverPendingReports()
+			.catch((err: unknown) => {
+				logger.error("could not retry session reports", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			})
+			.finally(() => {
+				activeRetry = undefined;
+			});
+		return activeRetry;
+	}
 
 	async function doStart(): Promise<void> {
 		if (started) return;
 		started = true;
 		await runner?.start();
-		await flushPendingReports();
+		await retryPendingReports();
+		if (stopping) return;
+		retryTimer = setInterval(() => {
+			void retryPendingReports();
+		}, deps.reportRetryIntervalMs ?? REPORT_RETRY_INTERVAL_MS);
+		if (retryTimer.unref) retryTimer.unref();
 	}
 
 	return {
 		takeAgent: async (agentId) => {
 			await runner?.takeAgent(agentId);
-			await flushPendingReports();
+			await retryPendingReports();
 		},
 		heldAgentIds: () => runner?.heldAgentIds() ?? [],
 		movedAwayAgentIds: () => runner?.movedAwayAgentIds() ?? [],
@@ -511,8 +579,10 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		async stop() {
 			if (stopping) return;
 			stopping = true;
+			clearInterval(retryTimer);
 			await runner?.stop();
 			await runRuntime.dispose();
+			await activeRetry;
 			// agentExecution is caller-owned; the caller disposes it after stop().
 			for (const off of unsubscribers.values()) off();
 			unsubscribers.clear();
