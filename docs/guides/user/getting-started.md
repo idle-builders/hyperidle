@@ -69,7 +69,7 @@ HyperIdle backs up the local desktop database every hour while the app runs. It 
 
 ### Restore a backup
 
-1. Open the data folder in Finder. If HyperIdle can't start, use **Reveal in Finder** when offered, or use Finder's **Go → Go to Folder** with the path above.
+1. Open the data folder in Finder. If HyperIdle can't start, use **Open Backups Folder** when offered, or use Finder's **Go → Go to Folder** with the path above.
 2. Choose **Stop HyperIdle** from the menu-bar icon and wait until the icon disappears. If a startup dialog is still open, choose **Quit**.
 3. Duplicate the backup folder you want to restore. If you're going back to an older version of HyperIdle, choose a backup from before the upgrade.
 4. Rename the current `hyperidle-pg` folder to `hyperidle-pg-before-restore`, then rename your duplicate to `hyperidle-pg`.
