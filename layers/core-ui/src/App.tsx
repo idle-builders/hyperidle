@@ -11,6 +11,7 @@ import { Sidebar } from "./Sidebar";
 import { Start } from "./Start";
 import { NewConversation, ThreadPage } from "./Thread";
 import { useAction } from "./useAction";
+import { WorkLanding } from "./Work";
 
 /** The document page carries the editor, the largest piece of the app; it loads when a document is opened. */
 // The editor is its own download; it starts loading as soon as the app is up, so the first
@@ -94,7 +95,7 @@ export function App() {
 				<Route path="/conversations" element={null} />
 				<Route path="/conversations/new" element={<NewConversation />} />
 				<Route path="/conversations/:id" element={<Conversation />} />
-				<Route path="/work" element={null} />
+				<Route path="/work" element={<WorkLanding />} />
 				<Route path="/work/:id" element={<Task />} />
 				<Route path="/knowledge" element={null} />
 				<Route path="/knowledge/:id" element={<Document />} />

@@ -66,6 +66,20 @@ export async function cleanupFinishedTaskWorktrees(
 }
 
 /**
+ * Read the branch name from a worktree's per-worktree gitdir.
+ * Returns null when the gitdir has no branch ref (detached HEAD or unreadable).
+ */
+function readBranchFromGitDir(gitDir: string): string | null {
+	try {
+		const headContent = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+		const m = headContent.match(/^ref: refs\/heads\/(.+)$/);
+		return m?.[1] ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/**
  * Remove every git worktree found directly inside `workingFolder`.
  * Non-force: if a worktree has uncommitted changes the removal is skipped (logged).
  */
@@ -106,8 +120,12 @@ async function removeWorktreesInFolder(
 
 		const mainRepo = path.resolve(gitDir, "../../..");
 
+		// Read branch name before removal — the gitdir entry disappears after worktreeRemove.
+		const branchToDelete = readBranchFromGitDir(gitDir);
+
+		const gitRunner = createGitRunner(mainRepo);
 		try {
-			await createGitRunner(mainRepo).worktreeRemove(subdir);
+			await gitRunner.worktreeRemove(subdir);
 		} catch (err) {
 			logger.warn("cleanupFinishedTaskWorktrees: worktree remove failed", {
 				agentId,
@@ -115,6 +133,23 @@ async function removeWorktreesInFolder(
 				subdir,
 				error: err instanceof Error ? err.message : String(err),
 			});
+			continue;
+		}
+
+		// Delete the branch when no agent commits were made; keep it when work was done.
+		if (branchToDelete) {
+			try {
+				if (!(await gitRunner.branchHasUniqueCommits(branchToDelete))) {
+					await gitRunner.branchDelete(branchToDelete);
+				}
+			} catch (err) {
+				logger.warn("cleanupFinishedTaskWorktrees: branch delete failed", {
+					agentId,
+					taskId,
+					branch: branchToDelete,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
 		}
 	}
 }

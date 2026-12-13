@@ -258,6 +258,26 @@ export function runsOf(
 		}));
 }
 
+/**
+ * The display name for a task's owner. When `ownerAgentId` is set, looks it up in `people`
+ * and returns the full name for a run user, or the first name for a human. When null, falls
+ * back to the most recent running or ended run session, so tasks worked on via the inbox path
+ * (where `ownerAgentId` is never set) still name who did the work.
+ */
+export function ownerName(
+	task: Pick<Task, "ownerAgentId">,
+	people: ReadonlyMap<string, { readonly name: string; readonly run?: boolean }>,
+	runs: readonly Pick<Run, "name" | "state">[] = [],
+): string {
+	if (task.ownerAgentId) {
+		const u = people.get(task.ownerAgentId);
+		if (!u) return "";
+		return u.run ? u.name : (u.name.split(" ")[0] ?? u.name);
+	}
+	const run = runs.find((r) => r.state === "running" || r.state === "ended");
+	return run ? run.name : "Nobody";
+}
+
 /** A task handed off in a conversation that was there before it links back to it. */
 export function cameFrom(task: Task, thread: { readonly createdAt: string }): boolean {
 	return Date.parse(thread.createdAt) < Date.parse(task.createdAt);

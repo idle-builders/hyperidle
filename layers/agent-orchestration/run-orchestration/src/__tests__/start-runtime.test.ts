@@ -11,7 +11,8 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("../context.js", () => ({ createContextAssembler: vi.fn(() => ({})) }));
-vi.mock("../runtime.js", () => ({
+vi.mock("../runtime.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../runtime.js")>()),
 	runSession: vi.fn(async (_deps, { request }: { request: AgentSessionRequest }) => {
 		const error = state.runSessionThrows?.(request.id);
 		if (error) throw error;
@@ -71,6 +72,31 @@ describe("startRuntime resource ownership", () => {
 		state.runSessionThrows = null;
 		vi.clearAllMocks();
 		vi.useRealTimers();
+	});
+
+	it("reports that the runner stopped unexpectedly when recovering an interrupted run", async () => {
+		const runtimeDeps = deps();
+		if (!runtimeDeps.ports) throw new Error("test runtime ports missing");
+		runtimeDeps.ports.sessionRequests.listSessionRequests = vi
+			.fn(async (): Promise<AgentSessionRequest[]> => [])
+			.mockResolvedValueOnce([
+				{ id: "request-1", serverSessionId: "server-session-1" } as AgentSessionRequest,
+			]);
+		runtimeDeps.ports.sessionLifecycle.transitionAgentRunLifecycle = vi.fn();
+		const report = vi.fn();
+		const runtime = await startRuntime({
+			...runtimeDeps,
+			ports: { ...runtimeDeps.ports, sessionReporter: { report } },
+		});
+		await runtime.dispose();
+
+		expect(report).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sessionId: "server-session-1",
+				outcome: "failed",
+				failureReason: "The runner stopped unexpectedly.",
+			}),
+		);
 	});
 
 	it("disposes every resource exactly once", async () => {

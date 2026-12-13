@@ -32,6 +32,7 @@ import {
 	personStand,
 	pluginName,
 	reasonWords,
+	reportProblemUrl,
 	runnerButtonState,
 	sinceWords,
 	startedJobs,
@@ -495,6 +496,42 @@ export function UserScreen({ id }: { id: string }): React.ReactElement {
 				me.reload();
 			}}
 		/>
+	);
+}
+
+export function ThisAppSection({
+	app,
+	version,
+	platform,
+}: {
+	app: Pair;
+	version: string | undefined;
+	platform: string | undefined;
+}): React.ReactElement {
+	return (
+		<section className="tbox-sec">
+			<h4>This app</h4>
+			<div className="pair">
+				<span className="pair-what">{app.what}</span>
+				{app.why && <span className="pair-why">{app.why}</span>}
+			</div>
+			{version && (
+				<div className="pair">
+					<span className="pair-what">Version {version}</span>
+				</div>
+			)}
+			<a
+				href={reportProblemUrl(version || "unknown", platform || "unknown")}
+				target="_blank"
+				rel="noreferrer"
+				className="pair pair--go"
+			>
+				<span className="pair-what">Report a problem</span>
+				<span className="pair-why">
+					{version && platform ? "Opens GitHub with your version and OS" : "Opens GitHub"}
+				</span>
+			</a>
+		</section>
 	);
 }
 
@@ -979,7 +1016,13 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 							}
 							onAdd={() => void openFile()}
 						/>
-						{isMe && <Section title="This app" items={[app]} />}
+						{isMe && (
+							<ThisAppSection
+								app={app}
+								version={window.__HYPERIDLE__?.appVersion}
+								platform={window.__HYPERIDLE__?.platform}
+							/>
+						)}
 						{isMe && (
 							<section className="tbox-sec">
 								<h4>Looks</h4>

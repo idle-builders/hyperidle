@@ -6,7 +6,6 @@ import {
 	type ProposedChange,
 	type Task,
 } from "@hyperidle/domain-model";
-
 /**
  * How the document page reads its comments out of the document's thread. A comment is the
  * messages that share one pin on the document's text; the newest message's pin is what it covers

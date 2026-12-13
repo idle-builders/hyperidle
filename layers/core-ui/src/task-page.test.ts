@@ -8,6 +8,7 @@ import {
 	headWords,
 	indexTree,
 	onePerAsk,
+	ownerName,
 	runningTaskIds,
 	runsOf,
 	standLine,
@@ -262,5 +263,40 @@ describe("runsOf", () => {
 			["running", at(3)],
 			["ended", at(2)],
 		]);
+	});
+});
+
+const ownerPeople = new Map([
+	["run-1", { name: "Claude for Alex", run: true }],
+	["human-1", { name: "Alex Johnson", run: false }],
+]);
+
+describe("ownerName", () => {
+	test.each([
+		["run user owned: returns full run name", "run-1", [], "Claude for Alex"],
+		["human owned: returns first name", "human-1", [], "Alex"],
+		["unknown owner id: returns empty string", "unknown", [], ""],
+		["no owner, no runs: returns Nobody", null, [], "Nobody"],
+	] as const)("%s", (_, ownerAgentId, runs, expected) => {
+		const task = { ownerAgentId };
+		expect(ownerName(task, ownerPeople, runs)).toBe(expected);
+	});
+
+	test("no owner but a run did the work: returns run name", () => {
+		const task = { ownerAgentId: null };
+		const runs = [{ name: "Claude for Alex", state: "ended" as const }];
+		expect(ownerName(task, ownerPeople, runs)).toBe("Claude for Alex");
+	});
+
+	test("no owner with only a queued run: returns Nobody (not started yet)", () => {
+		const task = { ownerAgentId: null };
+		const runs = [{ name: "Claude for Alex", state: "queued" as const }];
+		expect(ownerName(task, ownerPeople, runs)).toBe("Nobody");
+	});
+
+	test("no owner, running run: returns run name while under way", () => {
+		const task = { ownerAgentId: null };
+		const runs = [{ name: "Claude for Alex", state: "running" as const }];
+		expect(ownerName(task, ownerPeople, runs)).toBe("Claude for Alex");
 	});
 });

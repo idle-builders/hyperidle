@@ -18,6 +18,7 @@ vi.mock("electron", () => ({
 	},
 	shell: {
 		openPath: vi.fn(),
+		openExternal: vi.fn(),
 	},
 }));
 
@@ -25,6 +26,8 @@ const BASE_OPTIONS = {
 	isDev: false,
 	logDir: "/tmp/logs",
 	dataDir: "/tmp/data",
+	version: "1.0.0-rc.7",
+	platform: "darwin",
 };
 
 function findMenu(
@@ -156,5 +159,21 @@ describe("buildAppMenuTemplate — Help menu", () => {
 		const dataItem = helpMenu?.submenu?.find((item) => item.label === "Open Data Folder");
 		dataItem?.click?.();
 		expect(shell.openPath).toHaveBeenCalledWith("/tmp/data");
+	});
+});
+
+describe("buildAppMenuTemplate — Help menu report-a-problem", () => {
+	it("opens a prefilled issue that an outside reporter can submit", async () => {
+		const { shell } = await import("electron");
+		const template = buildAppMenuTemplate({ ...BASE_OPTIONS, version: "2.0.0", platform: "win32" });
+		const helpMenu = findMenu(template, "Help");
+		const item = helpMenu?.submenu?.find((m) => m.label === "Report a problem");
+		item?.click?.();
+		const url = new URL(vi.mocked(shell.openExternal).mock.lastCall?.[0] ?? "");
+		expect(url.origin + url.pathname).toBe("https://github.com/idle-builders/hyperidle/issues/new");
+		expect(url.searchParams.get("title")).toBe("Bug report");
+		expect(url.searchParams.get("body")).toContain("**Version**: 2.0.0\n**OS**: win32");
+		expect(url.searchParams.get("body")).toContain("Help → Open Logs Folder");
+		expect(url.searchParams.has("labels")).toBe(false);
 	});
 });

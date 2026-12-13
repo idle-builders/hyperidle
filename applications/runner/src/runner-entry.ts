@@ -5,8 +5,10 @@
  *   HYPERIDLE_SERVER_URL  — the core-api server to connect to
  *   HYPERIDLE_API_KEY     — the person's API key
  *   HYPERIDLE_DATA_DIR    — directory for runner-db and logs
+ * Optional: HYPERIDLE_SPACES_DIR overrides the agent spaces directory.
  *
  * IPC (Electron utilityProcess.fork):
+ *   Receives  { type: "shutdown" }
  *   Receives  { type: "take", agentId: string }
  *   Receives  { type: "state", agentId: string, reqId: string }
  *             → replies { type: "state", reqId: string, held: boolean, movedAway: boolean }
@@ -14,9 +16,15 @@
 
 import { bootAgentExecution } from "@hyperidle/agent-execution";
 import { createLogger } from "@hyperidle/diagnostics";
+import { makeUncaughtExceptionHandler, makeUnhandledRejectionHandler } from "./crash-handlers.js";
 import { resolveFreePort, startRunner } from "./index.js";
+import { runnerSpacesDirDefault } from "./runner-spaces-default.js";
 
 const logger = createLogger({ pkg: "runner.entry" });
+
+// Register crash handlers before anything else so no rejection goes unlogged.
+process.on("uncaughtException", makeUncaughtExceptionHandler(logger));
+process.on("unhandledRejection", makeUnhandledRejectionHandler(logger));
 
 function needEnv(name: string): string {
 	const v = process.env[name];
@@ -27,6 +35,12 @@ function needEnv(name: string): string {
 const serverUrl = needEnv("HYPERIDLE_SERVER_URL");
 const personKey = needEnv("HYPERIDLE_API_KEY");
 const dataDir = needEnv("HYPERIDLE_DATA_DIR");
+
+const mode = process.env.NODE_ENV ?? process.env.npm_lifecycle_event;
+const devSpacesDefault = runnerSpacesDirDefault(mode, dataDir);
+if (devSpacesDefault !== undefined) {
+	process.env.HYPERIDLE_SPACES_DIR ??= devSpacesDefault;
+}
 
 // IPC channel for Electron utilityProcess.fork — handle messages from main.ts.
 // @lore: process.parentPort — injected by Electron utility process runtime; absent in CLI; not in @types/node.
@@ -74,11 +88,14 @@ void (async () => {
 		movedAway: runner.movedAwayAgentIds().length,
 	});
 
+	let stopping = false;
 	if (parentPort) {
 		parentPort.on("message", (event: { data: unknown }) => {
 			const msg = event.data as { type?: string; agentId?: string; reqId?: string } | null;
-			if (!msg || typeof msg.type !== "string") return;
-			if (msg.type === "take" && typeof msg.agentId === "string") {
+			if (stopping || !msg || typeof msg.type !== "string") return;
+			if (msg.type === "shutdown") {
+				shutdown("desktop");
+			} else if (msg.type === "take" && typeof msg.agentId === "string") {
 				const takeAgentId = msg.agentId;
 				const takeReqId = msg.reqId;
 				runner
@@ -121,8 +138,9 @@ void (async () => {
 		});
 	}
 
-	// Graceful shutdown on SIGTERM/SIGINT.
 	function shutdown(signal: string): void {
+		if (stopping) return;
+		stopping = true;
 		logger.info("runner shutting down", { signal });
 		runner
 			.stop()

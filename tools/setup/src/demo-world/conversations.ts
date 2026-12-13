@@ -465,6 +465,27 @@ export async function seedConversations(db: HyperIdleDb, clock: DemoClock): Prom
 			createdAt: clock.at(lastMonday, "11:05"),
 		},
 		{
+			id: "demo-msg-onboarding-doc-review",
+			threadId: THREAD_ONBOARDING,
+			senderId: GROWTH_ID,
+			type: "review",
+			payload: {
+				title: "How we onboard a new customer",
+				reasoning: ["Drafted the onboarding guide. Does this match how you want it to read?"],
+				reviewer: MAYA_ID,
+				parts: [
+					{
+						id: "onboarding-doc",
+						kind: "text",
+						label: "Document",
+						title: "How we onboard a new customer",
+						body: "## First day\n\nWe send a **welcome email** on day 1.\nTheir login link is in the email.\n\n## Week one\n\n- Book the onboarding call\n- Walk through the product\n- Set up their first team\n\n## After the call\n\nAssign them a *success lead* who checks in on day 7.",
+					} satisfies ReviewPart,
+				],
+			},
+			createdAt: clock.at(lastMonday, "14:20"),
+		},
+		{
 			id: "demo-msg-hiring-01",
 			threadId: THREAD_HIRING,
 			senderId: MAYA_ID,

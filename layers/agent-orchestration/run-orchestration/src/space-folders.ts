@@ -181,8 +181,8 @@ export interface SpaceFolderMountDeps {
  * - Plain directory targets → symlink `<workingFolder>/<name>` → target.
  * - Dangling symlinks → skipped with a log line (never fatal).
  *
- * Returns the real paths of all successfully-mounted targets, for use
- * as `trustedPaths` in the harness MCP config.
+ * Returns the real paths of all successfully-mounted targets (trustedPaths)
+ * and any git repos that failed to attach (failedMounts).
  *
  * @lore: mountSpaceFolders — git repos → worktree at <workingFolder>/<name>/, plain → symlink; dangling links skip so a missing repo never aborts a session
  */
@@ -190,9 +190,13 @@ export async function mountSpaceFolders(
 	spacePath: string,
 	workingFolder: string,
 	deps: SpaceFolderMountDeps,
-): Promise<{ trustedPaths: string[] }> {
+): Promise<{
+	trustedPaths: string[];
+	failedMounts: ReadonlyArray<{ name: string; error: string }>;
+}> {
 	const folders = listSpaceFolders(spacePath);
 	const trustedPaths: string[] = [];
+	const failedMounts: Array<{ name: string; error: string }> = [];
 
 	for (const folder of folders) {
 		if (folder.isMissing) {
@@ -213,16 +217,16 @@ export async function mountSpaceFolders(
 				if (result.success) {
 					trustedPaths.push(folder.path);
 				} else {
+					const error = result.error ?? "unknown";
 					// biome-ignore lint/suspicious/noConsole: observability adapter not yet stood up
-					console.warn(
-						`[space-folders] git worktree mount failed for '${folder.name}': ${result.error ?? "unknown"}`,
-					);
+					console.warn(`[space-folders] git worktree mount failed for '${folder.name}': ${error}`);
+					failedMounts.push({ name: folder.name, error });
 				}
 			} catch (err) {
+				const error = err instanceof Error ? err.message : String(err);
 				// biome-ignore lint/suspicious/noConsole: observability adapter not yet stood up
-				console.warn(
-					`[space-folders] git worktree mount threw for '${folder.name}': ${err instanceof Error ? err.message : String(err)}`,
-				);
+				console.warn(`[space-folders] git worktree mount threw for '${folder.name}': ${error}`);
+				failedMounts.push({ name: folder.name, error });
 			}
 		} else {
 			// Plain directory: create a symlink in the working folder.
@@ -253,5 +257,5 @@ export async function mountSpaceFolders(
 		}
 	}
 
-	return { trustedPaths };
+	return { trustedPaths, failedMounts };
 }

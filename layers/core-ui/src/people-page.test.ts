@@ -10,6 +10,7 @@ import {
 	cronWords,
 	defaultRunnerName,
 	personStand,
+	reportProblemUrl,
 	runnerButtonState,
 	startedJobs,
 	viewerMayTake,
@@ -351,5 +352,16 @@ describe("defaultRunnerName", () => {
 	it("returns null when there is no default runner id", () => {
 		expect(defaultRunnerName(null, [{ id: "finn", name: "Finn" }])).toBeNull();
 		expect(defaultRunnerName(undefined, [{ id: "finn", name: "Finn" }])).toBeNull();
+	});
+});
+
+describe("reportProblemUrl", () => {
+	it("prefills the GitHub issue with the version, OS and where to find logs", () => {
+		const url = new URL(reportProblemUrl("1.0.0-rc.7+alpha", "darwin"));
+		expect(url.origin + url.pathname).toBe("https://github.com/idle-builders/hyperidle/issues/new");
+		expect(url.searchParams.get("title")).toBe("Bug report");
+		expect(url.searchParams.get("body")).toContain("**Version**: 1.0.0-rc.7+alpha\n**OS**: darwin");
+		expect(url.searchParams.get("body")).toContain("Help → Open Logs Folder");
+		expect(url.searchParams.has("labels")).toBe(false);
 	});
 });

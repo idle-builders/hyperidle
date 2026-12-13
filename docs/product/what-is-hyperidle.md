@@ -32,7 +32,7 @@ First start gives you a team and an empty conversation with `@claude ` ready in 
 
 Agents, skill documents and automations come from plugins, added on a team's page. The bundled **discipline-skills** plugin brings seven craft skills. Each skill’s `discipline:` field tells HyperIdle which runs should use it. The **document-management** plugin adds a Document Librarian that sorts and tidies your knowledge on a schedule. What a plugin adds are ordinary agents and documents, yours to change. See [plugins.md](../architecture/plugins.md).
 
-You can save a named agent with its own skills, memory, program, and model. Mention it by name to give it work. Each job is a run, and a named agent can run several jobs at once.
+You can save a named agent with its own skills and memory. Mention it by name to give it work. Each job is a run, and a named agent can run several jobs at once.
 
 ---
 

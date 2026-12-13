@@ -93,8 +93,10 @@ export const UserRowSchema = z.object({
 	run: z.boolean().optional(),
 	/** The program key this run was started from (e.g. "claude", "codex"). Null for named agents. */
 	program: z.string().nullable().optional(),
-	/** True when this agent currently has a key — meaning a runner holds it. Never the hash itself. */
+	/** True when this agent currently has a key (a runner once claimed it). Never the hash itself. Use `runnerConnected` for the live state. */
 	hasKey: z.boolean().optional(),
+	/** True when a runner is currently connected to the server as this agent (live WS connection). */
+	runnerConnected: z.boolean().optional(),
 	teams: z.array(
 		z.object({
 			id: z.string(),

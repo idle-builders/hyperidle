@@ -617,6 +617,7 @@ export const agentSessions = pgTable(
 		queuedAt: text("queued_at"),
 		startedAt: text("started_at"),
 		endedAt: text("ended_at"),
+		receivedReportIds: text("received_report_ids").array().notNull().default(sql`'{}'::text[]`),
 	},
 	(table) => [
 		index("agent_sessions_agent_id_idx").on(table.agentId),

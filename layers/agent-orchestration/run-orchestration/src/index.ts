@@ -51,6 +51,12 @@ export {
 	sanitizeBranch,
 } from "./mounter.js";
 export type { MountingGitRunnerFactory } from "./mounter-ports.js";
+export {
+	deletePendingReport,
+	loadPendingReports,
+	persistPendingReport,
+	recordPendingReportFailure,
+} from "./pending-reports.js";
 export type { PluginMcpContributionsPort } from "./provisioner.js";
 export {
 	requestRunStopForTasks,
