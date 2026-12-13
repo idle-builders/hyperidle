@@ -307,9 +307,7 @@ export function Body({
  * message from a human with an @agent ref. Used to show a "waiting" banner when no session is
  * active.
  *
- * @lore: program mentions (@claude, @codex) are stored as the run-row UUID, not "program:<name>".
- * thread-actions.ts creates a run-row on send and replaces the ref's identityId with that UUID.
- * So the real check is: find the run-row agent in People, then check runnerConnected.
+ * @lore: @claude refs carry the run-row UUID, not "program:claude" — thread-actions.ts replaces identityId on send; check runnerConnected on the People entry.
  */
 export function pendingAgentMention(
 	messages: readonly Message[],
