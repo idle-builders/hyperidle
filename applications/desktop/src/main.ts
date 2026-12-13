@@ -23,6 +23,7 @@ const Dirname =
 	typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
 import { buildAppMenuTemplate } from "./app-menu.js";
+import { latestBackupPath } from "./backup.js";
 import { getPort, startServer, waitForHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
@@ -445,16 +446,20 @@ async function runMigrationsWithRetry(
 					return false;
 				}
 			} else if (err instanceof Error && /downgrade/i.test(err.message)) {
+				const backup = await latestBackupPath(dbPath);
+				const backupDetail = backup
+					? `Update HyperIdle, or restore a backup made before upgrading.\n\nLatest backup: ${backup}`
+					: "Update HyperIdle to open this database. No local backups were found.";
 				const response = await dialog.showMessageBox({
 					type: "error",
 					title: "HyperIdle",
 					message: "This database was used with a newer version of HyperIdle.",
-					detail: "Please update the application or restore from a backup.",
+					detail: backupDetail,
 					buttons: ["Reveal in Finder", "Quit"],
 					defaultId: 1,
 				});
 				if (response.response === 0) {
-					shell.showItemInFolder(dbPath);
+					shell.showItemInFolder(backup ?? dbPath);
 				}
 				app.quit();
 				return false;

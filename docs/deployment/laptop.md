@@ -33,6 +33,8 @@ The packaged desktop app in local mode keeps its server and agents running after
 - **Login item:** the first packaged start registers HyperIdle to open at login. A login start opens no window; the Dock icon hides once the server is ready. The app records that it did this (`loginItemSet` in `config.json`) and does not set it again, unless `config.json` is deleted. Remove it in System Settings → General → Login Items. Dev builds never register it.
 - **Shared mode** (joined server): joining turns the login item off (packaged builds). No menu-bar icon; ⌘Q quits the app.
 
+For backup storage and restore steps, see [Local database backups](../guides/user/getting-started.md#local-database-backups).
+
 ## Other profiles
 
 - Server-hosted profiles (cloud): [self-hosting](self-hosting.md)
