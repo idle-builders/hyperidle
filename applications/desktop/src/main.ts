@@ -24,6 +24,7 @@ const Dirname =
 
 import { versionFits } from "@hyperidle/domain-model";
 import { buildAppMenuTemplate } from "./app-menu.js";
+import { startAutoUpdater } from "./auto-update.js";
 import { getPort, startServer, waitForHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
@@ -1022,4 +1023,6 @@ async function startApp(): Promise<void> {
 		log("startApp booting local mode");
 		await bootLocalMode(ctx, apiKey);
 	}
+
+	void startAutoUpdater();
 }

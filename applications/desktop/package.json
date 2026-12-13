@@ -7,14 +7,15 @@
 	"scripts": {
 		"dev": "npx tsx __scripts__/check-native.ts && esbuild src/preload.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outfile=dist/preload.js && NODE_OPTIONS='--import tsx' electron .",
 		"build": "npx tsx __scripts__/bundle.ts",
-		"build:dist": "electron-builder --config electron-builder.yml",
+		"build:dist": "electron-builder --config electron-builder.yml --publish never",
 		"build:local": "bash __scripts__/build-local.sh",
 		"check:native": "npx tsx __scripts__/check-native.ts",
 		"check": "tsc --noEmit",
 		"test": "vitest run"
 	},
 	"dependencies": {
-		"@electric-sql/pglite": "^0.5.4"
+		"@electric-sql/pglite": "^0.5.4",
+		"electron-updater": "^6.8.11"
 	},
 	"devDependencies": {
 		"@hono/node-server": "^2.0.6",

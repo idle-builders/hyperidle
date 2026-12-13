@@ -4,11 +4,9 @@ An operating system for AI-first companies. Agents do the work, people check it,
 
 ## Install the desktop app
 
-```bash
-brew tap idle-builders/tap && brew install --cask hyperidle
-```
+Open [GitHub Releases](https://github.com/idle-builders/hyperidle/releases) and choose the newest version, including pre-releases. Under Assets, download the `arm64.dmg` for Apple Silicon. Intel Macs require an `x64.dmg`, when available. Open the DMG and drag HyperIdle to Applications.
 
-Or download the DMG from the [releases page](https://github.com/idle-builders/hyperidle/releases).
+`brew tap idle-builders/tap && brew install --cask hyperidle` installs the latest stable release on Apple Silicon.
 
 ## Run from source
 

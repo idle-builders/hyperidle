@@ -3,10 +3,8 @@ set -euo pipefail
 
 # STAGE step of the release pipeline (local, macOS).
 #
-# Builds + signs + notarizes the DMG and uploads it as an asset on a DRAFT
-# GitHub Release `v<version>` on idle-builders/hyperidle. The draft is hidden —
-# the DMG only becomes public when CD publishes it on merge (which also updates
-# Homebrew).
+# Builds, signs, and notarizes the app, then stages the DMG and auto-update assets
+# on a draft GitHub release. CD publishes the assets on merge and updates Homebrew.
 #
 # It also bumps the version (root + desktop + chart appVersion) and writes
 # applications/desktop/release-manifest.json (sha256) so the PR *carries proof* the
@@ -47,6 +45,9 @@ REPO="idle-builders/hyperidle"
 TAG="v$VERSION"
 DMG_NAME="HyperIdle-${VERSION}-arm64.dmg"
 DMG="$DESKTOP_DIR/release/$DMG_NAME"
+ZIP="$DESKTOP_DIR/release/HyperIdle-${VERSION}-arm64.zip"
+UPDATE_METADATA="$DESKTOP_DIR/release/latest-mac.yml"
+ASSETS=("$DMG" "$ZIP" "$ZIP.blockmap" "$UPDATE_METADATA")
 MANIFEST="$DESKTOP_DIR/release-manifest.json"
 
 # Load .env for Apple credentials
@@ -81,7 +82,7 @@ node -e "
 # deploy/chart/Chart.yaml appVersion (string match — keep chart 'version' untouched)
 perl -0pi -e "s/^appVersion:.*\$/appVersion: \"$VERSION\"/m" "$REPO_ROOT/deploy/chart/Chart.yaml"
 
-# 2. Build web SPA + bundle desktop + build/sign/notarize the DMG.
+# 2. Build web SPA + bundle desktop + build/sign/notarize the app.
 echo "==> Building web SPA"
 npm run -w @hyperidle/core-ui build
 
@@ -109,16 +110,17 @@ echo "==> Bundling desktop (esbuild → dist/main.cjs)"
 npx tsx applications/desktop/__scripts__/bundle.ts
 echo "==> Building the speech helper"
 bash "$DESKTOP_DIR/__scripts__/build-speech-helper.sh"
-echo "==> Building, signing, and notarizing DMG (this takes several minutes)"
+echo "==> Building, signing, and notarizing release artifacts (this takes several minutes)"
 cd "$DESKTOP_DIR"
-npx electron-builder --config electron-builder.yml --mac --arm64 --publish never
+npx electron-builder --config electron-builder.yml --mac dmg zip --arm64 --publish never
 cd "$REPO_ROOT"
 
-if [ ! -f "$DMG" ]; then
-  echo "Error: DMG not found at $DMG"
-  ls "$DESKTOP_DIR/release/" 2>/dev/null || echo "(release dir does not exist)"
-  exit 1
-fi
+for asset in "${ASSETS[@]}"; do
+  if [ ! -s "$asset" ]; then
+    echo "Error: release artifact missing or empty: $asset"
+    exit 1
+  fi
+done
 echo "==> DMG built: $(du -sh "$DMG" | cut -f1)"
 
 # 3. sha256 + manifest (the PR carries this as proof of the staged artifact).
@@ -134,13 +136,13 @@ node -e "
 "
 echo "==> Wrote $MANIFEST (sha256 $SHA256)"
 
-# 4. Upload the DMG to a DRAFT release on the private repo (hidden until CD).
+# 4. Upload the installer and auto-update assets to the draft release.
 #    Drafts do not create the git tag — that happens when CD publishes.
-echo "==> Uploading DMG to DRAFT release $TAG on $REPO"
+echo "==> Uploading installer and auto-update assets to DRAFT release $TAG on $REPO"
 if gh release view "$TAG" --repo "$REPO" &>/dev/null; then
-  gh release upload "$TAG" "$DMG" --clobber --repo "$REPO"
+  gh release upload "$TAG" "${ASSETS[@]}" --clobber --repo "$REPO"
 else
-  gh release create "$TAG" "$DMG" \
+  gh release create "$TAG" "${ASSETS[@]}" \
     --repo "$REPO" \
     --draft $PRERELEASE_FLAG \
     --title "HyperIdle $TAG" \
