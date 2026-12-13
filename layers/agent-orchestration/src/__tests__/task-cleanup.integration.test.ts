@@ -125,9 +125,11 @@ describe("cleanupFinishedTaskWorktrees", () => {
 		// In-progress task worktree stays.
 		expect(afterList).toContain(mountPaths["task-active"]);
 		expect(afterList).toContain(mountPaths["task-live-session"]);
+		// Empty branches are deleted; in-progress and live-session branches stay.
 		expect(
-			execSync("git branch --list agent/task-done", { cwd: repoPath, encoding: "utf8" }),
-		).toContain("agent/task-done");
+			execSync("git branch --list agent/task-done", { cwd: repoPath, encoding: "utf8" }).trim(),
+		).toBe("");
+		expect(afterList).toContain(mountPaths["task-active"]);
 	});
 
 	test("does nothing when the agent has no space configured", async ({ db, runnerDb }) => {
@@ -153,5 +155,94 @@ describe("cleanupFinishedTaskWorktrees", () => {
 		await expect(
 			cleanupFinishedTaskWorktrees(runnerDb, agentId, door, "key"),
 		).resolves.toBeUndefined();
+	});
+
+	test("deletes empty branch alongside worktree for done task", async ({ db, runnerDb }) => {
+		const agentId = "agent-cleanup-branch-delete";
+		await seedAgent(db, agentId);
+		const spacePath = path.join(tmpDir, "space-bd");
+		fs.mkdirSync(spacePath, { recursive: true });
+		await writeAgentRunConfig(runnerDb, agentId, { spacePath });
+
+		const repoPath = await makeSourceRepo(tmpDir);
+		const branch = "agent/task-no-work";
+		const workingFolder = path.join(spacePath, "tasks", "task-no-work");
+		fs.mkdirSync(workingFolder, { recursive: true });
+		const mountAt = path.join(workingFolder, path.basename(repoPath));
+		fs.mkdirSync(mountAt, { recursive: true });
+		execSync(`git worktree add "${mountAt}" -b "${branch}"`, { cwd: repoPath });
+
+		const door = makeFakeDoor({ "task-no-work": "done" });
+		await cleanupFinishedTaskWorktrees(runnerDb, agentId, door, "key");
+
+		// Worktree removed.
+		const afterWorktrees = execSync("git worktree list", { cwd: repoPath, encoding: "utf8" });
+		expect(afterWorktrees).not.toContain(mountAt);
+		// Empty branch deleted.
+		expect(
+			execSync("git branch --list 'agent/*'", { cwd: repoPath, encoding: "utf8" }).trim(),
+		).toBe("");
+	});
+
+	test("keeps branch with commits after removing its worktree", async ({ db, runnerDb }) => {
+		const agentId = "agent-cleanup-branch-keep";
+		await seedAgent(db, agentId);
+		const spacePath = path.join(tmpDir, "space-bk");
+		fs.mkdirSync(spacePath, { recursive: true });
+		await writeAgentRunConfig(runnerDb, agentId, { spacePath });
+
+		const repoPath = await makeSourceRepo(tmpDir);
+		const branch = "agent/task-with-work";
+		const workingFolder = path.join(spacePath, "tasks", "task-with-work");
+		fs.mkdirSync(workingFolder, { recursive: true });
+		const mountAt = path.join(workingFolder, path.basename(repoPath));
+		fs.mkdirSync(mountAt, { recursive: true });
+		execSync(`git worktree add "${mountAt}" -b "${branch}"`, { cwd: repoPath });
+
+		// Add a commit in the agent worktree.
+		const worktreeRunner = createGitRunner(mountAt);
+		fs.writeFileSync(path.join(mountAt, "work.txt"), "agent work\n");
+		await worktreeRunner.add([]);
+		await worktreeRunner.commit("add work", "agent", "agent@test.com");
+
+		const door = makeFakeDoor({ "task-with-work": "done" });
+		await cleanupFinishedTaskWorktrees(runnerDb, agentId, door, "key");
+
+		// Worktree removed.
+		const afterWorktrees = execSync("git worktree list", { cwd: repoPath, encoding: "utf8" });
+		expect(afterWorktrees).not.toContain(mountAt);
+		// Branch with commits is kept.
+		expect(execSync("git branch --list 'agent/*'", { cwd: repoPath, encoding: "utf8" })).toContain(
+			"agent/task-with-work",
+		);
+	});
+
+	test("second cleanup call is a no-op after first cleanup succeeds", async ({ db, runnerDb }) => {
+		const agentId = "agent-cleanup-idempotent";
+		await seedAgent(db, agentId);
+		const spacePath = path.join(tmpDir, "space-idem");
+		fs.mkdirSync(spacePath, { recursive: true });
+		await writeAgentRunConfig(runnerDb, agentId, { spacePath });
+
+		const repoPath = await makeSourceRepo(tmpDir);
+		const branch = "agent/task-idempotent";
+		const workingFolder = path.join(spacePath, "tasks", "task-idempotent");
+		fs.mkdirSync(workingFolder, { recursive: true });
+		const mountAt = path.join(workingFolder, path.basename(repoPath));
+		fs.mkdirSync(mountAt, { recursive: true });
+		execSync(`git worktree add "${mountAt}" -b "${branch}"`, { cwd: repoPath });
+
+		const door = makeFakeDoor({ "task-idempotent": "done" });
+
+		// First cleanup removes worktree and branch.
+		await cleanupFinishedTaskWorktrees(runnerDb, agentId, door, "key");
+		// Second cleanup is a no-op — no errors, no warnings.
+		await cleanupFinishedTaskWorktrees(runnerDb, agentId, door, "key");
+
+		const afterWorktrees = execSync("git worktree list", { cwd: repoPath, encoding: "utf8" });
+		expect(afterWorktrees).not.toContain(mountAt);
+		expect(
+			execSync("git branch --list 'agent/*'", { cwd: repoPath, encoding: "utf8" }).trim(),
+		).toBe("");
 	});
 });
