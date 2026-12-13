@@ -32,6 +32,7 @@ import {
 	indexTree,
 	needsBelow,
 	onePerAsk,
+	ownerName,
 	type Run,
 	rootNode,
 	runningTaskIds,
@@ -176,13 +177,10 @@ function TaskScreen({
 
 	const people = peopleOf(users.data ?? []);
 	const you = me.data?.user?.id ?? "";
-	const owner = (t: Task) => {
-		if (!t.ownerAgentId) return "Nobody";
-		const u = people.get(t.ownerAgentId);
-		if (!u) return "";
-		// A run user has a full descriptive name ("Claude for X"); show it in full.
-		return u.run ? u.name : u.name.split(" ")[0];
-	};
+	const sessions = (taskSessions.data ?? []).filter((s) => s.taskId === sel.id);
+	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
+	const runs = runsOf(sessions, people);
+	const owner = (t: Task): string => ownerName(t, people, t.id === sel.id ? runs : []);
 	const pick = (id: string) => {
 		setFocus(null);
 		onPick(id);
@@ -198,9 +196,6 @@ function TaskScreen({
 	const first = Math.max(1, deepest - 2);
 	const from = [root.id, ...path, sel.id].find((id) => depthOf(tree, id) === first - 1) ?? root.id;
 
-	const sessions = (taskSessions.data ?? []).filter((s) => s.taskId === sel.id);
-	const runningSession = sessions.find((s): s is ServerSession => s.state === "running");
-	const runs = runsOf(sessions, people);
 	const running = runningTaskIds(tree, runningSessions.data ?? [], (id) => {
 		const owner = people.get(id);
 		return Boolean(owner?.run && owner.status !== "retired");

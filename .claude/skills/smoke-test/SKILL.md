@@ -20,31 +20,50 @@ This is **not** `/product-deep-review` (deep value/visual audit on Fable, covera
 
 - **Node 24** — the repo requires `>=24`; the default shell node may be v22. Prefix every command:
   `export PATH="/opt/homebrew/opt/node@24/bin:$PATH"` (running with v22 fails `npm ci` with phantom-lockfile errors).
+- **Dependencies** installed with `npm ci` from the repo root on a fresh checkout.
 - **Ports free**: dev binds **3001** (server) + **5173** (web). The Playwright e2e suite uses its own ports (3102/5182, 3103/5183), so the two do not collide.
-- **Agents answering** needs at least one agent program (Claude Code, Codex, OpenCode, Cursor Agent) installed and signed in on this computer — see step 1.
+- **Claude Code** installed and signed in on this computer. Check with `claude auth status` before testing `@claude`.
 
 ## 1. Launch the app
 
-Seed the demo world, then start the dev server in the background and keep its PID:
+From the repo root, seed a fresh demo database. Keep the same shell for startup and teardown.
 
 ```bash
 export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-rm -rf hyperidle-pg && npm run setup -- --profile laptop --demo
-npm run dev > /tmp/hyperidle-dev.log 2>&1 & echo $! > /tmp/hyperidle-dev.pid
+smoke_dir=$(mktemp -d "${TMPDIR:-/tmp}/hyperidle-smoke.XXXXXX")
+export HYPERIDLE_PROFILE=laptop HYPERIDLE_API_KEY=hyperidle-dev-local
+export DATABASE_URL="$smoke_dir/hyperidle-pg"
+node --import tsx tools/setup/src/setup-cli.ts --profile laptop --db-path "$DATABASE_URL" --demo
 ```
 
-Wait until both are up (server logs `remote-server running on http://localhost:3001`, vite logs `Local: http://localhost:5173`) with an `until grep` on `/tmp/hyperidle-dev.log`, then open the in-app browser (`mcp__Claude_Browser__preview_start` with `url: http://localhost:5173`, or `navigate`).
-
-The demo world is Northwind: Finn Olsen (you, in Product and Support) and Maya Chen, their agents Builder, Growth and Designer, Facilitation from the Team habits plugin, the task "Trials that convert without a call", the conversation "Trial-end confusion, three tickets", and the knowledge tree with "How we price". Without `--demo` a fresh database opens first start at `/start` and every list is empty, which hides most regressions.
-
-**`npm run dev` runs no agents** (its server starts with no agent programs), so a message to an agent waits in the queue. To see agents answer — the wedge in step 3 — start the server the way the desktop app does instead of `npm run dev`:
+Once setup passes, start the server and wait for its health check.
 
 ```bash
-DATABASE_URL=$PWD/hyperidle-pg HYPERIDLE_API_KEY=hyperidle-dev-local node --import tsx --input-type=module -e "await (await import('@hyperidle/remote-server/create-server')).createServer(3001, {})" > /tmp/hyperidle-server.log 2>&1 & echo $! > /tmp/hyperidle-server.pid
-npm run -w @hyperidle/core-ui dev > /tmp/hyperidle-web.log 2>&1 & echo $! > /tmp/hyperidle-web.pid
+node --import tsx --input-type=module -e '
+  const { createServer } = await import("@hyperidle/remote-server/create-server");
+  const server = await createServer(3001, { hostname: "127.0.0.1" });
+  process.once("SIGTERM", () => void server.dispose());
+' > "$smoke_dir/server.log" 2>&1 &
+server_pid=$!
+curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:3001/health
 ```
 
-or run the desktop app (`/desktop-smoke-test`).
+Once the health check passes, start the runner and web app. The runner uses the demo runner database and puts new run spaces under `$smoke_dir/spaces`.
+
+```bash
+env -u HYPERIDLE_SPACES_DIR NODE_ENV=development HYPERIDLE_SERVER_URL=http://127.0.0.1:3001 \
+  HYPERIDLE_DATA_DIR="$smoke_dir" HYPERIDLE_RUNNER_DRIZZLE_DIR="$PWD/framework/runner-db/drizzle" \
+  node --import tsx applications/runner/src/runner-entry.ts > "$smoke_dir/runner.log" 2>&1 &
+runner_pid=$!
+
+(cd layers/core-ui && HYPERIDLE_API_URL=http://127.0.0.1:3001 VITE_HYPERIDLE_API_KEY="$HYPERIDLE_API_KEY" \
+  exec node ../../node_modules/vite/bin/vite.js --strictPort) > "$smoke_dir/web.log" 2>&1 &
+web_pid=$!
+```
+
+Wait for `runner started` in `$smoke_dir/runner.log` and Vite's local URL in `$smoke_dir/web.log`, then open http://localhost:5173 in the in-app browser. If a process exits, check its log before driving the app.
+
+The Northwind demo includes Finn Olsen (you), Maya Chen, the agents Builder, Growth and Designer, the task "Trials that convert without a call", the conversation "Trial-end confusion, three tickets", and the knowledge page "How we price". To check first start, repeat setup without `--demo` in a new temp directory.
 
 ## 2. Drive the core surfaces
 
@@ -73,7 +92,7 @@ For **each** surface in scope:
 
 ## 3. The wedge (do this even in a scoped run)
 
-HyperIdle's core loop is **hand off → watch it move → check the result**. The single most important journey: in a conversation, **@ an agent with a piece of work and get a real reply**, the task it starts showing in the thread. This needs the server started as in step 1 and a signed-in agent program. If that breaks, the product is down regardless of what else renders.
+In a new conversation, send `@claude Reply with the words "smoke test passed".` Allow up to 30 seconds for the runner to pick up a new run. Confirm Claude's reply appears in the thread and the run folder exists under `$smoke_dir/spaces`.
 
 ## 4. Report
 
@@ -83,7 +102,7 @@ HyperIdle's core loop is **hand off → watch it move → check the result**. Th
 
 ## Teardown
 
-Stop only the processes you started, by PID: `kill $(cat /tmp/hyperidle-dev.pid)` (or the server/web PIDs), so nothing holds 3001/5173. Never a broad `pkill`.
+Stop the runner and web app with `kill "$runner_pid" "$web_pid"`. Wait for the runner to exit, then stop the server with `kill "$server_pid"`. Logs and data remain in `$smoke_dir`.
 
 ## Notes / lore
 

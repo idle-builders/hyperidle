@@ -48,6 +48,8 @@ interface Person {
 	readonly name: string;
 	readonly human: boolean;
 	readonly run?: boolean;
+	readonly hasKey?: boolean;
+	readonly runnerConnected?: boolean;
 	readonly status?: string;
 	readonly program?: string | null;
 	readonly discipline?: string | null;
@@ -300,6 +302,58 @@ export function Body({
 	return <RichText text={p.text} mentions={mentions} />;
 }
 
+/**
+ * Returns display name and why for the first mentioned agent if the newest message is a plain
+ * message from a human with an @agent ref. Used to show a "waiting" banner when no session is
+ * active.
+ *
+ * Expects messages in ascending order (oldest first) — the same order Thread.tsx renders them
+ * after reversing open_thread's newest-first response. The newest message is the last element.
+ *
+ * @lore: @claude refs carry the run-row UUID, not "program:claude" — thread-actions.ts replaces identityId on send; check runnerConnected on the People entry.
+ */
+export function pendingAgentMention(
+	messages: readonly Message[],
+	people: People,
+): { displayName: string; why: string } | null {
+	const newest = messages[messages.length - 1];
+	if (!newest) return null;
+	if (newest.type !== "plain") return null;
+	if (newest.senderId === SYSTEM_ACTOR_ID) return null;
+	const sender = people.get(newest.senderId);
+	if (!sender?.human) return null; // only show when a human sent the last message
+	const p = newest.payload as {
+		refs?: Array<{ kind: string; identityId: string; displayName: string }>;
+	};
+	const refs = p.refs ?? [];
+	for (const r of refs) {
+		if (r.kind !== "mention") continue;
+		const mentioned = people.get(r.identityId);
+		if (!mentioned || mentioned.human) continue;
+		// For run-rows: show why based on live runner connection (from WsConnectionHub via search_users).
+		if (mentioned.run) {
+			const why = mentioned.runnerConnected
+				? ""
+				: "No runner is connected. Open the HyperIdle app to let it reply.";
+			return { displayName: r.displayName, why };
+		}
+		// Named agent (not a run-row): just show waiting with no explanation.
+		return { displayName: r.displayName, why: "" };
+	}
+	return null;
+}
+
+export function threadWaitingText(
+	messages: readonly Message[],
+	people: People,
+	queuedAgentName?: string,
+): string | null {
+	const pending = pendingAgentMention(messages, people);
+	if (pending?.why) return `Waiting for ${pending.displayName} to respond — ${pending.why}`;
+	if (queuedAgentName) return `${queuedAgentName} is waiting to work on this`;
+	return pending ? `Waiting for ${pending.displayName} to respond` : null;
+}
+
 /** Each answered question or decided review, by the message that answered or decided it. */
 export function resolvingOf(messages: readonly Message[]): ReadonlyMap<string, Message> {
 	return new Map(
@@ -318,6 +372,8 @@ export function peopleOf(
 		readonly name: string;
 		readonly kind: string;
 		readonly run?: boolean;
+		readonly hasKey?: boolean;
+		readonly runnerConnected?: boolean;
 		readonly status?: string;
 		readonly program?: string | null;
 		readonly discipline?: string | null;
@@ -331,6 +387,8 @@ export function peopleOf(
 				name: u.name,
 				human: u.kind === "human",
 				run: u.run,
+				hasKey: u.hasKey,
+				runnerConnected: u.runnerConnected,
 				status: u.status,
 				program: u.program,
 				discipline: u.discipline,
@@ -385,6 +443,9 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 	const messages = [...(view.data?.messages ?? NO_MESSAGES)]
 		.filter((m) => m.deletedAt === null)
 		.reverse();
+	const waitingText = runningSession
+		? null
+		: threadWaitingText(messages, people, queuedSession && firstName(queuedSession.agentId));
 	const resolving = resolvingOf(messages);
 	const lookOf = senderLooks(
 		messages.map((m) => m.senderId),
@@ -560,9 +621,9 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 					</button>
 				</div>
 			)}
-			{!runningSession && queuedSession && (
+			{waitingText && (
 				<div className="session-banner session-banner--waiting">
-					<span>{firstName(queuedSession.agentId)} is waiting to work on this</span>
+					<span>{waitingText}</span>
 				</div>
 			)}
 
@@ -617,7 +678,11 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 							<WorkItem
 								key={e.key}
 								task={e.task}
-								owner={e.task.ownerAgentId ? firstName(e.task.ownerAgentId) : "Nobody"}
+								owner={(() => {
+									if (e.task.ownerAgentId) return firstName(e.task.ownerAgentId);
+									const s = sessions.find((sess) => sess.taskId === e.task.id);
+									return s ? firstName(s.agentId) : "Nobody";
+								})()}
 								openReviews={
 									messages.filter(
 										(m) =>

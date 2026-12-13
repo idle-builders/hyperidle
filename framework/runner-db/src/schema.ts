@@ -1,5 +1,15 @@
 import { sql } from "drizzle-orm";
-import { check, index, integer, pgTable, primaryKey, text, uniqueIndex } from "drizzle-orm/pg-core";
+import {
+	check,
+	index,
+	integer,
+	pgTable,
+	primaryKey,
+	serial,
+	text,
+	uniqueIndex,
+	uuid,
+} from "drizzle-orm/pg-core";
 
 // --- Run tables (no FK to server tables: users/tasks/teams/threads live on the server) ---
 
@@ -196,6 +206,22 @@ export const agentRunnerKeys = pgTable("agent_runner_keys", {
 	updatedAt: text("updated_at").notNull(),
 });
 
+/** Reports awaiting server acceptance, in the order the runner recorded them. */
+export const pendingSessionReports = pgTable("pending_session_reports", {
+	sequence: serial("sequence").primaryKey(),
+	reportId: uuid("report_id").notNull().defaultRandom(),
+	/** The server session id — same as SessionReportInput.sessionId. */
+	sessionId: text("session_id").notNull(),
+	agentId: text("agent_id").notNull(),
+	/** JSON of all SessionReportInput fields except agentId and sessionId. */
+	payloadJson: text("payload_json").notNull(),
+	createdAt: text("created_at").notNull(),
+	/** ISO timestamp of the next allowed retry attempt. */
+	nextRetryAt: text("next_retry_at").notNull(),
+	/** How many delivery attempts have been made so far. */
+	attemptCount: integer("attempt_count").notNull().default(0),
+});
+
 // --- Inferred types ---
 
 export type Session = typeof sessions.$inferSelect;
@@ -211,3 +237,6 @@ export type ServiceConnectionRow = typeof serviceConnections.$inferSelect;
 export type NewServiceConnectionRow = typeof serviceConnections.$inferInsert;
 
 export type AgentRunnerKey = typeof agentRunnerKeys.$inferSelect;
+
+export type PendingSessionReport = typeof pendingSessionReports.$inferSelect;
+export type NewPendingSessionReport = typeof pendingSessionReports.$inferInsert;

@@ -691,6 +691,13 @@ describe("edit_document — onBodyChanged fires on a body change", () => {
 		expect(titleOnly.ok).toBe(true);
 		expect(calls).toEqual(["doc-body-1"]); // unchanged
 
+		const repeatedTitle = await edit.run(ctx, {
+			id: "doc-body-1",
+			body: "# T2\n\noriginal body",
+		});
+		expect(repeatedTitle.ok).toBe(true);
+		expect(calls).toEqual(["doc-body-1"]);
+
 		const bodyEdit = await edit.run(ctx, { id: "doc-body-1", body: "new body" });
 		expect(bodyEdit.ok).toBe(true);
 		expect(calls).toEqual(["doc-body-1", "doc-body-1"]);
@@ -1087,5 +1094,80 @@ describe("edit_document — the icon, and who follows", () => {
 		const view = await open.run(ctxFor(db, "reader-f-1"), { id: "doc-f-1" });
 
 		expect(view.ok && view.data.followers).toBe(2);
+	});
+});
+
+describe("edit_document — leading title heading stripped from body", () => {
+	test.for([
+		["matching ATX H1", "# How we onboard\n\nBody text", "Body text"],
+		["ATX H1 with CRLF", "# How we onboard\r\n\r\nBody text", "Body text"],
+		["ATX H1 with closing hashes", "# How we onboard ##\n\nBody text", "Body text"],
+		[
+			"different-case H1 not stripped",
+			"# HOW WE ONBOARD\n\nBody text",
+			"# HOW WE ONBOARD\n\nBody text",
+		],
+		[
+			"setext H1 with leading blank line",
+			"\nHow we onboard\n==============\n\nBody text",
+			"Body text",
+		],
+		["heading-only body", "# How we onboard", ""],
+		["different H1 kept", "# Introduction\n\nBody text", "# Introduction\n\nBody text"],
+		["H2 not stripped", "## How we onboard", "## How we onboard"],
+		["H1 not at document start", "Body text\n\n# How we onboard", "Body text\n\n# How we onboard"],
+		["indented line not treated as H1", "    # How we onboard", "    # How we onboard"],
+	] as const)("stores the expected body for %s", async ([_label, body, expected], { db }) => {
+		const title = "How we onboard";
+		await seedUser(db, "writer-strip");
+		const result = await editAction(writeDeps()).run(ctxFor(db, "writer-strip"), {
+			id: "doc-strip",
+			title,
+			body,
+		});
+
+		expect(result.ok && result.data.document.title).toBe(title);
+		expect(await readRow(db, "doc-strip")).toMatchObject({ title, body: expected });
+	});
+
+	test("body starting with an H1 equal to the title on an edit is stripped", async ({ db }) => {
+		await seedUser(db, "writer-strip-3");
+		const edit = editAction(writeDeps());
+		const ctx = ctxFor(db, "writer-strip-3");
+
+		const created = await edit.run(ctx, {
+			id: "doc-strip-3",
+			title: "Deploy rule",
+			body: "Details here",
+		});
+		expect(created.ok).toBe(true);
+		if (!created.ok) throw new Error("expected success");
+
+		const updated = await edit.run(ctx, {
+			id: "doc-strip-3",
+			body: "# Deploy rule\n\nRevised details",
+		});
+
+		expect(updated.ok && updated.data.document.body).toBe("Revised details");
+	});
+
+	test("renaming a document to match its leading H1 changes the stored body", async ({ db }) => {
+		await seedUser(db, "writer-strip-rename");
+		const calls: string[] = [];
+		const edit = editAction(
+			writeDeps({
+				onBodyChanged: async (_exec, documentId) => {
+					calls.push(documentId);
+				},
+			}),
+		);
+		const ctx = ctxFor(db, "writer-strip-rename");
+		const id = "doc-strip-rename";
+		const created = await edit.run(ctx, { id, title: "Old title", body: "# New title\n\nDetails" });
+		expect(created.ok).toBe(true);
+
+		const updated = await edit.run(ctx, { id, title: "New title" });
+		expect(updated.ok && updated.data.document.body).toBe("Details");
+		expect(calls).toEqual([id, id]);
 	});
 });

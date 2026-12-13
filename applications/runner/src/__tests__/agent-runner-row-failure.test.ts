@@ -4,9 +4,6 @@
  * and a real runner-db, so the retry counter and DB writes are production code.
  */
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import type { CoreDoor, DoorResult } from "@hyperidle/agent-orchestration";
 import { type AgentRunnerDeps, createAgentRunner } from "@hyperidle/agent-orchestration";
 import { EventBus } from "@hyperidle/event-bus";
@@ -14,11 +11,9 @@ import {
 	type AgentSessionRequest,
 	agentRunnerKeys,
 	agentSessionRequests,
-	createAndMigrateRunnerDb,
-	type RunnerDb,
 } from "@hyperidle/runner-db";
+import { describe, expect, test } from "@hyperidle/runner-db/test-fixtures";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 // ---- Fake-door helpers ----
 
@@ -67,36 +62,20 @@ function fakeTask(id: string) {
 	};
 }
 
-// ---- Setup ----
-
-let tempDataDir: string;
-let runnerDb: RunnerDb;
-
-beforeEach(async () => {
-	tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-row-failure-"));
-	const handle = await createAndMigrateRunnerDb(path.join(tempDataDir, "runner-pg"));
-	runnerDb = handle.db;
-	await runnerDb.insert(agentRunnerKeys).values({
-		agentId: AGENT_ID,
-		agentKey: AGENT_KEY,
-		movedAway: 0,
-		createdAt: "2026-01-01T00:00:00.000Z",
-		updatedAt: "2026-01-01T00:00:00.000Z",
-	});
-});
-
-afterEach(async () => {
-	try {
-		fs.rmSync(tempDataDir, { recursive: true, force: true });
-	} catch {
-		// best-effort
-	}
-});
-
 // ---- Test ----
 
 describe("agent runner row failure limit", () => {
-	test("a row that keeps failing is given up after 3 tries and later rows are still acted on", async () => {
+	test("a row that keeps failing is given up after 3 tries and later rows are still acted on", async ({
+		db: runnerDb,
+	}) => {
+		await runnerDb.insert(agentRunnerKeys).values({
+			agentId: AGENT_ID,
+			agentKey: AGENT_KEY,
+			movedAway: 0,
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		});
+
 		// Two inbox rows: one will fail three times (triggering given-up), one will succeed.
 		const inboxRows = [
 			{
@@ -172,7 +151,11 @@ describe("agent runner row failure limit", () => {
 					return { ok: true, data: fakeTask(id ?? OK_TASK_ID) as unknown as O };
 				}
 
-				if (action === "search_documents") {
+				if (action === "open_thread") {
+					return { ok: true, data: { members: [] } as unknown as O };
+				}
+
+				if (action === "search_documents" || action === "search_sessions") {
 					return { ok: true, data: [] as unknown as O };
 				}
 

@@ -71,7 +71,13 @@ export interface DocText {
 }
 
 /** The editor for one document's body. */
-export function useDocText(body: string | null, editable: boolean, onChange: () => void): DocText {
+// @lore: breaks defaults false because TipTap serializes parsed hard breaks as a backslash and newline.
+export function useDocText(
+	body: string | null,
+	editable: boolean,
+	onChange: () => void,
+	breaks = false,
+): DocText {
 	const filled = useRef(false);
 	const shown = useRef<{
 		key: string;
@@ -85,7 +91,7 @@ export function useDocText(body: string | null, editable: boolean, onChange: () 
 			TaskList,
 			TaskItem.configure({ nested: true }),
 			TableKit.configure({ table: { resizable: false } }),
-			Markdown.configure({ html: false, tightLists: true, bulletListMarker: "-" }),
+			Markdown.configure({ html: false, tightLists: true, bulletListMarker: "-", breaks }),
 			Extension.create({
 				name: "commentHighlights",
 				addProseMirrorPlugins: () => [

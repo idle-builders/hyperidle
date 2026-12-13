@@ -1,9 +1,10 @@
 import type { UserRow } from "@hyperidle/domain-model";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { call, get } from "./api";
 import { answering, type Found, findRows, marked } from "./find-hits";
 import { Avatar } from "./Msg";
+import { type Mentionable, mentionables } from "./mentionables";
 import { RichText } from "./RichText";
 import { Seg } from "./Seg";
 import { initials } from "./sidebar-lists";
@@ -21,15 +22,22 @@ import { useAction } from "./useAction";
 type Mode = "Find" | "Ask";
 const MODES = ["Find", "Ask"] as const;
 
-/** Agents in the order asking offers them: yours, oldest first, then everyone else's. */
-function askable(users: readonly UserRow[], you: string): UserRow[] {
-	return users
-		.filter((u) => u.kind === "ai" && u.status !== "retired")
+type AskTarget = Pick<Mentionable, "id" | "name" | "program">;
+
+/** Your oldest agents first, then everyone else's agents, then programs that start a run. */
+export function askable(users: readonly UserRow[], you: string): AskTarget[] {
+	const agents = users
+		.filter((u) => u.kind === "ai" && !u.run && u.role !== "system" && u.status !== "retired")
 		.sort(
 			(a, b) =>
 				Number(b.ownerUserId === you) - Number(a.ownerUserId === you) ||
 				a.createdAt.localeCompare(b.createdAt),
-		);
+		)
+		.map(({ id, name }) => ({ id, name }));
+	const programs = mentionables(users, you, true)
+		.filter((u) => u.program)
+		.map(({ id, name, program }) => ({ id, name: `@${name}`, program }));
+	return [...agents, ...programs];
 }
 
 /** The hits for `text`, asked again a moment after typing stops. */
@@ -85,7 +93,7 @@ function Answer({
 	onOpen,
 }: {
 	threadId: string;
-	agent: UserRow;
+	agent: AskTarget;
 	you: string;
 	onOpen: (to: string) => void;
 }) {
@@ -133,24 +141,60 @@ function Answer({
 	);
 }
 
+export function AskPicker({
+	agents,
+	agent,
+	disabled,
+	onPick,
+}: {
+	agents: readonly AskTarget[];
+	agent: AskTarget | undefined;
+	disabled: boolean;
+	onPick: (id: string) => void;
+}) {
+	if (agents.length === 0) {
+		return <p className="pal-none">No agent to ask.</p>;
+	}
+	return (
+		<label className="pal-asker">
+			<span>Ask</span>
+			<select
+				className="in"
+				aria-label="Who answers"
+				value={agent?.id ?? ""}
+				disabled={disabled}
+				onChange={(e) => onPick(e.target.value)}
+			>
+				{agents.map((a) => (
+					<option key={a.id} value={a.id}>
+						{a.name}
+					</option>
+				))}
+			</select>
+		</label>
+	);
+}
+
 export function FindOrAsk({ onClose }: { onClose: () => void }) {
 	const navigate = useNavigate();
 	const me = useAction("open_user", {});
-	const users = useAction("search_users", { kind: "ai" }, ["users"]);
+	const users = useAction("search_users", {}, ["users"]);
 	const you = me.data?.user?.id ?? "";
-	const agents = askable(users.data ?? [], you);
+	const agents = users.data ? askable(users.data, you) : [];
 
 	const [mode, setMode] = useState<Mode>("Find");
 	const [text, setText] = useState("");
 	const [sel, setSel] = useState(0);
 	const [picked, setPicked] = useState<string | null>(null);
-	const [threadId, setThreadId] = useState<string | null>(null);
+	const [thread, setThread] = useState<{ id: string; agent: AskTarget } | null>(null);
 	const [problem, setProblem] = useState<string | null>(null);
+	const asking = useRef(false);
 
 	const found = useFound(text, mode === "Find");
 	const rows = found ? findRows(found) : [];
 	const hit = rows[Math.min(sel, rows.length - 1)];
-	const agent = agents.find((a) => a.id === picked) ?? agents[0];
+	const agent = thread?.agent ?? agents.find((a) => a.id === picked) ?? agents[0];
+	const threadId = thread?.id ?? null;
 	const q = text.trim();
 
 	const open = (to: string) => {
@@ -163,13 +207,20 @@ export function FindOrAsk({ onClose }: { onClose: () => void }) {
 		if (!(q && agent)) return;
 		let id = threadId;
 		if (!id) {
-			const made = await call("adjust_thread", { title: q.slice(0, 120), members: [agent.id] });
+			const made = await call("adjust_thread", {
+				title: q.slice(0, 120),
+				...(agent.program ? {} : { members: [agent.id] }),
+			});
 			if (!made.ok) return setProblem(made.problems[0]?.message ?? "The question did not start.");
 			id = made.data.thread.id;
-			setThreadId(id);
 		}
-		const sent = await call("send_message", { threadId: id, text: q });
-		if (!sent.ok) return setProblem(sent.problems[0]?.message ?? "It did not send.");
+		const text = !threadId && agent.program ? `@${agent.program}\n\n${q}` : q;
+		const sent = await call("send_message", { threadId: id, text });
+		if (!sent.ok) {
+			if (!threadId) await call("adjust_thread", { id, deleted: true });
+			return setProblem(sent.problems[0]?.message ?? "It did not send.");
+		}
+		setThread({ id, agent });
 		setProblem(null);
 		setText("");
 	};
@@ -189,7 +240,12 @@ export function FindOrAsk({ onClose }: { onClose: () => void }) {
 			if (hit) open(hit.to);
 		} else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
 			if (threadId) open(`/conversations/${threadId}`);
-		} else if (e.key === "Enter") void ask();
+		} else if (e.key === "Enter" && !asking.current) {
+			asking.current = true;
+			void ask().finally(() => {
+				asking.current = false;
+			});
+		}
 	};
 
 	return (
@@ -289,26 +345,12 @@ export function FindOrAsk({ onClose }: { onClose: () => void }) {
 					</div>
 				) : (
 					<div className="pal-ask">
-						{agents.length === 0 ? (
-							<p className="pal-none">No agent to ask yet. Add one on your team's page.</p>
-						) : (
-							<label className="pal-asker">
-								<span>Ask</span>
-								<select
-									className="in"
-									aria-label="Who answers"
-									value={agent?.id ?? ""}
-									disabled={threadId !== null}
-									onChange={(e) => setPicked(e.target.value)}
-								>
-									{agents.map((a) => (
-										<option key={a.id} value={a.id}>
-											{a.name}
-										</option>
-									))}
-								</select>
-							</label>
-						)}
+						<AskPicker
+							agents={thread ? [thread.agent] : agents}
+							agent={agent}
+							disabled={threadId !== null}
+							onPick={setPicked}
+						/>
 						{threadId && agent ? (
 							<Answer threadId={threadId} agent={agent} you={you} onOpen={open} />
 						) : (

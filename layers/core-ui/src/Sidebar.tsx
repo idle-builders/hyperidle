@@ -470,8 +470,10 @@ export function Sidebar() {
 		const home = homeOf(t) ?? `/${t}`;
 		if (!editing && home !== pathname + search) navigate(home);
 	};
-	// The bare address the app starts on opens the first conversation too.
-	const startAt = section === "conversations" && !rawId ? homeOf("conversations") : undefined;
+	// The bare spine addresses open the first item in that spine automatically.
+	const startAt =
+		(section === "conversations" && !rawId ? homeOf("conversations") : undefined) ??
+		(section === "work" && !rawId ? homeOf("work") : undefined);
 	useEffect(() => {
 		if (startAt) navigate(startAt, { replace: true });
 	}, [startAt, navigate]);

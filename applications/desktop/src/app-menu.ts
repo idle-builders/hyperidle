@@ -5,10 +5,29 @@ export interface AppMenuOptions {
 	isDev: boolean;
 	logDir: string;
 	dataDir: string;
+	version: string;
+	platform: string;
+}
+
+const GITHUB_ISSUES_URL = "https://github.com/idle-builders/hyperidle/issues/new";
+
+function reportProblemUrl(version: string, platform: string): string {
+	const body = [
+		`**Version**: ${version}`,
+		`**OS**: ${platform}`,
+		"",
+		"**What happened**:",
+		"",
+		"**Steps to reproduce**:",
+		"",
+		"**Logs**: attach relevant logs from Help → Open Logs Folder in the desktop app",
+	].join("\n");
+	const params = new URLSearchParams({ title: "Bug report", body });
+	return `${GITHUB_ISSUES_URL}?${params.toString()}`;
 }
 
 export function buildAppMenuTemplate(options: AppMenuOptions): MenuItemConstructorOptions[] {
-	const { isDev, logDir, dataDir } = options;
+	const { isDev, logDir, dataDir, version, platform } = options;
 
 	const viewSubmenu: MenuItemConstructorOptions[] = [
 		...(isDev ? [{ role: "reload" as const }, { role: "toggleDevTools" as const }] : []),
@@ -70,6 +89,13 @@ export function buildAppMenuTemplate(options: AppMenuOptions): MenuItemConstruct
 					label: "Open Data Folder",
 					click: (): void => {
 						void shell.openPath(dataDir);
+					},
+				},
+				{ type: "separator" },
+				{
+					label: "Report a problem",
+					click: (): void => {
+						void shell.openExternal(reportProblemUrl(version, platform));
 					},
 				},
 			],

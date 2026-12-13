@@ -21,6 +21,7 @@
 		"@hono/node-server": "^2.0.6",
 		"@hyperidle/core-api": "*",
 		"@hyperidle/db": "*",
+		"@hyperidle/domain-model": "*",
 		"@hyperidle/event-bus": "*",
 		"@types/ws": "^8.18.1",
 		"electron": "43.8.7",
