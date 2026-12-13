@@ -163,3 +163,20 @@ describe("core-api socket — huddle call signals", () => {
 		expect(gone).toEqual(["user-alice"]);
 	});
 });
+
+it("notifies users subscribers when an identity connects and disconnects", async () => {
+	const { open } = socketsFor(
+		async () => true,
+		() => undefined,
+	);
+	const browser = await open("alice-1");
+	await browser.say({ type: "subscribe", topic: "users" });
+	const update = JSON.stringify({ type: "update", topic: "users" });
+	expect(browser.sent).not.toContain(update);
+
+	const runner = await open("bob");
+	expect(browser.sent.filter((message) => message === update)).toEqual([update]);
+
+	runner.close();
+	expect(browser.sent.filter((message) => message === update)).toEqual([update, update]);
+});

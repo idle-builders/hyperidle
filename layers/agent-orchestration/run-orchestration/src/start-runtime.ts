@@ -177,7 +177,7 @@ const ACCOUNT_BACKOFF_MS = [30_000, 120_000, 300_000] as const;
 const NETWORK_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000] as const;
 const RUN_BACKOFF_MS = [30_000, 120_000, 600_000] as const;
 const NOT_RETURNED_BACKOFF_MS = 30_000;
-// @lore: AGENT_BACKOFF_MS — 1-hour retry for harness-not-installed / agent-deactivated; long enough that a human can fix the setup
+// @lore: AGENT_BACKOFF_MS — 1-hour retry for agent-deactivated; long enough that a human can fix the setup
 const AGENT_BACKOFF_MS = 60 * 60_000;
 // @lore: RUN_GIVE_UP_AFTER — 3 total attempts (attempt 0, 1, 2); give up when attemptCount reaches this
 const RUN_GIVE_UP_AFTER = 2;
@@ -197,6 +197,8 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	// "network:provider:<harnessType>", "agent:<agentId>".
 	// @lore: probe window — entry stays alive until a probe succeeds; deleting on timeout would reset noticeSent and fire a new notice every backoff cycle
 	const pausedScopes = new ScopePauses();
+	// Tracks agents that already received a "no harness" desktop notice this session; cleared on success.
+	const harnessNoticeAgentIds = new Set<string>();
 
 	/** Only this drain executes request rows. */
 	async function drainAgentSessionRequests(): Promise<number> {
@@ -250,6 +252,16 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 				// Released requests are retried on the next wake. A busy folder doesn't hold other jobs.
 				if (error instanceof ConcurrencyLimitError) skipRequestIds.add(request.id);
 				else if (failure.code === "CONCURRENCY_LIMIT") skipAgentIds.add(request.agentId);
+				else if (failure.code === "NO_ELIGIBLE_HARNESS") {
+					skipAgentIds.add(request.agentId);
+					if (!harnessNoticeAgentIds.has(request.agentId)) {
+						harnessNoticeAgentIds.add(request.agentId);
+						ports.agentNotify?.accountTrouble(
+							request.agentId,
+							"No agent program is signed in. Install Claude Code and sign in to it.",
+						);
+					}
+				}
 			}
 		}
 	}
@@ -257,8 +269,9 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 	// Retry orchestration: subscribe to session_ended and re-queue or permanently fail.
 	const unsubRetry = eventBus.on("session_ended", (event) => {
 		if (event.outcome !== "crashed" && event.outcome !== "not_returned") {
-			// Success: clear agent scope unconditionally; clear probed account/network scopes.
+			// Success: clear agent scope and harness-notice tracking; clear probed account/network scopes.
 			pausedScopes.delete(`agent:${event.agentId}`);
+			harnessNoticeAgentIds.delete(event.agentId);
 			if (event.requestId) {
 				pausedScopes.probeSucceeded(event.requestId, event.harnessType ?? undefined);
 			}

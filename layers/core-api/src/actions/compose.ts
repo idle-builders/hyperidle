@@ -429,6 +429,7 @@ function buildPlatformActionsDeps(
 
 function buildUserActionsDeps(
 	documentActions: readonly Action[],
+	getRunnerConnectionCount?: (agentId: string) => number,
 ): import("@hyperidle/user").UserActionsDeps {
 	return {
 		changes: {
@@ -442,6 +443,7 @@ function buildUserActionsDeps(
 		),
 		onPluginPartEdited: (exec, kind, entityId, actor, at) =>
 			markDetached(exec, { kind, entityId, ts: at, by: actor }),
+		...(getRunnerConnectionCount ? { getRunnerConnectionCount } : {}),
 	};
 }
 
@@ -463,6 +465,7 @@ export function buildCoreActions(bindings: {
 	readonly pluginsBaseDir?: string;
 	readonly bundledPluginsDir?: string;
 	readonly sharedServer?: boolean;
+	readonly getRunnerConnectionCount?: (agentId: string) => number;
 }): readonly Action[] {
 	let documentActions: readonly Action[] = [];
 	let taskActionsForThread: readonly Action[] = [];
@@ -484,7 +487,9 @@ export function buildCoreActions(bindings: {
 	const platformActions = createPlatformActions(
 		buildPlatformActionsDeps(documentActions, bindings),
 	) as readonly Action[];
-	const userActions = createUserActions(buildUserActionsDeps(documentActions)) as readonly Action[];
+	const userActions = createUserActions(
+		buildUserActionsDeps(documentActions, bindings.getRunnerConnectionCount),
+	) as readonly Action[];
 	const sessionDeps: SessionActionsDeps = {
 		task: {
 			transitionToInProgress: (exec, taskId, now) => transitionTaskToInProgress(exec, taskId, now),

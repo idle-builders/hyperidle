@@ -64,7 +64,11 @@ function registerWsRoute(
 				adapters.set(ws, adapter);
 				const identity = identityByRequest.get(c);
 				broadcaster?.addClient(adapter, identity);
-				if (identity) identityByAdapter.set(adapter, identity);
+				if (identity) {
+					identityByAdapter.set(adapter, identity);
+					// Nudge `users` so open threads recheck runnerConnected without a reload.
+					broadcaster?.broadcast("users", JSON.stringify({ type: "update", topic: "users" }));
+				}
 				identityByRequest.delete(c);
 				ws.send(JSON.stringify({ type: "connected" }));
 			},
@@ -127,13 +131,13 @@ function registerWsRoute(
 					broadcaster?.removeClient(adapter);
 					identityByAdapter.delete(adapter);
 					adapters.delete(ws);
-					// After removal, check if this was the last connection for this identity.
-					if (
-						identity &&
-						onIdentityDisconnect &&
-						broadcaster.getIdentityConnectionCount(identity) === 0
-					) {
-						onIdentityDisconnect(identity);
+					if (identity) {
+						// Nudge `users` so open threads recheck runnerConnected without a reload.
+						broadcaster?.broadcast("users", JSON.stringify({ type: "update", topic: "users" }));
+						// After removal, check if this was the last connection for this identity.
+						if (onIdentityDisconnect && broadcaster.getIdentityConnectionCount(identity) === 0) {
+							onIdentityDisconnect(identity);
+						}
 					}
 				}
 			},
