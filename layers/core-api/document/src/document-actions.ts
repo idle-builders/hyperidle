@@ -221,16 +221,32 @@ function visibleAncestors(
 }
 
 /**
- * Strips a leading `# Title` heading from a markdown body when the heading
- * text matches the document title exactly. The title is stored separately;
- * repeating it as the first heading in the body is redundant and produces a
- * visible duplicate when the page renders the title unconditionally.
+ * Strips a leading H1 heading from a markdown body when the heading text
+ * matches the document title exactly (trimmed). Handles: leading blank lines,
+ * CRLF, ATX headings (`# text` or `# text ##`), setext H1 (`text\n===`).
+ * Returns body unchanged when the heading text differs.
  */
 function stripLeadingTitleHeading(body: string, title: string): string {
 	if (!title) return body;
-	const heading = `# ${title}`;
-	if (body === heading) return "";
-	if (body.startsWith(`${heading}\n`)) return body.slice(heading.length).replace(/^\n+/, "");
+
+	// Skip leading blank/whitespace-only lines to find the heading start.
+	const blankPrefixMatch = /^(?:[ \t]*(?:\r\n|\r|\n))*/.exec(body);
+	const rest = body.slice(blankPrefixMatch?.[0].length ?? 0);
+
+	// ATX H1: `# heading text` with optional trailing ` #...`
+	const atxMatch = /^#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*(?:\r\n|\r|\n|$)/.exec(rest);
+	if (atxMatch) {
+		if ((atxMatch[1] ?? "").trim() !== title.trim()) return body;
+		return rest.slice(atxMatch[0].length).replace(/^(?:[ \t]*(?:\r\n|\r|\n))+/, "");
+	}
+
+	// Setext H1: non-blank text line followed by a `===...` underline.
+	const setextMatch = /^([^\r\n]+?)[ \t]*(?:\r\n|\r|\n)[ \t]*=+[ \t]*(?:\r\n|\r|\n|$)/.exec(rest);
+	if (setextMatch) {
+		if ((setextMatch[1] ?? "").trim() !== title.trim()) return body;
+		return rest.slice(setextMatch[0].length).replace(/^(?:[ \t]*(?:\r\n|\r|\n))+/, "");
+	}
+
 	return body;
 }
 
@@ -616,13 +632,13 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 		const effectiveFormat = input.format ?? prev?.format ?? "markdown";
 		const rawBody = input.body ?? prev?.body ?? "";
 		const effectiveBody =
-			effectiveFormat !== "html" ? stripLeadingTitleHeading(rawBody, effectiveTitle) : rawBody;
+			effectiveFormat === "markdown" ? stripLeadingTitleHeading(rawBody, effectiveTitle) : rawBody;
 		const effectiveStatus = input.status ?? prev?.status ?? "proposed";
 		// Explicit only — never inherited from a parent folder (founder ruling).
 		const effectiveDiscipline =
 			input.discipline !== undefined ? input.discipline : (prev?.discipline ?? null);
 		const effectiveIcon = input.icon !== undefined ? input.icon : (prev?.icon ?? null);
-		const bodyChanged = isCreate || (input.body !== undefined && input.body !== prev?.body);
+		const bodyChanged = isCreate || effectiveBody !== prev?.body;
 		// A parent is only actively (re-)established at create, or when the
 		// caller names one — an edit that omits `parent` never moves the
 		// document — absent parent means no move.
