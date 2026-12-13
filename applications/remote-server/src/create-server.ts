@@ -13,7 +13,14 @@ import {
 } from "@hyperidle/core-api";
 import { disposeApp, registerAppDisposers } from "@hyperidle/core-api/app";
 import { bootCoreApi, type CoreApiBoot, type SignIn } from "@hyperidle/core-api/boot";
-import { createPgliteDb, createPostgresDb, type DbHandle, type HyperIdleDb } from "@hyperidle/db";
+import {
+	createPgliteDb,
+	createPostgresDb,
+	type DbHandle,
+	type HyperIdleDb,
+	type PgliteDbHandle,
+	startDatabaseBackups,
+} from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
 import { WebSocketServer } from "ws";
 import { resolveProfile } from "./profiles.js";
@@ -108,6 +115,8 @@ function resolveBundledPluginsDir(deps: CreateServerDeps): string {
 
 export async function createServer(port: number, deps: CreateServerDeps): Promise<ServerHandle> {
 	let dbHandle: DbHandle | null = null;
+	let pgliteHandle: PgliteDbHandle | null = null;
+	let dbPath: string | undefined;
 	let db: HyperIdleDb;
 	let pluginsBaseDir: string | undefined;
 	const profile = resolveProfile(process.env);
@@ -117,7 +126,9 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		const rawDbUrl = process.env.DATABASE_URL ?? profile.dbUrlDefault;
 		const dbUrl = profile.dbDriver === "pglite" ? resolvePglitePath(rawDbUrl) : rawDbUrl;
 		if (profile.dbDriver === "pglite") {
-			dbHandle = await createPgliteDb(dbUrl);
+			pgliteHandle = await createPgliteDb(dbUrl);
+			dbHandle = pgliteHandle;
+			dbPath = dbUrl;
 		} else {
 			dbHandle = createPostgresDb(dbUrl);
 		}
@@ -207,6 +218,13 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		httpServer.once("error", onFailure);
 	});
 
+	const stopBackups =
+		pgliteHandle && dbPath
+			? startDatabaseBackups(dbPath, pgliteHandle.runExclusive, (err) => {
+					process.stderr.write(`[remote-server] Database backup failed: ${err}\n`);
+				})
+			: undefined;
+
 	let disposePromise: Promise<void> | null = null;
 	const dispose = (): Promise<void> => {
 		if (disposePromise) return disposePromise;
@@ -237,6 +255,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 						});
 					}),
 			);
+			if (stopBackups) await stopBackups();
 			if (dbHandle) {
 				await runPhase("owned-db", () => dbHandle.close());
 			}
