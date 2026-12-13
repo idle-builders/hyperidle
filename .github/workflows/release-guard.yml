@@ -1,14 +1,14 @@
 name: Release Guard
 
 # PR gate for the release pipeline. If a PR bumps the root package.json version,
-# it must ALSO carry proof that the notarized DMG for that version was staged:
+# it must ALSO carry proof that the notarized DMGs for that version were staged:
 #   - version sources in sync (root == desktop == chart appVersion)
 #   - applications/desktop/release-manifest.json present + matching the new version
-#   - a DRAFT GitHub Release v<version> exists on this repo with the DMG asset,
-#     whose sha256 matches the manifest
+#   - a DRAFT GitHub Release v<version> exists on this repo with both arm64 and x64
+#     DMG assets, whose sha256 values match the manifest
 #
-# Bumping the version without staging the DMG (via applications/desktop/__scripts__/release.sh)
-# fails this check — so a version bump can never merge without its artifact.
+# Bumping the version without staging both DMGs (via applications/desktop/__scripts__/release.sh)
+# fails this check — so a version bump can never merge without its artifacts.
 # PRs that don't touch the version are a no-op.
 on:
   pull_request:
@@ -88,14 +88,17 @@ jobs:
           fi
           echo "✓ all version sources at $VERSION"
 
-      - name: Manifest present and matches
+      - name: Manifest matches both staged DMGs
         if: steps.bump.outputs.bumped == 'true'
-        id: manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.bump.outputs.version }}
         run: |
-          VERSION="${{ steps.bump.outputs.version }}"
+          set -euo pipefail
+          TAG="v$VERSION"
           MF=applications/desktop/release-manifest.json
           if [ ! -f "$MF" ]; then
-            echo "::error::$MF missing — run applications/desktop/__scripts__/release.sh $VERSION to stage the DMG"
+            echo "::error::$MF missing — run applications/desktop/__scripts__/release.sh $VERSION to stage both DMGs"
             exit 1
           fi
           MV=$(jq -r .version "$MF")
@@ -103,41 +106,44 @@ jobs:
             echo "::error::manifest version $MV != bumped version $VERSION"
             exit 1
           fi
-          echo "sha256=$(jq -r .sha256 "$MF")" >> "$GITHUB_OUTPUT"
-          echo "dmg=$(jq -r .dmgName "$MF")" >> "$GITHUB_OUTPUT"
-
-      - name: Staged DMG exists with matching sha256
-        if: steps.bump.outputs.bumped == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ steps.bump.outputs.version }}"
-          TAG="v$VERSION"
-          DMG="${{ steps.manifest.outputs.dmg }}"
-          EXPECTED="${{ steps.manifest.outputs.sha256 }}"
 
           # The staged release is a DRAFT on this private repo — GITHUB_TOKEN can read it.
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft > rel.json 2>/dev/null; then
-            echo "::error::No staged release $TAG found. Run applications/desktop/__scripts__/release.sh $VERSION (it uploads the DMG to a draft release)."
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft > rel.json; then
+            echo "::error::No staged release $TAG found. Run applications/desktop/__scripts__/release.sh $VERSION (it uploads both DMGs to a draft release)."
             exit 1
           fi
           if [ "$(jq -r .isDraft rel.json)" != "true" ]; then
             echo "::warning::release $TAG is already published (expected a draft pre-merge)"
           fi
-          if ! jq -e --arg n "$DMG" '.assets[] | select(.name == $n)' rel.json >/dev/null; then
-            echo "::error::staged release $TAG has no asset named $DMG"
-            jq -r '.assets[].name' rel.json
-            exit 1
-          fi
 
-          echo "Downloading $DMG to verify sha256…"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$DMG" --dir _staged
-          ACTUAL=$(sha256sum "_staged/$DMG" | cut -d' ' -f1)
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "::error::sha256 mismatch — manifest $EXPECTED vs staged $ACTUAL"
-            exit 1
-          fi
-          echo "✓ staged DMG $DMG verified (sha256 $ACTUAL)"
+          FAIL=0
+          for arch in arm64 x64; do
+            DMG=$(jq -r ".$arch.dmgName" "$MF")
+            EXPECTED=$(jq -r ".$arch.sha256" "$MF")
+            if [[ "$DMG" != "HyperIdle-${VERSION}-${arch}.dmg" || ! "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid manifest entry for $arch"
+              FAIL=1
+              continue
+            fi
+
+            if ! jq -e --arg n "$DMG" '.assets[] | select(.name == $n)' rel.json >/dev/null; then
+              echo "::error::staged release $TAG has no asset named $DMG"
+              jq -r '.assets[].name' rel.json
+              FAIL=1
+              continue
+            fi
+
+            echo "Downloading $DMG to verify sha256…"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$DMG" --dir "_staged/$arch"
+            ACTUAL=$(sha256sum "_staged/$arch/$DMG" | cut -d' ' -f1)
+            if [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "::error::sha256 mismatch for $DMG — manifest $EXPECTED vs staged $ACTUAL"
+              FAIL=1
+            else
+              echo "✓ $DMG verified (sha256 $ACTUAL)"
+            fi
+          done
+          [ "$FAIL" = 0 ] || exit 1
 
   # Full suite, on version-bump PRs only. E2E needs a signed-in agent program, so it runs locally
   # in `npm run verify:release`.

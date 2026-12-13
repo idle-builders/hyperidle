@@ -2,9 +2,9 @@
 
 ## Release pipeline (unified)
 
-One version bump, carried by one PR, releases the desktop app on merge: a notarized DMG published on this repo's own release + Homebrew (`release.yml` → `desktop-release.yml`). A shared backend is not deployed from here: its own deployment repository pins the version it runs (see [shared-backend.md](./shared-backend.md)).
+One version bump releases the desktop app on merge. GitHub Releases gets notarized DMGs for Apple Silicon and Intel. Stable releases also update Homebrew (`release.yml` → `desktop-release.yml`). The shared backend's deployment repository pins its version (see [shared-backend.md](./shared-backend.md)).
 
-The DMG is built + notarized **locally** (Apple signing must run on a Mac), but publishing and Homebrew happen in **CI on merge**.
+Build, sign, and notarize both DMGs locally on a Mac. CI publishes them and updates Homebrew on merge.
 
 ### Version source of truth
 
@@ -12,7 +12,7 @@ The root `package.json` `version` is canonical. Two derived sources must match i
 
 | Source | Why it must match |
 |---|---|
-| `applications/desktop/package.json` | electron-builder names the DMG `HyperIdle-<version>-arm64.dmg` |
+| `applications/desktop/package.json` | electron-builder names the DMGs `HyperIdle-<version>-arm64.dmg` / `HyperIdle-<version>-x64.dmg` |
 | `deploy/chart/Chart.yaml` `appVersion` | the deployed backend reports this version |
 
 `applications/desktop/__scripts__/release.sh` bumps all three together.
@@ -24,12 +24,12 @@ LOCAL (Mac)                          PR                         MERGE → CI (CD
 ───────────                          ──                         ───────────────
 release.sh <version>                 version bump (×3)
   bump root+desktop+chart            release-manifest.json
-  build+sign+notarize DMG    ─────►  (sha256 of the DMG)  ─────►
-  upload DMG to DRAFT                                           release.yml:
+  build+sign+notarize DMGs   ─────►  (sha256 of each DMG) ─────►
+  upload DMGs to DRAFT                                          release.yml:
     release v<version> (hidden)      Release Guard check:         publish the draft release
                                        version bumped ⇒           → release: published
-  write release-manifest.json          staged DMG must exist     desktop-release.yml:
-                                       + sha256 must match         dispatch → homebrew-tap cask
+  write release-manifest.json          both staged DMGs must     desktop-release.yml:
+                                       match their checksums      dispatch → homebrew-tap cask
                                        else the PR is RED
 ```
 
@@ -38,7 +38,7 @@ The Release Guard also runs `test:full` and `test:integration:service` on versio
 ### Cutting a release
 
 ```bash
-# 1. Local: build + notarize + stage (uploads the DMG to a hidden draft release)
+# 1. Build and notarize both DMGs, then upload them to a draft release
 ./applications/desktop/__scripts__/release.sh <version>
 
 # 2. Commit what it changed and open a PR
@@ -59,10 +59,13 @@ A version with an `-rc.N` suffix (for example `1.0.0-rc.1`) is a pre-release, fo
 
 `release.sh` accepts only `X.Y.Z` or `X.Y.Z-rc.N`.
 
-**Installing a pre-release.** Download the DMG from the pre-release, open it and drag HyperIdle to Applications:
+**Installing a pre-release.** Choose the DMG for your Mac and drag HyperIdle to Applications.
 
 ```bash
+# Apple Silicon (arm64):
 V=1.0.0-rc.1; curl -fL -o "/tmp/HyperIdle-$V.dmg" "https://github.com/idle-builders/hyperidle/releases/download/v$V/HyperIdle-$V-arm64.dmg" && open "/tmp/HyperIdle-$V.dmg"
+# Intel (x64):
+V=1.0.0-rc.1; curl -fL -o "/tmp/HyperIdle-$V.dmg" "https://github.com/idle-builders/hyperidle/releases/download/v$V/HyperIdle-$V-x64.dmg" && open "/tmp/HyperIdle-$V.dmg"
 ```
 
 All pre-releases are listed at <https://github.com/idle-builders/hyperidle/releases>. A pre-release replaces a `brew`-installed app in Applications and uses the same data folder; its database changes carry the data forward, and an older full release may not open that data again. To go back to the Homebrew build, run `brew reinstall --cask hyperidle`.
@@ -70,15 +73,15 @@ All pre-releases are listed at <https://github.com/idle-builders/hyperidle/relea
 ### Why this shape
 
 - **Notarization stays local.** Apple signing needs the Developer ID cert in the keychain; those creds stay off CI.
-- **The PR carries proof, not the binary.** A ~200 MB DMG never enters git. It's staged on a draft release, and the PR commits its `sha256`. The Release Guard fails any version bump whose DMG wasn't staged.
+- **Checksums travel with the PR.** The draft release holds the DMGs. The PR carries each DMG's name and SHA-256. Release Guard requires both staged files to match.
 
 ### Workflows
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `release-guard.yml` | PR to main | If version bumped: require the staged DMG + matching sha256; run `test:full`, `test:integration:service`. |
+| `release-guard.yml` | PR to main | Require both staged DMGs and matching checksums on a version bump. Run `test:full` and `test:integration:service`. |
 | `release.yml` | push to main (version bump) | Publish the staged draft release (as a pre-release for `-rc.N`) → emits `release: published`. |
-| `desktop-release.yml` | `release: published` | Hash the release's DMG; dispatch cask update → `homebrew-tap` (full releases only). |
+| `desktop-release.yml` | `release: published` or called by `release.yml` | Checksum both DMGs and send the cask update to `homebrew-tap` for stable releases. |
 
 ### Provisioning / secrets (one-time)
 
