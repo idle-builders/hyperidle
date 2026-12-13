@@ -322,17 +322,48 @@ fetch("/api/actions/open_user", { method: "POST" })
 const ONBOARDING = "/conversations/demo-thread-onboarding-emails";
 const DOC_REVIEW = `${ONBOARDING}?review=demo-msg-onboarding-doc-review`;
 
-test("a document review part renders headings and bold as HTML, not raw markdown", async ({
+test("a text review part renders Markdown headings, bold, and lists and is read-only", async ({
 	page,
 }) => {
 	await page.goto(DOC_REVIEW);
-	// The TipTap editor renders ## as an <h2>, not as the literal "## First day".
-	await expect(page.getByRole("heading", { name: "First day", level: 2 })).toBeVisible();
-	await expect(page.getByRole("heading", { name: "Week one", level: 2 })).toBeVisible();
-	// The raw ## marker must not appear as text.
-	await expect(page.getByText("## First day")).not.toBeVisible();
-	// Bold renders as <strong>, not raw **.
-	const bold = page.getByText("welcome email");
-	await expect(bold).toBeVisible();
-	await expect(bold.locator("xpath=ancestor-or-self::strong")).toHaveCount(1);
+	const body = page.getByRole("region", { name: "The document's text" });
+	await expect(body.getByRole("heading", { name: "First day", level: 2 })).toBeVisible();
+	await expect(body.getByRole("heading", { name: "Week one", level: 2 })).toBeVisible();
+	await expect(body.locator("strong")).toHaveText("welcome email");
+	await expect(body.getByRole("list").getByRole("listitem")).toHaveText([
+		"Book the onboarding call",
+		"Walk through the product",
+		"Set up their first team",
+	]);
+	await expect(body.getByText("## First day")).not.toBeVisible();
+	await expect(body.locator("[contenteditable]")).not.toBeEditable();
+});
+
+test("selected words in a formatted text part keep their pin after reload", async ({ page }) => {
+	await page.goto(DOC_REVIEW);
+	const body = page.getByRole("region", { name: "The document's text" });
+	const listItem = body.getByText("Book the onboarding call");
+	await expect(listItem).toBeVisible();
+	const words = await listItem.evaluate((el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		const selection = window.getSelection();
+		selection?.removeAllRanges();
+		selection?.addRange(range);
+		const { x, y, width, height } = range.getBoundingClientRect();
+		return { x, y, width, height };
+	});
+	await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2);
+	await page.mouse.up();
+	const comment = page.getByRole("textbox", { name: "Comment", exact: true });
+	await expect(comment).toBeFocused();
+	await comment.fill("Include the booking link.");
+	await comment.press("Enter");
+	const pin = page.getByRole("button", { name: /Pin \d+ on “Book the onboarding call”/ });
+	await expect(pin).toBeVisible();
+	await page.reload();
+	await expect(pin).toBeVisible();
+	const at = await pin.boundingBox();
+	const row = await listItem.boundingBox();
+	expect(at && row && Math.abs(at.y + at.height / 2 - row.y - row.height / 2)).toBeLessThan(10);
 });
