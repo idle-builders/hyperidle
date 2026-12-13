@@ -8,6 +8,7 @@
  * Optional: HYPERIDLE_SPACES_DIR overrides the agent spaces directory.
  *
  * IPC (Electron utilityProcess.fork):
+ *   Receives  { type: "shutdown" }
  *   Receives  { type: "take", agentId: string }
  *   Receives  { type: "state", agentId: string, reqId: string }
  *             → replies { type: "state", reqId: string, held: boolean, movedAway: boolean }
@@ -15,10 +16,15 @@
 
 import { bootAgentExecution } from "@hyperidle/agent-execution";
 import { createLogger } from "@hyperidle/diagnostics";
+import { makeUncaughtExceptionHandler, makeUnhandledRejectionHandler } from "./crash-handlers.js";
 import { resolveFreePort, startRunner } from "./index.js";
 import { runnerSpacesDirDefault } from "./runner-spaces-default.js";
 
 const logger = createLogger({ pkg: "runner.entry" });
+
+// Register crash handlers before anything else so no rejection goes unlogged.
+process.on("uncaughtException", makeUncaughtExceptionHandler(logger));
+process.on("unhandledRejection", makeUnhandledRejectionHandler(logger));
 
 function needEnv(name: string): string {
 	const v = process.env[name];
@@ -72,11 +78,14 @@ void (async () => {
 		movedAway: runner.movedAwayAgentIds().length,
 	});
 
+	let stopping = false;
 	if (parentPort) {
 		parentPort.on("message", (event: { data: unknown }) => {
 			const msg = event.data as { type?: string; agentId?: string; reqId?: string } | null;
-			if (!msg || typeof msg.type !== "string") return;
-			if (msg.type === "take" && typeof msg.agentId === "string") {
+			if (stopping || !msg || typeof msg.type !== "string") return;
+			if (msg.type === "shutdown") {
+				shutdown("desktop");
+			} else if (msg.type === "take" && typeof msg.agentId === "string") {
 				const takeAgentId = msg.agentId;
 				const takeReqId = msg.reqId;
 				runner
@@ -119,8 +128,9 @@ void (async () => {
 		});
 	}
 
-	// Graceful shutdown on SIGTERM/SIGINT.
 	function shutdown(signal: string): void {
+		if (stopping) return;
+		stopping = true;
 		logger.info("runner shutting down", { signal });
 		runner
 			.stop()
