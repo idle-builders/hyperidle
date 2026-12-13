@@ -12,11 +12,15 @@ describe("health", () => {
 		expect(new Date(body.timestamp).toISOString()).toBe(body.timestamp);
 	});
 
-	test("GET /api/health returns status ok, unauthenticated", async ({ requestWithoutAuth }) => {
+	test("GET /api/health returns status ok with version, unauthenticated", async ({
+		requestWithoutAuth,
+	}) => {
 		const res = await requestWithoutAuth("/api/health");
 		expect(res.status).toBe(200);
 		const body: HealthResponse = await res.json();
 		expect(body.status).toBe("ok");
+		expect(typeof body.version).toBe("string");
+		expect(body.version.length).toBeGreaterThan(0);
 	});
 
 	test("GET /api/health/auth refuses a request with no API key", async ({ requestWithoutAuth }) => {

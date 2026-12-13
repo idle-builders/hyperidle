@@ -8,7 +8,13 @@ set -euo pipefail
 DESKTOP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$DESKTOP_DIR/native/speech/build"
 mkdir -p "$OUT_DIR"
-swiftc -O -swift-version 5 -target arm64-apple-macos13.0 \
-  "$DESKTOP_DIR/native/speech/main.swift" \
-  -o "$OUT_DIR/speech-helper"
+BUILD_DIR=$(mktemp -d)
+trap 'rm -rf "$BUILD_DIR"' EXIT
+for arch in arm64 x86_64; do
+  swiftc -O -swift-version 5 -target "$arch-apple-macos13.0" \
+    "$DESKTOP_DIR/native/speech/main.swift" \
+    -o "$BUILD_DIR/speech-helper-$arch"
+done
+lipo -create "$BUILD_DIR/speech-helper-arm64" "$BUILD_DIR/speech-helper-x86_64" \
+  -output "$OUT_DIR/speech-helper"
 echo "Built $OUT_DIR/speech-helper"

@@ -429,3 +429,21 @@ export function defaultRunnerName(
 	if (!defaultRunnerId) return null;
 	return users.find((u) => u.id === defaultRunnerId)?.name ?? null;
 }
+
+const GITHUB_ISSUES_URL = "https://github.com/idle-builders/hyperidle/issues/new";
+
+/** Prefilled GitHub issue URL for a bug report. Version and platform are included so the reporter does not have to look them up. */
+export function reportProblemUrl(version: string, platform: string): string {
+	const body = [
+		`**Version**: ${version}`,
+		`**OS**: ${platform}`,
+		"",
+		"**What happened**:",
+		"",
+		"**Steps to reproduce**:",
+		"",
+		"**Logs**: attach relevant logs from Help → Open Logs Folder in the desktop app",
+	].join("\n");
+	const params = new URLSearchParams({ title: "Bug report", body });
+	return `${GITHUB_ISSUES_URL}?${params.toString()}`;
+}

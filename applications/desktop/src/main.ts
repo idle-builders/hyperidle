@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import {
 	app,
 	BrowserWindow,
@@ -21,13 +22,17 @@ import {
 const Dirname =
 	typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
+import { latestBackupPath } from "@hyperidle/db";
+import { versionFits } from "@hyperidle/domain-model";
 import { buildAppMenuTemplate } from "./app-menu.js";
+import { startAutoUpdater } from "./auto-update.js";
 import { getPort, startServer, waitForHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
 import type { LogRotator } from "./log-rotation.js";
 import { createLogRotator } from "./log-rotation.js";
 import { resolveMigrationsFolder, runMigrations } from "./migrate.js";
+import { superviseRunner } from "./runner-restart.js";
 import { keepPersonKey, readPersonKey } from "./safe-credentials.js";
 import { resolveShellPath } from "./shell-path.js";
 import { cancelSignIn, type Provider, SignInCancelled, signIn } from "./sign-in.js";
@@ -52,16 +57,25 @@ const SPEECH_HELPER = IS_DEV
 	? path.resolve(Dirname, "..", "native", "speech", "build", "speech-helper")
 	: path.join(process.resourcesPath ?? "", "speech-helper");
 
-/** What the preload reads from its own argv: the key, and whether this app can write down speech. */
+/** What the preload reads from its own argv: the key, version, and whether this app can write down speech. */
 function windowArguments(apiKey: string): string[] {
-	return [`--api-key=${apiKey}`, ...(fs.existsSync(SPEECH_HELPER) ? ["--speech"] : [])];
+	return [
+		`--api-key=${apiKey}`,
+		`--app-version=${app.getVersion()}`,
+		`--platform=${process.platform}`,
+		...(fs.existsSync(SPEECH_HELPER) ? ["--speech"] : []),
+	];
 }
 
 export function resolveDataDir(userDataDir: string): string {
 	return path.join(userDataDir, "hyperidle-pg");
 }
 
-export async function waitForRemoteHealth(serverUrl: string, timeoutMs = 30_000): Promise<void> {
+export async function waitForRemoteHealth(
+	serverUrl: string,
+	timeoutMs = 30_000,
+	clientVersion?: string,
+): Promise<void> {
 	const url = `${serverUrl.replace(/\/$/, "")}/api/health`;
 	const deadline = Date.now() + timeoutMs;
 
@@ -69,9 +83,19 @@ export async function waitForRemoteHealth(serverUrl: string, timeoutMs = 30_000)
 		try {
 			const response = await fetch(url);
 			if (response.ok) {
+				if (clientVersion) {
+					const body = (await response.json()) as { version?: string };
+					if (body.version && !versionFits(clientVersion, body.version)) {
+						throw new Error(
+							`Please update HyperIdle to work with this server. (desktop: ${clientVersion}, server: ${body.version})`,
+						);
+					}
+				}
 				return;
 			}
-		} catch {
+		} catch (err) {
+			// Re-throw version mismatch immediately — no retry.
+			if (err instanceof Error && err.message.startsWith("Please update")) throw err;
 			// Server not ready yet; retry after a short delay.
 		}
 		if (Date.now() + 100 < deadline) {
@@ -199,23 +223,24 @@ let logRotator: LogRotator | null = null;
 // Handler set by bootLocalMode so the second-instance event can reopen the window.
 let reopenHandler: (() => void) | null = null;
 
-// Register uncaughtException BEFORE anything else
-process.on("uncaughtException", (err: Error): void => {
-	if (logRotator) {
-		try {
-			logRotator.writeSync(`FATAL: ${err.stack ?? err.message}\n`);
-		} catch {
-			// Don't let logging failure mask the original error
-		}
+function exitAfterCrash(label: string, reason: unknown): void {
+	const message =
+		reason instanceof Error ? reason.message : inspect(reason, { customInspect: false });
+	const details = reason instanceof Error ? (reason.stack ?? message) : message;
+	const line = `FATAL (${label}): ${details}\n`;
+	try {
+		if (logRotator) logRotator.writeSync(line);
+		else fs.writeSync(2, line);
+	} catch {
+		// Keep the error dialog available if writing the log fails.
 	}
 
 	dialog.showErrorBox(
 		"HyperIdle encountered an unexpected error",
-		`${err.message}\n\nCheck logs at ~/Library/Logs/HyperIdle/`,
+		`${message}\n\nCheck logs at ${app.getPath("logs")}`,
 	);
-
 	app.exit(1);
-});
+}
 
 /**
  * Local mode's quit closes the windows and keeps the server and its agents running.
@@ -271,6 +296,8 @@ export function makeReopenWindowHandler(createWindow: () => void): () => void {
 const isEntrypoint = "electron" in process.versions;
 
 if (isEntrypoint) {
+	process.on("uncaughtException", (error) => exitAfterCrash("uncaught exception", error));
+	process.on("unhandledRejection", (reason) => exitAfterCrash("unhandled rejection", reason));
 	nameTheApp();
 	// Single-instance lock must run before app.whenReady()
 	if (!checkSingleInstanceLock()) {
@@ -436,16 +463,21 @@ async function runMigrationsWithRetry(
 					return false;
 				}
 			} else if (err instanceof Error && /downgrade/i.test(err.message)) {
+				const backupFolder = path.dirname(dbPath);
+				const backup = await latestBackupPath(dbPath);
+				const backupDetail = backup
+					? `Update HyperIdle, or restore a backup made before the upgrade.\n\nBackups folder: ${backupFolder}`
+					: "Update HyperIdle to open this database. No local backups were found.";
 				const response = await dialog.showMessageBox({
 					type: "error",
 					title: "HyperIdle",
 					message: "This database was used with a newer version of HyperIdle.",
-					detail: "Please update the application or restore from a backup.",
-					buttons: ["Reveal in Finder", "Quit"],
+					detail: backupDetail,
+					buttons: ["Open Backups Folder", "Quit"],
 					defaultId: 1,
 				});
 				if (response.response === 0) {
-					shell.showItemInFolder(dbPath);
+					await shell.openPath(backupFolder);
 				}
 				app.quit();
 				return false;
@@ -524,7 +556,12 @@ function askRunner(
 }
 
 // @lore: forkRunner — runner.cjs only exists after build:local; dev mode runs from TypeScript source via tsx.
-function forkRunner(serverUrl: string, apiKey: string, dataDir: string): (() => void) | null {
+function forkRunner(
+	serverUrl: string,
+	apiKey: string,
+	dataDir: string,
+	logDir: string,
+): (() => Promise<void>) | null {
 	const runnerBundle = path.join(Dirname, "runner.cjs");
 	const runnerEntry = fs.existsSync(runnerBundle)
 		? runnerBundle
@@ -544,11 +581,7 @@ function forkRunner(serverUrl: string, apiKey: string, dataDir: string): (() => 
 		? path.join(process.resourcesPath ?? "", "runner-drizzle")
 		: path.resolve(Dirname, "..", "..", "..", "framework", "runner-db", "drizzle");
 
-	let stopped = false;
-	let restartTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function launch(): void {
-		if (stopped) return;
+	const launch = (): Electron.UtilityProcess => {
 		const env: Record<string, string> = {};
 		for (const [k, v] of Object.entries(process.env)) {
 			if (v !== undefined) env[k] = v;
@@ -557,8 +590,9 @@ function forkRunner(serverUrl: string, apiKey: string, dataDir: string): (() => 
 		env.HYPERIDLE_API_KEY = apiKey;
 		env.HYPERIDLE_DATA_DIR = dataDir;
 		env.HYPERIDLE_RUNNER_DRIZZLE_DIR = runnerDrizzleDir;
+		env.HYPERIDLE_VERSION = app.getVersion();
 
-		const forkOptions: Electron.ForkOptions = { env };
+		const forkOptions: Electron.ForkOptions = { env, stdio: ["ignore", "inherit", "pipe"] };
 		if (entry.endsWith(".ts")) {
 			// In dev mode, tsx transforms TypeScript at runtime via the ESM loader.
 			const tsxEsm = path.resolve(Dirname, "../../../node_modules/tsx/dist/esm/index.mjs");
@@ -568,35 +602,37 @@ function forkRunner(serverUrl: string, apiKey: string, dataDir: string): (() => 
 		log("forkRunner launching", { entry, serverUrl, dataDir, runnerDrizzleDir });
 		const child = utilityProcess.fork(entry, [], forkOptions);
 		runnerChild = child;
+		child.once("spawn", () => {
+			child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+		});
+		child.on("error", (type, location) => log("runner fatal error", { type, location }));
+		child.once("exit", () => {
+			if (runnerChild === child) runnerChild = null;
+		});
 		child.on("message", (msg: unknown) => {
 			const m = msg as { type?: string; text?: string } | null;
-			if (m?.type === "notice" && typeof m.text === "string" && Notification.isSupported()) {
-				new Notification({ title: "HyperIdle", body: m.text }).show();
+			if (m?.type === "notice" && typeof m.text === "string") {
+				if (Notification.isSupported()) {
+					new Notification({ title: "HyperIdle", body: m.text }).show();
+				}
+				if (m.text.startsWith("Please update")) {
+					void dialog.showMessageBox({ type: "warning", title: "HyperIdle", message: m.text });
+				}
 			}
 		});
-		child.on("exit", (code) => {
-			if (runnerChild === child) runnerChild = null;
-			log("runner process exited", { code });
-			if (!stopped && code !== 0) {
-				// Crashed; restart after 5 s.
-				restartTimer = setTimeout(() => {
-					restartTimer = null;
-					launch();
-				}, 5_000);
-			}
-		});
-	}
-
-	launch();
-
-	return () => {
-		stopped = true;
-		if (restartTimer !== null) {
-			clearTimeout(restartTimer);
-			restartTimer = null;
-		}
-		runnerChild?.kill();
+		return child;
 	};
+
+	return superviseRunner(
+		launch,
+		() => {
+			const title = "Agent runner stopped";
+			const body = `The agent runner stopped unexpectedly and could not restart. Check logs at ${logDir}.`;
+			if (Notification.isSupported()) new Notification({ title, body }).show();
+			else dialog.showErrorBox(title, body);
+		},
+		log,
+	);
 }
 
 async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
@@ -656,7 +692,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 
 	let handle: Awaited<ReturnType<typeof startServer>>;
 	try {
-		handle = await startServer(IS_DEV ? 3001 : 0);
+		handle = await startServer(IS_DEV ? 3001 : 0, app.getVersion());
 	} catch (err) {
 		log("boot:local server start FAILED", {
 			error: (err as Error).message,
@@ -735,7 +771,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	}
 	log("boot:local health check passed");
 
-	const stopRunner = forkRunner(`http://127.0.0.1:${port}`, apiKey, ctx.userDataDir);
+	const stopRunner = forkRunner(`http://127.0.0.1:${port}`, apiKey, ctx.userDataDir, ctx.logDir);
 
 	if (bootWindow && !bootWindow.isDestroyed()) {
 		log("boot:local loading app", { appUrl });
@@ -753,6 +789,8 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 		isDev: IS_DEV,
 		logDir: ctx.logDir,
 		dataDir: ctx.userDataDir,
+		version: app.getVersion(),
+		platform: process.platform,
 	});
 	Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
@@ -764,9 +802,11 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	const reopen = makeReopenWindowHandler(createAppWindow);
 	reopenHandler = reopen;
 
+	let stopping = false;
 	const stopServer = (): void => {
-		stopRunner?.();
-		void stopLocalServer(handle, logRotator);
+		if (stopping) return;
+		stopping = true;
+		void Promise.resolve(stopRunner?.()).then(() => stopLocalServer(handle, logRotator));
 	};
 
 	tray.setContextMenu(
@@ -855,11 +895,12 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	}
 
 	try {
-		await waitForRemoteHealth(serverUrl, 30_000);
-	} catch {
+		await waitForRemoteHealth(serverUrl, 30_000, app.getVersion());
+	} catch (err) {
+		const isVersionMismatch = err instanceof Error && err.message.startsWith("Please update");
 		await showStartupError(
-			"Remote server not responding.",
-			`Could not connect to ${serverUrl} within 30 seconds.`,
+			isVersionMismatch ? "Version mismatch." : "Remote server not responding.",
+			err instanceof Error ? err.message : `Could not connect to ${serverUrl} within 30 seconds.`,
 			ctx.logDir,
 		);
 		return;
@@ -869,7 +910,7 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 
 	const sharedPersonKey = readPersonKey(ctx.credentialsPath);
 	const stopRunner = sharedPersonKey
-		? forkRunner(serverUrl, sharedPersonKey, ctx.userDataDir)
+		? forkRunner(serverUrl, sharedPersonKey, ctx.userDataDir, ctx.logDir)
 		: null;
 
 	const createAppWindow = (): void => {
@@ -883,10 +924,14 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	const tray = new Tray(trayIcon);
 	tray.setToolTip("HyperIdle");
 
+	let stopping = false;
 	const stopAll = (): void => {
-		stopRunner?.();
-		logRotator?.detach();
-		app.exit(0);
+		if (stopping) return;
+		stopping = true;
+		void Promise.resolve(stopRunner?.()).then(() => {
+			logRotator?.detach();
+			app.exit(0);
+		});
 	};
 
 	tray.setContextMenu(
@@ -922,6 +967,8 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 		isDev: IS_DEV,
 		logDir: ctx.logDir,
 		dataDir: ctx.userDataDir,
+		version: app.getVersion(),
+		platform: process.platform,
 	});
 	Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
@@ -990,4 +1037,6 @@ export async function startApp(): Promise<void> {
 		log("startApp booting local mode");
 		await bootLocalMode(ctx, apiKey);
 	}
+
+	void startAutoUpdater();
 }

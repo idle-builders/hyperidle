@@ -49,7 +49,7 @@ The owner can write notes while it runs and record the outcome when done. Below 
 - **Ask for a review** — adds a "Done when" line, "A person looked at it before it counts as done", so the task cannot close without a review.
 - The box shows who owns the task, when it started or finished, and the thread it came from.
 - **Questions**, **Reviews** and **Documents**, each in its own section. A row opens its question, review or document; one that sits on another part says which. Documents made while working on the parts are folded under "Show N more".
-- **Sessions** — ended runs, newest first. Each shows the agent's handover notes, or "Ended without a summary" when there are none. A failed run shows its reason. Use **Stop session** in the box to stop an active session.
+- **Runs** — listed newest first. A run shows **Queued** or **Running** until it ends. Ended runs show a failure reason, handover notes, or **Ended** if neither is available. Use **Stop session** in the box to stop a run in progress.
 
 ---
 

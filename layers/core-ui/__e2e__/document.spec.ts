@@ -262,3 +262,32 @@ test("while you edit, a conversation that moves waits in place and the sidebar s
 	await expect(sidebar.getByText("1 new since you started · it waits here")).toHaveCount(0);
 	await expect.poll(lastTitle).not.toBe(oldest);
 });
+
+test("Knowledge keeps bare newlines when you click Done without editing", async ({ page }) => {
+	const body = "Line one.\nLine two.";
+	const made = await page.request.post("/api/actions/edit_document", {
+		headers: { "X-API-Key": "hyperidle-dev-local" },
+		data: { title: "Line break test", body, status: "active" },
+	});
+	const created = (await made.json()) as { ok: boolean; data: { document: { id: string } } };
+	expect(created.ok).toBe(true);
+	const { id } = created.data.document;
+
+	await page.goto(`/knowledge/${id}`);
+	await page.getByRole("button", { name: "✎ Edit" }).click();
+	await expect(page.getByText("✎ Editing")).toBeVisible();
+	await page.getByRole("button", { name: "Done", exact: true }).click();
+	await expect(page.getByRole("button", { name: "✎ Edit" })).toBeVisible();
+
+	const opened = await page.request.post("/api/actions/open_document", {
+		headers: { "X-API-Key": "hyperidle-dev-local" },
+		data: { id },
+	});
+	const result = (await opened.json()) as {
+		ok: boolean;
+		data: { document: { body: string } };
+	};
+	expect(result.ok).toBe(true);
+	expect(result.data.document.body).toBe(body);
+	await expect(text(page).getByText("Line one. Line two.", { exact: true })).toBeVisible();
+});

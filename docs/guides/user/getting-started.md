@@ -63,6 +63,18 @@ HyperIdle and its runner keep going when you close the window or press ⌘Q, eve
 
 HyperIdle also opens when you log in to your Mac, with no window, only the menu-bar icon. It sets this up the first time the installed app starts. To turn it off, open System Settings → General → Login Items and remove HyperIdle. The app has no switch for it, and it does not turn it back on.
 
+## Local database backups
+
+HyperIdle backs up the local desktop database every hour while the app runs. It keeps the three newest backups and the newest backup available on each of the last seven UTC dates, including today. Open **Help → Open Data Folder** to find folders named `hyperidle-pg-backup-…` next to `hyperidle-pg`. On an installed Mac app, this is usually `~/Library/Application Support/hyperidle/`. Shared Postgres servers manage their own backups.
+
+### Restore a backup
+
+1. Open the data folder in Finder. If HyperIdle can't start, use **Open Backups Folder** when offered, or use Finder's **Go → Go to Folder** with the path above.
+2. Choose **Stop HyperIdle** from the menu-bar icon and wait until the icon disappears. If a startup dialog is still open, choose **Quit**.
+3. Duplicate the backup folder you want to restore. If you're going back to an older version of HyperIdle, choose a backup from before the upgrade.
+4. Rename the current `hyperidle-pg` folder to `hyperidle-pg-before-restore`, then rename your duplicate to `hyperidle-pg`.
+5. Open HyperIdle again. You'll see the data as it was when the backup was made.
+
 ---
 
 Next: [The interface](./the-interface.md)

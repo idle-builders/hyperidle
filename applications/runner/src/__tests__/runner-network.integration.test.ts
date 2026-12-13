@@ -580,4 +580,34 @@ describe("runner network integration", () => {
 			await dbHandle.close();
 		}
 	}, 30_000);
+
+	test("runner rejects start and shows update message on version mismatch", async () => {
+		const dbHandle = await makeCorePgDb(tempDataDir);
+		const db = dbHandle.db;
+		await seedBase(db);
+		const server = await bootTestServer(db);
+		try {
+			const notices: string[] = [];
+			const runner = await startRunner({
+				serverUrl: server.url,
+				personKey: PERSON_KEY,
+				dataDir: tempDataDir,
+				agentExecution: makeStubExecutionBoot(),
+				mcpPort: await resolveFreePort(),
+				clientVersion: "9.9.9",
+				notifyDesktop: (text) => {
+					notices.push(text);
+				},
+			});
+			try {
+				await expect(runner.start()).rejects.toThrow("Please update HyperIdle");
+				expect(notices).toEqual([expect.stringContaining("Please update HyperIdle")]);
+			} finally {
+				await runner.stop();
+			}
+		} finally {
+			await server.dispose();
+			await dbHandle.close();
+		}
+	}, 30_000);
 });

@@ -157,6 +157,7 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 	const layerOptions: CoreApiBootOptions = {
 		...options,
 		wsHub,
+		getRunnerConnectionCount: (agentId: string) => wsHub.getIdentityConnectionCount(agentId),
 		...(registerWebSocket ? { registerWebSocket } : {}),
 		...(options?.serviceBootstrap ? { serviceBootstrap: options.serviceBootstrap } : {}),
 	};
