@@ -23,6 +23,7 @@ const Dirname =
 	typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
 import { latestBackupPath } from "@hyperidle/db";
+import { versionFits } from "@hyperidle/domain-model";
 import { buildAppMenuTemplate } from "./app-menu.js";
 import { getPort, startServer, waitForHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
@@ -68,7 +69,11 @@ export function resolveDataDir(userDataDir: string): string {
 	return path.join(userDataDir, "hyperidle-pg");
 }
 
-export async function waitForRemoteHealth(serverUrl: string, timeoutMs = 30_000): Promise<void> {
+export async function waitForRemoteHealth(
+	serverUrl: string,
+	timeoutMs = 30_000,
+	clientVersion?: string,
+): Promise<void> {
 	const url = `${serverUrl.replace(/\/$/, "")}/api/health`;
 	const deadline = Date.now() + timeoutMs;
 
@@ -76,9 +81,19 @@ export async function waitForRemoteHealth(serverUrl: string, timeoutMs = 30_000)
 		try {
 			const response = await fetch(url);
 			if (response.ok) {
+				if (clientVersion) {
+					const body = (await response.json()) as { version?: string };
+					if (body.version && !versionFits(clientVersion, body.version)) {
+						throw new Error(
+							`Please update HyperIdle to work with this server. (desktop: ${clientVersion}, server: ${body.version})`,
+						);
+					}
+				}
 				return;
 			}
-		} catch {
+		} catch (err) {
+			// Re-throw version mismatch immediately — no retry.
+			if (err instanceof Error && err.message.startsWith("Please update")) throw err;
 			// Server not ready yet; retry after a short delay.
 		}
 		if (Date.now() + 100 < deadline) {
@@ -572,6 +587,7 @@ function forkRunner(
 		env.HYPERIDLE_API_KEY = apiKey;
 		env.HYPERIDLE_DATA_DIR = dataDir;
 		env.HYPERIDLE_RUNNER_DRIZZLE_DIR = runnerDrizzleDir;
+		env.HYPERIDLE_VERSION = app.getVersion();
 
 		const forkOptions: Electron.ForkOptions = { env, stdio: ["ignore", "inherit", "pipe"] };
 		if (entry.endsWith(".ts")) {
@@ -592,8 +608,13 @@ function forkRunner(
 		});
 		child.on("message", (msg: unknown) => {
 			const m = msg as { type?: string; text?: string } | null;
-			if (m?.type === "notice" && typeof m.text === "string" && Notification.isSupported()) {
-				new Notification({ title: "HyperIdle", body: m.text }).show();
+			if (m?.type === "notice" && typeof m.text === "string") {
+				if (Notification.isSupported()) {
+					new Notification({ title: "HyperIdle", body: m.text }).show();
+				}
+				if (m.text.startsWith("Please update")) {
+					void dialog.showMessageBox({ type: "warning", title: "HyperIdle", message: m.text });
+				}
 			}
 		});
 		return child;
@@ -668,7 +689,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 
 	let handle: Awaited<ReturnType<typeof startServer>>;
 	try {
-		handle = await startServer(IS_DEV ? 3001 : 0);
+		handle = await startServer(IS_DEV ? 3001 : 0, app.getVersion());
 	} catch (err) {
 		log("boot:local server start FAILED", {
 			error: (err as Error).message,
@@ -871,11 +892,12 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	}
 
 	try {
-		await waitForRemoteHealth(serverUrl, 30_000);
-	} catch {
+		await waitForRemoteHealth(serverUrl, 30_000, app.getVersion());
+	} catch (err) {
+		const isVersionMismatch = err instanceof Error && err.message.startsWith("Please update");
 		await showStartupError(
-			"Remote server not responding.",
-			`Could not connect to ${serverUrl} within 30 seconds.`,
+			isVersionMismatch ? "Version mismatch." : "Remote server not responding.",
+			err instanceof Error ? err.message : `Could not connect to ${serverUrl} within 30 seconds.`,
 			ctx.logDir,
 		);
 		return;

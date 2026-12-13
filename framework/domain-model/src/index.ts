@@ -334,3 +334,5 @@ export {
 	TASK_OUTCOME_VERDICTS,
 	TASK_STATES,
 } from "./types.js";
+
+export { versionFits } from "./version-fit.js";

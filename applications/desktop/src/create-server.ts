@@ -25,6 +25,8 @@ export interface CreateServerDeps {
 	 * is bundled into `main.cjs`, so it cannot find the folder from its own path.
 	 */
 	readonly bundledPluginsDir?: string;
+	/** Version reported on /api/health (falls back to npm_package_version). Pass app.getVersion() in Electron. */
+	readonly serverVersion?: string;
 }
 
 export interface ServerHandle {
@@ -131,6 +133,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		...(pluginsBaseDir ? { pluginsBaseDir } : {}),
 		...(bundledPluginsDir ? { bundledPluginsDir } : {}),
 		serviceBootstrap: (ctx) => registerCoreDomainServices(ctx),
+		...(deps.serverVersion ? { serverVersion: deps.serverVersion } : {}),
 	});
 
 	const app = composeApiApplication({

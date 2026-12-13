@@ -107,6 +107,8 @@ interface AppOptions {
 	bundledPluginsDir?: string;
 	/** Apply shared-server plugin install rules. */
 	sharedServer?: boolean;
+	/** Server version reported on /api/health. Falls back to process.env.npm_package_version. */
+	serverVersion?: string;
 }
 
 const APP_DISPOSERS = new WeakMap<Hono, Array<() => void>>();
@@ -131,6 +133,7 @@ export function registerCoreApiPreAuthRoutes(
 		const response = {
 			status: "ok" as const,
 			timestamp: new Date().toISOString(),
+			version: options?.serverVersion ?? process.env.npm_package_version ?? "0.0.0",
 		};
 		return c.json(response);
 	});

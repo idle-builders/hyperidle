@@ -70,8 +70,18 @@ void (async () => {
 		notifyDesktop: parentPort
 			? (text) => parentPort.postMessage({ type: "notice", text })
 			: undefined,
+		clientVersion: process.env.HYPERIDLE_VERSION,
 	});
-	await runner.start();
+	try {
+		await runner.start();
+	} catch (err) {
+		// @lore: version mismatch exits 0 — the supervisor in main.ts only restarts on non-zero exit; a clean exit stops the restart loop.
+		if (err instanceof Error && err.message.startsWith("Please update")) {
+			logger.warn("runner stopped: version mismatch", { error: err.message });
+			process.exit(0);
+		}
+		throw err;
+	}
 
 	logger.info("runner started", {
 		held: runner.heldAgentIds().length,
