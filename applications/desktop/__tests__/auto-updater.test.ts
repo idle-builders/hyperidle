@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { startAutoUpdater } from "../src/auto-update.js";
+import { AUTO_UPDATE_INTERVAL_MS, startAutoUpdater } from "../src/auto-update.js";
 
-const { app, checkForUpdates } = vi.hoisted(() => ({
+const { app, checkForUpdates, on } = vi.hoisted(() => ({
 	app: { isPackaged: false },
 	checkForUpdates: vi.fn(),
+	on: vi.fn(),
 }));
 
 vi.mock("electron", () => ({ app }));
-vi.mock("electron-updater", () => ({ default: { autoUpdater: { checkForUpdates } } }));
+vi.mock("electron-updater", () => ({ default: { autoUpdater: { checkForUpdates, on } } }));
 
 beforeEach(() => {
 	app.isPackaged = true;
@@ -16,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 describe("startAutoUpdater", () => {
@@ -29,6 +31,17 @@ describe("startAutoUpdater", () => {
 		checkForUpdates.mockResolvedValue(null);
 		await startAutoUpdater();
 		expect(checkForUpdates).toHaveBeenCalledOnce();
+	});
+
+	it("re-checks periodically while running", async () => {
+		vi.useFakeTimers();
+		checkForUpdates.mockResolvedValue(null);
+
+		await startAutoUpdater();
+		expect(checkForUpdates).toHaveBeenCalledOnce();
+
+		await vi.advanceTimersByTimeAsync(AUTO_UPDATE_INTERVAL_MS);
+		expect(checkForUpdates).toHaveBeenCalledTimes(2);
 	});
 
 	it.each(["check", "download"] as const)("logs a failed %s", async (stage) => {
