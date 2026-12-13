@@ -1,4 +1,5 @@
-const MAX_QUICK_FAILURES = 5;
+const MAX_QUICK_FAILURES = 7;
+const MAX_DELAY_MS = 30_000;
 const QUICK_FAILURE_WINDOW_MS = 10_000;
 const STOP_TIMEOUT_MS = 3_000;
 
@@ -24,7 +25,7 @@ export function superviseRunner(
 			notify();
 			return;
 		}
-		const delay = 1_000 * 2 ** Math.max(0, quickFailures - 1);
+		const delay = Math.min(MAX_DELAY_MS, 1_000 * 2 ** Math.max(0, quickFailures - 1));
 		log("runner crashed, will restart", { quickFailures, delay });
 		restartTimer = setTimeout(() => {
 			restartTimer = undefined;

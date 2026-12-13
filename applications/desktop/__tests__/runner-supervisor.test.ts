@@ -29,9 +29,9 @@ function startSupervisor() {
 afterEach(() => vi.useRealTimers());
 
 describe("runner supervision", () => {
-	it("backs off, then notifies once and stops after five quick exits", () => {
+	it("backs off up to 30 s, then notifies once and stops after seven quick exits", () => {
 		const { children, notify, exit } = startSupervisor();
-		for (const [index, delay] of [1_000, 2_000, 4_000, 8_000].entries()) {
+		for (const [index, delay] of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000].entries()) {
 			exit(1);
 			vi.advanceTimersByTime(delay - 1);
 			expect(children).toHaveLength(index + 1);
@@ -40,9 +40,9 @@ describe("runner supervision", () => {
 		}
 		expect(notify).not.toHaveBeenCalled();
 		exit(0);
-		vi.advanceTimersByTime(60_000);
+		vi.advanceTimersByTime(120_000);
 		expect(notify).toHaveBeenCalledOnce();
-		expect(children).toHaveLength(5);
+		expect(children).toHaveLength(7);
 	});
 
 	it("resets the quick-exit count after a healthy run", () => {
