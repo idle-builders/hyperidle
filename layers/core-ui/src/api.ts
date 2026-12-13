@@ -28,6 +28,10 @@ declare global {
 		/** Set by the desktop app's preload. */
 		__HYPERIDLE__?: {
 			readonly apiKey: string;
+			/** The app version string from the desktop build (e.g. "1.0.0-rc.7"). */
+			readonly appVersion?: string;
+			/** The OS platform from Node's process.platform (e.g. "darwin", "win32", "linux"). */
+			readonly platform?: string;
 			/** Desktop only: sign in to a team's server, join it and reopen there as you. */
 			readonly join?: (form: {
 				address: string;

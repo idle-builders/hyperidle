@@ -6,6 +6,8 @@ let onSpeech: ((_event: IpcRendererEvent, text: SpeechText) => void) | null = nu
 
 contextBridge.exposeInMainWorld("__HYPERIDLE__", {
 	apiKey: process.argv.find((a: string) => a.startsWith("--api-key="))?.split("=")[1] ?? "",
+	appVersion: process.argv.find((a: string) => a.startsWith("--app-version="))?.split("=")[1] ?? "",
+	platform: process.argv.find((a: string) => a.startsWith("--platform="))?.split("=")[1] ?? "",
 	/** Sign in to a company's server and join it; on success the app reopens there as them. */
 	join: (form: {
 		address: string;

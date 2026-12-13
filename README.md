@@ -30,6 +30,12 @@ Open <http://localhost:5173>. Do not set `HYPERIDLE_API_KEY`: the dev server and
 
 Start at [`docs/index.md`](docs/index.md): product, user guide, developer guide, deployment, architecture, agent layer, objects, interface.
 
+## Report a problem
+
+In the desktop app, choose **Help → Report a problem**, or open your person page at the bottom of the sidebar and choose **Report a problem** under **This app**. GitHub opens a draft issue with your version and OS filled in. Use **Help → Open Logs Folder** to find logs to attach.
+
+You can also [open an issue directly](https://github.com/idle-builders/hyperidle/issues/new?title=Bug+report).
+
 ## Contributing
 
 - [`CLAUDE.md`](CLAUDE.md) — rules for working in this repo
