@@ -68,6 +68,9 @@ export default defineConfig({
 			join(import.meta.dirname, "package-lock.json"),
 			join(import.meta.dirname, "vitest.integration.config.ts"),
 			join(import.meta.dirname, "framework/db/src/__testing__/vitest-integration-setup.ts"),
+			// @lore: migration-safety — any change to the journal (a new migration added) forces
+			// the upgrade-safety integration test to re-run even if the test file itself didn't change.
+			join(import.meta.dirname, "framework/db/drizzle/meta/_journal.json"),
 		],
 		hookTimeout: 120_000,
 		testTimeout: 120_000,

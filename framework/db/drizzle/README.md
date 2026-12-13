@@ -38,3 +38,22 @@ else reads them. `drizzle-kit migrate` (`npm run db:migrate`) and the
 runtime `applyMigrations`/`migrate-pg.ts` paths apply migrations by reading
 this folder's `.sql` files against `meta/_journal.json` directly — neither
 needs a snapshot.
+
+## Safety guarantees
+
+Two properties hold for every migration that lands on `main`, verified by
+`framework/db/__tests__/migrate.integration.test.ts` in the service integration
+lane:
+
+**Data survives the upgrade.** The upgrade test builds a PGlite database at the
+last release tag's schema (found via `git tag`), inserts a row into a stable
+table, then applies the new migrations. The test fails if that row is gone
+afterwards — catching any migration that truncates or drops a populated table.
+Any PR that adds to `meta/_journal.json` forces this test to re-run via
+`forceRerunTriggers` in `vitest.integration.config.ts`.
+
+**A failing migration is fully rolled back.** The drizzle PGlite migrator wraps
+all pending migrations in one transaction. If any statement fails, the whole
+batch is rolled back and the database is exactly as it was before the attempt.
+The atomicity test verifies this: it injects a broken pending migration and
+confirms the row inserted before the attempt is still there afterwards.
