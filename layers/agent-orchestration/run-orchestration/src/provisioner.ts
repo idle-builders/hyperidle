@@ -44,6 +44,7 @@ import {
 } from "./context.js";
 import {
 	ConcurrencyLimitError,
+	GitMountError,
 	NoAvailableHarnessError,
 	NoEligibleHarnessError,
 	PoolAtCapacityError,
@@ -1181,6 +1182,9 @@ async function prepareSession(
 			gitRunnerFactory: deps.gitRunnerFactory,
 			workBranch,
 		});
+		if (mounted.failedMounts.length > 0) {
+			throw new GitMountError(mounted.failedMounts);
+		}
 		trustedPaths = mounted.trustedPaths;
 	}
 
