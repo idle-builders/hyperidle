@@ -139,7 +139,22 @@ export function toReason(r: Task["reasons"][number]): Reason {
 	return { kind: "Assumption", what: r.what, state: r.state, why: r.why ?? "" };
 }
 
+// @lore: Agent-written evidence can contain UUIDs shortened mid-group with an ellipsis.
+const UUID_RE =
+	/(?<![\w-])(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){0,3}(?:-[0-9a-f]{0,11})?(?:\.{3}|…))(?![\w-])/i;
+
+const ID_REFERENCE = String.raw`(?:\(\s*${UUID_RE.source}\s*\)|${UUID_RE.source})`;
+const ID_WITH_SPACING = new RegExp(String.raw`\s*${ID_REFERENCE}(?:\s+${ID_REFERENCE})*\s*`, "gi");
+
+function stripIds(text: string): string {
+	return text.replace(ID_WITH_SPACING, (match: string, offset: number) => {
+		const end = offset + match.length;
+		if (offset === 0 || end === text.length || /[,.!?;:)\]}]/.test(text.charAt(end))) return "";
+		return /^\s|\s$/.test(match) ? " " : "";
+	});
+}
+
 /** A task's done-when line, as the loop shows it. */
 export function toClose(l: Task["doneWhen"][number]): Close {
-	return { what: l.what, by: l.by, state: l.state, how: l.how ?? "" };
+	return { what: l.what, by: l.by, state: l.state, how: stripIds(l.how ?? "") };
 }
