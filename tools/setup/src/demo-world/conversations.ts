@@ -472,6 +472,7 @@ export async function seedConversations(db: HyperIdleDb, clock: DemoClock): Prom
 			payload: {
 				title: "How we onboard a new customer",
 				reasoning: ["Drafted the onboarding guide. Does this match how you want it to read?"],
+				reviewer: MAYA_ID,
 				parts: [
 					{
 						id: "onboarding-doc",
