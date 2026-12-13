@@ -1,9 +1,10 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
 import { applyMigrations, isDowngrade } from "../src/migrate.js";
 
 interface JournalEntry {
@@ -19,88 +20,106 @@ interface Journal {
 	entries: JournalEntry[];
 }
 
-// @lore: last release tag found at module load time so it.skipIf() can gate without git inside the test body.
-function tryGetLastReleaseTag(): string | null {
-	try {
-		const tags = execSync("git tag --sort=-version:refname", {
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-		})
-			.trim()
-			.split("\n");
-		return tags.find((t) => /^v\d+/.test(t)) ?? null;
-	} catch {
-		return null;
-	}
+const MIGRATIONS_PATH = "framework/db/drizzle";
+const REAL_MIGRATIONS_FOLDER = path.resolve(__dirname, "..", "drizzle");
+const JOURNAL_PATH = "meta/_journal.json";
+const INTENTIONAL_FAILURE = "intentional migration failure";
+
+function readGit(...args: string[]): string {
+	return execFileSync("git", args, { cwd: __dirname, encoding: "utf8" });
 }
 
-const LAST_RELEASE_TAG = tryGetLastReleaseTag();
+function makeBaselineMigrationsFolder(baseDir: string): { folder: string; journal: Journal } {
+	const releaseTag = readGit(
+		"-c",
+		"versionsort.suffix=-rc.",
+		"tag",
+		"--merged",
+		"HEAD",
+		"--sort=-version:refname",
+	)
+		.split("\n")
+		.find((tag) => /^v\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(tag));
+	if (!releaseTag) throw new Error("No reachable release tag. Fetch release tags and history.");
 
-/** Builds a temp migration folder containing only the migrations that existed at the last release tag. */
-function makeBaselineMigrationsFolder(baseDir: string): string | null {
-	if (!LAST_RELEASE_TAG) return null;
-	try {
-		const journalJson = execSync(
-			`git show "${LAST_RELEASE_TAG}:framework/db/drizzle/meta/_journal.json"`,
-			{ encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] },
+	const journalJson = readGit("show", `${releaseTag}:${MIGRATIONS_PATH}/${JOURNAL_PATH}`);
+	const journal = JSON.parse(journalJson) as Journal;
+	const folder = path.join(baseDir, "baseline");
+	fs.mkdirSync(path.join(folder, "meta"), { recursive: true });
+	for (const { tag } of journal.entries) {
+		const file = `${tag}.sql`;
+		fs.writeFileSync(
+			path.join(folder, file),
+			readGit("show", `${releaseTag}:${MIGRATIONS_PATH}/${file}`),
 		);
-		const journal = JSON.parse(journalJson) as Journal;
-		const baselineDir = path.join(baseDir, "baseline");
-		const metaDir = path.join(baselineDir, "meta");
-		fs.mkdirSync(metaDir, { recursive: true });
-		// Copy only the SQL files the baseline journal references
-		for (const entry of journal.entries) {
-			fs.copyFileSync(
-				path.join(REAL_MIGRATIONS_FOLDER, `${entry.tag}.sql`),
-				path.join(baselineDir, `${entry.tag}.sql`),
-			);
-		}
-		fs.writeFileSync(path.join(metaDir, "_journal.json"), journalJson);
-		return baselineDir;
-	} catch {
-		return null;
 	}
+	fs.writeFileSync(path.join(folder, JOURNAL_PATH), journalJson);
+	return { folder, journal };
 }
 
-/**
- * Builds a temp migration folder with one intentionally broken pending migration appended.
- * The broken migration's timestamp is set far in the future so it is always "pending" on
- * a fully-upgraded database.
- */
-function makeBrokenMigrationsFolder(baseDir: string): string {
-	const brokenDir = path.join(baseDir, "broken");
-	const metaDir = path.join(brokenDir, "meta");
-	fs.mkdirSync(metaDir, { recursive: true });
-	const tag = "9999_intentionally_broken";
+function makeBrokenMigrationsFolder(baseDir: string, when: number): string {
+	const folder = path.join(baseDir, "broken");
+	fs.mkdirSync(path.join(folder, "meta"), { recursive: true });
+
+	const tag = "intentionally_broken";
+	const pending: JournalEntry = {
+		idx: 0,
+		version: "7",
+		when,
+		tag,
+		breakpoints: true,
+	};
 	fs.writeFileSync(
-		path.join(brokenDir, `${tag}.sql`),
-		"SELECT this_column_does_not_exist_xyz_9999;\n",
+		path.join(folder, JOURNAL_PATH),
+		JSON.stringify({ version: "7", dialect: "postgresql", entries: [pending] } satisfies Journal),
 	);
 	fs.writeFileSync(
-		path.join(metaDir, "_journal.json"),
-		JSON.stringify(
-			{
-				version: "7",
-				dialect: "postgresql",
-				entries: [
-					{
-						idx: 9999,
-						version: "7",
-						// Place this migration after all current ones so it is always pending
-						when: Date.now() + 1_000_000,
-						tag,
-						breakpoints: true,
-					},
-				],
-			} satisfies Journal,
-			null,
-			"\t",
+		path.join(folder, `${tag}.sql`),
+		`UPDATE teams SET name = 'changed by failed migration';
+		--> statement-breakpoint
+		ALTER TABLE teams ADD COLUMN migration_rollback_probe text;
+		--> statement-breakpoint
+		DO $$ BEGIN RAISE EXCEPTION '${INTENTIONAL_FAILURE}'; END $$;`,
+	);
+	return folder;
+}
+
+async function withDatabase<T>(dataDir: string, run: (client: PGlite) => Promise<T>): Promise<T> {
+	const client = new PGlite(dataDir);
+	try {
+		await client.waitReady;
+		return await run(client);
+	} finally {
+		await client.close();
+	}
+}
+
+async function readUpgradeData(client: PGlite) {
+	const tables = {
+		teams: "id",
+		users: "id",
+		user_teams: "user_id, team_id",
+		threads: "id",
+		messages: "id",
+		tasks: "id",
+		agent_sessions: "id",
+	};
+	return Object.fromEntries(
+		await Promise.all(
+			Object.entries(tables).map(async ([table, key]) => [
+				table,
+				(await client.query(`SELECT * FROM ${table} ORDER BY ${key}`)).rows,
+			]),
 		),
 	);
-	return brokenDir;
 }
 
-const REAL_MIGRATIONS_FOLDER = path.resolve(__dirname, "..", "drizzle");
+async function readRollbackState(client: PGlite) {
+	return {
+		teams: (await client.query("SELECT * FROM teams ORDER BY id")).rows,
+		journal: (await client.query("SELECT * FROM drizzle.__drizzle_migrations ORDER BY id")).rows,
+	};
+}
 
 let tmpDir: string;
 
@@ -195,86 +214,66 @@ describe("isDowngrade", () => {
 });
 
 describe("upgrade from previous release preserves data", () => {
-	// Skipped when no release tag is reachable (e.g. a bare local clone with no tags fetched).
-	// CI always has git tags via fetch-depth:0 so the test always runs there.
-	it.skipIf(!LAST_RELEASE_TAG)(
-		"rows inserted at the last release schema survive the upgrade to current",
-		{ timeout: 60_000 },
-		async () => {
-			const baselineDir = makeBaselineMigrationsFolder(tmpDir);
-			expect(baselineDir).not.toBeNull();
-			const safeBaselineDir = baselineDir as string;
+	test("preserves populated release records and finishes at the current schema version", {
+		timeout: 60_000,
+	}, async () => {
+		const baseline = makeBaselineMigrationsFolder(tmpDir);
+		const current = readMigrationFiles({ migrationsFolder: REAL_MIGRATIONS_FOLDER });
+		const dataDir = path.join(tmpDir, "pgdata-upgrade");
+		const installed = await applyMigrations(dataDir, baseline.folder);
+		expect(installed.schemaVersion).toBe(baseline.journal.entries.length);
 
-			const dataDir = path.join(tmpDir, "pgdata-upgrade");
-			await applyMigrations(dataDir, safeBaselineDir);
+		const before = await withDatabase(dataDir, async (client) => {
+			await client.exec(`
+				INSERT INTO teams (id, name, created_at) VALUES ('team', 'Engineering', '2024-01-01');
+				INSERT INTO users (id, kind, name, role, status, created_at)
+				VALUES ('agent', 'ai', 'Ada', 'agent', 'active', '2024-01-01');
+				INSERT INTO user_teams (user_id, team_id) VALUES ('agent', 'team');
+				INSERT INTO threads (id, host_kind, host_id, initiator_id, participants, last_active_at, created_at)
+				VALUES ('thread', 'team', 'team', 'agent', '["agent"]', '2024-01-02', '2024-01-01');
+				INSERT INTO messages (id, sender_id, thread_id, type, payload, client_key, created_at)
+				VALUES ('message', 'agent', 'thread', 'plain', '{"text":"Build passed"}', 'first', '2024-01-02');
+				INSERT INTO tasks (id, team_id, owner_agent_id, title, description, state, thread_id, created_at, updated_at)
+				VALUES ('task', 'team', 'agent', 'Ship release', 'Verify build', 'done', 'thread', '2024-01-01', '2024-01-02');
+				INSERT INTO agent_sessions (id, agent_id, task_id, thread_id, state, outcome, handover_notes)
+				VALUES ('session', 'agent', 'task', 'thread', 'ended', 'completed', 'Build passed');
+			`);
+			return readUpgradeData(client);
+		});
 
-			// Insert a row that must survive the upcoming migrations
-			const teamId = "migration-safety-check";
-			const client1 = new PGlite(dataDir);
-			await client1.waitReady;
-			try {
-				await client1.query(
-					`INSERT INTO "teams" ("id", "name", "created_at") VALUES ($1, $2, $3)`,
-					[teamId, "Migration Safety Check", "2024-01-01T00:00:00Z"],
-				);
-			} finally {
-				await client1.close();
-			}
+		const upgrade = await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
+		expect(upgrade).toEqual({
+			applied: current.length - baseline.journal.entries.length,
+			schemaVersion: current.length,
+		});
 
-			// Apply the new migrations (the upgrade path from last release to current)
-			const upgrade = await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
-			expect(upgrade.applied).toBeGreaterThan(0);
-
-			// The row must still be there: a migration that truncates or drops would fail this
-			const client2 = new PGlite(dataDir);
-			await client2.waitReady;
-			try {
-				const rows = await client2.query<{ id: string }>(
-					`SELECT "id" FROM "teams" WHERE "id" = $1`,
-					[teamId],
-				);
-				expect(rows.rows).toHaveLength(1);
-			} finally {
-				await client2.close();
-			}
-		},
-	);
+		// New columns may have defaults. Compare every value that existed in the release fixture.
+		expect(await withDatabase(dataDir, readUpgradeData)).toMatchObject(before);
+	});
 });
 
 describe("failed migration is fully rolled back", () => {
-	it("a broken pending migration leaves the database unchanged", { timeout: 60_000 }, async () => {
+	test("restores data and schema after successful statements followed by an error", {
+		timeout: 60_000,
+	}, async () => {
+		const current = readMigrationFiles({ migrationsFolder: REAL_MIGRATIONS_FOLDER });
 		const dataDir = path.join(tmpDir, "pgdata-atomic");
 		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
 
-		const teamId = "atomicity-check";
-		const client1 = new PGlite(dataDir);
-		await client1.waitReady;
-		try {
-			await client1.query(`INSERT INTO "teams" ("id", "name", "created_at") VALUES ($1, $2, $3)`, [
-				teamId,
-				"Atomicity Check",
-				"2024-01-01T00:00:00Z",
-			]);
-		} finally {
-			await client1.close();
-		}
+		const before = await withDatabase(dataDir, async (client) => {
+			await client.exec(`
+				INSERT INTO teams (id, name, created_at) VALUES ('team', 'Engineering', '2024-01-01');
+			`);
+			return readRollbackState(client);
+		});
 
-		// The broken migration must be rejected
-		const brokenDir = makeBrokenMigrationsFolder(tmpDir);
-		await expect(applyMigrations(dataDir, brokenDir)).rejects.toThrow();
-
-		// The row and the migration tracking count must be unchanged (full rollback)
-		const client2 = new PGlite(dataDir);
-		await client2.waitReady;
-		try {
-			const teamRows = await client2.query<{ id: string }>(
-				`SELECT "id" FROM "teams" WHERE "id" = $1`,
-				[teamId],
-			);
-			expect(teamRows.rows).toHaveLength(1);
-		} finally {
-			await client2.close();
-		}
+		const pendingTimestamp = Math.max(...current.map((migration) => migration.folderMillis)) + 1;
+		const brokenDir = makeBrokenMigrationsFolder(tmpDir, pendingTimestamp);
+		await expect(applyMigrations(dataDir, brokenDir)).rejects.toHaveProperty(
+			"cause.message",
+			INTENTIONAL_FAILURE,
+		);
+		expect(await withDatabase(dataDir, readRollbackState)).toEqual(before);
 	});
 });
 

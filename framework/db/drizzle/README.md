@@ -41,19 +41,22 @@ needs a snapshot.
 
 ## Safety guarantees
 
-Two properties hold for every migration that lands on `main`, verified by
-`framework/db/__tests__/migrate.integration.test.ts` in the service integration
-lane:
+`framework/db/__tests__/migrate.integration.test.ts` exercises two cases in the
+service integration suite.
 
-**Data survives the upgrade.** The upgrade test builds a PGlite database at the
-last release tag's schema (found via `git tag`), inserts a row into a stable
-table, then applies the new migrations. The test fails if that row is gone
-afterwards — catching any migration that truncates or drops a populated table.
-Any PR that adds to `meta/_journal.json` forces this test to re-run via
-`forceRerunTriggers` in `vitest.integration.config.ts`.
+**Upgrade preserves the fixture data.** The test builds an on-disk PGlite
+database using the journal and SQL from the latest reachable release tag. It
+inserts linked team, user, membership, thread, message, task, and session records,
+then applies the current migrations. It checks the final migration count and
+compares every original field in those records. Fetch release tags and history
+before running locally. Changes to the journal or migration SQL make Vitest run
+the selected integration suite in affected mode, including this test.
 
-**A failing migration is fully rolled back.** The drizzle PGlite migrator wraps
-all pending migrations in one transaction. If any statement fails, the whole
-batch is rolled back and the database is exactly as it was before the attempt.
-The atomicity test verifies this: it injects a broken pending migration and
-confirms the row inserted before the attempt is still there afterwards.
+**A failing migration rolls back its changes.** On a fully migrated PGlite
+database, a test migration changes a team's name, adds a column, then raises a
+known error. The test reopens the database and compares the full team rows and
+migration history with their values before the attempt.
+
+These checks cover the fixture data and the PGlite migration path. If an
+intentional data conversion changes the fixture's layout or values, assert where
+the original data lands in the new schema.
