@@ -45,10 +45,18 @@ const people = (
 /**
  * Real @claude path: thread-actions.ts creates a run-row ("Claude for Pat", UUID "run-uuid-1")
  * and replaces the ref's identityId with that UUID. So refs never carry "program:claude".
+ *
+ * Thread.tsx passes messages in ASCENDING order (oldest first) — open_thread returns newest-first
+ * and Thread.tsx reverses. The @claude mention is the NEWEST message, so it must be LAST in the
+ * array. Tests use [olderMsg, @claudeMsg] to match the real shape.
  */
 describe("pendingAgentMention — real program mention shape", () => {
+	const olderMsg = msg("m0", "human-2", "plain", { text: "earlier message", refs: [] });
+
 	test("shows why when run-row agent exists but runner not connected", () => {
+		// Real shape: older message first, @claude mention newest (last)
 		const msgs: readonly Message[] = [
+			olderMsg,
 			msg("m1", "human-1", "plain", {
 				text: "@claude hi",
 				refs: [
@@ -64,6 +72,7 @@ describe("pendingAgentMention — real program mention shape", () => {
 		// Run-row exists (created when message was sent) but runner has no live WS connection
 		const p = people([
 			{ id: "human-1", name: "Alice", human: true },
+			{ id: "human-2", name: "Bob", human: true },
 			{
 				id: "run-uuid-1",
 				name: "Claude for Alice",
@@ -79,7 +88,9 @@ describe("pendingAgentMention — real program mention shape", () => {
 	});
 
 	test("shows no why when run-row agent has connected runner", () => {
+		// Real shape: older message first, @claude mention newest (last)
 		const msgs: readonly Message[] = [
+			olderMsg,
 			msg("m1", "human-1", "plain", {
 				text: "@claude hi",
 				refs: [
@@ -95,6 +106,7 @@ describe("pendingAgentMention — real program mention shape", () => {
 		// Runner is live-connected as this run-row agent
 		const p = people([
 			{ id: "human-1", name: "Alice", human: true },
+			{ id: "human-2", name: "Bob", human: true },
 			{
 				id: "run-uuid-1",
 				name: "Claude for Alice",
@@ -107,7 +119,9 @@ describe("pendingAgentMention — real program mention shape", () => {
 	});
 
 	test("shows waiting for named agent (non-run-row) with no why", () => {
+		// Real shape: older message first, @agent mention newest (last)
 		const msgs: readonly Message[] = [
+			olderMsg,
 			msg("m1", "human-1", "plain", {
 				text: "@aria look at this",
 				refs: [
@@ -122,6 +136,7 @@ describe("pendingAgentMention — real program mention shape", () => {
 		];
 		const p = people([
 			{ id: "human-1", name: "Alice", human: true },
+			{ id: "human-2", name: "Bob", human: true },
 			{ id: "agent-aria", name: "Aria", run: false, human: false },
 		]);
 		expect(pendingAgentMention(msgs, p)).toEqual({ displayName: "Aria", why: "" });

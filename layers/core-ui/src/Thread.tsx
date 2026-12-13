@@ -307,13 +307,16 @@ export function Body({
  * message from a human with an @agent ref. Used to show a "waiting" banner when no session is
  * active.
  *
+ * Expects messages in ascending order (oldest first) — the same order Thread.tsx renders them
+ * after reversing open_thread's newest-first response. The newest message is the last element.
+ *
  * @lore: @claude refs carry the run-row UUID, not "program:claude" — thread-actions.ts replaces identityId on send; check runnerConnected on the People entry.
  */
 export function pendingAgentMention(
 	messages: readonly Message[],
 	people: People,
 ): { displayName: string; why: string } | null {
-	const newest = messages[0];
+	const newest = messages[messages.length - 1];
 	if (!newest) return null;
 	if (newest.type !== "plain") return null;
 	if (newest.senderId === SYSTEM_ACTOR_ID) return null;
