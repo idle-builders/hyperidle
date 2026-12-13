@@ -20,6 +20,9 @@ mac:
   target:
     - target: dmg
       arch: [arm64, x64]
+    # @lore: zip target required — electron-updater needs it to generate latest-mac.yml for auto-update
+    - target: zip
+      arch: [arm64, x64]
   # Required for macOS notarization. Hardened runtime restricts what code can
   # execute — see build/entitlements.mac.plist for the required exceptions.
   hardenedRuntime: true
@@ -86,6 +89,9 @@ dmg:
 # Pattern: HyperIdle-0.0.1-arm64.dmg / HyperIdle-0.0.1-x64.dmg
 artifactName: "${productName}-${version}-${arch}.${ext}"
 
-# No auto-update server — distribution is via GitHub Releases; stable releases also go to Homebrew.
-# @lore: publish null — CI also omits --publish; both are required to prevent an accidental release
-publish: null
+# @lore: GitHub publish config — required for electron-updater to generate latest-mac.yml even when
+# release.sh passes --publish never. The file is generated locally in release/ and uploaded manually.
+publish:
+  provider: github
+  owner: idle-builders
+  repo: hyperidle
