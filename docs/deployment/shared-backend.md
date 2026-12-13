@@ -39,11 +39,11 @@ The server calls it on every boot (`applications/remote-server/src/create-server
 
 ## Version compatibility
 
-The desktop and its runner compare their version against the server's before connecting. The version strings must match exactly, including patch and prerelease. For example, `1.0.0-rc.6` and `1.0.0-rc.7` differ.
+The desktop and its runner compare their major version against the server's before connecting. `1.0.0-rc.6` and `1.0.0-rc.7` are compatible. `1.x` and `2.x` are incompatible.
 
-If the versions differ, the desktop shows "Please update HyperIdle to work with this server." Use the same version on both sides to reconnect.
+If the major versions differ, the desktop shows "Please update HyperIdle to work with this server." Use the same major version on both sides to reconnect.
 
-The server reports its version in the `version` field of `GET /api/health`. The desktop and runner use the packaged app's version. A missing or empty version on either side allows the connection.
+The server reports its version in the `version` field of `GET /api/health`. The desktop and runner use the packaged app's version. If either version is missing or lacks a leading number followed by a dot, the connection is allowed.
 
 ## Artifacts (this repo)
 
