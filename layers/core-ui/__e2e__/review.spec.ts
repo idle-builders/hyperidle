@@ -336,7 +336,14 @@ test("a text review part renders Markdown headings, bold, and lists and is read-
 		"Set up their first team",
 	]);
 	await expect(body.getByText("## First day")).not.toBeVisible();
-	await expect(body.locator("[contenteditable]")).not.toBeEditable();
+	await expect(body.locator("[contenteditable]")).toHaveAttribute("contenteditable", "false");
+});
+
+test("a text review part keeps single-line breaks between sentences", async ({ page }) => {
+	await page.goto(DOC_REVIEW);
+	const body = page.getByRole("region", { name: "The document's text" });
+	const firstPara = body.locator("p").first();
+	await expect(firstPara.locator("br")).toHaveCount(1);
 });
 
 test("selected words in a formatted text part keep their pin after reload", async ({ page }) => {

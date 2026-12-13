@@ -85,7 +85,7 @@ export function useDocText(body: string | null, editable: boolean, onChange: () 
 			TaskList,
 			TaskItem.configure({ nested: true }),
 			TableKit.configure({ table: { resizable: false } }),
-			Markdown.configure({ html: false, tightLists: true, bulletListMarker: "-" }),
+			Markdown.configure({ html: false, tightLists: true, bulletListMarker: "-", breaks: true }),
 			Extension.create({
 				name: "commentHighlights",
 				addProseMirrorPlugins: () => [
