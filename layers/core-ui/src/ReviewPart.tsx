@@ -357,9 +357,15 @@ function Text({
 	onPoint: (p: Point) => void;
 }) {
 	// onChange is a no-op: read-only display of whatever the agent put in the body.
-	const text = useDocText(part.body, false, () => {
-		/* read-only */
-	});
+	// breaks:true so a single \n in agent-written text renders as a visible line break.
+	const text = useDocText(
+		part.body,
+		false,
+		() => {
+			/* read-only */
+		},
+		true,
+	);
 	const pick = () => {
 		const root = text.editor?.view.dom;
 		const selection = window.getSelection();
