@@ -1,10 +1,8 @@
-import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import * as path from "node:path";
 
 const BACKUP_KEEP = 3;
 const HOUR_MS = 60 * 60 * 1000;
-const BACKUP_INTERVAL_MS = 24 * HOUR_MS;
 
 /**
  * Copies the PGlite data directory to a dated sibling and returns the new path.
@@ -19,7 +17,7 @@ export async function backupDataDir(dbPath: string): Promise<string> {
 	const backupPath = path.join(parent, path.basename(stagingDir).slice(1));
 	const copy = path.join(stagingDir, "data");
 	try {
-		await fsPromises.cp(dbPath, copy, { recursive: true });
+		await fsPromises.cp(await fsPromises.realpath(dbPath), copy, { recursive: true });
 		await fsPromises.rm(path.join(copy, "postmaster.pid"), { force: true });
 		await fsPromises.rename(copy, backupPath);
 		return backupPath;
@@ -65,35 +63,13 @@ export async function pruneBackups(dbPath: string, keepCount: number): Promise<v
 	await Promise.all(toRemove.map((p) => fsPromises.rm(p, { recursive: true, force: true })));
 }
 
-/**
- * Creates a backup if none exists or the last one is older than 24 hours.
- * Returns the new backup path, or null when no backup was needed or the database
- * directory does not exist.
- */
-export async function runDailyBackupIfNeeded(
-	dbPath: string,
-	keepCount: number = BACKUP_KEEP,
-): Promise<string | null> {
-	if (!fs.existsSync(dbPath)) {
-		return null;
-	}
-
+async function nextBackupAt(dbPath: string): Promise<number> {
 	const latest = await latestBackupPath(dbPath);
-	if (latest !== null) {
-		const name = path.basename(latest);
-		const prefix = `${path.basename(dbPath)}-backup-`;
-		const stamp = name.slice(prefix.length, prefix.length + 18); // "YYYYMMDDTHHMMSSMMM"
-		// Parse "20241213T123456789" → "2024-12-13T12:34:56.789Z"
-		const iso = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}.${stamp.slice(15, 18)}Z`;
-		const age = Date.now() - new Date(iso).getTime();
-		if (age < BACKUP_INTERVAL_MS) {
-			return null;
-		}
-	}
-
-	const backupPath = await backupDataDir(dbPath);
-	await pruneBackups(dbPath, keepCount);
-	return backupPath;
+	if (latest === null) return 0;
+	const prefix = `${path.basename(dbPath)}-backup-`;
+	const stamp = path.basename(latest).slice(prefix.length, prefix.length + 18);
+	const iso = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}.${stamp.slice(15, 18)}Z`;
+	return Date.parse(iso) + HOUR_MS;
 }
 
 export function startDatabaseBackups(
@@ -101,22 +77,34 @@ export function startDatabaseBackups(
 	runExclusive: <T>(fn: () => Promise<T>) => Promise<T>,
 	onError: (error: unknown) => void,
 ): () => Promise<void> {
+	if (dbPath === ":memory:") return async () => undefined;
+
+	let stopped = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	let pending: Promise<void> | undefined;
+	const schedule = (when: number): void => {
+		if (stopped) return;
+		const delay = Math.min(HOUR_MS, Math.max(0, when - Date.now()));
+		timer = setTimeout(check, delay);
+	};
 	const check = (): void => {
-		if (pending) return;
-		// Copy the data files and WAL while the local engine is idle.
 		pending = runExclusive(async () => {
-			await runDailyBackupIfNeeded(dbPath);
-		})
-			.catch(onError)
-			.finally(() => {
-				pending = undefined;
-			});
+			const dueAt = await nextBackupAt(dbPath);
+			const now = Date.now();
+			if (dueAt > now) return dueAt;
+			// Copy the data files and WAL while the local engine is idle.
+			await backupDataDir(dbPath);
+			await pruneBackups(dbPath, BACKUP_KEEP);
+			return now + HOUR_MS;
+		}).then(schedule, (error: unknown) => {
+			onError(error);
+			schedule(Date.now() + HOUR_MS);
+		});
 	};
 	check();
-	const timer = setInterval(check, HOUR_MS);
 	return async () => {
-		clearInterval(timer);
+		stopped = true;
+		clearTimeout(timer);
 		await pending;
 	};
 }

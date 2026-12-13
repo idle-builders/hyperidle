@@ -1,11 +1,4 @@
-export {
-	backupDataDir,
-	latestBackupPath,
-	listBackups,
-	pruneBackups,
-	runDailyBackupIfNeeded,
-	startDatabaseBackups,
-} from "./backup.js";
+export { latestBackupPath, startDatabaseBackups } from "./backup.js";
 export {
 	createPgliteDb,
 	createPostgresDb,

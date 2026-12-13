@@ -23,6 +23,12 @@ export HYPERIDLE_API_KEY=your-key-here
 
 The server entry point is `applications/remote-server/src/index.ts` (the `@hyperidle/remote-server` application). Like `npm run dev`, it runs no agents — see [where agents run](index.md).
 
+## Laptop server backups
+
+The laptop server makes hourly backups and keeps the three most recent. Backup folders sit next to the database directory and start with its name followed by `-backup-`.
+
+To restore, stop the server and wait for it to exit. Rename the current database directory, copy the chosen backup to the original database path, and restart the server. For a downgrade, choose a backup made before the upgrade.
+
 ## Desktop app: menu-bar mode
 
 The packaged desktop app in local mode keeps its server and agents running after the window closes (`applications/desktop/src/main.ts`).

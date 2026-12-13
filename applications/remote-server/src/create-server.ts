@@ -122,7 +122,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		if (profile.dbDriver === "pglite") {
 			pgliteHandle = await createPgliteDb(dbUrl);
 			dbHandle = pgliteHandle;
-			if (dbUrl !== ":memory:") dbPath = dbUrl;
+			dbPath = dbUrl;
 		} else {
 			dbHandle = createPostgresDb(dbUrl);
 		}

@@ -1,15 +1,16 @@
 import * as fsPromises from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	backupDataDir,
 	latestBackupPath,
 	listBackups,
 	pruneBackups,
-	runDailyBackupIfNeeded,
 	startDatabaseBackups,
 } from "../src/backup.js";
+import { createPgliteDb } from "../src/connection.js";
 
 let tmpDir: string;
 let dbPath: string;
@@ -123,81 +124,73 @@ describe("pruneBackups", () => {
 
 // ---------------------------------------------------------------------------
 
-describe("runDailyBackupIfNeeded", () => {
-	it("creates a backup when no previous backup exists", async () => {
-		const result = await runDailyBackupIfNeeded(dbPath, 3);
-
-		expect(result).not.toBeNull();
-		const backups = await listBackups(dbPath);
-		expect(backups).toHaveLength(1);
-	});
-
-	it("creates a backup when the last backup is older than 24 hours", async () => {
-		// Make a first backup then advance the system clock by >24h.
-		await backupDataDir(dbPath);
-
-		vi.useFakeTimers();
-		vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
-
-		await runDailyBackupIfNeeded(dbPath, 3);
-
-		// A new backup should now be the latest alongside the original.
-		const backups = await listBackups(dbPath);
-		expect(backups.length).toBeGreaterThanOrEqual(2);
-	});
-
-	it("skips backup when a backup was made within the last 24 hours", async () => {
-		await backupDataDir(dbPath);
-
-		const result = await runDailyBackupIfNeeded(dbPath, 3);
-		expect(result).toBeNull();
-	});
-
-	it("returns null when the database directory does not exist", async () => {
-		const missingDb = path.join(tmpDir, "no-such-db");
-		const result = await runDailyBackupIfNeeded(missingDb, 3);
-		expect(result).toBeNull();
-	});
-
-	it("prunes old backups after creating a new one", async () => {
-		// Pre-create 3 backups
-		for (let i = 0; i < 3; i++) {
-			await backupDataDir(dbPath);
-			await new Promise<void>((resolve) => setTimeout(resolve, 10));
-		}
-
-		vi.useFakeTimers();
-		vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
-
-		await runDailyBackupIfNeeded(dbPath, 3);
-
-		const remaining = await listBackups(dbPath);
-		expect(remaining).toHaveLength(3);
-	});
-});
-
 describe("startDatabaseBackups", () => {
-	it("creates a backup on startup and fires again when 24 hours have passed", async () => {
-		// runExclusive forwards directly to the function — no actual DB lock needed
+	it("writes a new backup every hour while the same server is running", async () => {
+		vi.useFakeTimers();
+		const hour = 60 * 60 * 1000;
+		const startedAt = Date.now();
 		const runExclusive = <T>(fn: () => Promise<T>): Promise<T> => fn();
 		const onError = vi.fn();
-
-		// Let the initial backup run with real async (no fake timers yet).
 		const stop = startDatabaseBackups(dbPath, runExclusive, onError);
-		// Stop immediately so the interval does not fire during the await.
-		await stop();
+		try {
+			await vi.waitFor(async () => expect(await listBackups(dbPath)).toHaveLength(1));
+			await vi.advanceTimersByTimeAsync(startedAt + hour - Date.now());
+			await vi.waitFor(async () => expect(await listBackups(dbPath)).toHaveLength(2));
+			await vi.advanceTimersByTimeAsync(startedAt + 2 * hour - Date.now());
+			await vi.waitFor(async () => expect(await listBackups(dbPath)).toHaveLength(3));
+			expect(onError).not.toHaveBeenCalled();
+		} finally {
+			await stop();
+		}
+	});
 
-		const first = await latestBackupPath(dbPath);
-		expect(first).toMatch(/hyperidle-pg-backup-/);
+	it("restores the committed rows when the backup source is a symlink", async () => {
+		const livePath = path.join(tmpDir, "live-db");
+		const linkPath = path.join(tmpDir, "db-link");
+		await fsPromises.symlink(livePath, linkPath, "dir");
+		const live = await createPgliteDb(livePath);
+		try {
+			await live.db.execute(sql`CREATE TABLE restore_probe (id integer PRIMARY KEY)`);
+			await live.db.execute(sql`INSERT INTO restore_probe VALUES (1)`);
+			const onError = vi.fn();
+			await startDatabaseBackups(linkPath, live.runExclusive, onError)();
+			expect(onError).not.toHaveBeenCalled();
+			await live.db.execute(sql`INSERT INTO restore_probe VALUES (2)`);
+			const restoredPath = path.join(tmpDir, "restored");
+			const [backup] = await listBackups(linkPath);
+			await fsPromises.cp(backup, restoredPath, { recursive: true });
+			const restored = await createPgliteDb(restoredPath);
+			try {
+				const { rows } = await restored.db.execute(sql`SELECT id FROM restore_probe ORDER BY id`);
+				expect(rows).toEqual([{ id: 1 }]);
+			} finally {
+				await restored.close();
+			}
+		} finally {
+			await live.close();
+		}
+	});
 
-		// Advance past the 24-hour window and trigger a second scheduled backup.
+	it("waits only the remaining time after a restart", async () => {
 		vi.useFakeTimers();
-		vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
-		const stop2 = startDatabaseBackups(dbPath, runExclusive, onError);
-		await stop2();
+		const first = await backupDataDir(dbPath);
+		const halfHour = 30 * 60 * 1000;
+		vi.setSystemTime(Date.now() + halfHour);
+		const runExclusive = <T>(fn: () => Promise<T>): Promise<T> => fn();
+		const stop = startDatabaseBackups(dbPath, runExclusive, vi.fn());
+		try {
+			await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+			expect(await listBackups(dbPath)).toEqual([first]);
+			await vi.advanceTimersByTimeAsync(halfHour);
+			await vi.waitFor(async () => expect(await listBackups(dbPath)).toHaveLength(2));
+		} finally {
+			await stop();
+		}
+	});
 
-		const backups = await listBackups(dbPath);
-		expect(backups.length).toBeGreaterThanOrEqual(2);
-		expect(onError).not.toHaveBeenCalled();
+	it("skips in-memory databases without taking the lock", async () => {
+		const runExclusive = vi.fn(<T>(fn: () => Promise<T>): Promise<T> => fn());
+		await startDatabaseBackups(":memory:", runExclusive, vi.fn())();
+		expect(runExclusive).not.toHaveBeenCalled();
 	});
 });

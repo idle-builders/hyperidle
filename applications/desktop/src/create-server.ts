@@ -108,7 +108,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		const dbUrl = resolvePglitePath(rawDbUrl);
 		dbHandle = await createPgliteDb(dbUrl);
 		db = dbHandle.db;
-		if (dbUrl !== ":memory:") dbPath = dbUrl;
+		dbPath = dbUrl;
 		pluginsBaseDir = installedPluginsDir(dbUrl);
 	}
 	const bundledPluginsDir = deps.bundledPluginsDir ?? process.env.HYPERIDLE_BUNDLED_PLUGINS_DIR;
