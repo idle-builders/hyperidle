@@ -34,6 +34,7 @@ import { createLogRotator } from "./log-rotation.js";
 import { resolveMigrationsFolder, runMigrations } from "./migrate.js";
 import { superviseRunner } from "./runner-restart.js";
 import { keepPersonKey, readPersonKey } from "./safe-credentials.js";
+import { resolveShellPath } from "./shell-path.js";
 import { cancelSignIn, type Provider, SignInCancelled, signIn } from "./sign-in.js";
 import { registerSpeechHandlers } from "./speech.js";
 import { guardContents } from "./window-guard.js";
@@ -979,8 +980,15 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	log("boot:shared complete", { serverUrl });
 }
 
-async function startApp(): Promise<void> {
+export async function startApp(): Promise<void> {
 	await app.whenReady();
+
+	// Enrich PATH from the login shell so the runner finds agent programs in
+	// /opt/homebrew/bin, ~/.local/bin etc. when started from Finder or at login.
+	const shellPath = await resolveShellPath();
+	if (shellPath) {
+		process.env.PATH = shellPath;
+	}
 
 	const userDataDir = app.getPath("userData");
 	const logDir = app.getPath("logs");
