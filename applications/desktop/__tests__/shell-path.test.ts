@@ -44,7 +44,7 @@ describe("resolveShellPath", () => {
 		{ name: "exits unsuccessfully", script: "exit 1" },
 		{ name: "exits before running the command", script: "echo 'Starting shell'; exit 0" },
 		{ name: "exports an empty PATH", script: 'export PATH=""; /bin/sh -c "$2"' },
-	])("returns undefined when the shell %s and no fallback dirs exist", async ({ script }) => {
+	])("returns undefined when the shell $name and no fallback dirs exist", async ({ script }) => {
 		useShell(script);
 		await expect(
 			resolveShellPath({ platform: "darwin", fallbackDirs: [] }),
@@ -68,21 +68,23 @@ describe("resolveShellPath", () => {
 	it("skips shell lookup on platforms other than macOS", async () => {
 		useShell(`export PATH="${loginPath}"; /bin/sh -c "$2"`);
 		await expect(
-			resolveShellPath({ platform: "linux", fallbackDirs: [] }),
+			resolveShellPath({ platform: "linux", fallbackDirs: [directory] }),
 		).resolves.toBeUndefined();
 	});
 
-	it("appends fallback dirs that exist on disk when the shell fails", async () => {
+	it("appends only existing directories when the shell fails", async () => {
 		useShell("exit 1");
 		const fallbackA = join(directory, "fallback-a");
 		const fallbackB = join(directory, "fallback-b");
 		mkdirSync(fallbackA);
 		mkdirSync(fallbackB);
+		const file = join(directory, "file");
+		writeFileSync(file, "");
 
 		await expect(
 			resolveShellPath({
 				platform: "darwin",
-				fallbackDirs: [fallbackA, fallbackB, join(directory, "missing")],
+				fallbackDirs: [fallbackA, join(directory, "missing"), file, fallbackB],
 			}),
 		).resolves.toBe(`${finderPath}:${fallbackA}:${fallbackB}`);
 	});

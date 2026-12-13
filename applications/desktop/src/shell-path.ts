@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
 
@@ -17,7 +17,7 @@ const DEFAULT_FALLBACK_DIRS = [
 	`${homedir()}/.npm-global/bin`,
 ];
 
-export interface ShellPathOptions {
+interface ShellPathOptions {
 	timeoutMs?: number;
 	platform?: NodeJS.Platform;
 	fallbackDirs?: string[];
@@ -47,9 +47,15 @@ export async function resolveShellPath({
 
 	const base = shellPath ?? process.env.PATH ?? "";
 	const inBase = new Set(base.split(":").filter(Boolean));
-	const toAdd = fallbackDirs.filter((dir) => existsSync(dir) && !inBase.has(dir));
+	const toAdd = fallbackDirs.filter((dir) => {
+		if (inBase.has(dir)) return false;
+		try {
+			return statSync(dir, { throwIfNoEntry: false })?.isDirectory();
+		} catch {
+			return false;
+		}
+	});
 
-	if (!shellPath && toAdd.length === 0) return undefined;
 	if (toAdd.length === 0) return shellPath;
 	return [base, ...toAdd].filter(Boolean).join(":");
 }

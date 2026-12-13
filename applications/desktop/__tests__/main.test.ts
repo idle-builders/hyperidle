@@ -86,7 +86,7 @@ vi.mock("electron", () => ({
 			on = vi.fn();
 		},
 	),
-	utilityProcess: { fork: vi.fn(() => ({ on: vi.fn() })) },
+	utilityProcess: { fork: vi.fn(() => ({ on: vi.fn(), once: vi.fn() })) },
 	screen: {
 		getPrimaryDisplay: vi.fn(() => ({
 			bounds: { x: 0, y: 0, width: 1920, height: 1080 },
