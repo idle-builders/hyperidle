@@ -72,6 +72,7 @@ vi.mock("@hyperidle/db", async (importOriginal) => {
 			if (!shutdown.state.nextOwnedDb) throw new Error("owned test database not supplied");
 			return {
 				db: shutdown.state.nextOwnedDb,
+				runExclusive: async <T>(fn: () => Promise<T>) => fn(),
 				close: async () => {
 					await shutdown.phase("owned-db");
 				},

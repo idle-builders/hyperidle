@@ -238,7 +238,6 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 				}
 			};
 
-			if (stopBackups) await runPhase("backup", stopBackups);
 			await runPhase("app-domain", () => disposeApp(app));
 			await runPhase("websocket", () => {
 				coreApi.disposeWebSocket();
@@ -256,6 +255,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 						});
 					}),
 			);
+			if (stopBackups) await stopBackups();
 			if (dbHandle) {
 				await runPhase("owned-db", () => dbHandle.close());
 			}
