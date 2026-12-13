@@ -65,7 +65,7 @@ HyperIdle also opens when you log in to your Mac, with no window, only the menu-
 
 ## Local database backups
 
-HyperIdle backs up the local desktop database every hour while the app runs. It checks at startup and keeps the three most recent backups. Open **Help → Open Data Folder** to find folders named `hyperidle-pg-backup-…` next to `hyperidle-pg`. On an installed Mac app, this is usually `~/Library/Application Support/hyperidle/`. Shared Postgres servers manage their own backups.
+HyperIdle backs up the local desktop database every hour while the app runs. It keeps the three newest backups and the newest backup available on each of the last seven UTC dates, including today. Open **Help → Open Data Folder** to find folders named `hyperidle-pg-backup-…` next to `hyperidle-pg`. On an installed Mac app, this is usually `~/Library/Application Support/hyperidle/`. Shared Postgres servers manage their own backups.
 
 ### Restore a backup
 

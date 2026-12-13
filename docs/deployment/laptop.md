@@ -25,7 +25,7 @@ The server entry point is `applications/remote-server/src/index.ts` (the `@hyper
 
 ## Laptop server backups
 
-The laptop server makes hourly backups and keeps the three most recent. Backup folders sit next to the database directory and start with its name followed by `-backup-`.
+The laptop server makes hourly backups while it runs. It keeps the three newest backups and the newest backup available on each of the last seven UTC dates, including today. Backup folders sit next to the database directory and start with its name followed by `-backup-`.
 
 To restore, stop the server and wait for it to exit. Rename the current database directory, copy the chosen backup to the original database path, and restart the server. For a downgrade, choose a backup made before the upgrade.
 

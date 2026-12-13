@@ -461,20 +461,21 @@ async function runMigrationsWithRetry(
 					return false;
 				}
 			} else if (err instanceof Error && /downgrade/i.test(err.message)) {
+				const backupFolder = path.dirname(dbPath);
 				const backup = await latestBackupPath(dbPath);
 				const backupDetail = backup
-					? `Update HyperIdle, or restore a backup made before upgrading.\n\nLatest backup: ${backup}`
+					? `Update HyperIdle, or restore a backup made before the upgrade.\n\nBackups folder: ${backupFolder}`
 					: "Update HyperIdle to open this database. No local backups were found.";
 				const response = await dialog.showMessageBox({
 					type: "error",
 					title: "HyperIdle",
 					message: "This database was used with a newer version of HyperIdle.",
 					detail: backupDetail,
-					buttons: ["Reveal in Finder", "Quit"],
+					buttons: ["Open Backups Folder", "Quit"],
 					defaultId: 1,
 				});
 				if (response.response === 0) {
-					shell.showItemInFolder(backup ?? dbPath);
+					await shell.openPath(backupFolder);
 				}
 				app.quit();
 				return false;

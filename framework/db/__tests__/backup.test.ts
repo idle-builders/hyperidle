@@ -7,7 +7,8 @@ import {
 	backupDataDir,
 	latestBackupPath,
 	listBackups,
-	pruneBackups,
+	pruneBackupsTiered,
+	pruneStaleStaging,
 	startDatabaseBackups,
 } from "../src/backup.js";
 import { createPgliteDb } from "../src/connection.js";
@@ -94,31 +95,63 @@ describe("latestBackupPath", () => {
 
 // ---------------------------------------------------------------------------
 
-describe("pruneBackups", () => {
-	it("does nothing when fewer backups than the keep count exist", async () => {
-		await backupDataDir(dbPath);
-		await pruneBackups(dbPath, 3);
+async function makeBackupAt(iso: string, hidden = false): Promise<string> {
+	const stamp = new Date(iso).toISOString().replace(/[-:.Z]/g, "");
+	const name = `${hidden ? "." : ""}${path.basename(dbPath)}-backup-${stamp}-aaaaaa`;
+	const backupPath = path.join(tmpDir, name);
+	await fsPromises.mkdir(backupPath);
+	return backupPath;
+}
 
-		const backups = await listBackups(dbPath);
-		expect(backups).toHaveLength(1);
+describe("pruneBackupsTiered", () => {
+	it("keeps the latest three copies and the newest copy on each of seven UTC dates", async () => {
+		vi.setSystemTime(new Date("2026-01-05T04:00:00Z"));
+		await makeBackupAt("2025-12-29T23:59:59.999Z");
+		const oldestDaily = await makeBackupAt("2025-12-30T00:00:00Z");
+		await makeBackupAt("2026-01-04T01:00:00Z");
+		const yesterday = await makeBackupAt("2026-01-04T23:59:59.999Z");
+		await makeBackupAt("2026-01-05T00:00:00Z");
+		const hourly = await Promise.all([
+			makeBackupAt("2026-01-05T01:00:00Z"),
+			makeBackupAt("2026-01-05T02:00:00Z"),
+			makeBackupAt("2026-01-05T03:00:00Z"),
+		]);
+
+		await pruneBackupsTiered(dbPath);
+
+		expect(await listBackups(dbPath)).toEqual([oldestDaily, yesterday, ...hourly]);
 	});
 
-	it("removes old backups keeping only the newest N", async () => {
-		// Create 5 backups
-		const created: string[] = [];
-		for (let i = 0; i < 5; i++) {
-			created.push(await backupDataDir(dbPath));
-			await new Promise<void>((resolve) => setTimeout(resolve, 10));
-		}
+	it("keeps only the latest three copies if all backup dates are ahead of the clock", async () => {
+		vi.setSystemTime(new Date("2026-01-05T23:59:59.999Z"));
+		await makeBackupAt("2026-01-06T00:00:00Z");
+		const hourly = await Promise.all([
+			makeBackupAt("2026-01-07T00:00:00Z"),
+			makeBackupAt("2026-01-08T00:00:00Z"),
+			makeBackupAt("2026-01-09T00:00:00Z"),
+		]);
 
-		await pruneBackups(dbPath, 3);
+		await pruneBackupsTiered(dbPath);
 
-		const remaining = await listBackups(dbPath);
-		expect(remaining).toHaveLength(3);
-		// The oldest two should be gone, newest three kept
-		expect(remaining).toContain(created[2]);
-		expect(remaining).toContain(created[3]);
-		expect(remaining).toContain(created[4]);
+		expect(await listBackups(dbPath)).toEqual(hourly);
+	});
+});
+
+// ---------------------------------------------------------------------------
+
+describe("pruneStaleStaging", () => {
+	it("removes partial copies while preserving finished backups and unrelated hidden folders", async () => {
+		const backup = await makeBackupAt("2026-01-05T01:00:00Z");
+		const staging = await makeBackupAt("2026-01-05T02:00:00Z", true);
+		await fsPromises.mkdir(path.join(staging, "data"));
+		const unrelated = path.join(tmpDir, `.${path.basename(dbPath)}-backup-notes`);
+		await fsPromises.mkdir(unrelated);
+
+		await pruneStaleStaging(dbPath);
+
+		await expect(fsPromises.stat(staging)).rejects.toMatchObject({ code: "ENOENT" });
+		expect(await listBackups(dbPath)).toEqual([backup]);
+		expect((await fsPromises.stat(unrelated)).isDirectory()).toBe(true);
 	});
 });
 

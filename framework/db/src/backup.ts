@@ -1,7 +1,8 @@
 import * as fsPromises from "node:fs/promises";
 import * as path from "node:path";
 
-const BACKUP_KEEP = 3;
+const BACKUP_KEEP_HOURLY = 3;
+const BACKUP_KEEP_DAILY_DAYS = 7;
 const HOUR_MS = 60 * 60 * 1000;
 
 /**
@@ -56,11 +57,65 @@ export async function latestBackupPath(dbPath: string): Promise<string | null> {
 	return (await listBackups(dbPath)).at(-1) ?? null;
 }
 
-/** Removes old backups keeping only the newest `keepCount`. */
-export async function pruneBackups(dbPath: string, keepCount: number): Promise<void> {
-	const all = await listBackups(dbPath);
-	const toRemove = all.slice(0, Math.max(0, all.length - keepCount));
+/**
+ * Keeps the newest hourly copies and the newest backup per UTC date, including today.
+ */
+export async function pruneBackupsTiered(dbPath: string): Promise<void> {
+	const all = await listBackups(dbPath); // sorted oldest-first
+	if (all.length === 0) return;
+
+	const keepSet = new Set<string>();
+
+	// Tier 1: last N hourly copies.
+	for (const p of all.slice(-BACKUP_KEEP_HOURLY)) {
+		keepSet.add(p);
+	}
+
+	// Tier 2: newest backup per UTC day, within the last BACKUP_KEEP_DAILY_DAYS days.
+	const prefix = `${path.basename(dbPath)}-backup-`;
+	const prefixLen = prefix.length;
+	const now = new Date();
+	const cutoff = new Date(
+		Date.UTC(
+			now.getUTCFullYear(),
+			now.getUTCMonth(),
+			now.getUTCDate() - BACKUP_KEEP_DAILY_DAYS + 1,
+		),
+	);
+	// YYYYMMDD string for cutoff; lexicographic compare works because names are chronological.
+	const cutoffStr = cutoff.toISOString().slice(0, 10).replace(/-/g, "");
+	const todayStr = now.toISOString().slice(0, 10).replace(/-/g, "");
+	// Map date → newest path (oldest-first order means later entries overwrite → newest per day).
+	const newestPerDay = new Map<string, string>();
+	for (const p of all) {
+		const dateStr = path.basename(p).slice(prefixLen, prefixLen + 8); // YYYYMMDD
+		if (dateStr >= cutoffStr && dateStr <= todayStr) newestPerDay.set(dateStr, p);
+	}
+	for (const p of newestPerDay.values()) keepSet.add(p);
+
+	const toRemove = all.filter((p) => !keepSet.has(p));
 	await Promise.all(toRemove.map((p) => fsPromises.rm(p, { recursive: true, force: true })));
+}
+
+/** Removes hidden staging dirs left behind by a crash during a previous backup. */
+export async function pruneStaleStaging(dbPath: string): Promise<void> {
+	const parent = path.dirname(dbPath);
+	const hiddenPrefix = `.${path.basename(dbPath)}-backup-`;
+	let entries: { isDirectory(): boolean; name: string }[];
+	try {
+		entries = await fsPromises.readdir(parent, { withFileTypes: true, encoding: "utf-8" });
+	} catch {
+		return;
+	}
+	const stale = entries
+		.filter(
+			(entry) =>
+				entry.isDirectory() &&
+				entry.name.startsWith(hiddenPrefix) &&
+				BACKUP_NAME_RE.test(entry.name.slice(hiddenPrefix.length)),
+		)
+		.map(({ name }) => path.join(parent, name));
+	await Promise.all(stale.map((p) => fsPromises.rm(p, { recursive: true, force: true })));
 }
 
 async function nextBackupAt(dbPath: string): Promise<number> {
@@ -93,8 +148,9 @@ export function startDatabaseBackups(
 			const now = Date.now();
 			if (dueAt > now) return dueAt;
 			// Copy the data files and WAL while the local engine is idle.
+			await pruneStaleStaging(dbPath);
 			await backupDataDir(dbPath);
-			await pruneBackups(dbPath, BACKUP_KEEP);
+			await pruneBackupsTiered(dbPath);
 			return now + HOUR_MS;
 		}).then(schedule, (error: unknown) => {
 			onError(error);
