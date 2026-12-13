@@ -10,10 +10,9 @@ import {
 } from "@hyperidle/core-api";
 import { disposeApp, registerAppDisposers } from "@hyperidle/core-api/app";
 import { bootCoreApi } from "@hyperidle/core-api/boot";
-import { createPgliteDb, type HyperIdleDb } from "@hyperidle/db";
+import { createPgliteDb, type HyperIdleDb, startDatabaseBackups } from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
 import { WebSocketServer } from "ws";
-import { startDatabaseBackups } from "./backup.js";
 // @lore: ws — ships no type declarations; @types/ws must be in devDependencies alongside ws; stale local dist masks missing @types on a clean npm ci
 
 export interface CreateServerDeps {

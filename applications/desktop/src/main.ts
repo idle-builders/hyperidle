@@ -22,8 +22,8 @@ import {
 const Dirname =
 	typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
+import { latestBackupPath } from "@hyperidle/db";
 import { buildAppMenuTemplate } from "./app-menu.js";
-import { latestBackupPath } from "./backup.js";
 import { getPort, startServer, waitForHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";

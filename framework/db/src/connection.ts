@@ -25,7 +25,7 @@ export function parsePgPoolSize(input: number | string | undefined): number {
 	return n;
 }
 
-interface PgliteDbHandle extends DbHandle {
+export interface PgliteDbHandle extends DbHandle {
 	runExclusive<T>(fn: () => Promise<T>): Promise<T>;
 }
 

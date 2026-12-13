@@ -105,6 +105,7 @@
 			"barrel": "framework/db/src/index.ts",
 			"schemaModule": "framework/db/src/schema.ts",
 			"moduleSurface": {
+				"backup.ts": "db:client",
 				"connection.ts": "db:client",
 				"migrate.ts": "db:client",
 				"write-executor.ts": "db:client",

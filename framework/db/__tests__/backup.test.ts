@@ -11,11 +11,6 @@ import {
 	startDatabaseBackups,
 } from "../src/backup.js";
 
-// vi.mock is hoisted — no outer-variable references allowed inside the factory
-vi.mock("electron", () => ({
-	app: { isPackaged: false },
-}));
-
 let tmpDir: string;
 let dbPath: string;
 
