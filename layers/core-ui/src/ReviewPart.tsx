@@ -1,6 +1,8 @@
 import type { ReviewPart as Part, Spot } from "@hyperidle/domain-model";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { APP_SANDBOX, appSrcdoc, isInlinePage } from "./app-frame";
+import { DocEditor, useDocText } from "./DocEditor";
+import { segmentsOf } from "./doc-page";
 import { ask, type Box, POINTER, readTold } from "./page-pointer";
 import type { PinThread } from "./review-page";
 
@@ -42,27 +44,25 @@ function wordsRect(el: Element): DOMRect {
 	return r.width > 0 ? r : el.getBoundingClientRect();
 }
 
-/** The paragraph text node holding character `offset` of a text part's body, and the offset in it. */
-function nodeAt(root: HTMLElement, offset: number): [Node, number] | null {
-	let found: [Node, number] | null = null;
-	for (const p of root.querySelectorAll<HTMLElement>("[data-start]")) {
-		const start = Number(p.dataset.start);
-		const node = p.firstChild;
-		if (!node || start > offset) break;
-		found = [node, Math.min(offset - start, node.textContent?.length ?? 0)];
+/** Range pins count characters in the source Markdown, including its formatting. */
+function textPositions(root: HTMLElement, markdown: string) {
+	const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	const words: { node: Node; offset: number; text: string }[] = [];
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		// Markdown can fold spaces and line breaks into a single space in the editor.
+		for (const word of (node.textContent ?? "").matchAll(/\S+/g)) {
+			words.push({ node, offset: word.index, text: word[0] });
+		}
 	}
-	return found;
-}
-
-function offsetOf(node: Node | null, offset: number): number | null {
-	const el = node?.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element | null);
-	const p = el?.closest<HTMLElement>("[data-start]");
-	if (!p || node?.nodeType !== Node.TEXT_NODE) return null;
-	return Number(p.dataset.start) + offset;
+	const segments = segmentsOf(
+		words.map(({ text }, pos) => ({ pos, text })),
+		markdown,
+	);
+	return segments.map(({ pos, md, length }) => ({ ...words[pos], start: md, end: md + length }));
 }
 
 /** Where a pin goes on `body`: just after the words it points at, or in the corner of a box. */
-function locate(body: HTMLElement, spot: Spot | undefined): At | null {
+function locate(body: HTMLElement, part: Part, spot: Spot | undefined): At | null {
 	const b = body.getBoundingClientRect();
 	const after = (r: { top: number; right: number }, dx = 0, dy = 0): At => ({
 		top: r.top - b.top - 8 + dy,
@@ -111,13 +111,17 @@ function locate(body: HTMLElement, spot: Spot | undefined): At | null {
 			return box ? corner(box.getBoundingClientRect()) : null;
 		}
 		case "range": {
-			const root = body.querySelector<HTMLElement>(".mail");
-			const from = root && nodeAt(root, spot.start);
-			const to = root && nodeAt(root, spot.end);
+			const root = body.querySelector<HTMLElement>(".mail .tiptap");
+			if (!root || part.kind !== "text") return null;
+			const words = textPositions(root, part.body).filter(
+				(word) => word.end > spot.start && word.start < spot.end,
+			);
+			const from = words[0];
+			const to = words.at(-1);
 			if (!(from && to)) return null;
-			const range = document.createRange();
-			range.setStart(...from);
-			range.setEnd(...to);
+			const range = root.ownerDocument.createRange();
+			range.setStart(from.node, from.offset + Math.max(0, spot.start - from.start));
+			range.setEnd(to.node, to.offset + Math.min(to.end, spot.end) - to.start);
 			const rects = range.getClientRects();
 			const last = rects[rects.length - 1];
 			return last ? after(last) : null;
@@ -352,27 +356,46 @@ function Text({
 	part: Extract<Part, { kind: "text" }>;
 	onPoint: (p: Point) => void;
 }) {
-	const paragraphs: { start: number; text: string }[] = [];
-	const re = /\n\s*\n/g;
-	let start = 0;
-	for (let m = re.exec(part.body); ; m = re.exec(part.body)) {
-		const end = m ? m.index : part.body.length;
-		paragraphs.push({ start, text: part.body.slice(start, end) });
-		if (!m) break;
-		start = m.index + m[0].length;
-	}
+	// onChange is a no-op: read-only display of whatever the agent put in the body.
+	// breaks:true so a single \n in agent-written text renders as a visible line break.
+	const text = useDocText(
+		part.body,
+		false,
+		() => {
+			/* read-only */
+		},
+		true,
+	);
 	const pick = () => {
-		const sel = window.getSelection();
-		if (!sel || sel.isCollapsed) return;
-		const a = offsetOf(sel.anchorNode, sel.anchorOffset);
-		const f = offsetOf(sel.focusNode, sel.focusOffset);
-		if (a === null || f === null || a === f) return;
-		const [from, to] = a < f ? [a, f] : [f, a];
-		sel.removeAllRanges();
-		onPoint({
-			spot: { kind: "range", start: from, end: to },
-			label: quote(part.body.slice(from, to)),
+		const root = text.editor?.view.dom;
+		const selection = window.getSelection();
+		if (!(root && selection) || selection.isCollapsed) return;
+		const range = selection.getRangeAt(0);
+		if (!(root.contains(range.startContainer) && root.contains(range.endContainer))) return;
+		const selected = textPositions(root, part.body).filter(({ node, offset, text }) => {
+			return (
+				range.intersectsNode(node) &&
+				(range.startContainer !== node || range.startOffset < offset + text.length) &&
+				(range.endContainer !== node || range.endOffset > offset) &&
+				range.comparePoint(node, offset + text.length) >= 0 &&
+				range.comparePoint(node, offset) <= 0
+			);
 		});
+		const from = selected[0];
+		const to = selected.at(-1);
+		if (!(from && to)) return;
+		const start =
+			from.start +
+			(range.startContainer === from.node ? Math.max(0, range.startOffset - from.offset) : 0);
+		const end =
+			to.end -
+			(range.endContainer === to.node
+				? Math.max(0, to.offset + to.text.length - range.endOffset)
+				: 0);
+		if (start >= end) return;
+		const label = quote(selection.toString());
+		selection.removeAllRanges();
+		onPoint({ spot: { kind: "range", start, end }, label });
 	};
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: selecting words is how a person points at text
@@ -391,11 +414,7 @@ function Text({
 					)}
 				</div>
 			)}
-			{paragraphs.map((p) => (
-				<p key={p.start} data-start={p.start}>
-					{p.text}
-				</p>
-			))}
+			<DocEditor text={text} people={[]} />
 		</div>
 	);
 }
@@ -581,17 +600,17 @@ export function PartBody({
 		const next = new Map<string, At>();
 		const all = [...pins.map((p) => [p.key, p.pin.spot] as const)];
 		if (draft) all.push(["draft", draft.spot]);
-		const home = locate(el, undefined) ?? { top: 8, left: width - PIN - 8 };
+		const home = locate(el, part, undefined) ?? { top: 8, left: width - PIN - 8 };
 		let stacked = 0;
 		for (const [k, spot] of all) {
-			const at = (spot && locate(el, spot)) ?? {
+			const at = (spot && locate(el, part, spot)) ?? {
 				top: home.top + PIN * 1.2 * stacked++,
 				left: home.left,
 			};
 			next.set(k, { top: at.top, left: Math.min(Math.max(4, at.left), width - PIN - 4) });
 		}
 		setSpots(next);
-	}, [pins, draft]);
+	}, [part, pins, draft]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `key` and `width` move the pins
 	useLayoutEffect(measure, [key, width, measure]);
