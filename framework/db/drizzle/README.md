@@ -46,17 +46,22 @@ service integration suite.
 
 **Upgrade preserves the fixture data.** The test builds an on-disk PGlite
 database using the journal and SQL from the latest reachable release tag. It
-inserts linked team, user, membership, thread, message, task, and session records,
-then applies the current migrations. It checks the final migration count and
-compares every original field in those records. Fetch release tags and history
+discovers user tables through `information_schema` and requires a fixture row in
+each one. The four rollback snapshot tables start empty because migration 0006
+copied them from tables that had no rows on a fresh install. The test applies
+the current migrations, checks the final migration count, and compares every
+original row and column. Fetch release tags and history
 before running locally. Changes to the journal or migration SQL make Vitest run
 the selected integration suite in affected mode, including this test.
 
 **A failing migration rolls back its changes.** On a fully migrated PGlite
-database, a test migration changes a team's name, adds a column, then raises a
-known error. The test reopens the database and compares the full team rows and
-migration history with their values before the attempt.
+database, the first pending test migration changes a team's name. The next
+migration changes it again, adds a column, then raises a known error. The test
+reopens the database and compares the full team rows and migration history
+with their values before the attempt. A rolled-back batch can still advance
+the migration history's ID sequence.
 
 These checks cover the fixture data and the PGlite migration path. If an
-intentional data conversion changes the fixture's layout or values, assert where
-the original data lands in the new schema.
+intentional data conversion changes the fixture's layout or values, add an entry
+to `UPGRADE_ALLOWANCES` with the migration's journal timestamp and table, a reason
+for the change, and a check for where the original data lands.
