@@ -2,7 +2,7 @@
 import type { Message } from "@hyperidle/domain-model";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { describe, expect, test } from "vitest";
-import { type People, pendingAgentMention } from "./Thread";
+import { type People, pendingAgentMention, threadWaitingText } from "./Thread";
 
 const at = "2026-10-20T10:00:00.000Z";
 
@@ -83,8 +83,11 @@ describe("pendingAgentMention — real program mention shape", () => {
 		]);
 		expect(pendingAgentMention(msgs, p)).toEqual({
 			displayName: "claude",
-			why: "Open the HyperIdle app to let it reply.",
+			why: "No runner is connected. Open the HyperIdle app to let it reply.",
 		});
+		expect(threadWaitingText(msgs, p, "Claude for Alice")).toBe(
+			"Waiting for claude to respond — No runner is connected. Open the HyperIdle app to let it reply.",
+		);
 	});
 
 	test("shows no why when run-row agent has connected runner", () => {
@@ -116,6 +119,9 @@ describe("pendingAgentMention — real program mention shape", () => {
 			},
 		]);
 		expect(pendingAgentMention(msgs, p)).toEqual({ displayName: "claude", why: "" });
+		expect(threadWaitingText(msgs, p, "Claude for Alice")).toBe(
+			"Claude for Alice is waiting to work on this",
+		);
 	});
 
 	test("shows waiting for named agent (non-run-row) with no why", () => {

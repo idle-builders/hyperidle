@@ -332,13 +332,26 @@ export function pendingAgentMention(
 		if (!mentioned || mentioned.human) continue;
 		// For run-rows: show why based on live runner connection (from WsConnectionHub via search_users).
 		if (mentioned.run) {
-			const why = mentioned.runnerConnected ? "" : "Open the HyperIdle app to let it reply.";
+			const why = mentioned.runnerConnected
+				? ""
+				: "No runner is connected. Open the HyperIdle app to let it reply.";
 			return { displayName: r.displayName, why };
 		}
 		// Named agent (not a run-row): just show waiting with no explanation.
 		return { displayName: r.displayName, why: "" };
 	}
 	return null;
+}
+
+export function threadWaitingText(
+	messages: readonly Message[],
+	people: People,
+	queuedAgentName?: string,
+): string | null {
+	const pending = pendingAgentMention(messages, people);
+	if (pending?.why) return `Waiting for ${pending.displayName} to respond — ${pending.why}`;
+	if (queuedAgentName) return `${queuedAgentName} is waiting to work on this`;
+	return pending ? `Waiting for ${pending.displayName} to respond` : null;
 }
 
 /** Each answered question or decided review, by the message that answered or decided it. */
@@ -430,9 +443,9 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 	const messages = [...(view.data?.messages ?? NO_MESSAGES)]
 		.filter((m) => m.deletedAt === null)
 		.reverse();
-	const pendingMention = !(runningSession || queuedSession)
-		? pendingAgentMention(messages, people)
-		: null;
+	const waitingText = runningSession
+		? null
+		: threadWaitingText(messages, people, queuedSession && firstName(queuedSession.agentId));
 	const resolving = resolvingOf(messages);
 	const lookOf = senderLooks(
 		messages.map((m) => m.senderId),
@@ -608,17 +621,9 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 					</button>
 				</div>
 			)}
-			{!runningSession && queuedSession && (
+			{waitingText && (
 				<div className="session-banner session-banner--waiting">
-					<span>{firstName(queuedSession.agentId)} is waiting to work on this</span>
-				</div>
-			)}
-			{pendingMention && (
-				<div className="session-banner session-banner--waiting">
-					<span>
-						Waiting for {pendingMention.displayName} to respond
-						{pendingMention.why ? ` — ${pendingMention.why}` : ""}
-					</span>
+					<span>{waitingText}</span>
 				</div>
 			)}
 
