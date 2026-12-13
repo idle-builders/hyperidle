@@ -52,21 +52,16 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-          # arm64 is always required.
           ARM64_DMG="HyperIdle-${VERSION}-arm64.dmg"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ARM64_DMG" --dir .
-          ARM64_SHA=$(sha256sum "$ARM64_DMG" | cut -d' ' -f1)
-          echo "arm64_sha=${ARM64_SHA}" >> "$GITHUB_OUTPUT"
-          echo "arm64 SHA256: ${ARM64_SHA}"
-          # x64 is optional until __scripts__/release.sh is updated to build it.
           X64_DMG="HyperIdle-${VERSION}-x64.dmg"
-          if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$X64_DMG" --dir . 2>/dev/null; then
-            X64_SHA=$(sha256sum "$X64_DMG" | cut -d' ' -f1)
-            echo "x64_sha=${X64_SHA}" >> "$GITHUB_OUTPUT"
-            echo "x64 SHA256: ${X64_SHA}"
-          else
-            echo "x64 DMG not present — release.sh not yet updated for x64"
-          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ARM64_DMG" --dir .
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$X64_DMG" --dir .
+          ARM64_SHA=$(sha256sum "$ARM64_DMG" | cut -d' ' -f1)
+          X64_SHA=$(sha256sum "$X64_DMG" | cut -d' ' -f1)
+          echo "arm64_sha=${ARM64_SHA}" >> "$GITHUB_OUTPUT"
+          echo "x64_sha=${X64_SHA}" >> "$GITHUB_OUTPUT"
+          echo "arm64 SHA256: ${ARM64_SHA}"
+          echo "x64 SHA256: ${X64_SHA}"
 
       - name: Dispatch cask update to Homebrew tap
         if: steps.release.outputs.prerelease == 'false'

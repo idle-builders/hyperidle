@@ -77,6 +77,9 @@ npmRebuild: false
 
 # DMG window layout (standard Drag-to-Applications style)
 dmg:
+  sign: true
+  # Stapling changes the DMGs after packaging. The updater uses the ZIPs.
+  writeUpdateInfo: false
   contents:
     - x: 130
       y: 220
