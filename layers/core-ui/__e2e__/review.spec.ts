@@ -342,8 +342,11 @@ test("a text review part renders Markdown headings, bold, and lists and is read-
 test("a text review part keeps single-line breaks between sentences", async ({ page }) => {
 	await page.goto(DOC_REVIEW);
 	const body = page.getByRole("region", { name: "The document's text" });
-	const firstPara = body.locator("p").first();
-	await expect(firstPara.locator("br")).toHaveCount(1);
+	const paragraph = body.getByRole("paragraph").filter({ hasText: "We send a welcome email" });
+	await expect(paragraph).toHaveText(
+		/^We send a welcome email on day 1\.\nTheir login link is in the email\.$/,
+		{ useInnerText: true },
+	);
 });
 
 test("selected words in a formatted text part keep their pin after reload", async ({ page }) => {
