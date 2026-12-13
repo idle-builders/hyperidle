@@ -41,10 +41,16 @@ function waitForCode(state: string): Promise<string> {
 			const url = new URL(req.url ?? "/", SIGN_IN_REDIRECT);
 			if (url.pathname !== "/callback") return void res.writeHead(404).end();
 			const code = url.searchParams.get("code");
-			const ok = code !== null && url.searchParams.get("state") === state;
+			const providerError = url.searchParams.get("error");
+			const stateMatches = url.searchParams.get("state") === state;
+			const ok = stateMatches && code !== null && providerError === null;
 			res.writeHead(ok ? 200 : 400, { "Content-Type": "text/plain; charset=utf-8" });
 			res.end(ok ? "Signed in. You can close this tab." : "Sign-in did not finish.");
-			finish(ok ? null : new Error("The sign-in did not finish."), code ?? "");
+			const errorMessage =
+				stateMatches && providerError
+					? url.searchParams.get("error_description")?.trim() || `Sign-in denied: ${providerError}`
+					: "The sign-in did not finish.";
+			finish(ok ? null : new Error(errorMessage), code ?? "");
 		});
 		const timer = setTimeout(() => finish(new Error("The sign-in took too long.")), WAIT_MS);
 		const finish = (error: Error | null, code = ""): void => {

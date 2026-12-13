@@ -66,8 +66,8 @@ async function join(app: Hono, token: string, company?: string): Promise<Respons
 	});
 }
 
-async function joined(app: Hono, email: string, name: string): Promise<string> {
-	const res = await join(app, await idToken({ email, name }), "Product");
+async function joined(app: Hono, email: string, name: string, company?: string): Promise<string> {
+	const res = await join(app, await idToken({ email, name }), company);
 	expect(res.status).toBe(200);
 	return ((await res.json()) as { key: string }).key;
 }
@@ -85,7 +85,7 @@ async function act<T>(app: Hono, key: string, name: string, input: unknown): Pro
 type Me = { ok: true; data: { user: { id: string; name: string; role: string } | null } };
 
 describe("joining a shared backend", () => {
-	test("each person who signs in gets their own key that speaks as them; the first is the founder", async ({
+	test("the first person names the team and the second joins it with their own key", async ({
 		db,
 		eventBus,
 	}) => {
@@ -96,7 +96,7 @@ describe("joining a shared backend", () => {
 			signIn: { issuer, clientId: CLIENT_ID },
 		});
 		const where = (await (await app.request("/api/join")).json()) as Record<string, string>;
-		const alex = await joined(app, "Alex@Example.com", "Alex");
+		const alex = await joined(app, "Alex@Example.com", "Alex", "Product");
 		const sam = await joined(app, "sam@example.com", "Sam");
 
 		const asAlex = await act<Me>(app, alex, "open_user", {});
@@ -108,8 +108,9 @@ describe("joining a shared backend", () => {
 			authorizationEndpoint: `${issuer}/sign-in`,
 			tokenEndpoint: `${issuer}/token`,
 		});
-		expect(asAlex.data.user).toMatchObject({ name: "Alex", role: "founder" });
-		expect(asSam.data.user).toMatchObject({ name: "Sam", role: "member" });
+		const teams = [{ name: "Product", isGlobal: true }];
+		expect(asAlex.data.user).toMatchObject({ name: "Alex", role: "founder", teams });
+		expect(asSam.data.user).toMatchObject({ name: "Sam", role: "member", teams });
 		expect(asTeamKey.data.user).toBeNull();
 	});
 
@@ -141,7 +142,7 @@ describe("joining a shared backend", () => {
 			authApiKey: TEAM_KEY,
 			signIn: { issuer, clientId: CLIENT_ID },
 		});
-		const first = await joined(app, "alex@example.com", "Alex");
+		const first = await joined(app, "alex@example.com", "Alex", "Product");
 		const second = await joined(app, "ALEX@example.com", "Alex");
 
 		const now = await act<Me>(app, second, "open_user", {});
@@ -194,7 +195,12 @@ describe("joining a shared backend", () => {
 			authApiKey: TEAM_KEY,
 			signIn: { issuer, clientId: CLIENT_ID },
 		});
-		const alex = await act<Me>(app, await joined(app, "alex@example.com", "Alex"), "open_user", {});
+		const alex = await act<Me>(
+			app,
+			await joined(app, "alex@example.com", "Alex", "Product"),
+			"open_user",
+			{},
+		);
 		const changesBefore = (await db.select().from(changes)).length;
 
 		const who = await act<Me>(app, TEAM_KEY, "open_user", {});
@@ -235,7 +241,7 @@ describe("joining a shared backend", () => {
 			authApiKey: TEAM_KEY,
 			signIn: { issuer, clientId: CLIENT_ID },
 		});
-		const alex = await joined(app, "alex@example.com", "Alex");
+		const alex = await joined(app, "alex@example.com", "Alex", "Product");
 		const sam = await joined(app, "sam@example.com", "Sam");
 		await db.insert(users).values({
 			id: "agent-builder",

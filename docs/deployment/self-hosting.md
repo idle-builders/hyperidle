@@ -23,11 +23,58 @@ The server reads the provider's settings from `<issuer>/.well-known/openid-confi
 
 - a public (native) client using the code flow with PKCE, and no client secret;
 - the redirect address `http://127.0.0.1:52817/callback`;
-- the scopes `openid email profile`, with `email` and `email_verified` in the ID token. A person whose email is not verified cannot join.
+- the scopes `openid email profile`, with `email` and `email_verified: true` in the ID token. Claims available only from the userinfo endpoint are insufficient.
 
-The app asks the provider to let the person pick an account (`prompt=select_account`), so a browser already signed in as someone else never joins as them by accident.
+The app asks the provider to let the person pick an account (`prompt=select_account`). If the provider reuses a browser session, sign out of the provider or use a separate browser profile before joining as someone else.
 
 Serve the server behind HTTPS (a proxy or tunnel); the server itself speaks plain HTTP.
+
+### Provider setup: Auth0
+
+Start with an [Auth0 free tenant](https://auth0.com/pricing).
+
+1. Sign up at [auth0.com](https://auth0.com) and create a tenant.
+2. Go to **Applications → Applications → Create Application**.
+3. Enter a name, select **Native**, click **Create**.
+4. Under **Settings → Application URIs**, add `http://127.0.0.1:52817/callback` to **Allowed Callback URLs**.
+5. Under **Settings → OpenID Connect Settings**, enable **Allow this application to identify the user** and allow the `email` and `profile` scopes. HyperIdle requests those scopes and `openid` when opening the browser. Under **Advanced Settings → Grant Types**, confirm **Authorization Code** is enabled.
+6. Click **Save Changes**.
+7. Under **Credentials → Application Authentication**, confirm the authentication method is **None**. For a workspace limited to your teammates, enable only a dedicated database connection under the application's **Connections** tab. In **Authentication → Database → your connection**, turn on **Disable Sign Ups**.
+8. Under **User Management → Users → Create User**, create each teammate in that database connection. Each person needs to verify their email before joining. To resend the link, open the user and choose **Actions → Send Verification Email**.
+9. Copy **Domain** and **Client ID** from the application's **Settings** into your HyperIdle server environment. Use the full domain shown, including any region suffix.
+   ```dotenv
+   HYPERIDLE_SIGN_IN_ISSUER=https://YOUR_AUTH0_DOMAIN
+   HYPERIDLE_SIGN_IN_CLIENT_ID=YOUR_AUTH0_CLIENT_ID
+   ```
+
+[Auth0 application settings](https://auth0.com/docs/get-started/applications/application-settings) · [Resend a verification email](https://support.auth0.com/center/s/article/How-to-Resend-a-User-Verification-Email)
+
+### Provider setup: Zitadel
+
+Use a [free Zitadel Cloud instance](https://zitadel.com/pricing) or a [self-hosted instance](https://zitadel.com/docs/self-hosting/deploy/overview).
+
+1. Create a Zitadel instance (self-hosted or cloud) and open the management console.
+2. Create a **Project** (or use an existing one).
+3. Inside the project, click **New** in the Applications section. Enter a name and choose **Native**.
+4. Select **PKCE** as the authentication method. Click **Continue**.
+5. On the **Redirect URIs** step, enable **Development Mode** to allow the desktop app's HTTP loopback callback. Add `http://127.0.0.1:52817/callback` exactly, then click **Continue → Create**.
+6. Copy the **Client ID**. Open the application's **Token Settings**, enable **User Info inside ID Token**, and save.
+7. For each teammate, go to **Users → New → Human User** and send an invitation for authentication setup and email verification. Have them finish the invitation before joining.
+8. Set the two variables on your HyperIdle server. Use your full Zitadel instance domain, including `.zitadel.cloud` for the default cloud domain.
+   ```dotenv
+   HYPERIDLE_SIGN_IN_ISSUER=https://YOUR_ZITADEL_DOMAIN
+   HYPERIDLE_SIGN_IN_CLIENT_ID=YOUR_ZITADEL_CLIENT_ID
+   ```
+
+[Zitadel application settings](https://zitadel.com/docs/guides/manage/console/applications-overview) · [Inviting users](https://zitadel.com/docs/guides/integrate/onboarding/end-users)
+
+### Join from the desktop app
+
+Start the server with the updated environment. With Docker Compose, put the variables in `.env` beside `docker-compose.yml` and run `docker compose up -d`.
+
+1. On a fresh HyperIdle desktop install, choose **Join a shared workspace instead**, enter the HyperIdle server's HTTPS address, and click **Sign in and join**.
+2. Sign in with the first verified account. If the server is new, name the company in the desktop app and click **Sign in and join** again.
+3. On the second person's fresh desktop install, use the same server address and sign in with their own verified account. The app should reopen in the same workspace under their own name, without asking for a company name.
 
 ## The server image
 

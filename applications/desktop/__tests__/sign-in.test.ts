@@ -55,6 +55,42 @@ it("cancelling closes the port so it can be used again", async () => {
 	expect(((await again) as Error).message).toBe("The sign-in did not finish.");
 });
 
+it.each([
+	[
+		"a provider description",
+		"error=access_denied&error_description=User+is+not+allowed",
+		true,
+		"User is not allowed",
+	],
+	[
+		"an error code when the description is empty",
+		"error=access_denied&error_description=",
+		true,
+		"Sign-in denied: access_denied",
+	],
+	[
+		"a generic error when the state differs",
+		"error=access_denied&error_description=User+is+not+allowed",
+		false,
+		"The sign-in did not finish.",
+	],
+	[
+		"a generic error when the error code is missing",
+		"error_description=User+is+not+allowed",
+		true,
+		"The sign-in did not finish.",
+	],
+])("shows %s", async (_scenario, query, currentState, message) => {
+	const signingIn = signIn(PROVIDER, async (url) => {
+		const state = currentState ? token(url) : "not-ours";
+		await fetch(`${SIGN_IN_REDIRECT}?${query}&state=${state}`, {
+			headers: { Connection: "close" },
+		});
+	});
+
+	await expect(signingIn).rejects.toThrow(message);
+});
+
 it("says plainly when something else holds the port, never the raw code", async () => {
 	const http = await import("node:http");
 	const blocker = http.createServer().listen(52817, "127.0.0.1");
