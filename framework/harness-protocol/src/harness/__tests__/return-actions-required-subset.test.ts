@@ -120,7 +120,7 @@ describe("isRequiredReturnAction — return predicate narrowed to a required sub
 
 	/**
 	 * `return_status` (the self-check bridge tool) is never a member of the
-	 * base closed set — a subscription wake's `required` subset is the ONLY
+	 * base closed set — a workflow fire's `required` subset is the ONLY
 	 * way it can satisfy the gate.
 	 */
 	it("required=['return_status'] IS satisfied by return_status", () => {

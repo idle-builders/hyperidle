@@ -93,7 +93,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 				teamId: null,
 			},
 			callingThreadId: "thread-provisioner-ctx-1",
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const deps = buildDeps(runnerDb);
 		const admitted = await provisioner.admit(deps, params);
@@ -102,7 +102,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		expect(captured.toolContext?.threadId).toBe("thread-provisioner-ctx-1");
 	});
 
-	test("a session with no baked callingThreadId gets no ToolContext.threadId (subscription_run)", async ({
+	test("a session with no baked callingThreadId gets no ToolContext.threadId", async ({
 		db,
 		runnerDb,
 	}) => {
@@ -117,7 +117,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		});
 
 		const captured: { toolContext?: { readonly threadId?: string } } = {};
-		// Subscription routing requires assembleAgentContext (requestContext is set).
+		// Task-free routing requires assembleAgentContext (requestContext is set).
 		const ports = buildRunningHarnessPorts({
 			buildToolRegistry: (ctx) => {
 				captured.toolContext = ctx;
@@ -131,7 +131,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
 
 		const params: ProvisionSessionParams = {
-			taskId: null,
+			taskId: "sub-thread-ctx-2",
 			agentId: "agent-thread-ctx-2",
 			productId: "task-free",
 			agentConfig: {
@@ -140,14 +140,13 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 				role: "builder",
 				teamId: null,
 			},
-			// Subscription routing: no callingThreadId (proving threadId is absent), subscriptionId provides the working folder.
 			requestContext: {
 				requestId: "req-sub-thread-ctx-2",
-				sourceKind: "subscription",
+				sourceKind: "task",
 				sourceId: "sub:thread-ctx-2",
-				sourceCorrelation: { subscriptionId: "sub-thread-ctx-2" },
+				sourceCorrelation: { taskId: "sub-thread-ctx-2", teamId: null },
 			},
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const deps = buildDeps(runnerDb);
 		const admitted = await provisioner.admit(deps, params);

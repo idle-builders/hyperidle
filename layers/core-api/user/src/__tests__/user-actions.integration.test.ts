@@ -180,7 +180,7 @@ describe("edit_user — a person in several teams, an agent in one", () => {
 	});
 });
 
-describe("edit_user — an agent created with identity and subscriptions in one call", () => {
+describe("edit_user — an agent created with its identity in one call", () => {
 	test("the create succeeds and every piece lands", async ({ db }) => {
 		await seedFounder(db);
 		const deps = buildDeps();
@@ -201,13 +201,10 @@ describe("edit_user — an agent created with identity and subscriptions in one 
 			teams: ["Gamma"],
 			status: "active",
 			identity: "You catalogue things.",
-			subscriptions: { add: [{ event: "task.changed" }] },
 		});
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 
-		expect(result.data.subscriptions).toHaveLength(1);
-		expect(result.data.subscriptions[0]?.event).toBe("task.changed");
 		expect(result.data.documentIds.some((d) => d.slot === "agent_file")).toBe(true);
 	});
 });
@@ -297,41 +294,18 @@ describe("edit_user — retire archives the identity", () => {
 	});
 });
 
-describe("edit_user — a subscription prompt document parented to the subscription", () => {
-	test("the prompt document is parented to the subscription, in the agent's own scope", async ({
-		db,
-	}) => {
+describe("edit_user — an agent cannot be made with a follow", () => {
+	test("the create is refused: follows belong to people", async ({ db }) => {
 		await seedFounder(db);
-		const deps = buildDeps();
-		const { editUser } = actionsFor(deps);
-		const owner = await editUser(ctxFor(db, "u-founder"), {
-			kind: "human",
-			name: "Owner",
-			teams: ["Zeta"],
-		});
-		expect(owner.ok).toBe(true);
-		if (!owner.ok) return;
-		const ownerId = owner.data.user?.id as string;
-
-		const agent = await editUser(ctxFor(db, ownerId), {
+		const { editUser } = actionsFor(buildDeps());
+		const agent = await editUser(ctxFor(db, "u-founder"), {
 			kind: "ai",
 			name: "Watcher",
-			ownerUserId: ownerId,
+			ownerUserId: "u-founder",
 			teams: ["Zeta"],
-			subscriptions: { add: [{ event: "task.changed", prompt: "Check the task." }] },
+			follows: { add: [{ event: "task.changed" }] },
 		});
-		expect(agent.ok).toBe(true);
-		if (!agent.ok) return;
-		const subscriptionId = agent.data.subscriptions[0]?.id as string;
-		const documentId = agent.data.subscriptions[0]?.documentId as string;
-		expect(documentId).toBeDefined();
-
-		const [row] = await db.select().from(documents).where(eq(documents.id, documentId));
-		expect(row?.parentKind).toBe("subscription");
-		expect(row?.parentId).toBe(subscriptionId);
-		expect(row?.scopeKind).toBe("user");
-		expect(row?.scopeId).toBe(agent.data.user?.id);
-		expect(row?.body).toBe("Check the task.");
+		expect(agent.ok ? null : agent.problems[0]?.code).toBe("person_only");
 	});
 });
 
@@ -343,16 +317,16 @@ describe("edit_user — following one object", () => {
 		const { editUser, openUser } = actionsFor(buildDeps());
 		const followed = await editUser(ctxFor(db, "u-founder"), {
 			id: "u-founder",
-			subscriptions: { add: [{ event: "task.changed", objectId: "task-1" }] },
+			follows: { add: [{ event: "task.changed", objectId: "task-1" }] },
 		});
-		expect(followed.ok && followed.data.subscriptions.map((s) => [s.event, s.objectId])).toEqual([
+		expect(followed.ok && followed.data.follows.map((s) => [s.event, s.objectId])).toEqual([
 			["task.changed", "task-1"],
 		]);
-		const id = followed.ok ? (followed.data.subscriptions[0]?.id ?? "") : "";
+		const id = followed.ok ? (followed.data.follows[0]?.id ?? "") : "";
 
-		await editUser(ctxFor(db, "u-founder"), { id: "u-founder", subscriptions: { remove: [id] } });
+		await editUser(ctxFor(db, "u-founder"), { id: "u-founder", follows: { remove: [id] } });
 		const opened = await openUser(ctxFor(db, "u-founder"), { id: "u-founder" });
-		expect(opened.ok && opened.data.subscriptions).toEqual([]);
+		expect(opened.ok && opened.data.follows).toEqual([]);
 	});
 });
 
@@ -382,7 +356,7 @@ describe("edit_user — inbox marks", () => {
 				at: NOW,
 			})
 			.returning();
-		const { insertInboxRow } = await import("../subscriptions-store.js");
+		const { insertInboxRow } = await import("../follows-store.js");
 		await insertInboxRow(db, {
 			id: "inbox-reader-1",
 			key: "inbox-reader-1",
@@ -476,86 +450,7 @@ describe("edit_user — every DB-dependent problem code", () => {
 		expect(result.problems[0]?.code).toBe("unknown_user");
 	});
 
-	test("schedule_for_agents_only: a person cannot run on a schedule", async ({ db }) => {
-		await seedFounder(db);
-		const { editUser } = actionsFor(buildDeps());
-		const result = await editUser(ctxFor(db, "u-founder"), {
-			kind: "human",
-			name: "Ada",
-			teams: ["Kappa"],
-			subscriptions: { add: [{ schedule: "0 9 * * *" }] },
-		});
-		expect(result.ok).toBe(false);
-		if (result.ok) return;
-		expect(result.problems[0]?.code).toBe("schedule_for_agents_only");
-	});
-
-	test("prompt_for_agents_only: a person's subscription cannot carry a prompt", async ({ db }) => {
-		await seedFounder(db);
-		const { editUser } = actionsFor(buildDeps());
-		const result = await editUser(ctxFor(db, "u-founder"), {
-			kind: "human",
-			name: "Ada",
-			teams: ["Lambda"],
-			subscriptions: { add: [{ event: "task.changed", prompt: "hi" }] },
-		});
-		expect(result.ok).toBe(false);
-		if (result.ok) return;
-		expect(result.problems[0]?.code).toBe("prompt_for_agents_only");
-	});
-
-	test("agent_not_runnable: an inactive agent cannot get a subscription", async ({ db }) => {
-		await seedFounder(db);
-		const deps = buildDeps();
-		const { editUser } = actionsFor(deps);
-		const owner = await editUser(ctxFor(db, "u-founder"), {
-			kind: "human",
-			name: "Owner",
-			teams: ["Mu"],
-		});
-		expect(owner.ok).toBe(true);
-		if (!owner.ok) return;
-		const ownerId = owner.data.user?.id as string;
-		const result = await editUser(ctxFor(db, ownerId), {
-			kind: "ai",
-			name: "A",
-			ownerUserId: ownerId,
-			teams: ["Mu"],
-			status: "inactive",
-			identity: "hi",
-			subscriptions: { add: [{ event: "task.changed" }] },
-		});
-		expect(result.ok).toBe(false);
-		if (result.ok) return;
-		expect(result.problems[0]?.code).toBe("agent_not_runnable");
-	});
-
-	test("invalid_schedule: a malformed cron expression is refused", async ({ db }) => {
-		await seedFounder(db);
-		const deps = buildDeps();
-		const { editUser } = actionsFor(deps);
-		const owner = await editUser(ctxFor(db, "u-founder"), {
-			kind: "human",
-			name: "Owner",
-			teams: ["Nu"],
-		});
-		expect(owner.ok).toBe(true);
-		if (!owner.ok) return;
-		const ownerId = owner.data.user?.id as string;
-		const result = await editUser(ctxFor(db, ownerId), {
-			kind: "ai",
-			name: "A",
-			ownerUserId: ownerId,
-			teams: ["Nu"],
-			identity: "hi",
-			subscriptions: { add: [{ schedule: "not a cron" }] },
-		});
-		expect(result.ok).toBe(false);
-		if (result.ok) return;
-		expect(result.problems[0]?.code).toBe("invalid_schedule");
-	});
-
-	test("unknown_subscription: removing a subscription that is not this user's", async ({ db }) => {
+	test("unknown_follow: removing a follow that is not this user's", async ({ db }) => {
 		await seedFounder(db);
 		const deps = buildDeps();
 		const { editUser } = actionsFor(deps);
@@ -569,11 +464,11 @@ describe("edit_user — every DB-dependent problem code", () => {
 		const ownerId = owner.data.user?.id as string;
 		const result = await editUser(ctxFor(db, ownerId), {
 			id: ownerId,
-			subscriptions: { remove: ["ghost-sub"] },
+			follows: { remove: ["ghost-sub"] },
 		});
 		expect(result.ok).toBe(false);
 		if (result.ok) return;
-		expect(result.problems[0]?.code).toBe("unknown_subscription");
+		expect(result.problems[0]?.code).toBe("unknown_follow");
 	});
 
 	test("unknown_edge: removing an edge that does not belong to this user", async ({ db }) => {

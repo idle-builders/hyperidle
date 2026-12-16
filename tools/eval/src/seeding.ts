@@ -15,7 +15,6 @@ import {
 	documents,
 	type HyperIdleDb,
 	messages,
-	subscriptions,
 	tasks,
 	teams,
 	threads,
@@ -23,7 +22,7 @@ import {
 	userTeams,
 } from "@hyperidle/db";
 import type { AgentCategory, ScopeKind, TaskState } from "@hyperidle/domain-model";
-import { agentRunConfig, type RunnerDb, sessions } from "@hyperidle/runner-db";
+import { agentRunConfig, type RunnerDb } from "@hyperidle/runner-db";
 import { evalHarnessModel, evalHarnessType } from "./eval-harness.js";
 import type { ScenarioSeedResult } from "./types.js";
 
@@ -440,68 +439,6 @@ export async function seedMessage(
 // @lore BC4 §6.4: `seedConflict` deleted — `knowledge_conflicts` is a dropped
 // table (migration 0086). Its only callers, the `promote_knowledge` and
 // `create_conflict_review` scenarios, are deleted in the same change.
-
-/**
- * Create a subscription row.
- *
- * @lore BC5 T7b: renamed from `seedRoutine` — a subscription fires on
- * exactly one of `event`/`schedule` (`subscriptions_trigger_ck`, migration
- * 0088); there is no `heartbeat`/`continuous`/`humanReview`/`silent`
- * vocabulary left (those were routine-only concepts with no subscription
- * analogue — an agent subscriber always wakes, unconditionally).
- */
-export async function seedSubscription(
-	db: HyperIdleDb,
-	opts: {
-		subscriptionId?: string;
-		userId: string;
-		event?: string;
-		schedule?: string;
-		paused?: boolean;
-		nextRunAt?: string;
-	},
-): Promise<{ subscriptionId: string }> {
-	const subscriptionId = opts.subscriptionId ?? randomUUID();
-	const now = new Date().toISOString();
-
-	await db.insert(subscriptions).values({
-		id: subscriptionId,
-		userId: opts.userId,
-		event: opts.event ?? null,
-		schedule: opts.schedule ?? null,
-		paused: opts.paused ?? false,
-		nextRunAt: opts.nextRunAt ?? null,
-		createdAt: now,
-		updatedAt: now,
-	});
-
-	return { subscriptionId };
-}
-
-/** Create an active session (for WIP-limit testing in delegation scenarios). */
-export async function seedActiveSession(
-	_db: HyperIdleDb,
-	runnerDb: RunnerDb,
-	opts: {
-		sessionId?: string;
-		taskId: string;
-		agentId: string;
-	},
-): Promise<{ sessionId: string }> {
-	const sessionId = opts.sessionId ?? randomUUID();
-	const now = new Date().toISOString();
-
-	await runnerDb.insert(sessions).values({
-		id: sessionId,
-		taskId: opts.taskId,
-		agentId: opts.agentId,
-		modelTier: "workhorse",
-		startedAt: now,
-		state: "active",
-	});
-
-	return { sessionId };
-}
 
 /**
  * Composite: seed a complete world with two agents on the same team.

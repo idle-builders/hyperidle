@@ -138,7 +138,7 @@ Each folder has an `index.md` with section links. The `refine` and `architecture
 
 ## Tech Stack
 
-Node.js, npm, TypeScript strict, Hono, Drizzle ORM (PGlite locally / PostgreSQL server), React + Vite, plain CSS with tokens (Paper skin — no Tailwind, no DaisyUI), Vitest, Playwright, Biome, in-process `setInterval` schedulers (distributed across `layers/core-api/*/src/`, `layers/agent-orchestration/*/src/` — e.g. `core-api/user/src/subscription-clock.ts`).
+Node.js, npm, TypeScript strict, Hono, Drizzle ORM (PGlite locally / PostgreSQL server), React + Vite, plain CSS with tokens (Paper skin — no Tailwind, no DaisyUI), Vitest, Playwright, Biome, in-process `setInterval` schedulers (distributed across `layers/core-api/*/src/`, `layers/agent-orchestration/*/src/` — e.g. `core-api/user/src/workflow-clock.ts`).
 
 ---
 

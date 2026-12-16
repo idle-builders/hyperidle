@@ -198,11 +198,6 @@ describe("deriveWorkingFolder", () => {
 		expect(result).toBe("/space/tasks/t-abc");
 	});
 
-	test("subscriptionId → subscriptions/<id>", () => {
-		const result = deriveWorkingFolder("/space", { subscriptionId: "sub-xyz" });
-		expect(result).toBe("/space/subscriptions/sub-xyz");
-	});
-
 	test("callingThreadId → conversations/<id>", () => {
 		const result = deriveWorkingFolder("/space", { callingThreadId: "thread-42" });
 		expect(result).toBe("/space/conversations/thread-42");
@@ -226,9 +221,6 @@ describe("deriveWorkingFolder", () => {
 		{ label: "taskId with backslash", params: { taskId: "task\\bad" } },
 		{ label: "taskId is dot", params: { taskId: "." } },
 		{ label: "taskId is dot-dot", params: { taskId: ".." } },
-		{ label: "empty subscriptionId", params: { subscriptionId: "" } },
-		{ label: "subscriptionId with slash", params: { subscriptionId: "sub/bad" } },
-		{ label: "subscriptionId is dot-dot", params: { subscriptionId: ".." } },
 		{ label: "empty callingThreadId", params: { callingThreadId: "" } },
 		{ label: "callingThreadId with slash", params: { callingThreadId: "thread/bad" } },
 		{ label: "callingThreadId is dot", params: { callingThreadId: "." } },

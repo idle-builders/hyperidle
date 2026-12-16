@@ -132,18 +132,19 @@ async function seedRequest(
 	agentId: string,
 	status: "pending" | "running",
 	createdAt: string,
-	subscriptionId = `sub-${id}`,
+	taskId = id,
 ): Promise<void> {
 	await db.insert(agentSessionRequests).values({
 		id,
-		sourceKind: "subscription",
+		sourceKind: "task",
 		sourceId: `fire-${id}`,
-		streamId: `subscription:fire-${id}`,
+		streamId: `task:fire-${id}`,
 		agentId,
 		teamId: TEAM,
-		promptMode: "subscription",
+		taskId,
+		promptMode: "task",
 		idempotencyKey: id,
-		sourceCorrelationJson: JSON.stringify({ subscriptionId, teamId: TEAM }),
+		sourceCorrelationJson: JSON.stringify({ taskId, teamId: TEAM }),
 		payloadJson: JSON.stringify({
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: TEAM },
 		}),
@@ -174,7 +175,7 @@ describe("drain with one agent busy in a folder", () => {
 		});
 		const runtime = await startRuntime(buildDeps(runnerDb, eventBus, beforeStart, startSession));
 		try {
-			// The busy agent's folder for one subscription is taken by a run already in flight.
+			// The busy agent's folder is taken by a run already in flight.
 			const space = fs.mkdtempSync(path.join(os.tmpdir(), "concurrency-drain-space-"));
 			sandboxDirs.push(space);
 			await runnerDb.insert(agentRunConfig).values({ agentUserId: BUSY, spacePath: space });
@@ -184,7 +185,7 @@ describe("drain with one agent busy in a folder", () => {
 				BUSY,
 				"running",
 				"2026-10-01T00:00:00.000Z",
-				"sub-shared",
+				"task-shared",
 			);
 			await runnerDb.insert(sessions).values({
 				id: "session-busy-running",
@@ -193,7 +194,7 @@ describe("drain with one agent busy in a folder", () => {
 				modelTier: "workhorse",
 				startedAt: "2026-10-01T00:00:00.000Z",
 				state: "active",
-				sandboxSnapshot: path.join(space, "subscriptions", "sub-shared"),
+				sandboxSnapshot: path.join(space, "tasks", "task-shared"),
 			});
 			// Oldest pending first: the busy agent's request for the same folder sits ahead of the idle one's.
 			await seedRequest(
@@ -202,7 +203,7 @@ describe("drain with one agent busy in a folder", () => {
 				BUSY,
 				"pending",
 				"2026-10-01T00:00:01.000Z",
-				"sub-shared",
+				"task-shared",
 			);
 			await seedRequest(runnerDb, "idle-new", IDLE, "pending", "2026-10-01T00:00:02.000Z");
 

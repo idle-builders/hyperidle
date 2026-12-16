@@ -1,5 +1,5 @@
 /**
- * `parseCron`/`nextCronMatch` — the cron schedule the subscription clock
+ * `parseCron`/`nextCronMatch` — the cron schedule the workflow clock
  * matches against, kept here with `cron.ts` itself, its own caller.
  */
 

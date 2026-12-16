@@ -16,13 +16,7 @@ export const DOCUMENT_STATUS_LABEL: Record<DocumentStatus, string> = {
 export const DOCUMENT_SLOTS = ["ordinary", "skill", "rule", "agent_file", "prompt"] as const;
 export type DocumentSlot = (typeof DOCUMENT_SLOTS)[number];
 
-export const DOCUMENT_PARENT_KINDS = [
-	"document",
-	"task",
-	"thread",
-	"agent",
-	"subscription",
-] as const;
+export const DOCUMENT_PARENT_KINDS = ["document", "task", "thread", "agent", "workflow"] as const;
 export type DocumentParentKind = (typeof DOCUMENT_PARENT_KINDS)[number];
 
 /** The word an agent uses. Derived on read, never stored — see `documentAs` below. */
@@ -440,7 +434,7 @@ function artifactInvariants(
 }
 
 /**
- * Only a system-initiated caller may name an `agent`/`subscription` parent.
+ * Only a system-initiated caller may name an `agent`/`workflow` parent.
  * `caller.internal` is `true` only when the composition root built the call — never set by the HTTP door or MCP tool loop.
  */
 function systemParentInvariants(
@@ -450,13 +444,13 @@ function systemParentInvariants(
 	if (
 		input.parent !== undefined &&
 		input.parent !== null &&
-		(input.parent.kind === "agent" || input.parent.kind === "subscription") &&
+		(input.parent.kind === "agent" || input.parent.kind === "workflow") &&
 		!caller.internal
 	) {
 		return [
 			{
 				code: "forbidden_parent_kind",
-				message: "Only the system attaches a document to an agent or a subscription.",
+				message: "Only the system attaches a document to an agent or a workflow.",
 				path: "parent",
 			},
 		];

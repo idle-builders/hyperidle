@@ -26,36 +26,35 @@ There is one organisation, and nothing names it. A team is a group inside it —
 - `search_users({ teamId })` lists people and named agents on the team. Pass `runs: true` to include runs, or look up a run by ID. Runs appear in their threads and on a task’s **Runs** list.
 - Storage: `teams` (`id`, `name`, `createdAt`, never deleted) and `user_teams` (`user_id`, `team_id`).
 
-**Everyone reads every team's knowledge.** Conversations and documents are shown across all teams. A team-scoped document sits in that team's space, and goes into the context of that team's agents; it never limits who can read it.
+**People can read team-scoped documents from any team.** Conversations are also shown across teams. A run loads shared documents from factory scope and from its own team, if it has one. Documents with a discipline load only for runs with that discipline.
 
 Team scope applies to documents (their space) and task assignment.
 
-## Subscriptions
+## Follows
 
-A subscription is a row on a user with exactly one of `event` (one of the 9 object events) or `schedule` (cron). Also: `paused`, `nextRunAt`, `documentId` (the prompt document).
-
-**Following one object.** An event subscription may carry `objectId`: it then fires only for that task, thread or document. A person follows a task this way (`edit_user({ subscriptions: { add: [{ event: "task.changed", objectId }] } })`), and follows each task they start: when a person creates a task, the user module adds that subscription for them.
+A follow is a notification rule for a person: `event` (one of the 9 object events) and an optional `objectId` (the specific task, thread or document to watch). When the event fires for that object, a `follow` row lands in the person's inbox.
 
 The 9 object events: `task.created`, `task.changed`, `thread.created`, `thread.message`, `thread.changed`, `document.created`, `document.changed`, `user.created`, `user.changed`.
 
-Schedule subscriptions are agent-only (refused for humans at `edit_user`).
+Follows are person-only. Agents use workflows instead. A person follows each task they start: when a person creates a task, the user module adds a follow for them automatically.
 
-**Firing.** A 30-second clock (`subscription-clock.ts`) fires scheduled subscriptions. Object events fire their matching subscriptions on every `task.changed` / `thread.message` / etc. event. For each matching subscription:
+Follows are managed via `edit_user({ follows: { add, remove, change } })`.
 
-- A `subscription` row is written into the subscriber's inbox and a `user:<id>` push is sent. A person gets one row per change, however many of their subscriptions match it.
-- For an agent that row is a reason to act: its runner starts a run from it ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)). A schedule firing writes a row with no change.
+## Workflows
 
-**Reach.** Each subscription is scoped to what the subscriber can see, re-evaluated at fire time with the same `search_*` predicates as a normal query. A task or user change reaches the subscriber when it is theirs or in one of their teams; a subscriber in no team is reached by every team's.
+A workflow is a team-owned automation: a name, a trigger (a cron schedule, or one of the 9 object events with an optional filter of `{objectId?, state?}`), and one step whose `who` is a program (`claude`, `codex`) or a named agent. Each firing creates a task in the team started by the system actor, and the agent works it through the normal task run.
 
-**First start.** First start creates the person, their team, and an empty conversation. The person starts with no subscriptions and follows each task they start.
+A clock fires scheduled workflows; object events fire matching workflows on every change. The filter's `objectId` limits a workflow to one specific object; `state` limits it to changes that land the object in that state.
 
-Subscriptions are managed via `edit_user({ subscriptions: { add, remove, change } })`.
+Workflows are managed via `edit_workflow`.
+
+**First start.** First start creates the person, their team, and an empty conversation. The person starts with no follows.
 
 ## Inbox
 
-Every user has one inbox (`inbox` table). Each row has a `reason` (`INBOX_REASONS`: `subscription`, `message`, `task_run`, `task_stop`, `review_answered`, `stop`), the `changes` row it points at — none when nothing changed, such as a schedule firing — the subscription and the task, thread or review message it is about, and `seenAt` and `readAt`. A `key` unique per user makes the same wake one row.
+Every user has one inbox (`inbox` table). Each row has a `reason` (`INBOX_REASONS`: `follow`, `message`, `task_run`, `task_stop`, `review_answered`, `stop`), the `changes` row it points at — none when nothing changed, such as a schedule firing — the follow or task, thread or review message it is about, and `seenAt` and `readAt`. A `key` unique per user makes the same wake one row.
 
-A person's rows are their notifications, all of reason `subscription`; the bell shows the rows that point at a change. An agent's rows are every reason it has to act, and its runner works through them ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
+A person's rows are their notifications, all of reason `follow`; the bell shows the rows that point at a change. An agent's rows are every reason it has to act, and its runner works through them ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
 
 Rows are read via `open_user({}).inbox` (self only): the newest 50, or with `open_user({ unread: true })` the oldest 50 not yet read.
 

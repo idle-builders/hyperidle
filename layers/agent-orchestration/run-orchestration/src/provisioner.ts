@@ -9,7 +9,6 @@ import type {
 	BakedAgentRunnableConfig,
 	BakedContextBundle,
 	BakedSessionResumeRequest,
-	ChangeRow,
 	DoneWhenLine,
 	ModelTier,
 	SessionOutcome,
@@ -38,10 +37,7 @@ import {
 	buildProvisioningPlan,
 	type HeldConnectionsReaderPort,
 } from "./connection-provisioning.js";
-import {
-	sessionContextDataFromBundle,
-	subscriptionSessionContextDataFromBundle,
-} from "./context.js";
+import { sessionContextDataFromBundle } from "./context.js";
 import {
 	ConcurrencyLimitError,
 	GitMountError,
@@ -276,9 +272,8 @@ interface SessionLifecycleToolContext {
 	readonly ingestion: { dispose(): void };
 	readonly onAbortSession?: (sessionId: string) => void;
 	/**
-	 * The session's calling thread, forwarded
-	 * straight from `params.callingThreadId` (baked at emit — zero
-	 * orchestration -> core read). Absent for `subscription_run`.
+	 * The session's calling thread, forwarded straight from `params.callingThreadId` (baked at emit
+	 * — zero orchestration -> core read). Absent when the session has no calling thread.
 	 */
 	readonly threadId?: string;
 }
@@ -331,18 +326,6 @@ interface SessionLifecycleSessionContextData {
 	readonly team: { readonly id: string; readonly name: string };
 }
 
-interface SessionLifecycleSubscriptionSessionContextData {
-	readonly subscription: {
-		readonly id: string;
-		readonly event: string | null;
-		readonly schedule: string | null;
-	};
-	readonly prompt: string | null;
-	readonly change: ChangeRow | null;
-	readonly agent: { readonly id: string; readonly name: string; readonly role: string };
-	readonly team: { readonly id: string; readonly name: string } | null;
-}
-
 interface SessionLifecycleToolSummary {
 	readonly name: string;
 	readonly description: string;
@@ -355,7 +338,7 @@ interface SessionLifecycleContextAssembly {
 		readonly taskId: string | null;
 		readonly agentId: string;
 		readonly teamId: string | null;
-		/** True for a subscription-fired session — no task/bet context to read. */
+		/** True for a task-free session — no task/bet context to read. */
 		readonly taskFree: boolean;
 		readonly sourceKind: AgentSessionSourceKind | null;
 		readonly sourceId: string | null;
@@ -374,13 +357,6 @@ interface SessionLifecycleContextAssembly {
 		readonly context: SessionLifecycleSessionContextData;
 		readonly tools: readonly SessionLifecycleToolSummary[];
 		readonly sandboxPath: string;
-	}): Promise<{ readonly assembledPrompt: string; readonly personaToolsTokens: number }>;
-	assembleSubscriptionPrompt(input: {
-		readonly systemPromptText: string;
-		readonly context: SessionLifecycleSubscriptionSessionContextData;
-		readonly tools: readonly SessionLifecycleToolSummary[];
-		readonly sandboxPath: string;
-		readonly returnOrientation?: string;
 	}): Promise<{ readonly assembledPrompt: string; readonly personaToolsTokens: number }>;
 	writeSandboxAgentsMd(sandboxPath: string, assembledPrompt: string): void;
 }
@@ -470,31 +446,9 @@ interface SessionLifecyclePorts {
  * calling thread (the assistant) resolves `true`. A
  * task-bound session (task_run) must hand its task over with `edit_task`
  * instead, even with a calling thread.
- *
- * A subscription wake is deliberately NOT covered here — see
- * `requiresReturnStatusReturn` below. Forcing `send_message` on a
- * subscription session made every wake end with an unwanted direct message
- * to whoever the session happened to fall back to reporting to, even when
- * the subscription's own instruction never asked it to say anything.
  */
 function requiresSendMessageReturn(params: ProvisionSessionParams): boolean {
 	return params.taskId == null && params.callingThreadId != null;
-}
-
-/**
- * True for a subscription wake: a task-free session with no calling thread
- * to reply into (`resolveSubscriptionWakeRequest` never bakes one — there is
- * no conversation to answer), woken by an event or schedule rather than a
- * person. It has no work-output return action to call at all, so its only
- * satisfying return action is the self-check `return_status` tool —
- * reporting that it is done IS its return. It speaks when the subscription's
- * own instruction tells it to — or, with none written, when it judges the
- * change needs it — by calling `send_message` itself; never forced, because a subscription session has nowhere
- * structural for a forced message to go that is guaranteed to be right (see
- * `requiresSendMessageReturn`'s note).
- */
-function requiresReturnStatusReturn(params: ProvisionSessionParams): boolean {
-	return params.taskId == null && params.requestContext?.sourceKind === "subscription";
 }
 
 function assembleTaskFreePrompt(
@@ -552,27 +506,8 @@ function assembleTaskFreePrompt(
 		? `When you are done, call \`${sendMessageToolName}\` to answer in this conversation.`
 		: "";
 
-	// A subscription wake (no calling thread, no work-output action) reports
-	// its status instead — see `requiresReturnStatusReturn`. This is the
-	// graceful-degrade fallback prompt (no `kind:"subscription"` bundle to
-	// build the real `assembleSubscriptionPrompt` from); the real composer
-	// carries the same line (`context.ts`'s `returnOrientation`).
-	// No bundle means no instruction reached this prompt, so it is the
-	// no-instruction line whatever the subscription holds.
-	const returnStatusToolName = literalToolNamerForAdapterType(adapterType)("return_status");
-	const returnStatusOrientation = requiresReturnStatusReturn(params)
-		? subscriptionReturnOrientation(returnStatusToolName, false)
-		: "";
-
 	return Promise.resolve(
-		[
-			systemPromptText,
-			sourceSection,
-			conversationSection,
-			sendMessageOrientation,
-			returnStatusOrientation,
-			toolSection,
-		]
+		[systemPromptText, sourceSection, conversationSection, sendMessageOrientation, toolSection]
 			.filter(Boolean)
 			.join("\n\n"),
 	);
@@ -781,12 +716,10 @@ interface ProvisionSessionParams {
 		readonly sourceCorrelation: AgentSessionSourceCorrelation;
 	};
 	/**
-	 * The baked entity+knowledge bundle
-	 * this session's sandbox context (Phase 6) and prompt persona (Phase 8.5)
-	 * are built from — `kind:"task"` for `task_run`,
-	 * `kind:"subscription"` for `subscription_run`. Sourced from the emit-time
-	 * resolver via the drained `AgentSessionRequest.payloadJson` (zero db read
-	 * here). Absent for `assistant_turn` turns.
+	 * The baked entity+knowledge bundle this session's sandbox context (Phase 6) and prompt persona
+	 * (Phase 8.5) are built from — `kind:"task"` for task runs. Sourced from the emit-time
+	 * resolver via the drained `AgentSessionRequest.payloadJson` (zero db read here). Absent for
+	 * `assistant_turn` turns.
 	 */
 	readonly contextBundle?: BakedContextBundle;
 	/**
@@ -819,13 +752,10 @@ interface ProvisionSessionParams {
 	 */
 	readonly agentConfig?: BakedAgentRunnableConfig;
 	/**
-	 * The session's calling thread id, baked at
-	 * EMIT time by every per-kind resolver that has one (`assistant_turn` from
-	 * the triggering message's thread; `task_run` from the document's own
-	 * thread). Absent for
-	 * `subscription_run`. Forwarded verbatim onto
-	 * `SessionLifecycleToolContext.threadId` — the `reply` tool reads it
-	 * from there. ZERO orchestration -> core read.
+	 * The session's calling thread id, baked at EMIT time by every per-kind resolver that has one
+	 * (`assistant_turn` from the triggering message's thread; `task_run` from the document's own
+	 * thread). Forwarded verbatim onto `SessionLifecycleToolContext.threadId` — the `reply` tool
+	 * reads it from there. ZERO orchestration -> core read.
 	 */
 	readonly callingThreadId?: string;
 	/**
@@ -877,23 +807,6 @@ function handOverOrientation(
 
 ## Finishing your task
 The task you are working on (\`${taskId}\`) is yours until you hand it over. When it is finished, call \`${editTaskToolName}\` with \`id: "${taskId}"\` and \`state: "done"\`, or set its \`ownerAgentId\` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call \`${sendMessageToolName}\` with a \`review\` (or a \`questionnaire\`) — your run waits for their reply. A plain message does not wait for an answer.`;
-}
-
-/**
- * The line a subscription session ends its prompt with. With an instruction
- * written, the session speaks only if that instruction asks it to. With none
- * — a fresh subscription nobody has given taste to yet — it is told so and
- * left to judge for itself; telling it to speak only if an absent instruction
- * asks would silence every empty subscription for good.
- */
-function subscriptionReturnOrientation(
-	returnStatusToolName: string,
-	hasInstruction: boolean,
-): string {
-	const done = `When you are done, call \`${returnStatusToolName}\` to report your status.`;
-	return hasInstruction
-		? `${done} Speak only if the subscription's instruction above asks you to.`
-		: `Nobody has written an instruction for this event yet — decide for yourself whether it needs anything from you. ${done}`;
 }
 
 /**
@@ -1097,17 +1010,10 @@ async function prepareSession(
 		agentConfig.name ?? "agent",
 		runConfig.spacePath,
 	);
-	// Extract subscriptionId from sourceCorrelation when present.
-	const subscriptionId =
-		params.requestContext?.sourceCorrelation &&
-		"subscriptionId" in params.requestContext.sourceCorrelation
-			? (params.requestContext.sourceCorrelation as { subscriptionId: string }).subscriptionId
-			: null;
 	sandboxPath = deriveWorkingFolder(spacePath, {
 		taskId: params.taskId,
 		callingThreadId: params.callingThreadId,
 		...(params.contextBundle?.kind === "thread" ? { conversationRunId: params.agentId } : {}),
-		subscriptionId,
 		resumeSandboxPath: params.resume?.sandboxPath ?? resolvedHandover?.sandboxPath,
 	});
 
@@ -1204,7 +1110,7 @@ async function prepareSession(
 					taskId: params.taskId,
 					agentId: params.agentId,
 					teamId: params.productId,
-					taskFree: params.contextBundle?.kind === "subscription",
+					taskFree: false,
 					sourceKind: params.requestContext?.sourceKind ?? null,
 					sourceId: params.requestContext?.sourceId ?? null,
 					sourceCorrelation: params.requestContext?.sourceCorrelation ?? null,
@@ -1295,7 +1201,7 @@ async function prepareSession(
  *
  * @lore: task instruction — task IS the user prompt; assembled context goes to AGENTS.md; conflating them gave the agent a 200-char slice of the wrong prompt
  *
- * Returns undefined when the session has no task — a subscription, heartbeat, or assistant turn.
+ * Returns undefined when the session has no task — a knowledge, heartbeat, or assistant turn.
  */
 function composeTaskInstruction(params: ProvisionSessionParams): string | undefined {
 	const bundle = params.contextBundle;
@@ -1414,34 +1320,7 @@ async function runAdmittedSession(
 		}));
 
 	let assembledPrompt: string;
-	if (params.contextBundle?.kind === "subscription") {
-		// Subscription session — derive
-		// subscription+agent+team context from the baked `kind:"subscription"`
-		// bundle, ZERO db read.
-		const subscriptionContextData = subscriptionSessionContextDataFromBundle(params.contextBundle);
-		// A subscription wake has no calling thread and no work-output action;
-		// needs the same proactive one-line heads-up (literal tool name the
-		// SELECTED harness exposes) threaded through as pre-rendered text
-		// so this module's own prompt composer never needs the
-		// harness-protocol return-action vocabulary imported into it.
-		const subscriptionReturnStatusToolName = literalToolNamerForAdapterType(
-			selectedAdapter.meta.type,
-		)("return_status");
-		({ assembledPrompt } = await ports.contextAssembly.assembleSubscriptionPrompt({
-			systemPromptText,
-			context: subscriptionContextData,
-			tools: toolSummaries,
-			sandboxPath,
-			...(requiresReturnStatusReturn(params)
-				? {
-						returnOrientation: subscriptionReturnOrientation(
-							subscriptionReturnStatusToolName,
-							Boolean(subscriptionContextData.prompt),
-						),
-					}
-				: {}),
-		}));
-	} else if (params.taskId && !params.requestContext && params.contextBundle?.kind === "task") {
+	if (params.taskId && !params.requestContext && params.contextBundle?.kind === "task") {
 		// Task session — derive context from baked `kind:"task"` bundle, ZERO db read.
 		const sessionContextData = sessionContextDataFromBundle(params.contextBundle);
 		({ assembledPrompt } = await ports.contextAssembly.assemblePrompt({
@@ -1454,8 +1333,8 @@ async function runAdmittedSession(
 		// Every durable session (the
 		// primary production path — `requestContext` is always set by
 		// `consumeAgentSessionRequest`) already took this generic, db-free
-		// branch for every durable session source kind — this is also the graceful fallback for a subscription/task session whose
-		// emit-time resolver hasn't been wired with the optional contextBundle
+		// branch for every durable session source kind — this is also the graceful fallback for a
+		// task session whose emit-time resolver hasn't been wired with the optional contextBundle
 		// deps yet (`getTeamById`/`assembleSessionKnowledge`), so a wiring gap
 		// degrades to a plain prompt instead of crashing the session.
 		assembledPrompt = await assembleTaskFreePrompt(
@@ -1486,30 +1365,20 @@ async function runAdmittedSession(
 		fs.writeFileSync(mcpJsonPath, JSON.stringify({ mcpServers: {} }, null, 2), "utf-8");
 	}
 
-	// See `requiresReturnStatusReturn`/`requiresSendMessageReturn`. A
-	// subscription wake (task-free, never bakes a calling thread — there is
-	// no thread to reply into, and no task to hand off) has no work-output
-	// return action at all, so its own required subset is `["return_status"]`
-	// — the self-check tool reporting it is done. A session whose output
-	// belongs in a calling thread and has no task (the assistant) must call
-	// `send_message` instead — that thread is a real place for the message to
-	// land. A task-bound session (task_run) owns its task until it hands it
-	// over: only `edit_task` on its own task setting a new owner or `done`
-	// ends it. A plain `send_message` does not, even with a calling thread —
-	// a run that only posted would leave its task in progress with nobody on
-	// it. Naming the specific action explicitly removes dead
-	// options the default full-set forcing message would otherwise offer —
-	// e.g. `edit_task` can never satisfy a task-free gate (no `taskId` to
-	// match), so a session with no specific requirement could burn its whole
-	// force budget on an ineffective attempt and end `not_returned`
-	// regardless of harness.
+	// A session whose output belongs in a calling thread and has no task (the assistant) must call
+	// `send_message` — that thread is a real place for the message to land. A task-bound session
+	// (task_run) owns its task until it hands it over: only `edit_task` on its own task setting a
+	// new owner or `done` ends it. A plain `send_message` does not, even with a calling thread —
+	// a run that only posted would leave its task in progress with nobody on it. Naming the specific
+	// action explicitly removes dead options the default full-set forcing message would otherwise
+	// offer — e.g. `edit_task` can never satisfy a task-free gate (no `taskId` to match), so a
+	// session with no specific requirement could burn its whole force budget on an ineffective attempt
+	// and end `not_returned` regardless of harness.
 	const requiredReturnActions: readonly string[] | undefined = params.taskId
 		? ["edit_task"]
-		: requiresReturnStatusReturn(params)
-			? ["return_status"]
-			: requiresSendMessageReturn(params)
-				? ["send_message"]
-				: undefined;
+		: requiresSendMessageReturn(params)
+			? ["send_message"]
+			: undefined;
 
 	// One gate per session — all events observed by this gate. Declared
 	// here (before the MCP bridge's `onToolCall` closure below references it)
@@ -1540,11 +1409,9 @@ async function runAdmittedSession(
 					returnGate.observe({ type: "tool_call", toolName, args: callArgs });
 					return;
 				}
-				// The SAME required-aware predicate the gate itself uses (not the
-				// unfiltered `isReturnAction`) — otherwise a subscription session's
-				// `return_status` call (never a member of the base closed set,
-				// satisfying ONLY via `requiredReturnActions`) would never trip this
-				// early-abort path, unlike every other kind's return action.
+				// The SAME required-aware predicate the gate itself uses (not the unfiltered
+				// `isReturnAction`) — a session with a specific required action must call it;
+				// anything else is not a return and must not trip the early-abort path.
 				if (
 					!isRequiredReturnAction(
 						toolName,

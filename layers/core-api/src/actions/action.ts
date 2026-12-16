@@ -19,7 +19,7 @@ export interface ActionContext {
 		readonly taskId: string | null;
 		readonly threadId: string | null;
 	};
-	// @lore: `true` only for system-initiated calls; gates edit_document's forbidden_parent_kind invariant (agent/subscription parents are system-only)
+	// @lore: `true` only for system-initiated calls; gates edit_document's forbidden_parent_kind invariant (agent/workflow parents are system-only)
 	readonly internal?: boolean;
 }
 

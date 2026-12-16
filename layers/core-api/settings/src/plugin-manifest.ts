@@ -7,7 +7,7 @@
  * Non-fatal: unknown top-level fields, non-object extensions — reported as warnings.
  *
  * Our client extension namespace is "io.hyperidle": a plugin's agents and
- * subscriptions live at extensions["io.hyperidle"].agents[] / .subscriptions[].
+ * workflows live at extensions["io.hyperidle"].agents[] / .workflows[].
  */
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -78,7 +78,7 @@ export interface ParsedSkill {
 
 /**
  * An agent declared in extensions["io.hyperidle"].agents[].
- * The `id` is a local key used to reference the agent from subscriptions.
+ * The `id` is a local key used to reference the agent from workflows.
  * The route handler computes the stable DB id from pluginId + localId.
  */
 export interface ParsedPluginAgent {
@@ -95,14 +95,16 @@ export interface ParsedPluginAgent {
 	readonly identity: string | null;
 }
 
-// A subscription declared in extensions["io.hyperidle"].subscriptions[]. Exactly one of event/schedule is set.
-export interface ParsedPluginSubscription {
+// A workflow declared in extensions["io.hyperidle"].workflows[]. Exactly one of event/schedule is set.
+export interface ParsedPluginWorkflow {
 	readonly id: string;
 	readonly name: string;
 	readonly agentId: string;
 	readonly event: string | null;
 	readonly schedule: string | null;
 	readonly prompt: string | null;
+	/** Serialized JSON filter for event workflows; null means no filter. */
+	readonly filter: string | null;
 }
 
 // An MCP server from the plugin's mcp.json. ${PLUGIN_ROOT} and ${PLUGIN_DATA} expanded at session materialisation time.
@@ -120,8 +122,8 @@ export interface PluginManifest {
 	readonly skills: ParsedSkill[];
 	/** Agents declared in extensions["io.hyperidle"].agents[]. */
 	readonly agents: ParsedPluginAgent[];
-	/** Subscriptions declared in extensions["io.hyperidle"].subscriptions[]. */
-	readonly subscriptions: ParsedPluginSubscription[];
+	/** Workflows declared in extensions["io.hyperidle"].workflows[]. */
+	readonly workflows: ParsedPluginWorkflow[];
 }
 
 export type ManifestParseResult =
@@ -207,9 +209,9 @@ export function parsePluginManifest(pluginRoot: string): ManifestParseResult {
 		}
 	}
 
-	// Extract agents and subscriptions from our namespace
+	// Extract agents and workflows from our namespace
 	const agents: ParsedPluginAgent[] = [];
-	const subscriptions: ParsedPluginSubscription[] = [];
+	const workflows: ParsedPluginWorkflow[] = [];
 	if (ourExtension !== undefined) {
 		if (typeof ourExtension === "object" && ourExtension !== null && !Array.isArray(ourExtension)) {
 			const ext = ourExtension as Record<string, unknown>;
@@ -219,10 +221,10 @@ export function parsePluginManifest(pluginRoot: string): ManifestParseResult {
 					if (agent) agents.push(agent);
 				}
 			}
-			if (Array.isArray(ext.subscriptions)) {
-				for (const item of ext.subscriptions) {
-					const subscription = parsePluginSubscription(item, warnings);
-					if (subscription) subscriptions.push(subscription);
+			if (Array.isArray(ext.workflows)) {
+				for (const item of ext.workflows) {
+					const workflow = parsePluginWorkflow(item, warnings);
+					if (workflow) workflows.push(workflow);
 				}
 			}
 		}
@@ -249,7 +251,7 @@ export function parsePluginManifest(pluginRoot: string): ManifestParseResult {
 			warnings,
 			skills,
 			agents,
-			subscriptions,
+			workflows,
 		},
 	};
 }
@@ -418,14 +420,14 @@ function readPluginFile(pluginRoot: string, relativePath: string): string | null
 }
 
 // `event` must be one of the nine object events; `schedule` is a bare cron expression. Exactly one required.
-function parsePluginSubscription(
+function parsePluginWorkflow(
 	item: unknown,
 	warnings: ManifestWarning[],
-): ParsedPluginSubscription | null {
+): ParsedPluginWorkflow | null {
 	if (typeof item !== "object" || item === null || Array.isArray(item)) {
 		warnings.push({
 			code: "INVALID_CONTRIBUTION",
-			message: "Subscription entry is not an object — skipped",
+			message: "Workflow entry is not an object — skipped",
 		});
 		return null;
 	}
@@ -433,21 +435,21 @@ function parsePluginSubscription(
 	if (typeof obj.id !== "string" || !obj.id) {
 		warnings.push({
 			code: "INVALID_CONTRIBUTION",
-			message: 'Subscription missing required string "id" — skipped',
+			message: 'Workflow missing required string "id" — skipped',
 		});
 		return null;
 	}
 	if (typeof obj.name !== "string" || !obj.name) {
 		warnings.push({
 			code: "INVALID_CONTRIBUTION",
-			message: `Subscription "${obj.id}" missing required string "name" — skipped`,
+			message: `Workflow "${obj.id}" missing required string "name" — skipped`,
 		});
 		return null;
 	}
 	if (typeof obj.agentId !== "string" || !obj.agentId) {
 		warnings.push({
 			code: "INVALID_CONTRIBUTION",
-			message: `Subscription "${obj.id}" missing required string "agentId" — skipped`,
+			message: `Workflow "${obj.id}" missing required string "agentId" — skipped`,
 		});
 		return null;
 	}
@@ -456,16 +458,26 @@ function parsePluginSubscription(
 	if ((event === null) === (schedule === null)) {
 		warnings.push({
 			code: "INVALID_CONTRIBUTION",
-			message: `Subscription "${obj.id}" must set exactly one of "event"/"schedule" — skipped`,
+			message: `Workflow "${obj.id}" must set exactly one of "event"/"schedule" — skipped`,
 		});
 		return null;
 	}
 	if (event !== null && !OBJECT_EVENTS.includes(event as (typeof OBJECT_EVENTS)[number])) {
 		warnings.push({
 			code: "INVALID_CONTRIBUTION",
-			message: `Subscription "${obj.id}" has invalid "event" ${JSON.stringify(event)} — skipped (valid: ${OBJECT_EVENTS.join(", ")})`,
+			message: `Workflow "${obj.id}" has invalid "event" ${JSON.stringify(event)} — skipped (valid: ${OBJECT_EVENTS.join(", ")})`,
 		});
 		return null;
+	}
+	// Parse optional filter — only valid for event workflows; ignore for schedule
+	let filter: string | null = null;
+	if (
+		event !== null &&
+		typeof obj.filter === "object" &&
+		obj.filter !== null &&
+		!Array.isArray(obj.filter)
+	) {
+		filter = JSON.stringify(obj.filter);
 	}
 	return {
 		id: obj.id,
@@ -474,5 +486,6 @@ function parsePluginSubscription(
 		event,
 		schedule,
 		prompt: typeof obj.prompt === "string" ? obj.prompt : null,
+		filter,
 	};
 }

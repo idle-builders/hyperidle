@@ -11,7 +11,7 @@ import { buildCoreActions } from "../actions/compose.js";
  * §6 row 2: `checkAndUnblockDependents` writes through `edit_task` now —
  * this test builds the real composed action off the `agentOrchestration`
  * fixture and calls it directly, the same shape `app.ts`'s ambient
- * `task.changed` subscription uses.
+ * `task.changed` listener uses.
  */
 function makeEditTask(): (
 	ctx: ActionContext,

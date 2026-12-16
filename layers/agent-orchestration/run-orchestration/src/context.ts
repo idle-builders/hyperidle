@@ -7,7 +7,6 @@ import type {
 	AgentSessionSourceKind,
 	BakedContextBundle,
 	BakedContextDocument,
-	ChangeRow,
 	DoneWhenLine,
 	Reason,
 } from "@hyperidle/domain-model";
@@ -119,55 +118,8 @@ function flattenToLines(value: unknown, prefix: string, lines: string[]): void {
 	lines.push(`${prefix}: ${String(value)}`);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Subscription session context
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Context data for a subscription session.
- * Contains subscription + agent + team — no task/bet fields; a subscription
- * session is task-free, its content comes exclusively from the baked
- * `kind:"subscription"` contextBundle.
- */
-interface SubscriptionSessionContextData {
-	subscription: {
-		id: string;
-		event: string | null;
-		schedule: string | null;
-	};
-	/** The subscription's own instruction — the `prompt` document's body, or null when it carries none. */
-	prompt: string | null;
-	/** The change that woke this subscription, or null for a schedule tick. */
-	change: ChangeRow | null;
-	agent: {
-		id: string;
-		name: string;
-		role: string;
-	};
-	/** The subscriber's team, or null for a factory-wide agent. */
-	team: {
-		id: string;
-		name: string;
-	} | null;
-}
-
-/** Map a `kind:"subscription"` baked `contextBundle` onto `SubscriptionSessionContextData` — a pure passthrough. */
-function subscriptionSessionContextDataFromBundle(
-	bundle: Extract<BakedContextBundle, { kind: "subscription" }>,
-): SubscriptionSessionContextData {
-	return {
-		subscription: bundle.subscription,
-		prompt: bundle.prompt,
-		change: bundle.change,
-		agent: bundle.agent,
-		team: bundle.team,
-	};
-}
-
-/** Build session.toon content from a task/subscription session's derived context data. */
-function buildSessionContextToon(
-	data: SessionContextData | SubscriptionSessionContextData,
-): string {
+/** Build session.toon content from a task session's derived context data. */
+function buildSessionContextToon(data: SessionContextData): string {
 	return encodeToon(data);
 }
 
@@ -413,137 +365,6 @@ function writeSandboxAgentsMd(sandboxPath: string, assembledPrompt: string): voi
 	for (const file of EMITTED_AGENT_FILES) {
 		fs.writeFileSync(path.join(sandboxPath, file), assembledPrompt, "utf8");
 	}
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Subscription prompt assembly
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** Input to subscription prompt assembly. */
-interface SubscriptionPromptCompositionInput {
-	readonly systemPromptText: string;
-	/** Subscription session context data — no task/bet fields. */
-	readonly context: SubscriptionSessionContextData;
-	readonly tools: readonly ToolSummary[];
-	readonly sandboxPath: string;
-	/**
-	 * A one-line, pre-rendered reminder that this session's only satisfying
-	 * return action is `return_status` — the self-check tool, never a forced
-	 * `send_message` (a subscription wake speaks only when its own
-	 * instruction asks it to) — named with the LITERAL tool name the selected
-	 * harness exposes. Computed by the caller (`provisioner.ts`'s
-	 * `requiresReturnStatusReturn` + `literalToolNamerForAdapterType`, the
-	 * same pair `assembleTaskFreePrompt` uses) so this module never needs to
-	 * import the harness-protocol return-action vocabulary itself. A
-	 * subscription wake has no calling thread to infer this from — without
-	 * the line here, the agent's only chance to learn it must call
-	 * `return_status` is the reactive forced-return message, which is not
-	 * every harness's most reliable channel. Absent ⇒ no line (matches
-	 * `assembleTaskFreePrompt`'s empty-string degrade).
-	 */
-	readonly returnOrientation?: string;
-}
-
-/** A rendered change value over this many characters is cut, with a pointer back to the object. */
-const CHANGE_RENDER_CHAR_LIMIT = 2000;
-
-/** Render a change's `before`/`after` value, cut at the char limit rather than dumped whole. */
-function renderChangeValue(value: Record<string, unknown> | null): string {
-	if (value === null) return "(none)";
-	const json = JSON.stringify(value, null, 2);
-	if (json.length <= CHANGE_RENDER_CHAR_LIMIT) return json;
-	return `${json.slice(0, CHANGE_RENDER_CHAR_LIMIT)}\n… (open the object for the rest)`;
-}
-
-/**
- * Build the subscription section markdown — shows the subscription's own
- * instruction (its `prompt` document) and what happened (the change that
- * woke it, or a note that this run came from a schedule).
- */
-function buildSubscriptionSection(context: SubscriptionSessionContextData): string {
-	const trigger = context.subscription.event ?? context.subscription.schedule ?? "unknown";
-	const parts: string[] = ["## Subscription", "", `**Subscribed to:** ${trigger}`];
-
-	if (context.prompt) {
-		parts.push("", "### Instruction", "", context.prompt);
-	}
-
-	parts.push("", "### What happened", "");
-	if (context.change) {
-		const change = context.change;
-		parts.push(`**Object:** ${change.object} ${change.objectId}`);
-		parts.push(`**Kind:** ${change.kind}`);
-		parts.push(`**Actor:** ${change.actor}`);
-		parts.push(`**At:** ${change.at}`);
-		parts.push("", "**Before:**", "", renderChangeValue(change.before));
-		parts.push("", "**After:**", "", renderChangeValue(change.after));
-	} else {
-		parts.push("This run was woken by a schedule, not a change.");
-	}
-
-	parts.push("");
-
-	return parts.join("\n");
-}
-
-/**
- * Assemble a complete subscription session context prompt.
- * Parallel to `assemblePrompt` but uses `buildSubscriptionSection` instead of
- * `buildTaskSection` — a subscription session has no task/bet fields.
- */
-function assembleSubscriptionPrompt(
-	input: SubscriptionPromptCompositionInput,
-): PromptCompositionResult {
-	const { systemPromptText, context, tools, sandboxPath: _sandboxPath, returnOrientation } = input;
-
-	// Build persona section from inline text (same as assemblePrompt)
-	let personaSection = "";
-	if (systemPromptText.length > 0) {
-		const stripped = stripFrontmatter(systemPromptText);
-		// For subscription sessions, use team name as the product variable —
-		// a factory-wide agent's subscription may belong to no team.
-		const vars: Record<string, string> = {
-			product: context.team?.name ?? "",
-		};
-		personaSection = substituteTemplateVars(stripped, vars);
-	}
-
-	const toolsContent = buildToolsSection(tools);
-
-	// Enforce token budget on persona + tools
-	const personaTokens = approxTokenCount(personaSection);
-	const toolsTokens = approxTokenCount(toolsContent);
-	let personaToolsTokens = personaTokens + toolsTokens;
-
-	if (personaToolsTokens > PERSONA_TOOLS_TOKEN_BUDGET && personaSection.length > 0) {
-		logger.warn(
-			`Subscription persona + tools section exceeds ${PERSONA_TOOLS_TOKEN_BUDGET} tokens (${personaToolsTokens}). Truncating persona.`,
-		);
-		personaSection = `${truncatePersona(personaSection)}\n\n(Persona truncated to fit token budget.)`;
-		personaToolsTokens = approxTokenCount(personaSection) + toolsTokens;
-	}
-
-	// Assemble sections
-	const parts: string[] = ["# Session Instructions", ""];
-
-	if (personaSection.length > 0) {
-		parts.push("## Identity", "", personaSection.trimEnd(), "");
-	}
-
-	const subscriptionSection = buildSubscriptionSection(context);
-	parts.push(subscriptionSection);
-
-	if (returnOrientation) {
-		parts.push(returnOrientation, "");
-	}
-
-	parts.push(toolsContent);
-
-	parts.push(WORKSPACE_SECTION);
-
-	const assembledPrompt = parts.join("\n");
-
-	return { assembledPrompt, personaToolsTokens };
 }
 
 // `ManifestEntry`/`Manifest` are shared with writeback-processor.ts's reader — see manifest-types.ts.
@@ -828,16 +649,15 @@ interface ContextAssemblyResult {
 }
 
 /**
- * Write a full (`kind:"task"` or `kind:"subscription"`) baked contextBundle
- * into the sandbox: clean + recreate the directory structure, write the
- * ranked+budgeted knowledge items to their zones, write `context/session.toon`,
- * set `context/` read-only, and write the manifest. ZERO db reads — every
- * byte comes from `bundle`.
+ * Write a full `kind:"task"` baked contextBundle into the sandbox: clean +
+ * recreate the directory structure, write the ranked+budgeted knowledge items
+ * to their zones, write `context/session.toon`, set `context/` read-only, and
+ * write the manifest. ZERO db reads — every byte comes from `bundle`.
  */
 function writeContextBundle(
 	sandboxPath: string,
 	sessionId: string,
-	bundle: Extract<BakedContextBundle, { kind: "task" | "subscription" }>,
+	bundle: Extract<BakedContextBundle, { kind: "task" }>,
 	previousSessionNotes?: string | null,
 ): ContextAssemblyResult {
 	const start = performance.now();
@@ -853,10 +673,7 @@ function writeContextBundle(
 
 	const manifestItems = writeBundleKnowledge(sandboxPath, bundle.documents, bundle.agent.id);
 
-	const sessionToon =
-		bundle.kind === "task"
-			? buildSessionContextToon(sessionContextDataFromBundle(bundle))
-			: buildSessionContextToon(subscriptionSessionContextDataFromBundle(bundle));
+	const sessionToon = buildSessionContextToon(sessionContextDataFromBundle(bundle));
 	fs.writeFileSync(path.join(sandboxPath, "context/session.toon"), sessionToon);
 
 	setContextReadOnly(sandboxPath);
@@ -888,17 +705,16 @@ interface AssembleAgentContextInput {
 	readonly taskId: string | null;
 	readonly agentId: string;
 	readonly teamId: string | null;
-	/** True for a subscription-fired session — no task/bet context to read. */
+	/** True for a task-free session — no task context to read. */
 	readonly taskFree: boolean;
 	readonly sourceKind: AgentSessionSourceKind | null;
 	readonly sourceId: string | null;
 	readonly sourceCorrelation: AgentSessionSourceCorrelation | null;
 	/**
-	 * The baked entity+knowledge bundle a
-	 * `task_run` (`kind:"task"`) or `subscription_run`
-	 * (`kind:"subscription"`) session's sandbox is built from. Absent for any
-	 * session with no bundle at all (falls back to the same minimal stub
-	 * every task-free session uses — never a DB read).
+	 * The baked entity+knowledge bundle a `task_run` (`kind:"task"`) session's
+	 * sandbox is built from. Absent for any session with no bundle at all
+	 * (falls back to the same minimal stub every task-free session uses —
+	 * never a DB read).
 	 */
 	readonly contextBundle?: BakedContextBundle;
 	/**
@@ -923,8 +739,8 @@ interface AgentWritebackHandle {
 /** A baked bundle this file's sandbox-writing path knows how to consume. */
 function isWritableBundle(
 	bundle: BakedContextBundle | undefined,
-): bundle is Extract<BakedContextBundle, { kind: "task" | "subscription" }> {
-	return bundle !== undefined && (bundle.kind === "task" || bundle.kind === "subscription");
+): bundle is Extract<BakedContextBundle, { kind: "task" }> {
+	return bundle !== undefined && bundle.kind === "task";
 }
 
 // @lore: writeOverwritable — context files are 0444 after assembly; a resumed session's directory already has them read-only; rmSync first avoids EACCES
@@ -1048,9 +864,6 @@ interface ContextAssembler {
 		readonly eventBus: EventBus;
 	}): AgentWritebackHandle;
 	assemblePrompt(input: PromptCompositionInput): Promise<PromptCompositionResult>;
-	assembleSubscriptionPrompt(
-		input: SubscriptionPromptCompositionInput,
-	): Promise<PromptCompositionResult>;
 	writeSandboxAgentsMd(sandboxPath: string, assembledPrompt: string): void;
 	stripFrontmatter(content: string): string;
 	substituteTemplateVars(template: string, vars: Record<string, string>): string;
@@ -1066,7 +879,6 @@ export function createContextAssembler(ports: ContextAssemblyPorts): ContextAsse
 		assembleAgentContext: (input) => Promise.resolve(assembleAgentContext(input)),
 		beginAgentWriteback: (input) => beginAgentWriteback(input, ports),
 		assemblePrompt: (input) => Promise.resolve(assemblePrompt(input)),
-		assembleSubscriptionPrompt: (input) => Promise.resolve(assembleSubscriptionPrompt(input)),
 		writeSandboxAgentsMd,
 		stripFrontmatter,
 		substituteTemplateVars,
@@ -1077,5 +889,5 @@ export function createContextAssembler(ports: ContextAssemblyPorts): ContextAsse
 	};
 }
 
-export type { AssembleAgentContextInput, SessionContextData, SubscriptionSessionContextData };
-export { sessionContextDataFromBundle, subscriptionSessionContextDataFromBundle };
+export type { AssembleAgentContextInput, SessionContextData };
+export { sessionContextDataFromBundle };

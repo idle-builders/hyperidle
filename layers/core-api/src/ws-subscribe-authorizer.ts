@@ -89,7 +89,7 @@ export function createDbSubscribeAuthorizer(
 				if (!documentId) return Promise.resolve(false);
 				return senderCanReadDocument(senderId, documentId);
 			}
-			// A subscription's inbox nudge — admits only the identity named in the topic itself, no table read.
+			// An inbox nudge — admits only the identity named in the topic itself, no table read.
 			if (topic.startsWith("user:")) {
 				const userId = topic.slice("user:".length);
 				return Promise.resolve(userId.length > 0 && userId === senderId);

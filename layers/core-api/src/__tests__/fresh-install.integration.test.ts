@@ -4,9 +4,9 @@
  *
  * Boot writes only the hidden system actor. Two calls — a person, and their own assistant —
  * leave the person, their team and one agent — their assistant, owned, on the
- * picked harness, with one empty subscription per object event — and nothing
+ * picked harness, with one empty workflow per object event — and nothing
  * else: no prompt documents, no documents, tasks or threads. A message to the
- * assistant starts one piece of work, not one per subscription. Every opinion
+ * assistant starts one piece of work, not one per workflow. Every opinion
  * after that arrives from a plugin: the plugins that ship inside the app are
  * listed as available, a team installs one by name and its agents land on
  * that team on the first ready harness, a second team installs the same
@@ -14,7 +14,7 @@
  * agent lands on that team.
  *
  * People, messages, tasks and agents go through the fixture `app`, whose
- * subscription fire mechanism is the one production registers. The plugin
+ * workflow fire mechanism is the one production registers. The plugin
  * actions go through the layer's own `buildCoreActions` with the production
  * bindings plus the two inputs the fixture app has no slot for: the repo's
  * own `plugins/` as the bundled folder, and the machine's harnesses — the one
@@ -30,23 +30,22 @@ import { fileURLToPath } from "node:url";
 import {
 	changes,
 	documents,
+	follows,
 	type HyperIdleDb,
 	inbox,
 	messages,
 	plugins,
-	subscriptions,
 	tasks,
 	threads,
 	users,
 	userTeams,
 } from "@hyperidle/db";
-import {
-	type ActionResult,
-	OBJECT_EVENTS,
-	type PluginListing,
-	type PluginView,
-	type UserRow,
-	type UserView,
+import type {
+	ActionResult,
+	PluginListing,
+	PluginView,
+	UserRow,
+	UserView,
 } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import { listInboxRows } from "@hyperidle/user";
@@ -190,21 +189,16 @@ describe("a fresh install, end to end", () => {
 			agentCategory: "individual",
 			ownerUserId: adaId,
 			teams: ["Ada's Team"],
-			subscriptions: { add: OBJECT_EVENTS.map((event) => ({ event })) },
 		});
 
-		// One agent: the person's assistant, on the picked harness, nine empty subscriptions.
+		// One agent: the person's assistant, on the picked harness, following nothing.
 		const agents = await call<UserRow[]>(app, "search_users", { kind: "ai" });
 		expect(agents).toHaveLength(1);
 		const assistantId = agents[0]?.id ?? "";
 		expect(agents[0]?.ownerUserId).toBe(adaId);
 		const assistant = await call<UserView>(app, "open_user", { id: assistantId });
-		expect(assistant.subscriptions.map((s) => s.event).sort()).toEqual([...OBJECT_EVENTS].sort());
-		expect(assistant.subscriptions.every((s) => s.documentId === null && !s.paused)).toBe(true);
+		expect(assistant.follows).toEqual([]);
 		expect(assistant.documentIds).toEqual([]);
-		expect(
-			(await db.select().from(subscriptions)).filter((r) => r.userId === assistantId),
-		).toHaveLength(OBJECT_EVENTS.length);
 
 		// Empty lists: no prompt documents, no documents, tasks or threads.
 		expect(await db.select().from(documents)).toEqual([]);
@@ -212,39 +206,35 @@ describe("a fresh install, end to end", () => {
 		expect(await db.select().from(threads)).toEqual([]);
 
 		// A message to the assistant starts its thread turn and nothing else.
-		// A subscription only counts a change strictly after the
-		// subscription's own `createdAt` — spin until the clock ticks past the
-		// millisecond the subscribe-on-create call above landed in, a real
+		// A workflow only counts a change strictly after the
+		// workflow's own `createdAt` — spin until the clock ticks past the
+		// millisecond the add-on-create call above landed in, a real
 		// (deterministic) tick rather than a guessed sleep duration.
 		const beforeMessageMs = Date.now();
 		while (Date.now() === beforeMessageMs) {
 			// intentionally empty: waiting for Date.now() to advance
 		}
-		// The assistant's own thread.created/thread.message subscriptions ALSO
+		// The assistant's own thread.created/thread.message workflows ALSO
 		// match the very thread its direct wake just fired on (it can read its
 		// own DM) — a real duplicate that lands after the first intent is seen
 		// would otherwise go unnoticed. A DM only its two members can read, and
 		// a 2-member thread auto-wakes its other party directly (never via a
-		// subscription), so the sentinel needs its OWN 3-member thread, where
-		// nobody is auto-woken and only its subscription reaches it.
+		// workflow), so the sentinel needs its OWN 3-member thread, where
+		// nobody is auto-woken and only its follow reaches it.
 		await db.insert(users).values({
 			id: "sentinel-once-install",
-			kind: "ai",
+			kind: "human",
 			name: "Sentinel",
-			role: "assistant",
+			role: "member",
 			status: "active",
-			agentCategory: "individual",
-			ownerUserId: adaId,
 			createdAt: new Date().toISOString(),
 		});
 		await db.insert(userTeams).values({ userId: "sentinel-once-install", teamId: teamA });
-		await db.insert(subscriptions).values({
+		await db.insert(follows).values({
 			id: "sub-sentinel-once-install",
 			userId: "sentinel-once-install",
 			event: "thread.message",
-			schedule: null,
 			paused: false,
-			nextRunAt: null,
 			createdAt: new Date().toISOString(),
 			updatedAt: new Date().toISOString(),
 		});
@@ -273,7 +263,7 @@ describe("a fresh install, end to end", () => {
 
 		await vi.waitFor(async () => {
 			const sentinelRows = await listInboxRows(db, { userId: "sentinel-once-install" });
-			expect(sentinelRows.map((r) => r.reason)).toEqual(["subscription"]);
+			expect(sentinelRows.map((r) => r.reason)).toEqual(["follow"]);
 		});
 		const assistantRows = await listInboxRows(db, { userId: assistantId });
 		expect(assistantRows.map((r) => r.reason)).toEqual(["message"]);
@@ -285,17 +275,10 @@ describe("a fresh install, end to end", () => {
 		await db.delete(messages).where(eq(messages.threadId, sentinelThreadId));
 		await db.delete(changes).where(eq(changes.objectId, sentinelThreadId));
 		await db.delete(threads).where(eq(threads.id, sentinelThreadId));
-		await db.delete(subscriptions).where(eq(subscriptions.id, "sub-sentinel-once-install"));
+		await db.delete(follows).where(eq(follows.id, "sub-sentinel-once-install"));
 		await db
 			.delete(users)
 			.where(or(eq(users.id, "sentinel-once-install"), eq(users.id, "third-party-once-install")));
-
-		// The subscriptions are live: a change the assistant did not start does wake it.
-		await call(app, "edit_task", { teamId: teamA, title: "Plan the week" });
-		await vi.waitFor(async () => {
-			const afterTask = await listInboxRows(db, { userId: assistantId });
-			expect(afterTask.some((r) => r.reason === "subscription")).toBe(true);
-		});
 
 		// A second person on a second team.
 		const bo = await call<UserView>(app, "edit_user", {

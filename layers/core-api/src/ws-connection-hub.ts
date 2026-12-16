@@ -1,4 +1,4 @@
-/** Pure connection/subscription/broadcast transport — no event routing, no domain knowledge. Every domain that wants to push calls `broadcast(topic, data)` directly. */
+/** Pure connection/topic/broadcast transport — no event routing, no domain knowledge. Every domain that wants to push calls `broadcast(topic, data)` directly. */
 export interface WsClient {
 	send(data: string): void;
 }

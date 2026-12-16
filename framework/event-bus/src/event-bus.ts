@@ -15,7 +15,7 @@ import type {
 const logger = createLogger({ pkg: "event-bus" });
 
 /**
- * In-process pub/sub event bus with per-stream ordering and type-safe subscriptions.
+ * In-process pub/sub event bus with per-stream ordering and type-safe listeners.
  *
  * Events are delivered synchronously — emit() returns only after all handlers
  * have been called. This guarantees at-least-once delivery when emit() is called

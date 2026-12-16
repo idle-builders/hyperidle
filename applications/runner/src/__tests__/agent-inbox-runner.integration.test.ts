@@ -121,14 +121,14 @@ describe("an agent acts on its inbox", () => {
 		try {
 			await seeded.db.insert(agentSessionRequests).values({
 				id: retryId,
-				sourceKind: "subscription",
+				sourceKind: "task",
 				sourceId: "waiting-fire",
-				streamId: "subscription:waiting-fire",
+				streamId: "task:waiting-fire",
 				agentId: BUILDER,
 				teamId: TEAM,
-				promptMode: "subscription",
+				promptMode: "task",
 				idempotencyKey: retryId,
-				sourceCorrelationJson: JSON.stringify({ subscriptionId: "waiting-sub", teamId: TEAM }),
+				sourceCorrelationJson: JSON.stringify({ taskId: "waiting-fire", teamId: TEAM }),
 				status: "pending",
 				retryAfter: new Date(Date.now() + 3_600_000).toISOString(),
 				attemptCount: 1,

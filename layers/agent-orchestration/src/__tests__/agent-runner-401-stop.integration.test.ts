@@ -120,7 +120,7 @@ describe("agent runner on 401", () => {
 							key: KEY2,
 							user: fakeAgentUser,
 							documentIds: [],
-							subscriptions: [],
+							follows: [],
 							inbox: null,
 						} as O,
 					};
@@ -132,7 +132,7 @@ describe("agent runner on 401", () => {
 				// KEY2 and person key non-edit_user/search_users calls: valid user, empty inbox.
 				return {
 					ok: true,
-					data: { user: fakeAgentUser, documentIds: [], subscriptions: [], inbox: null } as O,
+					data: { user: fakeAgentUser, documentIds: [], follows: [], inbox: null } as O,
 				};
 			},
 		};
@@ -200,7 +200,7 @@ describe("agent runner on 401", () => {
 							key: KEY2,
 							user: fakeAgentUser,
 							documentIds: [],
-							subscriptions: [],
+							follows: [],
 							inbox: null,
 						} as O,
 					});
@@ -210,7 +210,7 @@ describe("agent runner on 401", () => {
 				}
 				return Promise.resolve({
 					ok: true,
-					data: { user: fakeAgentUser, documentIds: [], subscriptions: [], inbox: null } as O,
+					data: { user: fakeAgentUser, documentIds: [], follows: [], inbox: null } as O,
 				});
 			},
 		};

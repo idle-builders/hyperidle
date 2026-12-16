@@ -6,9 +6,9 @@ Source: `layers/core-api/document/src/session-documents.ts`, `layers/agent-orche
 
 ## Which sessions get documents
 
-Task sessions, subscription sessions, and program runs started in a thread can load a `knowledge/` tree. A named agent’s turn in a thread gets the conversation and its identity. A resumed session uses its working folder.
+Task sessions, knowledge sessions, and program runs started in a thread can load a `knowledge/` tree. A named agent’s turn in a thread gets the conversation and its identity. A resumed session uses its working folder.
 
-The runner calls `search_documents({ forSession: { about, teamId, people } })` as the agent. The request uses the task description or title, the subscription prompt or trigger, or the message that starts a program run. For tasks, `people` includes the agent’s owner and the people in the task thread. A program run in a thread asks for the sender’s About document. An owned agent’s subscription asks for its owner’s About document.
+The runner calls `search_documents({ forSession: { about, teamId, people } })` as the agent. The request uses the task description or title, the workflow trigger, or the message that starts a program run. For tasks, `people` includes the agent’s owner and the people in the task thread. A program run in a thread asks for the sender’s About document. An owned agent’s workflow asks for its owner’s About document.
 
 ## Selection
 

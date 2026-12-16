@@ -444,60 +444,6 @@ async function handoverNotesFor(
 	}
 }
 
-/** A subscription firing: the agent reads its instruction and what changed. */
-async function actOnSubscription(
-	deps: InboxWorkDeps,
-	agent: HeldAgent,
-	row: InboxRowView,
-): Promise<void> {
-	const me = selfRow(agent);
-	const sub = agent.self.subscriptions.find((s) => s.id === row.subscriptionId);
-	if (!sub) throw new NothingToDo("the subscription is gone");
-	const found = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {
-		parent: { kind: "subscription", id: sub.id },
-		slot: "prompt",
-	});
-	const prompt = found.ok ? (found.data[0]?.body ?? null) : null;
-	const team = me.teams[0] ?? null;
-	const sourceId = row.change ? `${sub.id}:${row.change.id}` : `${sub.id}:${row.createdAt}`;
-	// Same hold-back rule as messages and task runs.
-	await throwIfStreamBusy(deps, me.id, `subscription:${sub.id}`);
-	await queue(
-		deps,
-		{
-			defaultAgentId: me.id,
-			sourceKind: "subscription",
-			sourceId,
-			streamId: `subscription:${sub.id}`,
-			...(team ? { teamId: team.id } : {}),
-			...(me.ownerUserId ? { userId: me.ownerUserId } : {}),
-			taskId: null,
-			sourceCorrelation: {
-				subscriptionId: sub.id,
-				...(row.change ? { changeId: row.change.id } : {}),
-				...(team ? { teamId: team.id } : {}),
-			},
-			contextBundle: {
-				kind: "subscription",
-				subscription: { id: sub.id, event: sub.event, schedule: sub.schedule },
-				prompt,
-				change: row.change,
-				agent: { id: me.id, name: me.name, role: me.role },
-				team,
-				documents: await documentsFor(
-					deps,
-					agent,
-					prompt ?? sub.event ?? sub.schedule ?? "",
-					team?.id,
-					me.ownerUserId ? [me.ownerUserId] : undefined,
-				),
-			},
-			agentConfig: await agentConfigOf(deps, agent),
-		},
-		row,
-	);
-}
-
 /**
  * Stop this agent's run on a task. Handed to someone else, its run only ends and its process is
  * let go — the new owner carries the work on — otherwise (killed, paused to a stop) the run is stopped.
@@ -614,8 +560,6 @@ export async function actOnInboxRow(
 				return await actOnTaskStop(deps, agent, row);
 			case "stop":
 				return await actOnStop(deps, agent, row);
-			case "subscription":
-				return await actOnSubscription(deps, agent, row);
 		}
 	} catch (error) {
 		if (!(error instanceof NothingToDo)) throw error;

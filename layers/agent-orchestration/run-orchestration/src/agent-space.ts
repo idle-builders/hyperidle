@@ -123,11 +123,10 @@ function validateDirId(id: string, label: string): void {
  * Priority:
  *   1. `resume.sandboxPath` — resumed session reuses the original folder.
  *   2. `taskId`             — `<space>/tasks/<taskId>/`
- *   3. `subscriptionId`     — `<space>/subscriptions/<subscriptionId>/`
- *   4. `callingThreadId`    — `<space>/conversations/<callingThreadId>/`, with a subfolder for each program run
+ *   3. `callingThreadId`    — `<space>/conversations/<callingThreadId>/`, with a subfolder for each program run
  *
  * Every real run carries one of these; a session with none is a caller bug.
- * taskId, subscriptionId, and callingThreadId must be non-empty and must not
+ * taskId and callingThreadId must be non-empty and must not
  * contain path separators or be '.' / '..'.
  */
 export function deriveWorkingFolder(
@@ -136,7 +135,6 @@ export function deriveWorkingFolder(
 		taskId?: string | null;
 		callingThreadId?: string;
 		conversationRunId?: string;
-		subscriptionId?: string | null;
 		resumeSandboxPath?: string | null;
 	},
 ): string {
@@ -144,10 +142,6 @@ export function deriveWorkingFolder(
 	if (params.taskId) {
 		validateDirId(params.taskId, "taskId");
 		return path.join(spacePath, "tasks", params.taskId);
-	}
-	if (params.subscriptionId) {
-		validateDirId(params.subscriptionId, "subscriptionId");
-		return path.join(spacePath, "subscriptions", params.subscriptionId);
 	}
 	if (params.callingThreadId) {
 		validateDirId(params.callingThreadId, "callingThreadId");
@@ -157,6 +151,6 @@ export function deriveWorkingFolder(
 		return path.join(threadPath, params.conversationRunId);
 	}
 	throw new Error(
-		"deriveWorkingFolder: session has no taskId, subscriptionId, callingThreadId, or resumeSandboxPath",
+		"deriveWorkingFolder: session has no taskId, callingThreadId, or resumeSandboxPath",
 	);
 }

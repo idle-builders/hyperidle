@@ -1033,7 +1033,7 @@ export function detectAstCrossings(input: AstDetectorInput): AstFinding[] {
 											?.initializer as ts.StringLiteralLike | undefined
 									)?.text ?? null)
 								: null;
-					// A wildcard subscription is a bus subscription by definition.
+					// A wildcard listener is a bus listener by definition.
 					if (label !== null && (label === "*" || eventTypes.has(label))) {
 						add(
 							"event",

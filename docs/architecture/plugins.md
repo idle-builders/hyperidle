@@ -2,11 +2,11 @@
 
 How a plugin adds to a running HyperIdle, and how the plugin service keeps track of what it added.
 
-Plugins are how the product gains opinions it does not ship with. The install itself ships empty — only the hidden `system:propagation` actor. First start (`/start`) makes the person and their first conversation; no named agent is created. Plugins can add agents, skill documents and subscriptions. The ones that ship with the app are listed on a team's page as available, one click from installed. A plugin brings its own agents, documents and subscriptions; it never writes into another plugin's.
+Plugins are how the product gains opinions it does not ship with. The install itself ships empty — only the hidden `system:propagation` actor. First start (`/start`) makes the person and their first conversation; no named agent is created. Plugins can add agents, skill documents and workflows. The ones that ship with the app are listed on a team's page as available, one click from installed. A plugin brings its own agents, documents and workflows; it never writes into another plugin's.
 
 ## One install per team
 
-A plugin is installed for a **team**. Each install is its own `plugins` row, and the row id is the install id — `<name>@<teamId>` (a manifest name never contains `@`). Two teams can each install the same plugin: each gets its own agents, subscriptions and documents, and removing, disabling or enabling one team's install leaves the other's alone. `edit_plugin`'s `id` is always an install id.
+A plugin is installed for a **team**. Each install is its own `plugins` row, and the row id is the install id — `<name>@<teamId>` (a manifest name never contains `@`). Two teams can each install the same plugin: each gets its own agents, workflows and documents, and removing, disabling or enabling one team's install leaves the other's alone. `edit_plugin`'s `id` is always an install id.
 
 Installing for the global team (the company-wide team) makes the plugin available to everyone's agents.
 
@@ -17,11 +17,11 @@ Contributed row ids hash the manifest name and the scope, so every install's row
 | Kind | Becomes | Declared as |
 |---|---|---|
 | **Agent** | a `users` row, plus its identity | `agents[]` in the manifest, with an optional `identity` file |
-| **Subscription** | a `subscriptions` row, plus its prompt document | `subscriptions[]`, whose `prompt` becomes a document |
+| **Workflow** | a `workflows` row, plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
 | **Skill** | a `documents` row with `slot = 'skill'` | a `skills/<name>/SKILL.md` file in the plugin |
 | **MCP server** | nothing stored — read from the install folder's `mcp.json` each time a session starts | `mcp.json` |
 
-Agents, subscription prompts and skills all end up as ordinary rows in the services that own them — `users` and `documents`. A plugin does not get a private world; it adds to yours, and what it adds is editable like anything else.
+Agents, workflow prompts and skills all end up as ordinary rows in the services that own them — `users` and `documents`. A plugin does not get a private world; it adds to yours, and what it adds is editable like anything else.
 
 An agent's `identity` names a file inside the plugin, and it becomes that agent's `agent_file` document. A path that escapes the plugin root, or names a file that is not there, drops the identity and keeps the agent — a bare agent is valid, so a typo must not cost the whole contribution.
 
@@ -37,13 +37,13 @@ Install, enable, disable and remove all drive the same function over the registr
 
 **Installing is a deliberate act**: everything the plugin contributes is live afterwards, whatever a previous disable or remove left behind.
 
-Nothing a plugin added is deleted when it is removed: its agents go `inactive`, its subscriptions `paused` (`subscriptions.setLive`) and its documents archive — the same as a disable, with the install row marked `removed`. So a remove can be undone: `edit_plugin` with `state: "enabled"` on a removed install brings it back exactly as it was, people's edits included. A later install does the same.
+Nothing a plugin added is deleted when it is removed: its agents go `inactive`, its workflows `paused` and its documents archive — the same as a disable, with the install row marked `removed`. So a remove can be undone: `edit_plugin` with `state: "enabled"` on a removed install brings it back exactly as it was, people's edits included. A later install does the same.
 
 ## Detach and restore
 
-Editing what a plugin added makes it the team's: the registry stamps `detached_at` and `detached_by`, the contributions view says who and when, and a reinstall leaves that version alone. That is a document's body, an agent's name, discipline or what it does (the fields a manifest declares, `edit_user`), and a subscription's trigger or pause (`edit_user`'s subscription change). An agent's harness is not tracked: a plugin never ships one.
+Editing what a plugin added makes it the team's: the registry stamps `detached_at` and `detached_by`, the contributions view says who and when, and a reinstall leaves that version alone. That is a document's body, an agent's name, discipline or what it does (the fields a manifest declares, `edit_user`), and a workflow's trigger or pause (`edit_workflow`'s change). An agent's harness is not tracked: a plugin never ships one.
 
-**Restore** hands it back: the plugin's version is re-read from the install folder and the stamp cleared — a document's body, an agent's declared fields, a subscription's trigger (paused only while the plugin is off). A skill document's id is a one-way hash of the plugin id and the skill directory, so restore inverts it by enumerating the plugin's skill directories — the id derivation stays the single source of truth rather than the mapping being stored twice.
+**Restore** hands it back: the plugin's version is re-read from the install folder and the stamp cleared — a document's body, an agent's declared fields, a workflow's trigger (paused only while the plugin is off). A skill document's id is a one-way hash of the plugin id and the skill directory, so restore inverts it by enumerating the plugin's skill directories — the id derivation stays the single source of truth rather than the mapping being stored twice.
 
 ## Where a plugin came from
 
@@ -67,5 +67,5 @@ Nothing about a server is stored at install: the folder is the only copy, so an 
 
 The two that ship today:
 
-- `document-management` — the Document Librarian agent, decay/triage/retro subscriptions, and three skills.
+- `document-management` — the Document Librarian agent, decay/triage/retro workflows, and three skills.
 - `discipline-skills` — craft guidance for seven disciplines: builder, designer, product manager, QA engineer, growth, ops and facilitator. No agents; each skill document carries its discipline and can be claimed or edited by the team.

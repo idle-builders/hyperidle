@@ -1,17 +1,44 @@
 /**
  * Barrel for @hyperidle/user (core-api Layer, SQL-owning Service).
  * Typed functions only — must NOT re-export raw `users`/`teams`/`orgEdges` pgTable objects (table ownership).
- * Users, teams and org edges are one Service — a user with its team is one unit of state; parseCron/nextCronMatch live here because the subscription clock (this Service) is their caller.
+ * Users, teams and org edges are one Service — a user with its team is one unit of state; parseCron/nextCronMatch live here because the workflow clock (this Service) is their caller.
  */
 
 // -- agent identity --
 export type { AgentIdentityDeps, AgentIdentityPort } from "./agent-identity.js";
 export { createAgentIdentityPort } from "./agent-identity.js";
-// -- cron (used by the subscription clock's schedule trigger) --
+// -- cron (used by the workflow clock's schedule trigger) --
 export type { CronFields } from "./cron.js";
 export { nextCronMatch, parseCron } from "./cron.js";
 // -- factory writers (idempotent first-boot actor insert, agent status flip) --
 export { insertUserIfAbsent, setAgentsStatus } from "./factory-writers.js";
+// -- follow fire (the nine object events wake a person's follows) --
+export type {
+	FollowFireDeps,
+	FollowFireDisposer,
+	SearchTasksReachFn,
+	SearchThreadsReachFn,
+} from "./follow-fire.js";
+export { registerFollowFire } from "./follow-fire.js";
+// -- follows and inbox (follow search/edit/wake state) --
+export type {
+	FollowsFilter,
+	InboxRowFilter,
+} from "./follows-store.js";
+export {
+	deleteFollow,
+	deleteFollows,
+	deleteReadInboxRowsBefore,
+	getFollow,
+	insertFollow,
+	insertInboxRow,
+	listFollows,
+	listInboxRows,
+	markInboxRead,
+	markInboxSeen,
+	setFollowsPaused,
+	updateFollow,
+} from "./follows-store.js";
 // -- inbox rows (a reason for a person or an agent to look) --
 export type { InboxNudge, InboxTell } from "./inbox-tell.js";
 export { tellUser } from "./inbox-tell.js";
@@ -21,42 +48,6 @@ export { deleteOrgEdge, listOrgEdges, upsertOrgEdge } from "./org-edges.js";
 // -- runnable-agent invariant (the shared runnable check) --
 export type { RunnableAgent } from "./runnable-agent.js";
 export { AgentNotRunnableError, isRunnableAgent, requireRunnableAgent } from "./runnable-agent.js";
-// -- subscription clock (the schedule half — cron due rows) --
-export type {
-	SubscriptionClock,
-	SubscriptionClockConfig,
-	SubscriptionClockDeps,
-} from "./subscription-clock.js";
-export { startSubscriptionClock } from "./subscription-clock.js";
-// -- subscription fire (the nine object events wake a subscription) --
-export type {
-	SearchTasksReachFn,
-	SearchThreadsReachFn,
-	SubscriptionFireDeps,
-	SubscriptionFireDisposer,
-} from "./subscription-fire.js";
-export { registerSubscriptionFire } from "./subscription-fire.js";
-// -- subscriptions and inbox (subscription search/edit/wake state) --
-export type {
-	InboxRowFilter,
-	NewSubscriptionRow,
-	SubscriptionPatch,
-	SubscriptionsFilter,
-} from "./subscriptions-store.js";
-export {
-	deleteReadInboxRowsBefore,
-	deleteSubscription,
-	deleteSubscriptions,
-	getSubscription,
-	insertInboxRow,
-	insertSubscription,
-	listInboxRows,
-	listSubscriptions,
-	markInboxRead,
-	markInboxSeen,
-	setSubscriptionsPaused,
-	updateSubscription,
-} from "./subscriptions-store.js";
 // -- team lookup --
 export type { CreateTeamInput } from "./team-lookup.js";
 export { createTeam, getGlobalTeam, getTeam, listTeams } from "./team-lookup.js";
@@ -80,3 +71,33 @@ export {
 	setUserTeams,
 	updateUser,
 } from "./user-store.js";
+// -- workflow actions --
+export type { WorkflowActionsDeps } from "./workflow-actions.js";
+export { createWorkflowActions } from "./workflow-actions.js";
+// -- workflow clock (the schedule half — cron due rows) --
+export type {
+	WorkflowClock,
+	WorkflowClockConfig,
+	WorkflowClockDeps,
+} from "./workflow-clock.js";
+export { startWorkflowClock, tick as tickWorkflowClock } from "./workflow-clock.js";
+// -- workflow fire (the nine object events fire a workflow creating a task) --
+export type {
+	EditTaskFn,
+	SearchTasksFireFn,
+	WorkflowFireDeps,
+	WorkflowFireDisposer,
+} from "./workflow-fire.js";
+export { registerWorkflowFire } from "./workflow-fire.js";
+// -- workflows store --
+export type { WorkflowsFilter } from "./workflows-store.js";
+export {
+	deleteWorkflow,
+	deleteWorkflows,
+	getWorkflow,
+	insertWorkflow,
+	listDueWorkflows,
+	listWorkflows,
+	setWorkflowsPaused,
+	updateWorkflow,
+} from "./workflows-store.js";

@@ -1,6 +1,7 @@
 {
 	"name": "eslint-plugin-authz",
 	"version": "0.0.1",
+	"license": "Apache-2.0",
 	"private": true,
 	"type": "module",
 	"description": "HyperIdle AF11 authorization ESLint rules. Enforces default-deny access boundary, Principal-only authz, and raw-DB policy bypass prevention.",

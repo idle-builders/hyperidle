@@ -2,8 +2,8 @@
 	"tableOwners": true,
 	"note": "Every table names the ONE service that may read and write it. A table absent from this file is a build error, never a silently skipped row — completeness is the point. Owners are package names, never paths (Ruling 5).",
 	"totals": {
-		"tables": 23,
-		"owned": 23,
+		"tables": 24,
+		"owned": 24,
 		"unowned": 0
 	},
 	"owners": {
@@ -15,7 +15,8 @@
 		"teams": "user",
 		"users": "user",
 		"userTeams": "user",
-		"subscriptions": "user",
+		"follows": "user",
+		"workflows": "user",
 		"inbox": "user",
 		"threads": "thread",
 		"messages": "thread",

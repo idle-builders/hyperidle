@@ -93,7 +93,6 @@ export function buildNeverCalledPorts(
 			assembleAgentContext: neverCalled("contextAssembly.assembleAgentContext"),
 			beginAgentWriteback: () => ({ dispose: () => undefined }),
 			assemblePrompt: neverCalled("contextAssembly.assemblePrompt"),
-			assembleSubscriptionPrompt: neverCalled("contextAssembly.assembleSubscriptionPrompt"),
 			writeSandboxAgentsMd: neverCalled("contextAssembly.writeSandboxAgentsMd"),
 		},
 	};
@@ -152,7 +151,6 @@ export function buildRunningHarnessPorts(
 				options.assembleAgentContext ?? neverCalled("contextAssembly.assembleAgentContext"),
 			beginAgentWriteback: () => ({ dispose: () => undefined }),
 			assemblePrompt: neverCalled("contextAssembly.assemblePrompt"),
-			assembleSubscriptionPrompt: neverCalled("contextAssembly.assembleSubscriptionPrompt"),
 			writeSandboxAgentsMd: options.writeSandboxAgentsMd ?? vi.fn(),
 		},
 	};

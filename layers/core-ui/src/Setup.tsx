@@ -1,4 +1,3 @@
-import type { SubscriptionEventName } from "@hyperidle/domain-model";
 import { useEffect, useState } from "react";
 import { cronOf, cronWords, EVENT_CHOICES, type Often, type Pair } from "./people-page";
 import { Seg } from "./Seg";
@@ -122,7 +121,11 @@ export interface ReasonsSave {
 	/** Reasons whose switch changed: id → now paused. */
 	paused: Map<string, boolean>;
 	times: string[];
-	events: SubscriptionEventName[];
+	/**
+	 * Composite event keys: plain event name (e.g. "task.changed") or
+	 * event:state for a filtered variant (e.g. "task.changed:done").
+	 */
+	events: string[];
 	/** The name of what the new reasons make an agent do. */
 	name: string;
 }
@@ -150,13 +153,19 @@ export function StartDialog({
 	const agent = who.agent;
 	const [paused, setPaused] = useState<Map<string, boolean>>(new Map());
 	const [times, setTimes] = useState<Time[]>([]);
-	const [events, setEvents] = useState<ReadonlySet<SubscriptionEventName>>(new Set());
+	const [events, setEvents] = useState<ReadonlySet<string>>(new Set());
 	const [name, setName] = useState("");
 	const [problem, setProblem] = useState<string | null>(null);
 	const have = new Set(rows.map((r) => r.what));
+	/** Composite key for a choice entry — "event" or "event:state" for filtered variants. */
+	const eventKey = (d: { event: string; filter?: { state: string } }): string =>
+		d.filter?.state ? `${d.event}:${d.filter.state}` : d.event;
 	const choices = EVENT_CHOICES.map((c) => ({
 		...c,
-		does: c.does.filter((d) => agent || !have.has(`${c.about} ${d.words}`)),
+		// Filtered variants (e.g. "is done") are agent-only triggers.
+		does: c.does.filter(
+			(d) => (agent || !d.filter) && (agent || !have.has(`${c.about} ${d.words}`)),
+		),
 	})).filter((c) => c.does.length > 0);
 	const fresh = times.length + events.size > 0;
 
@@ -303,12 +312,10 @@ export function StartDialog({
 								<span className="chips">
 									{e.does.map((d) => (
 										<button
-											key={d.event}
+											key={eventKey(d)}
 											type="button"
-											aria-pressed={events.has(d.event)}
-											onClick={() =>
-												setEvents(flipIn(events, d.event) as Set<SubscriptionEventName>)
-											}
+											aria-pressed={events.has(eventKey(d))}
+											onClick={() => setEvents(flipIn(events, eventKey(d)))}
 										>
 											{d.words}
 										</button>

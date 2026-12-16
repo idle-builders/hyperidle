@@ -8,7 +8,7 @@
  * a recorder. The cascade over a narrowed scope's descendants (§6.6) is out
  * of scope here — B6b.
  */
-import { changes, documents, subscriptions } from "@hyperidle/db";
+import { changes, documents, follows } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import type { DocumentView, EditDocumentInput, OpenDocumentInput } from "@hyperidle/domain-model";
 import type { ObjectChangeEvent } from "@hyperidle/event-bus";
@@ -115,15 +115,15 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 		expect(result.problems[0]?.code).toBe("parent_not_found");
 	}, 5000);
 
-	test("forbidden_parent_kind: a non-internal caller may not name a subscription parent", async ({
+	test("forbidden_parent_kind: a non-internal caller may not name a workflow parent", async ({
 		db,
 	}) => {
-		await seedUser(db, "writer-d2-subscription-1", { kind: "ai" });
-		const result = await editAction(writeDeps()).run(ctxFor(db, "writer-d2-subscription-1"), {
+		await seedUser(db, "writer-d2-workflow-1", { kind: "ai" });
+		const result = await editAction(writeDeps()).run(ctxFor(db, "writer-d2-workflow-1"), {
 			as: "document",
 			title: "Prompt body",
 			body: "x",
-			parent: { kind: "subscription", id: "no-such-subscription" },
+			parent: { kind: "workflow", id: "no-such-workflow" },
 		});
 		expect(result.ok).toBe(false);
 		if (result.ok) throw new Error("expected a refusal");
@@ -145,20 +145,20 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 		expect(result.problems[0]?.code).toBe("forbidden_parent_kind");
 	});
 
-	test("parent_not_found — a subscription parent that does not exist, on the internal path", async ({
+	test("parent_not_found — a workflow parent that does not exist, on the internal path", async ({
 		db,
 	}) => {
-		await seedUser(db, "writer-d2-subscription-2", { kind: "ai" });
+		await seedUser(db, "writer-d2-workflow-2", { kind: "ai" });
 		const deps = writeDeps({
 			systemParentExists: async (_exec, _kind, _id) => false,
 		});
 		const result = await editAction(deps).run(
-			ctxFor(db, "writer-d2-subscription-2", { internal: true }),
+			ctxFor(db, "writer-d2-workflow-2", { internal: true }),
 			{
 				as: "document",
 				title: "Prompt body",
 				body: "x",
-				parent: { kind: "subscription", id: "no-such-subscription" },
+				parent: { kind: "workflow", id: "no-such-workflow" },
 			},
 		);
 		expect(result.ok).toBe(false);
@@ -252,12 +252,12 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 		expect(result.problems[0]?.code).toBe("depth_exceeded");
 	});
 
-	test("slot_taken — a second prompt on one subscription is refused, only reachable at create", async ({
+	test("slot_taken — a second prompt on one workflow is refused, only reachable at create", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-d5-1", { kind: "ai" });
-		// A subscription parent is internal-only (`forbidden_parent_kind`); D5 itself
-		// is about the slot, not the caller, so this simulates the subscriptions
+		// A workflow parent is internal-only (`forbidden_parent_kind`); D5 itself
+		// is about the slot, not the caller, so this simulates the workflows
 		// route's own in-process binding rather than a client door.
 		const edit = editAction(writeDeps({ systemParentExists: async () => true }));
 		const ctx = ctxFor(db, "writer-d5-1", { internal: true });
@@ -266,7 +266,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 			title: "The prompt",
 			body: "x",
 			slot: "prompt",
-			parent: { kind: "subscription", id: "subscription-d5-1" },
+			parent: { kind: "workflow", id: "workflow-d5-1" },
 		});
 		expect(first.ok).toBe(true);
 
@@ -275,7 +275,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 			title: "A second prompt",
 			body: "y",
 			slot: "prompt",
-			parent: { kind: "subscription", id: "subscription-d5-1" },
+			parent: { kind: "workflow", id: "workflow-d5-1" },
 		});
 		expect(second.ok).toBe(false);
 		if (second.ok) throw new Error("expected a refusal");
@@ -336,9 +336,9 @@ describe("edit_document — the combined cases", () => {
 		db,
 	}) => {
 		await seedUser(db, "writer-case2-1", { kind: "ai" });
-		// Internal, same reason as D5 above — a subscription parent is internal-only,
+		// Internal, same reason as D5 above — a workflow parent is internal-only,
 		// and this case is about I10 firing before D5, not about who may name
-		// a subscription.
+		// a workflow.
 		const edit = editAction(writeDeps({ systemParentExists: async () => true }));
 		const ctx = ctxFor(db, "writer-case2-1", { internal: true });
 		const prompt = await edit.run(ctx, {
@@ -346,14 +346,14 @@ describe("edit_document — the combined cases", () => {
 			title: "The prompt",
 			body: "x",
 			slot: "prompt",
-			parent: { kind: "subscription", id: "subscription-case2-1" },
+			parent: { kind: "workflow", id: "workflow-case2-1" },
 		});
 		expect(prompt.ok).toBe(true);
 		if (!prompt.ok) throw new Error("expected success");
 
 		const moved = await edit.run(ctx, {
 			id: prompt.data.document.id,
-			parent: { kind: "subscription", id: "subscription-case2-2" },
+			parent: { kind: "workflow", id: "workflow-case2-2" },
 		});
 		expect(moved.ok).toBe(false);
 		if (moved.ok) throw new Error("expected a refusal");
@@ -1079,7 +1079,7 @@ describe("edit_document — the icon, and who follows", () => {
 			updatedAt: "2026-01-01T00:00:00.000Z",
 		});
 		await db
-			.insert(subscriptions)
+			.insert(follows)
 			.values([
 				follow("follower-f-1", "doc-f-1"),
 				follow("follower-f-2", "doc-f-1"),

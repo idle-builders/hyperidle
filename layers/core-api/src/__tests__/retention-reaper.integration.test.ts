@@ -4,9 +4,9 @@
  */
 import { appendChange } from "@hyperidle/changes";
 import {
+	follows,
 	type HyperIdleDb,
 	inbox,
-	subscriptions,
 	taskDispatchAttempts,
 	tasks,
 	teams,
@@ -112,7 +112,7 @@ describe("retention reaper — individual owning-service sweeps", () => {
 			status: "active",
 			createdAt: now.toISOString(),
 		});
-		await db.insert(subscriptions).values({
+		await db.insert(follows).values({
 			id: "rr-sub",
 			userId: agentId,
 			event: "task.changed",
@@ -142,7 +142,7 @@ describe("retention reaper — individual owning-service sweeps", () => {
 			await db.insert(inbox).values({
 				id,
 				key: id,
-				reason: "subscription",
+				reason: "task_run",
 				createdAt: changeAt,
 				userId: agentId,
 				changeId: change.id,

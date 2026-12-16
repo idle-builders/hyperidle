@@ -461,7 +461,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		subscribeInbox: (agentId, onNudge) => {
 			const key = runner?.keyFor(agentId);
 			if (!key) {
-				// Key not yet known — no WS subscription until next activation.
+				// Key not yet known — no WS listener until next activation.
 				return (): void => undefined;
 			}
 			const off = wsSubscribe(agentId, key, onNudge);

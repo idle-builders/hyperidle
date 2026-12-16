@@ -50,14 +50,15 @@ async function seedRequest(
 ): Promise<void> {
 	await db.insert(agentSessionRequests).values({
 		id,
-		sourceKind: "subscription",
+		sourceKind: "task",
 		sourceId: `fire-${id}`,
-		streamId: `subscription:fire-${id}`,
+		streamId: `task:fire-${id}`,
 		agentId,
 		teamId: TEAM,
-		promptMode: "subscription",
+		taskId: id,
+		promptMode: "task",
 		idempotencyKey: id,
-		sourceCorrelationJson: JSON.stringify({ subscriptionId: `sub-${id}`, teamId: TEAM }),
+		sourceCorrelationJson: JSON.stringify({ taskId: id, teamId: TEAM }),
 		payloadJson: JSON.stringify({
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: TEAM },
 		}),
@@ -95,7 +96,7 @@ describe("scope-based pause and retry", () => {
 				agentId,
 				taskId: null,
 				requestId: id,
-				sourceKind: "subscription",
+				sourceKind: "task",
 				sourceId,
 				outcome: "crashed",
 				errorMessage,

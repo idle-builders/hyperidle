@@ -57,8 +57,8 @@ Out of the box, nothing tidies documents on its own; they build up as agents and
 
 The **document-management** plugin, added on a team's page, brings a Document Librarian agent. Every
 week it publishes or archives drafts and archives documents nobody has used in 90 days; when a root
-task is done, it writes down what was learned. These are ordinary subscriptions on the plugin's
-agent — you see and change them on the agent's page under "Starts working when".
+task is done, it writes down what was learned. These are workflow triggers — you see and change them
+on the team's page under the agent's workflows.
 
 ---
 

@@ -155,8 +155,8 @@ describe("search_documents — the one query", () => {
 			db,
 			docValues({
 				id: "parent-a",
-				parentKind: "subscription",
-				parentId: "subscription-1",
+				parentKind: "workflow",
+				parentId: "workflow-1",
 				slot: "prompt",
 			}),
 		);
@@ -164,15 +164,15 @@ describe("search_documents — the one query", () => {
 			db,
 			docValues({
 				id: "parent-b",
-				parentKind: "subscription",
-				parentId: "subscription-2",
+				parentKind: "workflow",
+				parentId: "workflow-2",
 				slot: "prompt",
 			}),
 		);
 
 		const rows = await searchDocumentRows(
 			db,
-			{ parent: { kind: "subscription", id: "subscription-1" } },
+			{ parent: { kind: "workflow", id: "workflow-1" } },
 			ANY_VIEWER,
 		);
 
@@ -688,17 +688,17 @@ describe("cycle/depth/slot/scope checks", () => {
 			db,
 			docValues({
 				id: "inv-slot-taken",
-				parentKind: "subscription",
-				parentId: "subscription-slot-1",
+				parentKind: "workflow",
+				parentId: "workflow-slot-1",
 				slot: "prompt",
 			}),
 		);
 
-		await expect(
-			assertSlotFree(db, "subscription", "subscription-slot-1", "prompt"),
-		).rejects.toMatchObject({
-			code: "slot_taken",
-		});
+		await expect(assertSlotFree(db, "workflow", "workflow-slot-1", "prompt")).rejects.toMatchObject(
+			{
+				code: "slot_taken",
+			},
+		);
 	});
 
 	test("nextPositionForParent appends after the current max position among siblings", async ({

@@ -1,8 +1,9 @@
 /**
  * The real server (`createServer`, a real socket, a real `ws` client): the three user entries
- * answer over `POST /api/actions/<name>`, and a subscription wakes the right subscribers on a real
- * change — the person gets a `user:<id>` frame and an inbox row, the in-reach agent a `subscription`
- * row, the out-of-reach agent none — and pausing both subscriptions silences a second edit.
+ * answer over `POST /api/actions/<name>`, and a follow rule wakes the right subscribers on a real
+ * change — the person gets a `user:<id>` frame and an inbox row, the in-reach agent a `follow`
+ * row, the out-of-reach agent none — and pausing both follows silences a second edit.
+ * Also proves `followed.changed` gate: object-specific follows are silenced until that gate exists.
  */
 
 import { type HyperIdleDb, inbox, tasks, teams, threads, users, userTeams } from "@hyperidle/db";
@@ -24,7 +25,7 @@ interface HttpResult {
 async function boot(db: HyperIdleDb): Promise<Booted> {
 	const apiKey = `e2e-key-${Math.random().toString(36).slice(2)}`;
 	vi.stubEnv("HYPERIDLE_API_KEY", apiKey);
-	vi.stubEnv("HYPERIDLE_CREDENTIAL_KEY", "user-subscription-seam-test-secret-32-chars!!");
+	vi.stubEnv("HYPERIDLE_CREDENTIAL_KEY", "user-follows-seam-test-secret-32-chars!!");
 	const server = await createServer(0, {
 		db,
 	});
@@ -94,7 +95,7 @@ function waitForFrame(
 	});
 }
 
-/** The negative half of `waitForFrame` — resolves once `timeoutMs` elapses with no matching frame, rejects the instant one arrives. Proves "exactly one", not just "at least one". */
+/** Resolves once `timeoutMs` elapses with no matching frame; rejects the instant one arrives. */
 function assertNoFrame(
 	ws: WebSocket,
 	predicate: (msg: Record<string, unknown>) => boolean,
@@ -123,8 +124,7 @@ function assertNoFrame(
 	});
 }
 
-/** The fire mechanism runs off a `void` async event handler (subscription-fire.ts) —
- * this polls for the row it eventually writes instead of a fixed sleep. */
+/** Polls until `check` returns true or the timeout elapses. */
 async function waitUntil(check: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
 	const start = Date.now();
 	for (;;) {
@@ -136,8 +136,6 @@ async function waitUntil(check: () => Promise<boolean>, timeoutMs = 3000): Promi
 	}
 }
 
-/** Asserts a `callAction` result is a 200 `ok`, returning its `data` — collapses the
- * repeated "throw with the body on failure" check every mutating call below needs. */
 function expectOk(res: HttpResult, what: string): Record<string, unknown> {
 	if (res.status !== 200 || res.json.ok !== true) {
 		throw new Error(`${what} failed: ${JSON.stringify(res.json)}`);
@@ -145,10 +143,11 @@ function expectOk(res: HttpResult, what: string): Record<string, unknown> {
 	return res.json.data as Record<string, unknown>;
 }
 
-/** The `id` of the first subscription on an `edit_user` response's `subscriptions` array. */
-function firstSubscriptionId(data: Record<string, unknown>, what: string): string {
-	const id = (data.subscriptions as Array<{ id: string }>)[0]?.id;
-	if (!id) throw new Error(`no subscription id returned for ${what}`);
+function followIdFor(data: Record<string, unknown>, event: string, what: string): string {
+	const id = (data.follows as Array<{ id: string; event: string }>).find(
+		(f) => f.event === event,
+	)?.id;
+	if (!id) throw new Error(`no follow id returned for ${what}`);
 	return id;
 }
 
@@ -190,7 +189,6 @@ async function seedAgent(db: HyperIdleDb, id: string, teamId: string): Promise<v
 	await db.insert(userTeams).values({ userId: id, teamId }).onConflictDoNothing();
 }
 
-/** A task needs a real thread (`tasks.thread_id` is `NOT NULL`). */
 async function seedTaskWithThread(
 	db: HyperIdleDb,
 	options: { readonly taskId: string; readonly threadId: string; readonly teamId: string },
@@ -218,7 +216,7 @@ async function seedTaskWithThread(
 	});
 }
 
-describe("user-subscription seam — the three entries over HTTP", () => {
+describe("user-follows seam — the three entries over HTTP", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
 	});
@@ -299,12 +297,12 @@ describe("user-subscription seam — the three entries over HTTP", () => {
 	});
 });
 
-describe("user-subscription seam — reach, wake, and pause", () => {
+describe("user-follows seam — reach, wake, and pause", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
 	});
 
-	test("a person and an agent in reach are woken; an out-of-reach agent is not; pausing stops both", async ({
+	test("a broad follow wakes a person in reach; pausing it silences them; an agent cannot follow", async ({
 		db,
 	}) => {
 		const handle = await boot(db);
@@ -312,50 +310,39 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 		try {
 			await seedTeam(db, "seam-sub-team-in");
 			await seedTeam(db, "seam-sub-team-out");
-			// The editor — a fourth user, neither subscriber, who makes the change.
 			await seedHuman(db, "seam-sub-editor", "seam-sub-team-in");
 			await seedHuman(db, "seam-sub-person", "seam-sub-team-in");
 			await seedAgent(db, "seam-sub-agent-in", "seam-sub-team-in");
-			await seedAgent(db, "seam-sub-agent-out", "seam-sub-team-out");
 			await seedTaskWithThread(db, {
 				taskId: "seam-sub-task",
 				threadId: "seam-sub-thread",
 				teamId: "seam-sub-team-in",
 			});
 
-			const personSubId = firstSubscriptionId(
+			// Agent follow attempt must be refused
+			const agentFollowRes = await callAction(
+				handle,
+				"edit_user",
+				{ id: "seam-sub-agent-in", follows: { add: [{ event: "task.changed" }] } },
+				"seam-sub-editor",
+			);
+			expect(agentFollowRes.status).toBe(422);
+			expect((agentFollowRes.json as { problems: Array<{ code: string }> }).problems[0]?.code).toBe(
+				"person_only",
+			);
+
+			const personSubId = followIdFor(
 				expectOk(
 					await callAction(
 						handle,
 						"edit_user",
-						{ id: "seam-sub-person", subscriptions: { add: [{ event: "task.changed" }] } },
+						{ id: "seam-sub-person", follows: { add: [{ event: "task.changed" }] } },
 						"seam-sub-editor",
 					),
 					"subscribe person",
 				),
+				"task.changed",
 				"the person",
-			);
-			const agentInSubId = firstSubscriptionId(
-				expectOk(
-					await callAction(
-						handle,
-						"edit_user",
-						{ id: "seam-sub-agent-in", subscriptions: { add: [{ event: "task.changed" }] } },
-						"seam-sub-editor",
-					),
-					"subscribe in-reach agent",
-				),
-				"the in-reach agent",
-			);
-			// subscribe out-of-reach agent (no ID needed — only proves it got no inbox row)
-			expectOk(
-				await callAction(
-					handle,
-					"edit_user",
-					{ id: "seam-sub-agent-out", subscriptions: { add: [{ event: "task.changed" }] } },
-					"seam-sub-editor",
-				),
-				"subscribe out-of-reach agent",
 			);
 
 			const token = mintWsToken(handle, "seam-sub-person");
@@ -384,7 +371,6 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 			const inboxRowId = (frame.data as { id: string }).id;
 			expect(typeof inboxRowId).toBe("string");
 
-			// open_user, as the person themself, shows the inbox row.
 			const openData = expectOk(
 				await callAction(handle, "open_user", {}, "seam-sub-person"),
 				"open_user",
@@ -392,52 +378,15 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 			const personInbox = openData.inbox as Array<{ id: string }> | null;
 			expect(personInbox?.some((row) => row.id === inboxRowId)).toBe(true);
 
-			// an inbox row exists for the in-reach agent.
-			await waitUntil(async () => {
-				const rows = await db.select().from(inbox);
-				return rows.some(
-					(r) =>
-						r.userId === "seam-sub-agent-in" &&
-						r.reason === "subscription" &&
-						r.subscriptionId === agentInSubId,
-				);
-			});
-			const allInboxRows = await db.select().from(inbox);
-			const agentInInboxRow = allInboxRows.find(
-				(r) =>
-					r.userId === "seam-sub-agent-in" &&
-					r.reason === "subscription" &&
-					r.subscriptionId === agentInSubId,
-			);
-			expect(agentInInboxRow).toBeDefined();
-
-			// the out-of-reach agent got none.
-			const outReachInboxRows = allInboxRows.filter(
-				(r) => r.userId === "seam-sub-agent-out" && r.reason === "subscription",
-			);
-			expect(outReachInboxRows).toHaveLength(0);
-
-			// pausing stops both.
+			// Pause the person's task.changed follow
 			expectOk(
 				await callAction(
 					handle,
 					"edit_user",
-					{ id: "seam-sub-person", subscriptions: { change: [{ id: personSubId, paused: true }] } },
+					{ id: "seam-sub-person", follows: { change: [{ id: personSubId, paused: true }] } },
 					"seam-sub-editor",
 				),
-				"pause person subscription",
-			);
-			expectOk(
-				await callAction(
-					handle,
-					"edit_user",
-					{
-						id: "seam-sub-agent-in",
-						subscriptions: { change: [{ id: agentInSubId, paused: true }] },
-					},
-					"seam-sub-editor",
-				),
-				"pause agent subscription",
+				"pause person",
 			);
 
 			const noNudge = assertNoFrame(
@@ -455,18 +404,105 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 			);
 			await noNudge;
 
-			// give the fire handler its usual window, then confirm no new inbox row landed.
+			// Confirm no additional inbox rows after pause
 			await new Promise((r) => setTimeout(r, 300));
 			const allInboxAfterPause = await db.select().from(inbox);
-			const agentInInboxAfterPause = allInboxAfterPause.filter(
-				(r) =>
-					r.userId === "seam-sub-agent-in" &&
-					r.reason === "subscription" &&
-					r.subscriptionId === agentInSubId,
-			);
-			expect(agentInInboxAfterPause).toHaveLength(1); // only the pre-pause one from above
+			expect(
+				allInboxAfterPause.filter((r) => r.userId === "seam-sub-person" && r.reason === "follow"),
+			).toHaveLength(1);
 		} finally {
 			ws?.close();
+			await handle.server.dispose();
+		}
+	}, 30_000);
+});
+
+describe("user-follows seam — followed.changed gate silences object follows", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	test("object follow without followed.changed gate fires nothing; adding the gate enables it", async ({
+		db,
+	}) => {
+		const handle = await boot(db);
+		try {
+			await seedTeam(db, "seam-gate-team");
+			await seedHuman(db, "seam-gate-editor", "seam-gate-team");
+			await seedHuman(db, "seam-gate-person", "seam-gate-team");
+			await seedTaskWithThread(db, {
+				taskId: "seam-gate-task",
+				threadId: "seam-gate-thread",
+				teamId: "seam-gate-team",
+			});
+
+			// Object-specific follow for task T, but NO followed.changed gate
+			expectOk(
+				await callAction(
+					handle,
+					"edit_user",
+					{
+						id: "seam-gate-person",
+						follows: { add: [{ event: "task.changed", objectId: "seam-gate-task" }] },
+					},
+					"seam-gate-editor",
+				),
+				"add object follow without gate",
+			);
+
+			// Change the task
+			expectOk(
+				await callAction(
+					handle,
+					"edit_task",
+					{ id: "seam-gate-task", state: "blocked" },
+					"seam-gate-editor",
+				),
+				"edit_task (no gate)",
+			);
+
+			// Wait for the fire handler, then confirm no inbox row (gate absent)
+			await new Promise((r) => setTimeout(r, 400));
+			const rowsBefore = await db.select().from(inbox);
+			expect(
+				rowsBefore.filter((r) => r.userId === "seam-gate-person" && r.reason === "follow"),
+			).toHaveLength(0);
+
+			// Now add the followed.changed gate follow
+			expectOk(
+				await callAction(
+					handle,
+					"edit_user",
+					{
+						id: "seam-gate-person",
+						follows: { add: [{ event: "followed.changed" }] },
+					},
+					"seam-gate-editor",
+				),
+				"add followed.changed gate",
+			);
+
+			// Change the task again
+			expectOk(
+				await callAction(
+					handle,
+					"edit_task",
+					{ id: "seam-gate-task", state: "in_progress" },
+					"seam-gate-editor",
+				),
+				"edit_task (with gate)",
+			);
+
+			// Now the object follow fires
+			await waitUntil(async () => {
+				const rows = await db.select().from(inbox);
+				return rows.some((r) => r.userId === "seam-gate-person" && r.reason === "follow");
+			});
+			const rowsAfter = await db.select().from(inbox);
+			expect(
+				rowsAfter.filter((r) => r.userId === "seam-gate-person" && r.reason === "follow"),
+			).toHaveLength(1);
+		} finally {
 			await handle.server.dispose();
 		}
 	}, 30_000);

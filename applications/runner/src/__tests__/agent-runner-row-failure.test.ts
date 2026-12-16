@@ -83,7 +83,7 @@ describe("agent runner row failure limit", () => {
 				reason: "task_run" as const,
 				objectId: FAIL_TASK_ID,
 				change: null,
-				subscriptionId: null,
+				followId: null,
 				createdAt: "2026-01-01T00:00:00.100Z",
 				seenAt: null,
 				readAt: null,
@@ -93,7 +93,7 @@ describe("agent runner row failure limit", () => {
 				reason: "task_run" as const,
 				objectId: OK_TASK_ID,
 				change: null,
-				subscriptionId: null,
+				followId: null,
 				createdAt: "2026-01-01T00:00:00.200Z",
 				seenAt: null,
 				readAt: null,
@@ -115,7 +115,7 @@ describe("agent runner row failure limit", () => {
 							user: fakeUser,
 							inbox: unread,
 							documentIds: [],
-							subscriptions: [],
+							follows: [],
 						} as unknown as O,
 					};
 				}
@@ -132,7 +132,7 @@ describe("agent runner row failure limit", () => {
 							user: fakeUser,
 							inbox: null,
 							documentIds: [],
-							subscriptions: [],
+							follows: [],
 						} as unknown as O,
 					};
 				}

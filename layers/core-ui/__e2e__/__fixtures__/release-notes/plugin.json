@@ -15,7 +15,7 @@
 					"identity": "writer.md"
 				}
 			],
-			"subscriptions": [
+			"workflows": [
 				{
 					"id": "weekly",
 					"name": "Every Thursday at 15:00",

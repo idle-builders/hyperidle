@@ -4,7 +4,7 @@
  */
 import { type HyperIdleDb, teams, users } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
-import { insertInboxRow, listInboxRows } from "../subscriptions-store.js";
+import { insertInboxRow, listInboxRows } from "../follows-store.js";
 
 const NOW = "2026-10-01T00:00:00.000Z";
 const LATER = "2026-10-01T00:01:00.000Z";
@@ -35,7 +35,7 @@ describe("inbox task_stop ordering", () => {
 				createdAt: NOW,
 				userId,
 				changeId: null,
-				subscriptionId: null,
+				followId: null,
 				objectId: `task-${i}`,
 				seenAt: null,
 				readAt: null,
@@ -50,7 +50,7 @@ describe("inbox task_stop ordering", () => {
 			createdAt: LATER,
 			userId,
 			changeId: null,
-			subscriptionId: null,
+			followId: null,
 			objectId: "task-stop-1",
 			seenAt: null,
 			readAt: null,
@@ -83,7 +83,7 @@ describe("inbox task_stop ordering", () => {
 				createdAt: LATER,
 				userId,
 				changeId: null,
-				subscriptionId: null,
+				followId: null,
 				objectId: `task-stop-multi-${i}`,
 				seenAt: null,
 				readAt: null,
@@ -98,7 +98,7 @@ describe("inbox task_stop ordering", () => {
 				createdAt: NOW,
 				userId,
 				changeId: null,
-				subscriptionId: null,
+				followId: null,
 				objectId: `task-run-multi-${i}`,
 				seenAt: null,
 				readAt: null,

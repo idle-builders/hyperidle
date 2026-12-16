@@ -1,4 +1,4 @@
-import type { Task, ThreadListRow, UserRow } from "@hyperidle/domain-model";
+import type { Task, ThreadListRow, UserRow, WorkflowView } from "@hyperidle/domain-model";
 import { describe, expect, it } from "vitest";
 import {
 	agentAssignmentLine,
@@ -9,10 +9,13 @@ import {
 	cronOf,
 	cronWords,
 	defaultRunnerName,
+	EVENT_CHOICES,
+	nextRunFromWorkflows,
 	personStand,
 	reportProblemUrl,
 	runnerButtonState,
 	startedJobs,
+	startRowsForAgent,
 	viewerMayTake,
 	waitingJobs,
 } from "./people-page";
@@ -363,5 +366,94 @@ describe("reportProblemUrl", () => {
 		expect(url.searchParams.get("body")).toContain("**Version**: 1.0.0-rc.7+alpha\n**OS**: darwin");
 		expect(url.searchParams.get("body")).toContain("Help → Open Logs Folder");
 		expect(url.searchParams.has("labels")).toBe(false);
+	});
+});
+
+const wf = (id: string, w: Partial<WorkflowView> = {}): WorkflowView => ({
+	id,
+	teamId: "t-product",
+	name: id,
+	event: null,
+	filter: null,
+	schedule: null,
+	paused: false,
+	nextRunAt: null,
+	steps: [{ who: { type: "agent", agentId: "growth" } }],
+	documentId: null,
+	...w,
+});
+
+describe("startRowsForAgent", () => {
+	it("always leads with the two fixed rows, then the agent's workflows", () => {
+		const rows = startRowsForAgent("Growth", [
+			wf("weekly-themes", { schedule: "0 7 * * 1", name: "Support themes, weekly" }),
+			wf("task-done", {
+				event: "task.changed",
+				filter: { state: "done" },
+				name: "Post-task retro",
+			}),
+		]);
+		expect(rows[0]).toMatchObject({ what: "Someone mentions @Growth", fixed: true });
+		expect(rows[1]).toMatchObject({ what: "A task is handed to it", fixed: true });
+		expect(rows[2]).toMatchObject({
+			id: "weekly-themes",
+			what: cronWords("0 7 * * 1"),
+			why: "it starts “Support themes, weekly”",
+		});
+		expect(rows[3]).toMatchObject({ id: "task-done", what: "A task is done" });
+	});
+
+	it("fixed rows are always present even with no workflows", () => {
+		const rows = startRowsForAgent("Builder", []);
+		expect(rows).toHaveLength(2);
+		expect(rows.every((r) => r.fixed)).toBe(true);
+	});
+
+	it("paused flag is carried from the workflow", () => {
+		const rows = startRowsForAgent("Growth", [wf("wf-1", { paused: true })]);
+		expect(rows[2]?.paused).toBe(true);
+	});
+});
+
+describe("nextRunFromWorkflows", () => {
+	const SOON = new Date(Date.now() + 60_000).toISOString();
+	const LATER = new Date(Date.now() + 3_600_000).toISOString();
+
+	it("returns null when there are no scheduled workflows", () => {
+		expect(nextRunFromWorkflows([])).toBeNull();
+		expect(nextRunFromWorkflows([wf("event-only", { event: "task.changed" })])).toBeNull();
+	});
+
+	it("returns null for a paused scheduled workflow", () => {
+		expect(
+			nextRunFromWorkflows([
+				wf("paused", { schedule: "0 7 * * 1", nextRunAt: SOON, paused: true }),
+			]),
+		).toBeNull();
+	});
+
+	it("picks the soonest non-paused scheduled workflow", () => {
+		const result = nextRunFromWorkflows([
+			wf("later", { schedule: "0 7 * * 1", name: "Weekly review", nextRunAt: LATER }),
+			wf("soon", { schedule: "0 8 * * *", name: "Daily check", nextRunAt: SOON }),
+		]);
+		expect(result?.title).toBe("Daily check");
+		expect(result?.when).toMatch(/^in \d+ minute/);
+	});
+});
+
+describe("EVENT_CHOICES", () => {
+	it("includes 'A task is done' with a done filter", () => {
+		const task = EVENT_CHOICES.find((c) => c.about === "A task");
+		const done = task?.does.find((d) => d.words === "is done");
+		expect(done).toBeDefined();
+		expect(done?.event).toBe("task.changed");
+		expect(done?.filter).toEqual({ state: "done" });
+	});
+
+	it("'is created' and 'changes' have no filter", () => {
+		const task = EVENT_CHOICES.find((c) => c.about === "A task");
+		expect(task?.does.find((d) => d.words === "is created")?.filter).toBeUndefined();
+		expect(task?.does.find((d) => d.words === "changes")?.filter).toBeUndefined();
 	});
 });

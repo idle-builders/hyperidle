@@ -5,7 +5,7 @@
  * attributed to — and no list of users shows it. The welcome screen then
  * goes through POST /api/start, which runs `edit_user` in-process as nobody
  * to create the person with their team, and their assistant, owned by them,
- * on the picked harness, with no identity text and one subscription per
+ * on the picked harness, with no identity text and one follow per
  * object event, none with a prompt. After that the install holds the person,
  * their team and one agent: no second agent, no documents of any kind.
  *
@@ -13,13 +13,8 @@
  * made in-process as nobody, as first start does, then the assistant and the
  * reads go through the HTTP door as that person.
  */
-import { documents, subscriptions, teams, users, userTeams } from "@hyperidle/db";
-import {
-	OBJECT_EVENTS,
-	PERSON_REASONS,
-	type UserRow,
-	type UserView,
-} from "@hyperidle/domain-model";
+import { documents, follows, teams, users, userTeams } from "@hyperidle/db";
+import { PERSON_REASONS, type UserRow, type UserView } from "@hyperidle/domain-model";
 import { getGlobalTeam } from "@hyperidle/user";
 import { eq } from "drizzle-orm";
 import { describe, expect } from "vitest";
@@ -90,7 +85,7 @@ describe("a fresh install", () => {
 		expect(await db.select().from(documents)).toEqual([]);
 	});
 
-	test("after the welcome screen's two calls: the person, their team and one assistant with nine empty subscriptions, the person with the four reasons", async ({
+	test("after the welcome screen's two calls: the person, their team and one assistant who follows nothing, the person with the four reasons", async ({
 		db,
 		app,
 		asPerson,
@@ -121,7 +116,6 @@ describe("a fresh install", () => {
 			agentCategory: "individual",
 			ownerUserId: personId,
 			teams: ["My Team"],
-			subscriptions: { add: OBJECT_EVENTS.map((event) => ({ event })) },
 		});
 
 		const agents = await call<UserRow[]>(app, "search_users", { kind: "ai" });
@@ -134,13 +128,12 @@ describe("a fresh install", () => {
 		expect(everyone.map((u) => u.id).sort()).toEqual([personId, assistant?.id].sort());
 
 		const opened = await call<UserView>(app, "open_user", { id: assistant?.id });
-		expect(opened.subscriptions.map((s) => s.event).sort()).toEqual([...OBJECT_EVENTS].sort());
-		expect(opened.subscriptions.every((s) => s.documentId === null && !s.paused)).toBe(true);
+		expect(opened.follows).toEqual([]);
 		expect(opened.documentIds).toEqual([]);
 
-		// The person is told about the four reasons; the assistant has the nine events.
-		const rows = await db.select().from(subscriptions);
-		expect(rows.filter((r) => r.userId === assistant?.id)).toHaveLength(OBJECT_EVENTS.length);
+		// The person is told about the four reasons; the assistant follows nothing.
+		const rows = await db.select().from(follows);
+		expect(rows.filter((r) => r.userId === assistant?.id)).toEqual([]);
 		expect(
 			rows
 				.filter((r) => r.userId === personId)

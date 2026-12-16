@@ -88,11 +88,13 @@ tool_call_recorded
 
 WebSocket pushes to the browser come from the bus. The socket serves topics `conversations`, `tasks`, `documents`, `users`, `thread:<id>`, `task:<id>`, `document:<id>`, `user:<id>` and `session:<id>`. A push only says that something changed; the page asks again. Who may subscribe to each: [security.md](./security.md) §WS subscribe authorization.
 
-## Subscriptions
+## Workflows and follows
 
-A subscription row has an owner (`userId`), a trigger (exactly one of: an `ObjectEventName` or a cron schedule), a `paused` flag, and a `prompt` document. On every matching event or clock tick, the subscription fires: it writes a `subscription` row into its owner's inbox, for a person and an agent alike ([User](../objects/user.md#inbox)). A person's row is the notification they see; an agent's row is a reason for its runner to start a run (below). A schedule firing writes a row with no change.
+A **workflow** is a team-owned automation: a name, a trigger (a cron schedule or one of the 9 object events with an optional `{objectId?, state?}` filter), and one step whose `who` is a program or a named agent. On every matching event or clock tick, the workflow fires and creates a task in the team (started by the system actor). The agent works it through the normal task run. Workflows are managed via `edit_workflow`.
 
-Users manage their subscriptions through `edit_user`. The install itself creates only the hidden `system:propagation` actor. First start (`POST /api/start`, from the `/start` page) creates the person, their team and an empty first conversation. The composer starts with `@claude `.
+A **follow** is a person-only notification rule (`edit_user({ follows })`): an event and an optional `objectId`. When the event fires for that object, a `follow` row lands in the person's inbox.
+
+The install itself creates only the hidden `system:propagation` actor. First start (`POST /api/start`, from the `/start` page) creates the person, their team and an empty first conversation. The composer starts with `@claude `.
 
 ## How an agent gets work
 
@@ -106,7 +108,7 @@ Each row has a reason (`INBOX_REASONS`, `framework/domain-model/src/actions/user
 | `review_answered` | a verdict or answer resolves the agent's own review or question — instead of a `message` row for the same message |
 | `task_run` | `edit_task` gives the agent work: a task accepted with it as owner, a retry, a restart after a stop, or a hand-off to it. Core still records each try in `task_dispatch_attempts` |
 | `task_stop` | the agent's task is killed, paused to stopped, or handed to another agent |
-| `subscription` | one of its subscriptions fires on a change, or its schedule comes due (then the row has no change) |
+| `follow` | one of the person's follows fires on a change |
 
 ### The runner
 
@@ -114,7 +116,7 @@ The **runner** (`applications/runner/`) holds the agents' keys and works their i
 
 - **Keys.** At start it calls as the person on this computer, with their own key, and lists the agents that person may hold: their own, and any unowned agent in one of their teams. For each it asks for a fresh key (`edit_user({ id, key: "new" })`). It looks again whenever a user is created or changed.
 - **Reading the inbox.** For each agent it reads the unread rows (task_stop rows first, then oldest) via `open_user({ unread: true })`, acts on each as that agent, and marks it read (`edit_user({ inbox: { read: [id] } })`). It does this once at start (whatever waited while it was off), on every nudge, and every 30 seconds. A row whose task or thread is gone, or no longer the agent's, is marked read with nothing done; a failed pass leaves the rows unread for the next one.
-- **Building the run.** Everything it reads — the thread, the task and its parents, the subscription and its prompt, the agent's identity document, and the ranked documents (`search_documents({ forSession: { about } })`) — comes through the normal action door, `POST /api/actions/<name>`, with the agent's key. From that it builds the run and puts it in its own queue of session requests (`queueRun`, `session-requests`).
+- **Building the run.** Everything it reads — the thread, the task and its parents, the agent's identity document, and the ranked documents (`search_documents({ forSession: { about } })`) — comes through the normal action door, `POST /api/actions/<name>`, with the agent's key. From that it builds the run and puts it in its own queue of session requests (`queueRun`, `session-requests`).
 
 What each reason does (`inbox-work.ts`):
 
@@ -122,7 +124,7 @@ What each reason does (`inbox-work.ts`):
 - **`review_answered`** — the session that asked comes back: the answer goes into it if it is still live, or it is resumed. If no session can come back, the agent gets a new turn in the thread.
 - **`task_run`** — if the task is still ready, accepted or in progress and still the agent's, a run on the task with the task, its parents and its documents.
 - **`task_stop`** — the agent's run on the task is stopped. When the task was handed to another agent, the run only ends, and the new owner carries the work on.
-- **`subscription`** — a run with the subscription's prompt, the change that fired it (if any) and its documents.
+- **`follow`** — a notification row for a person; the runner does not start an agent run for it.
 
 **The agent's tools** for core's actions call the same door, with the agent's key and an `X-HyperIdle-Run` header naming its session, task and thread (`action-tools.ts`). That run becomes the action's `caller`; the actions check the task or thread, never the run ([Security](./security.md#trust-mode)). When an agent files a review or a question, the runner records which session filed it (`review_sessions`), so the answer can bring that session back.
 

@@ -1,10 +1,13 @@
 import type {
+	AddWorkflowInput,
 	DocumentRow,
+	FollowEventName,
+	ObjectEventName,
 	PluginListing,
-	SubscriptionEventName,
 	Task,
 	UserRow,
 	UserView,
+	WorkflowView,
 } from "@hyperidle/domain-model";
 import { PERSON_REASONS } from "@hyperidle/domain-model";
 import { useEffect, useState } from "react";
@@ -28,6 +31,7 @@ import {
 	forWords,
 	type Job,
 	joinWords,
+	nextRunFromWorkflows,
 	type Pair,
 	personStand,
 	pluginName,
@@ -37,6 +41,7 @@ import {
 	sinceWords,
 	startedJobs,
 	startRows,
+	startRowsForAgent,
 	viewerMayTake,
 	waitingJobs,
 } from "./people-page";
@@ -557,7 +562,10 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const myThreads = useAction("search_threads", {}, ["conversations"]);
 	const plugins = useAction("search_plugins", {});
 	const ownDocs = useAction("search_documents", { scopeKind: "user" }, ["documents"]);
-	const promptIds = view.subscriptions.flatMap((s) => (s.documentId ? [s.documentId] : []));
+	const agentWorkflows = useAction("search_workflows", agent ? { agentId: u.id } : {});
+	const promptIds = agent
+		? (agentWorkflows.data ?? []).flatMap((w) => (w.documentId ? [w.documentId] : []))
+		: [];
 	const fileIds = [...view.documentIds.map((d) => d.id), ...promptIds];
 	const files = useAction("search_documents", { ids: fileIds }, ["documents"]);
 	const tree = useAction("search_documents", { inTree: true });
@@ -609,7 +617,6 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const firstNames = new Map(named.map((x) => [x.id, shortName(x)]));
 	const nameOf = (uid: string) => (uid === you ? "you" : (byId.get(uid)?.name ?? "someone"));
 	const docById = new Map<string, DocumentRow>((files.data ?? []).map((d) => [d.id, d]));
-	const titles = new Map((files.data ?? []).map((d) => [d.id, d.title]));
 	const file = view.documentIds.find((d) => d.slot === "agent_file");
 	const fileDoc = file ? docById.get(file.id) : undefined;
 	const unwritten = agent && files.data !== null && !fileDoc?.body.trim();
@@ -642,14 +649,12 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 		now,
 		new Set((myThreads.data ?? []).filter((t) => t.initiatorId === u.id).map((t) => t.id)),
 	);
-	const next = view.subscriptions
-		.filter((s) => s.nextRunAt && !s.paused)
-		.sort((a, b) => (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? ""))[0];
 	const taskById = new Map(tasks.map((t) => [t.id, t]));
 	const runningItems = (agentSessions.data ?? []).map((s) => ({
 		title: (s.taskId && taskById.get(s.taskId)?.title) || "a conversation",
 		startedAt: s.startedAt ?? s.queuedAt ?? "",
 	}));
+	const workflows: readonly WorkflowView[] = agentWorkflows.data ?? [];
 	const stand = agent
 		? agentStand({
 				paused,
@@ -658,10 +663,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 				asking: tasks.filter(
 					(t) => t.ownerAgentId === u.id && (t.need === "input" || t.need === "stuck"),
 				).length,
-				nextRun:
-					next?.nextRunAt && next.documentId
-						? { title: titles.get(next.documentId) ?? "", when: reasonWords(next) }
-						: null,
+				nextRun: nextRunFromWorkflows(workflows),
 				now,
 			})
 		: personStand(waiting, isMe);
@@ -715,15 +717,15 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	];
 
 	// The box's lists.
-	const reasons = startRows(u.name, view.subscriptions, titles);
-	const told = view.subscriptions.filter((s) => s.objectId === null && s.event !== null);
+	const reasons = agent ? startRowsForAgent(u.name, workflows) : startRows(u.name, view.follows);
+	const told = view.follows.filter((s) => s.objectId === null && s.event !== null);
 	const toldRows = [...told].sort(
 		(a, b) =>
 			Number(!(PERSON_REASONS as readonly string[]).includes(a.event ?? "")) -
 				Number(!(PERSON_REASONS as readonly string[]).includes(b.event ?? "")) ||
 			reasonWords(a).localeCompare(reasonWords(b)),
 	);
-	const follows = view.subscriptions.filter((s) => s.objectId !== null);
+	const followsList = view.follows.filter((s) => s.objectId !== null);
 	const followWords = joinWords(
 		(
 			[
@@ -734,7 +736,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 		)
 			.map(
 				([kind, word]) =>
-					[follows.filter((s) => s.event?.startsWith(`${kind}.`)).length, word] as const,
+					[followsList.filter((s) => s.event?.startsWith(`${kind}.`)).length, word] as const,
 			)
 			.filter(([n]) => n > 0)
 			.map(([n, word]) => `${n} ${word}${n === 1 ? "" : "s"}`),
@@ -990,7 +992,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 										onClick={() =>
 											void call("edit_user", {
 												id: you,
-												subscriptions: { change: [{ id: s.id, paused: !s.paused }] },
+												follows: { change: [{ id: s.id, paused: !s.paused }] },
 											}).then(after)
 										}
 									>
@@ -1054,20 +1056,57 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 					}
 					onClose={close}
 					onSave={async (save) => {
-						const before = new Set(view.subscriptions.map((s) => s.id));
-						const add = [
-							...save.times.map((schedule) => ({ schedule, prompt: "", title: save.name })),
-							...save.events.map((event: SubscriptionEventName) =>
-								agent ? { event, prompt: "", title: save.name } : { event },
-							),
-						];
+						if (agent) {
+							const change = [...save.paused].map(([wid, p]) => ({ id: wid, paused: p }));
+							const teamId = home?.id ?? "";
+							const steps = [{ who: { type: "agent" as const, agentId: u.id } }];
+							// Decode composite event keys ("event" or "event:state") into workflow add entries.
+							const add = [
+								...save.events.map((key) => {
+									const colonIdx = key.indexOf(":");
+									const event = (colonIdx === -1 ? key : key.slice(0, colonIdx)) as ObjectEventName;
+									const state = colonIdx === -1 ? undefined : key.slice(colonIdx + 1);
+									return {
+										teamId,
+										name: save.name,
+										event,
+										...(state ? { filter: { state } } : {}),
+										prompt: "",
+										steps,
+									} as AddWorkflowInput;
+								}),
+								...save.times.map(
+									(schedule) =>
+										({ teamId, name: save.name, schedule, prompt: "", steps }) as AddWorkflowInput,
+								),
+							];
+							if (add.length === 0 && change.length === 0) {
+								reload();
+								close();
+								return null;
+							}
+							const before = new Set(workflows.map((w) => w.id));
+							const r = await call("edit_workflow", {
+								...(add.length > 0 ? { add } : {}),
+								...(change.length > 0 ? { change } : {}),
+							});
+							if (!r.ok) return after(r);
+							agentWorkflows.reload();
+							reload();
+							close();
+							const made = r.data.find((w) => !before.has(w.id) && w.documentId);
+							if (made?.documentId) navigate(docHref(made.documentId, true));
+							return null;
+						}
+						// Person follows: composite keys decode to the base event name (persons have no filter).
+						const add = save.events.map((key) => ({
+							event: (key.includes(":") ? key.split(":")[0] : key) as FollowEventName,
+						}));
 						const change = [...save.paused].map(([sid, p]) => ({ id: sid, paused: p }));
-						const r = await call("edit_user", { id: u.id, subscriptions: { add, change } });
+						const r = await call("edit_user", { id: u.id, follows: { add, change } });
 						if (!r.ok) return after(r);
 						reload();
 						close();
-						const made = r.data.subscriptions.find((s) => !before.has(s.id) && s.documentId);
-						if (agent && made?.documentId) navigate(docHref(made.documentId, true));
 						return null;
 					}}
 				/>
