@@ -329,7 +329,8 @@ describe("session handles — codex", () => {
 				selectedModel: HARNESS_TEST_MODELS.codex.model,
 			};
 
-			const handleP2 = await adapter.resumeSession?.(nativeId!, PHASE2_PROMPT, resumeConfig);
+			if (!nativeId) return;
+			const handleP2 = await adapter.resumeSession?.(nativeId, PHASE2_PROMPT, resumeConfig);
 			track(adapter, handleP2);
 			expect(handleP2, "codex: resumeSession must return a handle").toBeDefined();
 			if (!handleP2) return;
@@ -517,10 +518,13 @@ describe("session handles — opencode", () => {
 			const handleP1 = await adapter.startSession(configP1);
 			track(adapter, handleP1);
 			const { fullText: p1Full } = await drainEvents(adapter, handleP1);
+
+			// @lore: getNativeSessionId before stopSession — OpenCodeServeAdapter.finishSession deletes the session on stop, so the id is gone after
+			const nativeId = adapter.getNativeSessionId?.(handleP1);
+
 			const r1 = await adapter.stopSession(handleP1);
 			expect(r1.outcome).toBe("completed");
 
-			const nativeId = adapter.getNativeSessionId?.(handleP1);
 			expect(nativeId, "opencode: getNativeSessionId must return a session id").toBeTruthy();
 
 			expect(
@@ -534,7 +538,8 @@ describe("session handles — opencode", () => {
 				selectedModel: HARNESS_TEST_MODELS.opencode.model,
 			};
 
-			const handleP2 = await adapter.resumeSession?.(nativeId!, PHASE2_PROMPT, resumeConfig);
+			if (!nativeId) return;
+			const handleP2 = await adapter.resumeSession?.(nativeId, PHASE2_PROMPT, resumeConfig);
 			track(adapter, handleP2);
 			expect(handleP2, "resumeSession must return a handle").toBeDefined();
 			if (!handleP2) return;
