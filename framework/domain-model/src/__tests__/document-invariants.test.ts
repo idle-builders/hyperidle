@@ -1,8 +1,6 @@
 /**
- * Pure invariant unit tests for the document module's declarations —
- * `editDocumentInvariants`, `searchDocumentsInvariants`, `documentAs` and
- * `canReadDocument`. Exact equality on `problems[0].code`, never
- * `toContain` — a past retro found tests asserted too loosely to fail.
+ * Pure invariant unit tests for `editDocumentInvariants`, `searchDocumentsInvariants`,
+ * `documentAs`, and `canReadDocument`. Exact equality on `problems[0].code`.
  */
 
 import { describe, expect, it } from "vitest";
@@ -75,7 +73,7 @@ describe("editDocumentInvariants", () => {
 		expect(problems[0]?.code).toBe("memory_has_parent");
 	});
 
-	it("memory_needs_ordinary_slot: as:'document', scopeKind:'user', no parent, slot:'skill' — review-found defect: this shape derives as 'document' (the fix above) but reads as PUBLIC via canReadDocument's non-ordinary-slot exemption, contradicting the scope the caller asked for; refused outright rather than silently public or silently a memory", () => {
+	it("memory_needs_ordinary_slot: as:'document', scopeKind:'user', no parent, slot:'skill' — this shape derives as 'document' but reads as PUBLIC via canReadDocument's non-ordinary-slot exemption, contradicting the scope the caller asked for; refused outright rather than silently public or silently a memory", () => {
 		const problems = editDocumentInvariants(
 			{ as: "document", scopeKind: "user", slot: "skill", title: "Note" },
 			null,
@@ -124,7 +122,7 @@ describe("editDocumentInvariants", () => {
 		expect(problems[0]?.code).toBe("memory_needs_ordinary_slot");
 	});
 
-	it("memory_needs_ordinary_slot does NOT fire on a body-only edit of a row that is ALREADY in this shape — regression found live: an agent's identity document (scopeKind:'user', slot:'agent_file', no parent) predates this check, and editing only its body must keep working, the same way memoryInvariants never re-refuses a body-only edit of an existing memory", () => {
+	it("memory_needs_ordinary_slot does NOT fire on a body-only edit of a row that is ALREADY in this shape — an agent's identity document (scopeKind:'user', slot:'agent_file', no parent) predates this check, and editing only its body must keep working, the same way memoryInvariants never re-refuses a body-only edit of an existing memory", () => {
 		const prev = makeRow({
 			scopeKind: "user",
 			scopeId: "agent-1",
@@ -422,7 +420,7 @@ describe("searchDocumentsInvariants", () => {
 // ---------------------------------------------------------------------------
 
 describe("combined cases (pure half)", () => {
-	it("case 1f: a memory can never be in the tree — refused by memory_has_parent, which is what makes the cascade walk safe", () => {
+	it("a memory can never be in the tree — refused by memory_has_parent, which is what makes the cascade walk safe", () => {
 		const problems = editDocumentInvariants(
 			{ as: "memory", parent: { kind: "document", id: "p1" }, title: "Note" },
 			null,
@@ -431,7 +429,7 @@ describe("combined cases (pure half)", () => {
 		expect(problems[0]?.code).toBe("memory_has_parent");
 	});
 
-	it("case 2: a move of a slotted document is refused by slotted_document_cannot_move before forbidden_parent_kind is ever consulted", () => {
+	it("a move of a slotted document is refused by slotted_document_cannot_move before forbidden_parent_kind is ever consulted", () => {
 		const prev = makeRow({ slot: "prompt" });
 		// `internal: true` — a subscription parent is internal-only
 		// (`forbidden_parent_kind`); this case is about slotted_document_cannot_move firing
@@ -445,7 +443,7 @@ describe("combined cases (pure half)", () => {
 		expect(problems.map((p) => p.code)).not.toContain("slot_taken");
 	});
 
-	it("case 5: memory + slot on create raises no problem — the forcing is silent", () => {
+	it("memory + slot on create raises no problem — the forcing is silent", () => {
 		const problems = editDocumentInvariants(
 			{ as: "memory", slot: "skill", title: "Note" },
 			null,
@@ -472,11 +470,11 @@ describe("documentAs — the read-side derivation", () => {
 		expect(documentAs({ parentKind: null, scopeKind: "user", slot: "ordinary" })).toBe("memory");
 	});
 
-	it("a user-scoped, parentless, non-ordinary-slot row is a document, not a memory — review-found defect: `documentAs` must agree with `canReadDocument`, which exempts a non-ordinary slot from the privacy check regardless of scope; a memory that were public would be a lie about what the Memories filter shows", () => {
+	it("a user-scoped, parentless, non-ordinary-slot row is a document, not a memory — `documentAs` must agree with `canReadDocument`, which exempts a non-ordinary slot from the privacy check regardless of scope; a memory that were public would be a lie about what the Memories filter shows", () => {
 		expect(documentAs({ parentKind: null, scopeKind: "user", slot: "skill" })).toBe("document");
 	});
 
-	it("a user-scoped row WITH a parent is a private document, not a memory — founder decision, gate-walk finding: a note in the tree is not the same thing as a memory", () => {
+	it("a user-scoped row WITH a parent is a private document, not a memory — a note in the tree is not the same thing as a memory", () => {
 		expect(documentAs({ parentKind: "document", scopeKind: "user", slot: "ordinary" })).toBe(
 			"document",
 		);

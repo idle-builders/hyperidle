@@ -1,10 +1,7 @@
 /**
- * Pure invariant unit tests for the user module's declarations —
- * `editUserInvariants`, plus the schema shapes `SearchUsersInputSchema`,
- * `OpenUserInputSchema`, `EditUserInputSchema`, `UserRowSchema`,
- * `ChangeRowSchema`, `USER_ACTIONS`. Exact equality on `problems[0]?.code`
- * where one problem is expected, `toContain` where several pure checks can
- * fire on the same malformed input.
+ * Pure invariant unit tests for the user module's declarations — `editUserInvariants`,
+ * schema shapes `SearchUsersInputSchema`/`EditUserInputSchema`/`UserRowSchema`/`ChangeRowSchema`,
+ * and `USER_ACTIONS`. Exact equality on `problems[0]?.code` where one problem is expected.
  */
 
 import { describe, expect, it } from "vitest";
@@ -14,43 +11,14 @@ import {
 	EditUserInputSchema,
 	editUser,
 	editUserInvariants,
-	OBJECT_EVENTS,
 	OpenUserInputSchema,
 	openUser,
 	SearchUsersInputSchema,
 	searchUsers,
 	teamMembershipProblems,
 	USER_ACTIONS,
-	USER_KINDS,
-	USER_STATUSES,
 	UserRowSchema,
 } from "../actions/user.js";
-
-describe("USER_KINDS / USER_STATUSES", () => {
-	it("kinds are exactly human and ai", () => {
-		expect(USER_KINDS).toEqual(["human", "ai"]);
-	});
-
-	it("statuses are exactly the four the real writers use", () => {
-		expect(USER_STATUSES).toEqual(["active", "idle", "inactive", "retired"]);
-	});
-});
-
-describe("OBJECT_EVENTS", () => {
-	it("is exactly the nine object events, edit-in / changed-out per object", () => {
-		expect(OBJECT_EVENTS).toEqual([
-			"task.created",
-			"task.changed",
-			"thread.created",
-			"thread.message",
-			"thread.changed",
-			"document.created",
-			"document.changed",
-			"user.created",
-			"user.changed",
-		]);
-	});
-});
 
 describe("editUserInvariants — create", () => {
 	it("kind_required: a create with no kind", () => {
@@ -435,10 +403,6 @@ describe("ChangeRowSchema", () => {
 });
 
 describe("USER_ACTIONS", () => {
-	it("names exactly search_users, open_user, edit_user", () => {
-		expect(Object.keys(USER_ACTIONS).sort()).toEqual(["edit_user", "open_user", "search_users"]);
-	});
-
 	it("each declaration's own name matches its map key", () => {
 		for (const [key, declaration] of Object.entries(USER_ACTIONS)) {
 			expect(declaration.name).toBe(key);

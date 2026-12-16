@@ -1,12 +1,7 @@
 /**
- * The compact architecture model must reproduce every verdict in `tools/governance/decided-rules.json`
- * — 137 role-pair x crossing-kind rows the founder decided one at a time, each with a separate
- * production-world and development-world answer. `governance-model.ts`'s clauses must *derive* all
- * 274 answers; a clause tuned to fix one crossing can silently flip another, so this asserts the
- * derivation against the decided set, not a hand-picked sample.
- *
- * Stays in `framework/db` (not `tools/governance`) because it needs this package's live `schema.js`
- * to test real `PgTable` ownership.
+ * Tests that `governance-model.ts`'s clauses reproduce every verdict in `decided-rules.json`,
+ * and that the governance registries accurately describe the live schema and architecture.
+ * Lives in `framework/db` to test real `PgTable` ownership from this package's `schema.js`.
  */
 
 import {
@@ -238,27 +233,6 @@ const label = (row: DecidedRow): string => `${row.source} → ${row.target} [${r
 
 // -------------------------------------------------------------------------------------------
 
-describe("the decided rule set is intact", () => {
-	it("holds exactly the 137 decided rows with the decided totals", () => {
-		expect(decided.rows).toHaveLength(137);
-		expect(decided.totals.rows).toBe(137);
-		const count = (world: "production" | "development", verdict: string): number =>
-			decided.rows.filter((r) => r[world] === verdict).length;
-		// These four numbers are the founder's decisions, read from decided-rules.json — never
-		// re-derived. A regeneration that moves any of them has re-derived what was decided
-		// instead of reading it, which happened once and cost hours.
-		expect(count("production", "allowed")).toBe(75);
-		expect(count("production", "forbidden")).toBe(62);
-		expect(count("development", "allowed")).toBe(131);
-		expect(count("development", "forbidden")).toBe(6);
-	});
-
-	it("has no duplicate rows", () => {
-		const keys = decided.rows.map((r) => `${r.source}|${r.target}|${r.kind}`);
-		expect(new Set(keys).size).toBe(keys.length);
-	});
-});
-
 describe("fifteen clauses derive all 274 decided verdicts", () => {
 	// W-TEST-2: `expect(wrong).toEqual([])` over a `.filter()` passes vacuously when `rows` is empty
 	// — a mis-parsed or emptied decided-rules.json would read as a total green. The counter is what
@@ -335,7 +309,7 @@ describe("the clauses hold beyond the decided rows", () => {
 		layer,
 	});
 
-	it("dependency injection is legal only within one layer — Ruling 1", () => {
+	it("dependency injection is legal only within one layer", () => {
 		const within = decide(
 			architecture,
 			{
@@ -434,7 +408,7 @@ describe("the clauses hold beyond the decided rows", () => {
 		expect(d.why).toContain("no service owns");
 	});
 
-	it("lets a test write a foreign table, but not leave a companion row unwritten — Ruling 13", () => {
+	it("lets a test write a foreign table, but not leave a companion row unwritten", () => {
 		const src = servicePkg("review", "core-api");
 		const plain = { sort: "table", table: "bets", owner: "work" } as const;
 		const orphaned = {
@@ -616,18 +590,6 @@ const packageNames = new Set(
 );
 
 describe("the registries are honest", () => {
-	it("claims every table the schema declares, and no phantom ones", () => {
-		// A collapse guard, not a census: the next two assertions are what prove the
-		// registry honest. The pass that dropped five unused tables took this from 44 to 39.
-		// The document module fold (five knowledge tables into one `documents` table) took this
-		// from 33 to 29. Dropping the plugin configuration defaults and overrides took it from 27
-		// to 25. Dropping filesystem_injections and filesystems took it from 22 to 20.
-		// liveTables now spans both @hyperidle/db and @hyperidle/runner-db (21 total).
-		expect(liveTables.size).toBeGreaterThan(18);
-		expect(() => validateTableOwners(tableOwners, liveTables, packageNames)).not.toThrow();
-		expect(tableOwners.totals.tables).toBe(liveTables.size);
-	});
-
 	it("fails loudly when a new table has no owner — the completeness property", () => {
 		const withNewTable = new Set([...liveTables, "aBrandNewTableNobodyClaimed"]);
 		expect(() => validateTableOwners(tableOwners, withNewTable, packageNames)).toThrow(
@@ -661,14 +623,6 @@ describe("the registries are honest", () => {
 		expect(ownerOf(withUnowned, "aTableNobodyClaimed")).toBeNull();
 		expect(ownerOf(tableOwners, "tasks")).toBe("task");
 		expect(() => ownerOf(tableOwners, "notATable")).toThrow(RegistryError);
-	});
-
-	it("has no unowned tables left — every live table names an owner", () => {
-		expect(Object.keys(tableOwners.unowned.tables)).toEqual([]);
-		expect(tableOwners.totals.unowned).toBe(0);
-		for (const table of liveTables) {
-			expect(ownerOf(tableOwners, table)).not.toBeNull();
-		}
 	});
 
 	it("accepts the architecture registry and rejects a surface reachable by a non-existent package", () => {

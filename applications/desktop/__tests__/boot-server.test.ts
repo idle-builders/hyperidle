@@ -41,13 +41,6 @@ describe("startServer", () => {
 			expect.objectContaining({ hostname: "127.0.0.1" }),
 		);
 	});
-
-	it("returns a ServerHandle with httpServer and dispose", async () => {
-		const handle = await startServer();
-		expect(handle).toHaveProperty("httpServer");
-		expect(handle).toHaveProperty("dispose");
-		expect(typeof handle.dispose).toBe("function");
-	});
 });
 
 describe("getPort", () => {

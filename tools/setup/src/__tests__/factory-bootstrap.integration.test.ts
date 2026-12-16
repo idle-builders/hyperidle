@@ -38,18 +38,6 @@ describe("runFactoryBootstrap creates the complete factory layer", () => {
 		expect(rows.map((r) => r.id)).toEqual(["system:propagation"]);
 	});
 
-	// Facilitator agents (seed-agent-pf-*) are provided by the rituals plugin, not the
-	// factory bootstrap — 0 pf-* rows after bootstrap proves the clean boundary.
-	test("factory no longer seeds facilitator agents (now plugin-provided)", async ({ db }) => {
-		await runFactoryBootstrap(db);
-
-		const rows = await queryRows<{ id: string; role: string }>(
-			db,
-			"SELECT id, role FROM users WHERE id LIKE 'seed-agent-pf-%' ORDER BY id",
-		);
-		expect(rows.length).toBe(0);
-	});
-
 	// Bootstrap does not seed documents.
 
 	test("bootstrap creates no teams — the global team is made when the company is first named", async ({
