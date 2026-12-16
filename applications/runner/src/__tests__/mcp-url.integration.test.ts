@@ -1,51 +1,31 @@
-/**
- * Integration test: the MCP bridge URL written into agent config files
- * (`.cursor/mcp.json`, `opencode.json`, `.claude/return-check.sh`) is
- * `${mcpBaseUrl}/api/mcp/${token}`.  The bridge HTTP server must serve that
- * route — not a 404.
- *
- * This test replicates the bridge-server setup that runner/index.ts does and
- * proves the URL is reachable.  Proves RED before the /api prefix is added to
- * the mount.
- */
+/** The MCP bridge URL written into agent config files is served by the runner's own bridge. */
 
-import * as net from "node:net";
-import { type ServerType, serve } from "@hono/node-server";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { bootAgentExecution } from "@hyperidle/agent-execution";
-import { Hono } from "hono";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resolveFreePort, startRunner } from "../index.js";
+import { makeCorePgDb, startTestServer } from "./agent-runner-test-support.js";
 
-function getFreePort(): Promise<number> {
-	return new Promise((resolve, reject) => {
-		const probe = net.createServer();
-		probe.once("error", reject);
-		probe.listen(0, "127.0.0.1", () => {
-			const addr = probe.address();
-			if (!addr || typeof addr === "string") {
-				probe.close(() => reject(new Error("could not determine free port")));
-				return;
-			}
-			const { port } = addr;
-			probe.close(() => resolve(port));
-		});
-	});
-}
+let tempDataDir: string;
 
-let bridgeServer: ServerType | null = null;
-afterEach(async () => {
-	if (bridgeServer) {
-		await new Promise<void>((resolve) => bridgeServer?.close(() => resolve()));
-		bridgeServer = null;
-	}
+beforeEach(() => {
+	tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-mcp-url-"));
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	fs.rmSync(tempDataDir, { recursive: true, force: true });
 });
 
 describe("runner MCP bridge URL", () => {
-	test("URL written to agent config files is reachable at /api/mcp/:token (not 404)", async () => {
-		const port = await getFreePort();
-		const mcpBaseUrl = `http://127.0.0.1:${port}`;
-
+	test("the URL an agent is given reaches the runner's bridge, and so does its return-status hook", async () => {
+		const dbHandle = await makeCorePgDb(tempDataDir);
+		const server = await startTestServer(dbHandle.db);
+		const mcpPort = await resolveFreePort();
 		const execution = await bootAgentExecution({
-			mcpBaseUrl,
+			mcpBaseUrl: `http://127.0.0.1:${mcpPort}`,
 			discoveryDeps: { run: async () => ({ stdout: "", stderr: "not found", exitCode: 1 }) },
 			availabilityDeps: {
 				whichFn: async () => {
@@ -53,26 +33,14 @@ describe("runner MCP bridge URL", () => {
 				},
 			},
 		});
-
-		// Replicates runner/index.ts: mount the MCP router under /api so URLs
-		// written to config files (${mcpBaseUrl}/api/mcp/:token) are reachable.
-		const bridgeApp = new Hono();
-		const bridgeApi = new Hono();
-		execution.mountMcpRouter(bridgeApi);
-		bridgeApp.route("/api", bridgeApi);
-
-		bridgeServer = serve({ fetch: bridgeApp.fetch, port, hostname: "127.0.0.1" });
-		await new Promise<void>((resolve, reject) => {
-			if (bridgeServer?.listening) {
-				resolve();
-				return;
-			}
-			bridgeServer?.once("listening", resolve);
-			bridgeServer?.once("error", reject);
+		const runner = await startRunner({
+			serverUrl: server.url,
+			personKey: "unused-person-key",
+			dataDir: tempDataDir,
+			agentExecution: execution,
+			mcpPort,
 		});
-
 		try {
-			// Open a bridge session — returns the URL that is written into every config file.
 			const { url, token } = await execution.adapters.harnessRuntime.openMcpBridge({
 				sessionId: "mcp-url-test",
 				toolRegistry: {
@@ -86,9 +54,7 @@ describe("runner MCP bridge URL", () => {
 				},
 			});
 
-			// url = "${mcpBaseUrl}/api/mcp/${token}" — the path agents dial.
-			// Before the fix: bridgeApp serves /mcp/:token (no /api prefix) → 404.
-			const mcpRes = await fetch(url, {
+			const initialize = await fetch(url, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
@@ -102,18 +68,17 @@ describe("runner MCP bridge URL", () => {
 					},
 				}),
 			});
-			expect(mcpRes.status).not.toBe(404);
-
-			// return-status must also be reachable (hook scripts POST here).
-			const rsRes = await fetch(`${url}/return-status`, {
+			const returnStatus = await fetch(`${url}/return-status`, {
 				method: "POST",
 				headers: { Authorization: `Bearer ${token}` },
 			});
-			expect(rsRes.status).not.toBe(404);
+			expect([initialize.status, returnStatus.status]).not.toContain(404);
 
 			await execution.adapters.harnessRuntime.closeMcpBridge(token);
 		} finally {
-			execution.dispose();
+			await runner.stop();
+			await server.dispose();
+			await dbHandle.close();
 		}
-	}, 10_000);
+	}, 15_000);
 });
