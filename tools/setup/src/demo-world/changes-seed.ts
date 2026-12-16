@@ -150,7 +150,7 @@ export async function seedChanges(db: HyperIdleDb, clock: DemoClock): Promise<vo
 				.values({
 					id: `${FOUNDER_ID}:${spec.id}`,
 					userId: FOUNDER_ID,
-					reason: "subscription",
+					reason: "follow",
 					key: `change:${spec.id}`,
 					changeId: spec.id,
 					objectId: spec.objectId,

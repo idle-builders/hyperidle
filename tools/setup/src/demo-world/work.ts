@@ -11,7 +11,7 @@
  * follows the trials task, since he started it.
  */
 
-import { documents, type HyperIdleDb, subscriptions, tasks } from "@hyperidle/db";
+import { documents, follows, type HyperIdleDb, tasks } from "@hyperidle/db";
 import type { ReviewPart, TaskState } from "@hyperidle/domain-model";
 import { PICKER_SKETCH } from "./apps.js";
 import {
@@ -1027,15 +1027,13 @@ export async function seedWork(db: HyperIdleDb, clock: DemoClock): Promise<void>
 
 	// Finn started the trials task, and a person follows what they start.
 	await db
-		.insert(subscriptions)
+		.insert(follows)
 		.values({
-			id: "demo-sub-follow-trials",
+			id: "demo-follow-trials",
 			userId: FOUNDER_ID,
 			event: "task.changed",
 			objectId: TASK_TRIALS,
-			schedule: null,
 			paused: false,
-			nextRunAt: null,
 			createdAt: clock.daysAgo(14),
 			updatedAt: clock.daysAgo(14),
 		})

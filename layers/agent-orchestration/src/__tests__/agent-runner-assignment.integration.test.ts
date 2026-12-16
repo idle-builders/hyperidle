@@ -108,7 +108,7 @@ function buildDoor(): AgentRunnerDeps["door"] {
 							edges: [],
 						},
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});
@@ -124,7 +124,7 @@ function buildDoor(): AgentRunnerDeps["door"] {
 						key: `key-for-${id}`,
 						user: agents.find((a) => a.id === id) ?? agents[0],
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});
@@ -196,7 +196,7 @@ describe("task run assignment", () => {
 				if (action === "open_user" && key === runKey) {
 					const data = {
 						user: run,
-						subscriptions: [],
+						follows: [],
 						documentIds: [],
 						inbox: [{ id: "run-inbox", reason, objectId: taskId }],
 					};
@@ -282,7 +282,7 @@ describe("task run assignment", () => {
 						ok: true,
 						data: {
 							user: run,
-							subscriptions: [],
+							follows: [],
 							documentIds: [],
 							inbox: [{ id: "codex-inbox", reason: "task_run", objectId: taskId }],
 						} as O,
@@ -377,7 +377,7 @@ test("a task run carries the newest handover notes the server holds for the task
 			const answers: Record<string, unknown> = {
 				open_user: {
 					user: run,
-					subscriptions: [],
+					follows: [],
 					documentIds: [],
 					inbox: [{ id: "notes-inbox", reason: "task_run", objectId: taskId }],
 				},

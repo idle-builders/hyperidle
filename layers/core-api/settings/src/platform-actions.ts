@@ -93,12 +93,14 @@ type EditDocumentRunFn = (
 ) => Promise<ActionResult<DocumentView>>;
 
 /**
- * A plugin's own subscription trigger, as `edit_plugin` writes it: exactly
+ * A plugin's own workflow trigger, as `edit_plugin` writes it: exactly
  * one of `event`/`schedule` (`subscriptions_trigger_ck`, migration 0088).
  */
-export interface NewPlatformSubscription {
+export interface NewPlatformWorkflow {
 	readonly id: string;
-	readonly userId: string;
+	readonly teamId: string;
+	readonly name: string;
+	readonly agentId: string;
 	readonly event: string | null;
 	readonly schedule: string | null;
 	readonly createdAt: string;
@@ -107,7 +109,7 @@ export interface NewPlatformSubscription {
 /**
  * The platform module's outward-facing deps. Everything
  * outside `@hyperidle/settings`'s own three tables arrives here: an agent is
- * a `users` row, a subscription is a `subscriptions` row, a document
+ * a `users` row, a workflow is a `workflows` row, a document
  * write/read goes through the composed `edit_document`/`search_documents`
  * runners — this package may import neither `@hyperidle/user` nor the
  * layer's own document composition, so the layer's `compose.ts` binds each
@@ -136,10 +138,10 @@ export interface PlatformActionsDeps {
 			},
 		): Promise<void>;
 	};
-	readonly subscriptions: {
+	readonly workflows: {
 		insert(
 			exec: WriteExecutor,
-			values: NewPlatformSubscription,
+			values: NewPlatformWorkflow,
 			opts?: { readonly onConflictDoNothing?: boolean },
 		): Promise<void>;
 		setLive(exec: WriteExecutor, ids: readonly string[], live: boolean): Promise<void>;
@@ -246,15 +248,15 @@ interface ContributedDocumentSpec {
 	readonly discipline?: string | null;
 }
 
-// Make a plugin's agent/subscription contributions live or not. Document half is separate (editDocument has its own transaction).
+// Make a plugin's agent/workflow contributions live or not. Document half is separate (editDocument has its own transaction).
 async function setNonDocumentContributionsLive(
 	deps: PlatformActionsDeps,
 	exec: WriteExecutor,
-	ids: { readonly agentIds: readonly string[]; readonly subscriptionIds: readonly string[] },
+	ids: { readonly agentIds: readonly string[]; readonly workflowIds: readonly string[] },
 	live: boolean,
 ): Promise<void> {
 	await deps.agents.setStatus(exec, ids.agentIds, live ? "active" : "inactive");
-	await deps.subscriptions.setLive(exec, ids.subscriptionIds, live);
+	await deps.workflows.setLive(exec, ids.workflowIds, live);
 }
 
 /**
@@ -364,12 +366,12 @@ async function describeContributions(
 		contributions.filter((c) => c.kind === kind).map((c) => c.entityId);
 
 	const agentIds = idsOf("agent");
-	const subscriptionIds = idsOf("subscription");
+	const workflowIds = idsOf("workflow");
 	const documentIds = idsOf("document");
 
-	const [agents, subscriptionRows, documentsResult] = await Promise.all([
+	const [agents, workflowRows, documentsResult] = await Promise.all([
 		agentIds.length > 0 ? deps.agents.list(ctx.db, agentIds) : Promise.resolve([]),
-		Promise.all(subscriptionIds.map((id) => deps.subscriptions.get(ctx.db, id))),
+		Promise.all(workflowIds.map((id) => deps.workflows.get(ctx.db, id))),
 		documentIds.length > 0
 			? deps.searchDocuments(ctx, { ids: documentIds })
 			: Promise.resolve({ ok: true as const, data: [] as readonly DocumentRow[] }),
@@ -377,11 +379,11 @@ async function describeContributions(
 
 	const facts = new Map<string, ContributionFacts>();
 	for (const a of agents) facts.set(a.id, { label: a.name, slot: null, agentId: null });
-	const agentOfSubscription = new Map<string, string>();
-	subscriptionIds.forEach((id, i) => {
-		const r = subscriptionRows[i];
+	const agentOfWorkflow = new Map<string, string>();
+	workflowIds.forEach((id, i) => {
+		const r = workflowRows[i];
 		if (!r) return;
-		agentOfSubscription.set(id, r.userId);
+		agentOfWorkflow.set(id, r.userId);
 		facts.set(id, { label: r.label, slot: null, agentId: r.userId });
 	});
 	if (documentsResult.ok) {
@@ -389,12 +391,12 @@ async function describeContributions(
 			const agentId =
 				d.parentKind === "agent"
 					? d.parentId
-					: d.parentKind === "subscription" && d.parentId
-						? (agentOfSubscription.get(d.parentId) ?? null)
+					: d.parentKind === "workflow" && d.parentId
+						? (agentOfWorkflow.get(d.parentId) ?? null)
 						: null;
 			facts.set(d.id, { label: d.title, slot: d.slot, agentId });
-			// A reason is called what its prompt is called; its trigger is only the fallback.
-			const reason = d.parentKind === "subscription" && d.parentId ? facts.get(d.parentId) : null;
+			// A workflow's prompt is called what its document is called; its trigger is only the fallback.
+			const reason = d.parentKind === "workflow" && d.parentId ? facts.get(d.parentId) : null;
 			if (reason && d.parentId) facts.set(d.parentId, { ...reason, label: d.title });
 		}
 	}
@@ -424,9 +426,9 @@ function readPluginDocumentSource(
 			const agentDbId = agentItemId(pluginName, agent.id, scopeKind, scopeId);
 			if (`ki_af_${agentDbId}` === documentId) return agent.identity;
 		}
-		for (const subscription of parsed.manifest.subscriptions) {
-			const subscriptionDbId = subscriptionItemId(pluginName, subscription.id, scopeKind, scopeId);
-			if (`ki_rp_${subscriptionDbId}` === documentId) return subscription.prompt ?? null;
+		for (const workflow of parsed.manifest.workflows) {
+			const subscriptionDbId = subscriptionItemId(pluginName, workflow.id, scopeKind, scopeId);
+			if (`ki_rp_${subscriptionDbId}` === documentId) return workflow.prompt ?? null;
 		}
 	}
 	return null;
@@ -442,7 +444,7 @@ async function restoreAgentOrReason(
 	deps: PlatformActionsDeps,
 	plugin: InstalledPlugin,
 	installPath: string,
-	kind: "agent" | "subscription",
+	kind: "agent" | "workflow",
 	entityId: string,
 ): Promise<boolean> {
 	const parsed = parsePluginManifest(installPath);
@@ -460,13 +462,13 @@ async function restoreAgentOrReason(
 		});
 		return true;
 	}
-	const reason = parsed.manifest.subscriptions.find(
+	const workflow = parsed.manifest.workflows.find(
 		(r) => subscriptionItemId(plugin.name, r.id, scopeKind, scopeId) === entityId,
 	);
-	if (!reason) return false;
-	await deps.subscriptions.restore(ctx.db, entityId, {
-		event: reason.event,
-		schedule: reason.schedule,
+	if (!workflow) return false;
+	await deps.workflows.restore(ctx.db, entityId, {
+		event: workflow.event,
+		schedule: workflow.schedule,
 		paused: plugin.state !== "enabled",
 	});
 	return true;
@@ -474,7 +476,7 @@ async function restoreAgentOrReason(
 
 // ---------------------------------------------------------------------------
 // The contributions view — the MCP servers in the install's `mcp.json`, then
-// the registry's rows (agents, subscriptions, documents).
+// the registry's rows (agents, workflows, documents).
 // ---------------------------------------------------------------------------
 
 async function pluginContributionsView(
@@ -621,10 +623,10 @@ async function installRun(
 	});
 	if (!result.ok) return problem("install_failed", result.reason);
 
-	const { plugin, skills, agents, subscriptions, scopeKind, scopeId, installTs } = result;
+	const { plugin, skills, agents, workflows, scopeKind, scopeId, installTs } = result;
 
 	const agentIds: string[] = [];
-	const subscriptionIds: string[] = [];
+	const workflowIds: string[] = [];
 	const documentSpecs: ContributedDocumentSpec[] = [];
 
 	for (const skill of skills) {
@@ -658,21 +660,16 @@ async function installRun(
 		}
 	}
 
-	for (const subscriptionSpec of subscriptions) {
-		const subscriptionDbId = subscriptionItemId(
-			plugin.name,
-			subscriptionSpec.id,
-			scopeKind,
-			scopeId,
-		);
-		subscriptionIds.push(subscriptionDbId);
-		if (subscriptionSpec.prompt) {
+	for (const workflowSpec of workflows) {
+		const subscriptionDbId = subscriptionItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
+		workflowIds.push(subscriptionDbId);
+		if (workflowSpec.prompt) {
 			documentSpecs.push({
 				id: `ki_rp_${subscriptionDbId}`,
-				title: subscriptionSpec.name || "Subscription",
-				body: subscriptionSpec.prompt,
+				title: workflowSpec.name || "Workflow",
+				body: workflowSpec.prompt,
 				slot: "prompt",
-				parentKind: "subscription",
+				parentKind: "workflow",
 				parentId: subscriptionDbId,
 				scopeKind: scopeKind as ScopeKind,
 				scopeId,
@@ -680,7 +677,7 @@ async function installRun(
 		}
 	}
 
-	// Phase 1 — agents and subscriptions materialize, in ONE transaction.
+	// Phase 1 — agents and workflows materialize, in ONE transaction.
 	await ctx.db.transaction(async (tx) => {
 		for (const agentSpec of agents) {
 			const dbId = agentItemId(plugin.name, agentSpec.id, scopeKind, scopeId);
@@ -703,28 +700,25 @@ async function installRun(
 			);
 		}
 
-		for (const subscriptionSpec of subscriptions) {
-			const subscriptionDbId = subscriptionItemId(
-				plugin.name,
-				subscriptionSpec.id,
-				scopeKind,
-				scopeId,
-			);
-			const agentDbId = agentItemId(plugin.name, subscriptionSpec.agentId, scopeKind, scopeId);
-			await deps.subscriptions.insert(
+		for (const workflowSpec of workflows) {
+			const subscriptionDbId = subscriptionItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
+			const agentDbId = agentItemId(plugin.name, workflowSpec.agentId, scopeKind, scopeId);
+			await deps.workflows.insert(
 				tx,
 				{
 					id: subscriptionDbId,
-					userId: agentDbId,
-					event: subscriptionSpec.event,
-					schedule: subscriptionSpec.schedule,
+					teamId: scopeId,
+					name: workflowSpec.name,
+					agentId: agentDbId,
+					event: workflowSpec.event,
+					schedule: workflowSpec.schedule,
 					createdAt: installTs,
 				},
 				{ onConflictDoNothing: true },
 			);
 		}
 
-		await setNonDocumentContributionsLive(deps, tx, { agentIds, subscriptionIds }, true);
+		await setNonDocumentContributionsLive(deps, tx, { agentIds, workflowIds }, true);
 	});
 
 	// Phase 2 — after that transaction commits: the plugin's documents,
@@ -739,7 +733,7 @@ async function installRun(
 	await ctx.db.transaction(async (tx) => {
 		for (const [kind, ids] of [
 			["agent", agentIds],
-			["subscription", subscriptionIds],
+			["workflow", workflowIds],
 			["document", documentIds],
 		] as const) {
 			for (const entityId of ids) {
@@ -751,7 +745,7 @@ async function installRun(
 				keepEntityIds: ids,
 			});
 			if (kind === "document") staleDocumentIds = stale;
-			if (kind === "subscription") await deps.subscriptions.remove(tx, stale);
+			if (kind === "workflow") await deps.workflows.remove(tx, stale);
 			if (kind === "agent") await deps.agents.setStatus(tx, stale, "inactive");
 		}
 	});
@@ -777,14 +771,14 @@ async function stateRun(
 	if (state === "enabled") await enablePlugin(ctx.db, id, ctx.now);
 	else await disablePlugin(ctx.db, id, ctx.now);
 
-	const [agentIds, subscriptionIds, documentIds] = await Promise.all([
+	const [agentIds, workflowIds, documentIds] = await Promise.all([
 		contributedEntityIds(ctx.db, id, "agent"),
-		contributedEntityIds(ctx.db, id, "subscription"),
+		contributedEntityIds(ctx.db, id, "workflow"),
 		contributedEntityIds(ctx.db, id, "document"),
 	]);
 	const live = state === "enabled";
 	await ctx.db.transaction(async (tx) => {
-		await setNonDocumentContributionsLive(deps, tx, { agentIds, subscriptionIds }, live);
+		await setNonDocumentContributionsLive(deps, tx, { agentIds, workflowIds }, live);
 	});
 	await setContributedDocumentsLive(internalCtx(ctx), deps, documentIds, live);
 
@@ -806,13 +800,13 @@ async function removeRun(
 
 	await removePlugin(ctx.db, id, ctx.now);
 
-	const [agentIds, subscriptionIds, documentIds] = await Promise.all([
+	const [agentIds, workflowIds, documentIds] = await Promise.all([
 		contributedEntityIds(ctx.db, id, "agent"),
-		contributedEntityIds(ctx.db, id, "subscription"),
+		contributedEntityIds(ctx.db, id, "workflow"),
 		contributedEntityIds(ctx.db, id, "document"),
 	]);
 	await ctx.db.transaction(async (tx) => {
-		await setNonDocumentContributionsLive(deps, tx, { agentIds, subscriptionIds }, false);
+		await setNonDocumentContributionsLive(deps, tx, { agentIds, workflowIds }, false);
 	});
 	await setContributedDocumentsLive(internalCtx(ctx), deps, documentIds, false);
 
@@ -923,10 +917,10 @@ function manifestAdds(manifest: PluginManifest, path: string): PluginAddView[] {
 				: [add("document", `${a.name} — identity`, { slot: "agent_file", agent: a.name })]),
 		]),
 		...manifest.skills.map((k) => add("document", k.dirName, { slot: "skill" })),
-		...manifest.subscriptions.flatMap((r) => {
+		...manifest.workflows.flatMap((r) => {
 			const agent = nameOf.get(r.agentId) ?? null;
 			return [
-				add("subscription", r.name, { agent }),
+				add("workflow", r.name, { agent }),
 				...(r.prompt ? [add("document", r.name, { slot: "prompt", agent })] : []),
 			];
 		}),

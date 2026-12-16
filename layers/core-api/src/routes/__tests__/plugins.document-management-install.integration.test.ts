@@ -12,7 +12,7 @@
 import { cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { documents, type HyperIdleDb, subscriptions, teams, users, userTeams } from "@hyperidle/db";
+import { documents, type HyperIdleDb, teams, users, userTeams, workflows } from "@hyperidle/db";
 import type { DocumentRow } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import { agentItemId, skillItemId, subscriptionItemId } from "@hyperidle/settings";
@@ -160,12 +160,9 @@ describe("document-management plugin install", () => {
 		const decayId = subscriptionItemId(PLUGIN_ID, "document-decay", "team", T);
 		const promotionId = subscriptionItemId(PLUGIN_ID, "document-triage", "team", T);
 		const retroId = subscriptionItemId(PLUGIN_ID, "post-task-retro", "team", T);
-		const [decay] = await db.select().from(subscriptions).where(eq(subscriptions.id, decayId));
-		const [promotion] = await db
-			.select()
-			.from(subscriptions)
-			.where(eq(subscriptions.id, promotionId));
-		const [retro] = await db.select().from(subscriptions).where(eq(subscriptions.id, retroId));
+		const [decay] = await db.select().from(workflows).where(eq(workflows.id, decayId));
+		const [promotion] = await db.select().from(workflows).where(eq(workflows.id, promotionId));
+		const [retro] = await db.select().from(workflows).where(eq(workflows.id, retroId));
 
 		expect(decay?.schedule).toBe("0 3 * * 0");
 		expect(promotion?.schedule).toBe("0 4 * * 0");
@@ -186,8 +183,8 @@ describe("document-management plugin install", () => {
 		const agentsAfter = await db.select().from(users).where(eq(users.id, agentId));
 		const subscriptionsAfter = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, [decayId, promotionId, retroId]));
+			.from(workflows)
+			.where(inArray(workflows.id, [decayId, promotionId, retroId]));
 		expect(agentsAfter).toHaveLength(1);
 		expect(subscriptionsAfter).toHaveLength(3);
 	});
@@ -277,14 +274,8 @@ describe("document-management plugin — team-scope isolation", () => {
 		const decayIdAlpha = subscriptionItemId(PLUGIN_ID, "document-decay", "team", "team-alpha");
 		const decayIdBeta = subscriptionItemId(PLUGIN_ID, "document-decay", "team", "team-beta");
 		expect(decayIdAlpha).not.toBe(decayIdBeta);
-		const decayRowsAlpha = await db
-			.select()
-			.from(subscriptions)
-			.where(eq(subscriptions.id, decayIdAlpha));
-		const decayRowsBeta = await db
-			.select()
-			.from(subscriptions)
-			.where(eq(subscriptions.id, decayIdBeta));
+		const decayRowsAlpha = await db.select().from(workflows).where(eq(workflows.id, decayIdAlpha));
+		const decayRowsBeta = await db.select().from(workflows).where(eq(workflows.id, decayIdBeta));
 		expect(decayRowsAlpha, "alpha keeps its own install").toHaveLength(1);
 		expect(decayRowsBeta, "beta has its own install").toHaveLength(1);
 

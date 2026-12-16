@@ -15,7 +15,6 @@ import {
 	type HyperIdleDb,
 	inbox,
 	messages,
-	subscriptions,
 	tasks,
 	teams,
 	users,
@@ -26,7 +25,7 @@ import {
 	applyRunnerMigrations,
 	createPgliteRunnerDb,
 } from "@hyperidle/runner-db";
-import { giveUserKey, startSubscriptionClock } from "@hyperidle/user";
+import { giveUserKey } from "@hyperidle/user";
 import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -197,43 +196,6 @@ describe("an agent acts on its inbox", () => {
 			expect(reply?.threadId).toBe(created.task.threadId);
 			const rows = await inboxOf(db, BUILDER);
 			expect(rows.map((r) => [r.reason, r.objectId])).toContainEqual(["task_run", created.task.id]);
-		});
-	}, 20_000);
-
-	test("a schedule firing is a row with no change, and the agent answers it", async () => {
-		await withWorld(answersPong, async (world, db) => {
-			await asPerson(world, "edit_user", {
-				id: BUILDER,
-				subscriptions: { add: [{ schedule: "0 9 * * *", prompt: "Say pong." }] },
-			});
-			await db
-				.update(subscriptions)
-				.set({ nextRunAt: new Date(Date.now() - 1_000).toISOString() })
-				.where(eq(subscriptions.userId, BUILDER));
-			// Clock writes the inbox row with no wsPush — no nudge is sent.
-			const clock = startSubscriptionClock(db, {}, { tickIntervalMs: 20 });
-			try {
-				// Wait for the row to appear, then start the runner so its startup
-				// sweep finds the unread row without needing a nudge.
-				await waitFor("subscription inbox row", async () => {
-					const rows = await inboxOf(db, BUILDER);
-					return rows.length > 0 ? rows : undefined;
-				});
-				clock.stop();
-				await world.runner.start();
-				await waitFor("Builder's reply to its schedule", async () => {
-					const found = await saidBy(db, BUILDER, "pong");
-					return found.length > 0 ? found : undefined;
-				});
-			} finally {
-				clock.stop();
-			}
-			const [row] = await inboxOf(db, BUILDER);
-			expect([row?.reason, row?.changeId, row?.readAt !== null]).toEqual([
-				"subscription",
-				null,
-				true,
-			]);
 		});
 	}, 20_000);
 

@@ -199,6 +199,9 @@ const LEGACY_EVENTS: readonly string[] = [
 const UNIMPLEMENTED_UI_ACTIONS: readonly string[] = [
 	// edit_session is runner-only: agents call it via the API, never the UI.
 	"edit_session",
+	// Phase A: workflow CRUD actions exist in the backend; the UI is Phase B.
+	"search_workflows",
+	"edit_workflow",
 ];
 
 /** Path to the event-bus vocabulary this rule's clause 4 reads. */

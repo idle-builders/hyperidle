@@ -95,7 +95,7 @@ describe("setting someone up", () => {
 		const { edit } = actionsOf();
 		const refused = await edit(
 			"finn",
-			{ id: "builder", subscriptions: { add: [{ event: "mention.of_me" }] } },
+			{ id: "builder", follows: { add: [{ event: "mention.of_me" }] } },
 			db,
 			eventBus,
 		);

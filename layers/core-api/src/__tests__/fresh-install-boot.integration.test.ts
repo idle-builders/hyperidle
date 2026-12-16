@@ -13,7 +13,7 @@
  * made in-process as nobody, as first start does, then the assistant and the
  * reads go through the HTTP door as that person.
  */
-import { documents, subscriptions, teams, users, userTeams } from "@hyperidle/db";
+import { documents, follows, teams, users, userTeams } from "@hyperidle/db";
 import {
 	OBJECT_EVENTS,
 	PERSON_REASONS,
@@ -134,12 +134,12 @@ describe("a fresh install", () => {
 		expect(everyone.map((u) => u.id).sort()).toEqual([personId, assistant?.id].sort());
 
 		const opened = await call<UserView>(app, "open_user", { id: assistant?.id });
-		expect(opened.subscriptions.map((s) => s.event).sort()).toEqual([...OBJECT_EVENTS].sort());
-		expect(opened.subscriptions.every((s) => s.documentId === null && !s.paused)).toBe(true);
+		expect(opened.follows.map((s) => s.event).sort()).toEqual([...OBJECT_EVENTS].sort());
+		expect(opened.follows.every((s) => !s.paused)).toBe(true);
 		expect(opened.documentIds).toEqual([]);
 
 		// The person is told about the four reasons; the assistant has the nine events.
-		const rows = await db.select().from(subscriptions);
+		const rows = await db.select().from(follows);
 		expect(rows.filter((r) => r.userId === assistant?.id)).toHaveLength(OBJECT_EVENTS.length);
 		expect(
 			rows

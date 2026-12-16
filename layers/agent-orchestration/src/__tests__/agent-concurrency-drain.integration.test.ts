@@ -120,18 +120,17 @@ async function seedRequest(
 	agentId: string,
 	status: "pending" | "running",
 	createdAt: string,
-	subscriptionId = `sub-${id}`,
 ): Promise<void> {
 	await db.insert(agentSessionRequests).values({
 		id,
-		sourceKind: "subscription",
+		sourceKind: "task",
 		sourceId: `fire-${id}`,
-		streamId: `subscription:fire-${id}`,
+		streamId: `task:fire-${id}`,
 		agentId,
 		teamId: TEAM,
-		promptMode: "subscription",
+		promptMode: "task",
 		idempotencyKey: id,
-		sourceCorrelationJson: JSON.stringify({ subscriptionId, teamId: TEAM }),
+		sourceCorrelationJson: JSON.stringify({ taskId: id, teamId: TEAM }),
 		payloadJson: JSON.stringify({
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: TEAM },
 		}),
@@ -162,14 +161,7 @@ describe("drain with one agent busy in a folder", () => {
 			const space = fs.mkdtempSync(path.join(os.tmpdir(), "concurrency-drain-space-"));
 			sandboxDirs.push(space);
 			await runnerDb.insert(agentRunConfig).values({ agentUserId: BUSY, spacePath: space });
-			await seedRequest(
-				runnerDb,
-				"busy-running",
-				BUSY,
-				"running",
-				"2026-10-01T00:00:00.000Z",
-				"sub-shared",
-			);
+			await seedRequest(runnerDb, "busy-running", BUSY, "running", "2026-10-01T00:00:00.000Z");
 			await runnerDb.insert(sessions).values({
 				id: "session-busy-running",
 				requestId: "busy-running",
@@ -180,14 +172,7 @@ describe("drain with one agent busy in a folder", () => {
 				sandboxSnapshot: path.join(space, "subscriptions", "sub-shared"),
 			});
 			// Oldest pending first: the busy agent's request for the same folder sits ahead of the idle one's.
-			await seedRequest(
-				runnerDb,
-				"busy-waiting",
-				BUSY,
-				"pending",
-				"2026-10-01T00:00:01.000Z",
-				"sub-shared",
-			);
+			await seedRequest(runnerDb, "busy-waiting", BUSY, "pending", "2026-10-01T00:00:01.000Z");
 			await seedRequest(runnerDb, "idle-new", IDLE, "pending", "2026-10-01T00:00:02.000Z");
 
 			// A request carries a session id only once admission let it run.

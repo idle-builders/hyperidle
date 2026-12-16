@@ -8,7 +8,7 @@
  * a recorder. The cascade over a narrowed scope's descendants (§6.6) is out
  * of scope here — B6b.
  */
-import { changes, documents, subscriptions } from "@hyperidle/db";
+import { changes, documents, follows } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import type { DocumentView, EditDocumentInput, OpenDocumentInput } from "@hyperidle/domain-model";
 import type { ObjectChangeEvent } from "@hyperidle/event-bus";
@@ -123,7 +123,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 			as: "document",
 			title: "Prompt body",
 			body: "x",
-			parent: { kind: "subscription", id: "no-such-subscription" },
+			parent: { kind: "workflow", id: "no-such-subscription" },
 		});
 		expect(result.ok).toBe(false);
 		if (result.ok) throw new Error("expected a refusal");
@@ -158,7 +158,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 				as: "document",
 				title: "Prompt body",
 				body: "x",
-				parent: { kind: "subscription", id: "no-such-subscription" },
+				parent: { kind: "workflow", id: "no-such-subscription" },
 			},
 		);
 		expect(result.ok).toBe(false);
@@ -266,7 +266,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 			title: "The prompt",
 			body: "x",
 			slot: "prompt",
-			parent: { kind: "subscription", id: "subscription-d5-1" },
+			parent: { kind: "workflow", id: "subscription-d5-1" },
 		});
 		expect(first.ok).toBe(true);
 
@@ -275,7 +275,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 			title: "A second prompt",
 			body: "y",
 			slot: "prompt",
-			parent: { kind: "subscription", id: "subscription-d5-1" },
+			parent: { kind: "workflow", id: "subscription-d5-1" },
 		});
 		expect(second.ok).toBe(false);
 		if (second.ok) throw new Error("expected a refusal");
@@ -346,14 +346,14 @@ describe("edit_document — the combined cases", () => {
 			title: "The prompt",
 			body: "x",
 			slot: "prompt",
-			parent: { kind: "subscription", id: "subscription-case2-1" },
+			parent: { kind: "workflow", id: "subscription-case2-1" },
 		});
 		expect(prompt.ok).toBe(true);
 		if (!prompt.ok) throw new Error("expected success");
 
 		const moved = await edit.run(ctx, {
 			id: prompt.data.document.id,
-			parent: { kind: "subscription", id: "subscription-case2-2" },
+			parent: { kind: "workflow", id: "subscription-case2-2" },
 		});
 		expect(moved.ok).toBe(false);
 		if (moved.ok) throw new Error("expected a refusal");
@@ -1079,7 +1079,7 @@ describe("edit_document — the icon, and who follows", () => {
 			updatedAt: "2026-01-01T00:00:00.000Z",
 		});
 		await db
-			.insert(subscriptions)
+			.insert(follows)
 			.values([
 				follow("follower-f-1", "doc-f-1"),
 				follow("follower-f-2", "doc-f-1"),

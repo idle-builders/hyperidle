@@ -48,15 +48,15 @@ async function seed(db: HyperIdleDb, runnerDb: RunnerDb): Promise<void> {
 	await db.insert(userTeams).values({ userId: AGENT_ID, teamId: TEAM_ID });
 	await runnerDb.insert(agentSessionRequests).values({
 		id: REQUEST_ID,
-		sourceKind: "subscription",
+		sourceKind: "task",
 		sourceId: SUBSCRIPTION_FIRE_ID,
-		streamId: `subscription:${SUBSCRIPTION_FIRE_ID}`,
+		streamId: `task:${SUBSCRIPTION_FIRE_ID}`,
 		agentId: AGENT_ID,
 		teamId: TEAM_ID,
-		promptMode: "subscription",
-		idempotencyKey: `subscription:${SUBSCRIPTION_FIRE_ID}`,
+		promptMode: "task",
+		idempotencyKey: `task:${SUBSCRIPTION_FIRE_ID}`,
 		sourceCorrelationJson: JSON.stringify({
-			subscriptionId: "subscription-provdiag",
+			taskId: "task-provdiag",
 			teamId: TEAM_ID,
 		}),
 		payloadJson: JSON.stringify({

@@ -30,11 +30,11 @@ import { fileURLToPath } from "node:url";
 import {
 	changes,
 	documents,
+	follows,
 	type HyperIdleDb,
 	inbox,
 	messages,
 	plugins,
-	subscriptions,
 	tasks,
 	threads,
 	users,
@@ -199,12 +199,12 @@ describe("a fresh install, end to end", () => {
 		const assistantId = agents[0]?.id ?? "";
 		expect(agents[0]?.ownerUserId).toBe(adaId);
 		const assistant = await call<UserView>(app, "open_user", { id: assistantId });
-		expect(assistant.subscriptions.map((s) => s.event).sort()).toEqual([...OBJECT_EVENTS].sort());
-		expect(assistant.subscriptions.every((s) => s.documentId === null && !s.paused)).toBe(true);
+		expect(assistant.follows.map((s) => s.event).sort()).toEqual([...OBJECT_EVENTS].sort());
+		expect(assistant.follows.every((s) => !s.paused)).toBe(true);
 		expect(assistant.documentIds).toEqual([]);
-		expect(
-			(await db.select().from(subscriptions)).filter((r) => r.userId === assistantId),
-		).toHaveLength(OBJECT_EVENTS.length);
+		expect((await db.select().from(follows)).filter((r) => r.userId === assistantId)).toHaveLength(
+			OBJECT_EVENTS.length,
+		);
 
 		// Empty lists: no prompt documents, no documents, tasks or threads.
 		expect(await db.select().from(documents)).toEqual([]);
@@ -238,13 +238,11 @@ describe("a fresh install, end to end", () => {
 			createdAt: new Date().toISOString(),
 		});
 		await db.insert(userTeams).values({ userId: "sentinel-once-install", teamId: teamA });
-		await db.insert(subscriptions).values({
+		await db.insert(follows).values({
 			id: "sub-sentinel-once-install",
 			userId: "sentinel-once-install",
 			event: "thread.message",
-			schedule: null,
 			paused: false,
-			nextRunAt: null,
 			createdAt: new Date().toISOString(),
 			updatedAt: new Date().toISOString(),
 		});
@@ -285,7 +283,7 @@ describe("a fresh install, end to end", () => {
 		await db.delete(messages).where(eq(messages.threadId, sentinelThreadId));
 		await db.delete(changes).where(eq(changes.objectId, sentinelThreadId));
 		await db.delete(threads).where(eq(threads.id, sentinelThreadId));
-		await db.delete(subscriptions).where(eq(subscriptions.id, "sub-sentinel-once-install"));
+		await db.delete(follows).where(eq(follows.id, "sub-sentinel-once-install"));
 		await db
 			.delete(users)
 			.where(or(eq(users.id, "sentinel-once-install"), eq(users.id, "third-party-once-install")));

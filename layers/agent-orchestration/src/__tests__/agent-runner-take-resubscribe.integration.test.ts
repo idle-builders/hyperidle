@@ -59,7 +59,7 @@ async function setup(runnerDb: RunnerDb, eventBus: EventBus) {
 							edges: [],
 						},
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});
@@ -87,7 +87,7 @@ async function setup(runnerDb: RunnerDb, eventBus: EventBus) {
 							edges: [],
 						},
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});

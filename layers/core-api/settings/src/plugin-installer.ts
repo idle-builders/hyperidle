@@ -1,6 +1,6 @@
 /**
  * Plugin install / manage operations over the `plugins` table, owned by the
- * settings service. What a plugin contributes (agents, subscriptions,
+ * settings service. What a plugin contributes (agents, workflows,
  * documents) is recorded in `plugin_contributions` by `platform-actions.ts`;
  * its MCP servers are never stored — they are read from the install's own
  * folder whenever a session asks (`getPluginMcpContributions`).
@@ -17,7 +17,7 @@ import { fetchPlugin } from "./plugin-fetch.js";
 import type {
 	ManifestWarning,
 	ParsedPluginAgent,
-	ParsedPluginSubscription,
+	ParsedPluginWorkflow,
 	ParsedSkill,
 } from "./plugin-manifest.js";
 import { parseMcpJson, parsePluginManifest } from "./plugin-manifest.js";
@@ -83,8 +83,8 @@ export type InstallPluginResult =
 			skills: readonly ParsedSkill[];
 			/** Agents — layer handler materializes as users rows (settings cannot write users). */
 			agents: readonly ParsedPluginAgent[];
-			/** Subscriptions — layer handler materializes as subscriptions rows (settings cannot write subscriptions). */
-			subscriptions: readonly ParsedPluginSubscription[];
+			/** Workflows — layer handler materializes as workflows rows (settings cannot write workflows). */
+			workflows: readonly ParsedPluginWorkflow[];
 			scopeKind: string;
 			scopeId: string;
 			installTs: string;
@@ -332,7 +332,7 @@ export async function installPlugin(
 			plugin: pluginFromRow(row, manifest.warnings),
 			skills: manifest.skills,
 			agents: manifest.agents,
-			subscriptions: manifest.subscriptions,
+			workflows: manifest.workflows,
 			scopeKind: input.scope.kind,
 			scopeId: input.scope.teamId,
 			installTs: ts,

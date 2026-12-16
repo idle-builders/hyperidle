@@ -4,7 +4,6 @@
  */
 
 import type { DoneWhenLine, Reason } from "./actions/task.js";
-import type { ChangeRow } from "./actions/user.js";
 
 /**
  * The target agent's admission-relevant configuration, baked when the inbox row is written from
@@ -133,13 +132,10 @@ export function toBakedContextDocuments(
 }
 
 /**
- * The baked entity content a
- * `task_run` session needs (`kind:"task"`, matching
- * `context.ts`'s `SessionContextData`), a `subscription_run` session needs
- * (`kind:"subscription"`, matching `SubscriptionSessionContextData`), or a
- * flagged-item review needs (`kind:"knowledge"` — the flagged item itself,
- * since a review turn has no task or subscription), plus the shared
- * ranked+budgeted `documents` bundle every variant carries.
+ * The baked entity content a `task_run` session needs (`kind:"task"`, matching
+ * `context.ts`'s `SessionContextData`), a flagged-item review needs (`kind:"knowledge"`),
+ * or a plain thread session needs (`kind:"thread"`), plus the shared ranked+budgeted
+ * `documents` bundle every variant carries.
  */
 export type BakedContextBundle =
 	| {
@@ -164,23 +160,6 @@ export type BakedContextBundle =
 			readonly documents: readonly BakedContextDocument[];
 			/** What the last run on the task left for the next one, read from the server so it follows the task to any runner. */
 			readonly handoverNotes: string | null;
-	  }
-	| {
-			/** A subscription's wake. `change` is the row that fired an event subscription, absent for a schedule tick. */
-			readonly kind: "subscription";
-			readonly subscription: {
-				readonly id: string;
-				readonly event: string | null;
-				readonly schedule: string | null;
-			};
-			/** The subscription's own instruction — the `prompt` document's body, or null when it carries none. */
-			readonly prompt: string | null;
-			/** The change that woke this subscription, or null for a schedule tick. */
-			readonly change: ChangeRow | null;
-			readonly agent: { readonly id: string; readonly name: string; readonly role: string };
-			/** The subscriber's team, or null for a factory-wide agent. */
-			readonly team: { readonly id: string; readonly name: string } | null;
-			readonly documents: readonly BakedContextDocument[];
 	  }
 	| {
 			readonly kind: "thread";

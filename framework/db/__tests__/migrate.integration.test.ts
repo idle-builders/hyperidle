@@ -160,7 +160,34 @@ const UPGRADE_ALLOWANCES: Array<{
 	table: string;
 	reason: string;
 	verify: (client: PGlite, before: readonly string[]) => Promise<void>;
-}> = [];
+}> = [
+	{
+		// Migration 0125 drops the subscriptions table entirely; data is not moved.
+		migration: 1797091200000,
+		schema: "public",
+		table: "subscriptions",
+		reason: "subscriptions table is dropped by migration 0125 (replaced by follows + workflows)",
+		verify: async (client) => {
+			const result = await client.query<{ exists: boolean }>(
+				"SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'subscriptions') AS exists",
+			);
+			expect(result.rows[0]?.exists).toBe(false);
+		},
+	},
+	{
+		// Migration 0125 deletes inbox rows with reason='subscription' before updating the constraint.
+		migration: 1797091200000,
+		schema: "public",
+		table: "inbox",
+		reason: "inbox rows with reason='subscription' are deleted by migration 0125",
+		verify: async (client) => {
+			const result = await client.query<{ n: string }>(
+				"SELECT COUNT(*) AS n FROM inbox WHERE reason = 'subscription'",
+			);
+			expect(result.rows[0]?.n).toBe("0");
+		},
+	},
+];
 
 async function readRollbackState(client: PGlite) {
 	return {

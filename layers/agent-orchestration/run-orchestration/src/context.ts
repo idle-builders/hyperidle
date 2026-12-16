@@ -151,23 +151,8 @@ interface SubscriptionSessionContextData {
 	} | null;
 }
 
-/** Map a `kind:"subscription"` baked `contextBundle` onto `SubscriptionSessionContextData` — a pure passthrough. */
-function subscriptionSessionContextDataFromBundle(
-	bundle: Extract<BakedContextBundle, { kind: "subscription" }>,
-): SubscriptionSessionContextData {
-	return {
-		subscription: bundle.subscription,
-		prompt: bundle.prompt,
-		change: bundle.change,
-		agent: bundle.agent,
-		team: bundle.team,
-	};
-}
-
-/** Build session.toon content from a task/subscription session's derived context data. */
-function buildSessionContextToon(
-	data: SessionContextData | SubscriptionSessionContextData,
-): string {
+/** Build session.toon content from a task session's derived context data. */
+function buildSessionContextToon(data: SessionContextData): string {
 	return encodeToon(data);
 }
 
@@ -828,16 +813,15 @@ interface ContextAssemblyResult {
 }
 
 /**
- * Write a full (`kind:"task"` or `kind:"subscription"`) baked contextBundle
- * into the sandbox: clean + recreate the directory structure, write the
- * ranked+budgeted knowledge items to their zones, write `context/session.toon`,
- * set `context/` read-only, and write the manifest. ZERO db reads — every
- * byte comes from `bundle`.
+ * Write a full `kind:"task"` baked contextBundle into the sandbox: clean +
+ * recreate the directory structure, write the ranked+budgeted knowledge items
+ * to their zones, write `context/session.toon`, set `context/` read-only, and
+ * write the manifest. ZERO db reads — every byte comes from `bundle`.
  */
 function writeContextBundle(
 	sandboxPath: string,
 	sessionId: string,
-	bundle: Extract<BakedContextBundle, { kind: "task" | "subscription" }>,
+	bundle: Extract<BakedContextBundle, { kind: "task" }>,
 	previousSessionNotes?: string | null,
 ): ContextAssemblyResult {
 	const start = performance.now();
@@ -853,10 +837,7 @@ function writeContextBundle(
 
 	const manifestItems = writeBundleKnowledge(sandboxPath, bundle.documents, bundle.agent.id);
 
-	const sessionToon =
-		bundle.kind === "task"
-			? buildSessionContextToon(sessionContextDataFromBundle(bundle))
-			: buildSessionContextToon(subscriptionSessionContextDataFromBundle(bundle));
+	const sessionToon = buildSessionContextToon(sessionContextDataFromBundle(bundle));
 	fs.writeFileSync(path.join(sandboxPath, "context/session.toon"), sessionToon);
 
 	setContextReadOnly(sandboxPath);
@@ -923,8 +904,8 @@ interface AgentWritebackHandle {
 /** A baked bundle this file's sandbox-writing path knows how to consume. */
 function isWritableBundle(
 	bundle: BakedContextBundle | undefined,
-): bundle is Extract<BakedContextBundle, { kind: "task" | "subscription" }> {
-	return bundle !== undefined && (bundle.kind === "task" || bundle.kind === "subscription");
+): bundle is Extract<BakedContextBundle, { kind: "task" }> {
+	return bundle !== undefined && bundle.kind === "task";
 }
 
 // @lore: writeOverwritable — context files are 0444 after assembly; a resumed session's directory already has them read-only; rmSync first avoids EACCES
@@ -1078,4 +1059,4 @@ export function createContextAssembler(ports: ContextAssemblyPorts): ContextAsse
 }
 
 export type { AssembleAgentContextInput, SessionContextData, SubscriptionSessionContextData };
-export { sessionContextDataFromBundle, subscriptionSessionContextDataFromBundle };
+export { sessionContextDataFromBundle };

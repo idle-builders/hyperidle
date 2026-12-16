@@ -250,11 +250,6 @@ describe("deriveWorkingFolder", () => {
 		expect(result).toBe("/space/tasks/t-abc");
 	});
 
-	test("subscriptionId → subscriptions/<id>", () => {
-		const result = deriveWorkingFolder("/space", { subscriptionId: "sub-xyz" });
-		expect(result).toBe("/space/subscriptions/sub-xyz");
-	});
-
 	test("callingThreadId → conversations/<id>", () => {
 		const result = deriveWorkingFolder("/space", { callingThreadId: "thread-42" });
 		expect(result).toBe("/space/conversations/thread-42");

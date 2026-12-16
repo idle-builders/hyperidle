@@ -38,10 +38,7 @@ import {
 	buildProvisioningPlan,
 	type HeldConnectionsReaderPort,
 } from "./connection-provisioning.js";
-import {
-	sessionContextDataFromBundle,
-	subscriptionSessionContextDataFromBundle,
-} from "./context.js";
+import { sessionContextDataFromBundle } from "./context.js";
 import {
 	ConcurrencyLimitError,
 	GitMountError,
@@ -493,8 +490,8 @@ function requiresSendMessageReturn(params: ProvisionSessionParams): boolean {
  * structural for a forced message to go that is guaranteed to be right (see
  * `requiresSendMessageReturn`'s note).
  */
-function requiresReturnStatusReturn(params: ProvisionSessionParams): boolean {
-	return params.taskId == null && params.requestContext?.sourceKind === "subscription";
+function requiresReturnStatusReturn(_params: ProvisionSessionParams): boolean {
+	return false;
 }
 
 function assembleTaskFreePrompt(
@@ -1097,17 +1094,10 @@ async function prepareSession(
 		agentConfig.name ?? "agent",
 		runConfig.spacePath,
 	);
-	// Extract subscriptionId from sourceCorrelation when present.
-	const subscriptionId =
-		params.requestContext?.sourceCorrelation &&
-		"subscriptionId" in params.requestContext.sourceCorrelation
-			? (params.requestContext.sourceCorrelation as { subscriptionId: string }).subscriptionId
-			: null;
 	sandboxPath = deriveWorkingFolder(spacePath, {
 		taskId: params.taskId,
 		callingThreadId: params.callingThreadId,
 		...(params.contextBundle?.kind === "thread" ? { conversationRunId: params.agentId } : {}),
-		subscriptionId,
 		resumeSandboxPath: params.resume?.sandboxPath ?? resolvedHandover?.sandboxPath,
 	});
 
@@ -1204,7 +1194,7 @@ async function prepareSession(
 					taskId: params.taskId,
 					agentId: params.agentId,
 					teamId: params.productId,
-					taskFree: params.contextBundle?.kind === "subscription",
+					taskFree: false,
 					sourceKind: params.requestContext?.sourceKind ?? null,
 					sourceId: params.requestContext?.sourceId ?? null,
 					sourceCorrelation: params.requestContext?.sourceCorrelation ?? null,
@@ -1414,34 +1404,7 @@ async function runAdmittedSession(
 		}));
 
 	let assembledPrompt: string;
-	if (params.contextBundle?.kind === "subscription") {
-		// Subscription session — derive
-		// subscription+agent+team context from the baked `kind:"subscription"`
-		// bundle, ZERO db read.
-		const subscriptionContextData = subscriptionSessionContextDataFromBundle(params.contextBundle);
-		// A subscription wake has no calling thread and no work-output action;
-		// needs the same proactive one-line heads-up (literal tool name the
-		// SELECTED harness exposes) threaded through as pre-rendered text
-		// so this module's own prompt composer never needs the
-		// harness-protocol return-action vocabulary imported into it.
-		const subscriptionReturnStatusToolName = literalToolNamerForAdapterType(
-			selectedAdapter.meta.type,
-		)("return_status");
-		({ assembledPrompt } = await ports.contextAssembly.assembleSubscriptionPrompt({
-			systemPromptText,
-			context: subscriptionContextData,
-			tools: toolSummaries,
-			sandboxPath,
-			...(requiresReturnStatusReturn(params)
-				? {
-						returnOrientation: subscriptionReturnOrientation(
-							subscriptionReturnStatusToolName,
-							Boolean(subscriptionContextData.prompt),
-						),
-					}
-				: {}),
-		}));
-	} else if (params.taskId && !params.requestContext && params.contextBundle?.kind === "task") {
+	if (params.taskId && !params.requestContext && params.contextBundle?.kind === "task") {
 		// Task session — derive context from baked `kind:"task"` bundle, ZERO db read.
 		const sessionContextData = sessionContextDataFromBundle(params.contextBundle);
 		({ assembledPrompt } = await ports.contextAssembly.assemblePrompt({

@@ -12,6 +12,7 @@
 import { listChanges } from "@hyperidle/changes";
 import {
 	documents,
+	follows,
 	type HyperIdleDb,
 	pluginContributions,
 	plugins,
@@ -23,11 +24,7 @@ import {
 } from "@hyperidle/db";
 import type { DocumentRow, DocumentView, SearchDocumentsInput } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
-import {
-	type AgentIdentityDeps,
-	createAgentIdentityPort,
-	insertSubscription,
-} from "@hyperidle/user";
+import { type AgentIdentityDeps, createAgentIdentityPort } from "@hyperidle/user";
 import { eq } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { actionsAsTools } from "../__testing__/actions-test-tools.js";
@@ -260,7 +257,7 @@ async function seedTaskWithThread(db: HyperIdleDb, taskId: string, teamId: strin
  * `subscription` parent actually exists (`deps.systemParentExists`). */
 async function seedSubscription(db: HyperIdleDb, id: string, userId: string): Promise<void> {
 	const now = new Date().toISOString();
-	await insertSubscription(db, {
+	await db.insert(follows).values({
 		id,
 		userId,
 		event: "task.changed",
@@ -910,7 +907,7 @@ describe("case 6 — search_documents({inTree:true}) excludes artifacts and slot
 				{
 					title: "c6-prompt",
 					slot: "prompt",
-					parent: { kind: "subscription", id: "c6-routine-1" },
+					parent: { kind: "workflow", id: "c6-routine-1" },
 				},
 				FOUNDER_ID,
 			),
@@ -986,7 +983,7 @@ describe('case 7 — search_documents({as:"memory"}) returns only the caller\'s 
 });
 
 // ---------------------------------------------------------------------------
-// Case 8 — search_documents({parent:{kind: "subscription", ids:[a,b]}, slot:"prompt"})
+// Case 8 — search_documents({parent:{kind: "workflow", ids:[a,b]}, slot:"prompt"})
 // returns one row per subscription, in one query.
 // ---------------------------------------------------------------------------
 
@@ -1018,7 +1015,7 @@ describe("case 8 — a batched parent.ids search returns one row per subscriptio
 				db,
 				eventBus,
 				"edit_document",
-				{ title: "prompt-a", slot: "prompt", parent: { kind: "subscription", id: "c8-routine-a" } },
+				{ title: "prompt-a", slot: "prompt", parent: { kind: "workflow", id: "c8-routine-a" } },
 				FOUNDER_ID,
 			),
 		).document.id;
@@ -1028,13 +1025,13 @@ describe("case 8 — a batched parent.ids search returns one row per subscriptio
 				db,
 				eventBus,
 				"edit_document",
-				{ title: "prompt-b", slot: "prompt", parent: { kind: "subscription", id: "c8-routine-b" } },
+				{ title: "prompt-b", slot: "prompt", parent: { kind: "workflow", id: "c8-routine-b" } },
 				"c8-agent",
 			),
 		).document.id;
 
 		const searchBody: SearchDocumentsInput = {
-			parent: { kind: "subscription", ids: ["c8-routine-a", "c8-routine-b"] },
+			parent: { kind: "workflow", ids: ["c8-routine-a", "c8-routine-b"] },
 			slot: "prompt",
 		};
 		const { human, agent } = await doors.search(searchBody as unknown as Record<string, unknown>);
@@ -1208,7 +1205,7 @@ describe("case 10 — the combined cases", () => {
 				db,
 				eventBus,
 				"edit_document",
-				{ title: "prompt", slot: "prompt", parent: { kind: "subscription", id: "c10c2-routine" } },
+				{ title: "prompt", slot: "prompt", parent: { kind: "workflow", id: "c10c2-routine" } },
 				FOUNDER_ID,
 			),
 		).document.id;

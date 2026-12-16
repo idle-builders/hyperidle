@@ -11,9 +11,9 @@ import {
 	documents,
 	type HyperIdleDb,
 	pluginContributions,
-	subscriptions,
 	teams,
 	users,
+	workflows,
 } from "@hyperidle/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -89,7 +89,7 @@ async function editPlugin(app: Hono, body: unknown): Promise<Response> {
 /** What the plugin contributed — the registry is the only answer now. */
 async function contributed(
 	db: HyperIdleDb,
-	kind: "agent" | "subscription" | "document",
+	kind: "agent" | "workflow" | "document",
 ): Promise<readonly string[]> {
 	const rows = await db
 		.select({ entityId: pluginContributions.entityId })
@@ -122,8 +122,8 @@ describe("installing a plugin revives everything it contributed", () => {
 			.where(inArray(users.id, [...(await contributed(db, "agent"))]));
 		const rows = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, [...(await contributed(db, "subscription"))]));
+			.from(workflows)
+			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
 		const skills = await db
 			.select()
 			.from(documents)
@@ -155,14 +155,14 @@ describe("installing a plugin revives everything it contributed", () => {
 		asPerson,
 	}) => {
 		await install(db, app, () => asPerson("u-founder"));
-		const contributedIds = [...(await contributed(db, "subscription"))];
+		const contributedIds = [...(await contributed(db, "workflow"))];
 		const del = await editPlugin(app, { id: PLUGIN_ID, remove: true });
 		expect(del.status).toBe(200);
 
 		const afterRemove = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, contributedIds));
+			.from(workflows)
+			.where(inArray(workflows.id, contributedIds));
 		expect(afterRemove.map((r) => r.paused)).toEqual(contributedIds.map(() => true));
 
 		await install(db, app, () => asPerson("u-founder"));
@@ -173,8 +173,8 @@ describe("installing a plugin revives everything it contributed", () => {
 			.where(inArray(users.id, [...(await contributed(db, "agent"))]));
 		const rows = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, [...(await contributed(db, "subscription"))]));
+			.from(workflows)
+			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
 
 		for (const agent of agents) {
 			expect(agent.status, `agent ${agent.id} must be live after reinstall`).toBe("active");
@@ -195,11 +195,11 @@ describe("installing a plugin revives everything it contributed", () => {
 
 		const rows = await db
 			.select()
-			.from(subscriptions)
+			.from(workflows)
 			.where(
 				and(
-					inArray(subscriptions.id, [...(await contributed(db, "subscription"))]),
-					eq(subscriptions.paused, false),
+					inArray(workflows.id, [...(await contributed(db, "workflow"))]),
+					eq(workflows.paused, false),
 				),
 			);
 

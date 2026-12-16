@@ -13,7 +13,7 @@
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { documents, type HyperIdleDb, subscriptions, teams, users, userTeams } from "@hyperidle/db";
+import { documents, type HyperIdleDb, teams, users, userTeams, workflows } from "@hyperidle/db";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, vi } from "vitest";
@@ -280,9 +280,9 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		await install(app);
 		const contributions = await contributionsOf(app);
 		const agentId = contributions.find((c) => c.kind === "agent")?.entityId ?? "";
-		const reasonId = contributions.find((c) => c.kind === "subscription")?.entityId ?? "";
+		const reasonId = contributions.find((c) => c.kind === "workflow")?.entityId ?? "";
 		const reasonNow = async () => {
-			const [r] = await db.select().from(subscriptions).where(eq(subscriptions.id, reasonId));
+			const [r] = await db.select().from(workflows).where(eq(workflows.id, reasonId));
 			return { event: r?.event, schedule: r?.schedule, paused: r?.paused };
 		};
 		const plugins = await reasonNow();

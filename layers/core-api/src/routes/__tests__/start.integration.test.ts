@@ -3,7 +3,7 @@
  * conversation — once. No named agent is created; the person uses @claude
  * in the conversation, which starts a run.
  */
-import { messages, subscriptions, teams, threads, users, userTeams } from "@hyperidle/db";
+import { follows, messages, teams, threads, users, userTeams } from "@hyperidle/db";
 import { eq } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { test } from "../../__testing__/test-fixtures.js";
@@ -90,7 +90,7 @@ describe("first start", () => {
 		// The run joined the thread — no subscriptions needed.
 		const [thread] = await db.select().from(threads).where(eq(threads.id, threadId));
 		expect(JSON.parse(thread?.participants ?? "[]")).toEqual([person.id, runs[0]?.id]);
-		const noSubscriptions = await db.select().from(subscriptions);
+		const noSubscriptions = await db.select().from(follows);
 		expect(noSubscriptions.filter((r) => r.userId === runs[0]?.id)).toHaveLength(0);
 	});
 });

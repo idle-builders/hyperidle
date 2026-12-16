@@ -6,8 +6,8 @@
 import {
 	changes,
 	documents,
+	follows,
 	type HyperIdleDb,
-	subscriptions,
 	tasks,
 	teams,
 	threads,
@@ -182,9 +182,9 @@ export function writeDeps(opts: DepsOptions = {}): DocumentActionsDeps {
 		followersOf: async (exec: WriteExecutor, documentId: string) =>
 			(
 				await exec
-					.select({ userId: subscriptions.userId })
-					.from(subscriptions)
-					.where(eq(subscriptions.objectId, documentId))
+					.select({ userId: follows.userId })
+					.from(follows)
+					.where(eq(follows.objectId, documentId))
 			).map((r) => r.userId),
 		...(opts.wsPush ? { wsPush: opts.wsPush } : {}),
 	};

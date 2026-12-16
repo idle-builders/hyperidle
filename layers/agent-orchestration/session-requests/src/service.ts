@@ -654,7 +654,6 @@ const PROMPT_MODE_BY_SOURCE: Record<string, string> = {
 	task: "task",
 	assistant: "conversation",
 	knowledge: "knowledge",
-	subscription: "subscription",
 };
 
 /** A run the runner built from an inbox row: who runs, what it is about, and what the session reads. */

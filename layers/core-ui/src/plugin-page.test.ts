@@ -60,8 +60,8 @@ const habits = (p: Partial<PluginView> = {}): PluginView => ({
 	disabledAt: null,
 	contributions: [
 		part("agent", "fa", "Facilitation"),
-		part("subscription", "r1", "Every Friday at 16:00", { agentId: "fa" }),
-		part("subscription", "r2", "A task finishes", { agentId: "fa" }),
+		part("workflow", "r1", "Every Friday at 16:00", { agentId: "fa" }),
+		part("workflow", "r2", "A task finishes", { agentId: "fa" }),
 		part("document", "id", "Facilitation — identity", {
 			slot: "agent_file",
 			agentId: "fa",

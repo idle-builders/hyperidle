@@ -316,32 +316,71 @@ export const orgEdges = pgTable(
 	],
 );
 
-// --- Subscriptions and inbox ---
+// --- Workflows, follows, and inbox ---
 
-export const subscriptions = pgTable(
-	"subscriptions",
+/** Team-owned triggers that fire tasks: each fires as SYSTEM_ACTOR_ID and creates a task. */
+export const workflows = pgTable(
+	"workflows",
+	{
+		id: text("id").primaryKey(),
+		teamId: text("team_id")
+			.notNull()
+			.references(() => teams.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		/** One of the nine object events; null means the trigger is a schedule. */
+		event: text("event"),
+		/** JSON: WorkflowFilter {objectId?, state?} */
+		filter: text("filter"),
+		/** Cron expression; null means event-based. */
+		schedule: text("schedule"),
+		paused: boolean("paused").notNull().default(false),
+		nextRunAt: text("next_run_at"),
+		/** JSON: Step[] — exactly one step in phase A. */
+		steps: text("steps").notNull(),
+		createdAt: text("created_at").notNull(),
+		updatedAt: text("updated_at").notNull(),
+	},
+	(table) => [
+		index("workflows_team_idx").on(table.teamId),
+		index("workflows_event_idx").on(table.event).where(sql`${table.event} IS NOT NULL`),
+		check("workflows_trigger_ck", sql`(${table.event} IS NULL) <> (${table.schedule} IS NULL)`),
+		check(
+			"workflows_event_ck",
+			sql`${table.event} IS NULL OR ${table.event} IN (
+				'task.created', 'task.changed',
+				'thread.created', 'thread.message', 'thread.changed',
+				'document.created', 'document.changed',
+				'user.created', 'user.changed'
+			)`,
+		),
+		check(
+			"workflows_next_run_ck",
+			sql`${table.nextRunAt} IS NULL OR ${table.schedule} IS NOT NULL`,
+		),
+	],
+);
+
+/** A person's notification rule: hear this event (optionally about one object). */
+export const follows = pgTable(
+	"follows",
 	{
 		id: text("id").primaryKey(),
 		userId: text("user_id")
 			.notNull()
 			.references(() => users.id, { onDelete: "cascade" }),
-		event: text("event"),
-		/** The one task, thread or document this follows; null hears the event about anything it reaches. */
+		event: text("event").notNull(),
+		/** The one task, thread or document this follows; null hears the event about anything the person reaches. */
 		objectId: text("object_id"),
-		schedule: text("schedule"),
 		paused: boolean("paused").notNull().default(false),
-		nextRunAt: text("next_run_at"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
 	(table) => [
-		index("subscriptions_user_idx").on(table.userId),
-		index("subscriptions_event_idx").on(table.event).where(sql`${table.event} IS NOT NULL`),
-		check("subscriptions_trigger_ck", sql`(${table.event} IS NULL) <> (${table.schedule} IS NULL)`),
-		check("subscriptions_object_ck", sql`${table.objectId} IS NULL OR ${table.event} IS NOT NULL`),
+		index("follows_user_idx").on(table.userId),
+		index("follows_event_idx").on(table.event),
 		check(
-			"subscriptions_event_ck",
-			sql`${table.event} IS NULL OR ${table.event} IN (
+			"follows_event_ck",
+			sql`${table.event} IN (
 				'task.created', 'task.changed',
 				'thread.created', 'thread.message', 'thread.changed',
 				'document.created', 'document.changed',
@@ -350,19 +389,15 @@ export const subscriptions = pgTable(
 			)`,
 		),
 		check(
-			"subscriptions_reason_ck",
+			"follows_object_ck",
 			sql`${table.objectId} IS NULL OR ${table.event} NOT IN ('review.raised_for_me', 'mention.of_me', 'started.done_or_stuck', 'followed.changed')`,
-		),
-		check(
-			"subscriptions_next_run_ck",
-			sql`${table.nextRunAt} IS NULL OR ${table.schedule} IS NOT NULL`,
 		),
 	],
 );
 
 /**
  * A reason for a person or an agent to look at something. A person's rows come from their
- * subscriptions; an agent's rows are every reason it has to act, which its runner reads.
+ * follows; an agent's rows are every reason it has to act, which its runner reads.
  */
 export const inbox = pgTable(
 	"inbox",
@@ -374,7 +409,7 @@ export const inbox = pgTable(
 		reason: text("reason").notNull(),
 		/** Null when nothing changed: a schedule fires on its own. */
 		changeId: text("change_id").references(() => changes.id, { onDelete: "cascade" }),
-		subscriptionId: text("subscription_id").references(() => subscriptions.id, {
+		followId: text("follow_id").references(() => follows.id, {
 			onDelete: "cascade",
 		}),
 		/** The task, thread or review message the row is about. */
@@ -392,7 +427,7 @@ export const inbox = pgTable(
 			.where(sql`${table.readAt} IS NULL`),
 		check(
 			"inbox_reason_ck",
-			sql`${table.reason} IN ('subscription', 'message', 'task_run', 'task_stop', 'review_answered', 'stop')`,
+			sql`${table.reason} IN ('follow', 'message', 'task_run', 'task_stop', 'review_answered', 'stop')`,
 		),
 	],
 );
@@ -470,7 +505,7 @@ export const documents = pgTable(
 		index("doc_last_used_idx").on(table.lastUsedAt),
 		check(
 			"doc_parent_kind_ck",
-			sql`${table.parentKind} IS NULL OR ${table.parentKind} IN ('document', 'task', 'thread', 'agent', 'subscription')`,
+			sql`${table.parentKind} IS NULL OR ${table.parentKind} IN ('document', 'task', 'thread', 'agent', 'workflow')`,
 		),
 		check(
 			"doc_parent_pair_ck",
@@ -584,10 +619,7 @@ export const pluginContributions = pgTable(
 		// "Which plugin owns this row" — the provenance badge's read.
 		index("plugin_contributions_entity_idx").on(table.kind, table.entityId),
 		// Matches stored kinds only; mcp_server is synthesised from mcp.json, never persisted.
-		check(
-			"plugin_contributions_kind_ck",
-			sql`${table.kind} IN ('agent', 'subscription', 'document')`,
-		),
+		check("plugin_contributions_kind_ck", sql`${table.kind} IN ('agent', 'workflow', 'document')`),
 	],
 );
 
@@ -639,8 +671,11 @@ export type Team = typeof teams.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 
-export type Subscription = typeof subscriptions.$inferSelect;
-export type NewSubscription = typeof subscriptions.$inferInsert;
+export type Workflow = typeof workflows.$inferSelect;
+export type NewWorkflow = typeof workflows.$inferInsert;
+
+export type Follow = typeof follows.$inferSelect;
+export type NewFollow = typeof follows.$inferInsert;
 
 export type InboxRow = typeof inbox.$inferSelect;
 export type NewInboxRow = typeof inbox.$inferInsert;

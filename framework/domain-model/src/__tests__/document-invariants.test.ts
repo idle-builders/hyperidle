@@ -335,7 +335,7 @@ describe("editDocumentInvariants", () => {
 
 	it("forbidden_parent_kind: a non-internal caller names a subscription parent", () => {
 		const problems = editDocumentInvariants(
-			{ title: "Prompt", parent: { kind: "subscription", id: "s1" } },
+			{ title: "Prompt", parent: { kind: "workflow", id: "s1" } },
 			null,
 			noCaller,
 		);
@@ -437,7 +437,7 @@ describe("combined cases (pure half)", () => {
 		// (`forbidden_parent_kind`); this case is about slotted_document_cannot_move firing
 		// before forbidden_parent_kind, not about who may name a subscription.
 		const problems = editDocumentInvariants(
-			{ id: prev.id, parent: { kind: "subscription", id: "s1" } },
+			{ id: prev.id, parent: { kind: "workflow", id: "s1" } },
 			prev,
 			{ ...noCaller, internal: true },
 		);

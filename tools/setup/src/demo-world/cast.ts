@@ -12,12 +12,13 @@ import * as path from "node:path";
 import { installPluginOutsideServer } from "@hyperidle/core-api";
 import {
 	documents,
+	follows,
 	type HyperIdleDb,
 	orgEdges,
 	pluginContributions,
-	subscriptions,
 	users,
 	userTeams,
+	workflows,
 } from "@hyperidle/db";
 import { type HarnessType, PERSON_REASONS } from "@hyperidle/domain-model";
 import { addSpaceFolder, ensureAgentSpace } from "@hyperidle/run-orchestration";
@@ -329,14 +330,13 @@ export async function seedCast(
 		// What a person is told about: every reason, as every new person starts.
 		for (const event of PERSON_REASONS) {
 			await db
-				.insert(subscriptions)
+				.insert(follows)
 				.values({
-					id: `demo-sub-${person.id}-${event.replace(".", "-")}`,
+					id: `demo-follow-${person.id}-${event.replace(".", "-")}`,
 					userId: person.id,
 					event,
-					schedule: null,
+					objectId: null,
 					paused: false,
-					nextRunAt: null,
 					createdAt: clock.daysAgo(person.sinceDays),
 					updatedAt: clock.daysAgo(person.sinceDays),
 				})
@@ -454,16 +454,19 @@ async function setRunConfig(
 
 /** Growth's reason to start: every Monday at 07:00 it reads last week's support tickets. */
 async function seedGrowthsMonday(db: HyperIdleDb, clock: DemoClock): Promise<void> {
-	const id = "demo-sub-growth-weekly-themes";
+	const id = "demo-wf-growth-weekly-themes";
 	await db
-		.insert(subscriptions)
+		.insert(workflows)
 		.values({
 			id,
-			userId: GROWTH_ID,
+			teamId: PRODUCT_TEAM_ID,
+			name: "Support themes, weekly",
 			event: null,
+			filter: null,
 			schedule: "0 7 * * 1",
 			paused: false,
 			nextRunAt: clock.at(clock.daysSinceMonday - 7, "07:00"),
+			steps: JSON.stringify([{ who: { type: "agent", agentId: GROWTH_ID } }]),
 			createdAt: clock.daysAgo(84),
 			updatedAt: clock.daysAgo(84),
 		})
@@ -475,11 +478,11 @@ async function seedGrowthsMonday(db: HyperIdleDb, clock: DemoClock): Promise<voi
 			scopeKind: "team",
 			scopeId: PRODUCT_TEAM_ID,
 			title: "Support themes, weekly",
-			body: "Read last week's support tickets and say what people struggled with most: the number of tickets, the top theme, and anything new. Each run is a part of the task “Support themes, weekly”.",
+			body: 'Read last week\'s support tickets and say what people struggled with most: the number of tickets, the top theme, and anything new. Each run is a part of the task "Support themes, weekly".',
 			format: "markdown",
 			status: "active",
 			slot: "prompt",
-			parentKind: "subscription",
+			parentKind: "workflow",
 			parentId: id,
 			updatedBy: FOUNDER_ID,
 			createdAt: clock.daysAgo(84),
@@ -514,9 +517,9 @@ async function seedTeamHabits(
 	// Fridays since then have run, so the next one is still to come.
 	const daysToFriday = (4 - clock.daysSinceMonday + 7) % 7 || 7;
 	await db
-		.update(subscriptions)
+		.update(workflows)
 		.set({ nextRunAt: clock.at(-daysToFriday, "16:00") })
-		.where(and(eq(subscriptions.userId, FACILITATION_ID), isNotNull(subscriptions.schedule)));
+		.where(and(eq(workflows.teamId, OLSEN_LABS_TEAM_ID), isNotNull(workflows.schedule)));
 
 	for (const edit of PLUGIN_EDITS) {
 		const contribution = view.contributions.find(

@@ -173,14 +173,14 @@ async function seedAgent(
 async function seedRequest(runnerDb: RunnerDb, id: string, agentId: string, createdAt: string) {
 	await runnerDb.insert(agentSessionRequests).values({
 		id,
-		sourceKind: "subscription",
+		sourceKind: "task",
 		sourceId: `cli-fire-${id}`,
-		streamId: `subscription:cli-fire-${id}`,
+		streamId: `task:cli-fire-${id}`,
 		agentId,
 		teamId: TEAM,
-		promptMode: "subscription",
+		promptMode: "task",
 		idempotencyKey: id,
-		sourceCorrelationJson: JSON.stringify({ subscriptionId: `sub-${id}`, teamId: TEAM }),
+		sourceCorrelationJson: JSON.stringify({ taskId: id, teamId: TEAM }),
 		payloadJson: JSON.stringify({
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: TEAM },
 		}),

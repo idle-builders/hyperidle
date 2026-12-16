@@ -1,7 +1,7 @@
 import type {
 	DocumentRow,
+	FollowEventName,
 	PluginListing,
-	SubscriptionEventName,
 	Task,
 	UserRow,
 	UserView,
@@ -557,7 +557,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const myThreads = useAction("search_threads", {}, ["conversations"]);
 	const plugins = useAction("search_plugins", {});
 	const ownDocs = useAction("search_documents", { scopeKind: "user" }, ["documents"]);
-	const promptIds = view.subscriptions.flatMap((s) => (s.documentId ? [s.documentId] : []));
+	const promptIds: string[] = []; // Phase A: prompt documents are on workflows, not follows
 	const fileIds = [...view.documentIds.map((d) => d.id), ...promptIds];
 	const files = useAction("search_documents", { ids: fileIds }, ["documents"]);
 	const tree = useAction("search_documents", { inTree: true });
@@ -609,7 +609,6 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const firstNames = new Map(named.map((x) => [x.id, shortName(x)]));
 	const nameOf = (uid: string) => (uid === you ? "you" : (byId.get(uid)?.name ?? "someone"));
 	const docById = new Map<string, DocumentRow>((files.data ?? []).map((d) => [d.id, d]));
-	const titles = new Map((files.data ?? []).map((d) => [d.id, d.title]));
 	const file = view.documentIds.find((d) => d.slot === "agent_file");
 	const fileDoc = file ? docById.get(file.id) : undefined;
 	const unwritten = agent && files.data !== null && !fileDoc?.body.trim();
@@ -642,9 +641,6 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 		now,
 		new Set((myThreads.data ?? []).filter((t) => t.initiatorId === u.id).map((t) => t.id)),
 	);
-	const next = view.subscriptions
-		.filter((s) => s.nextRunAt && !s.paused)
-		.sort((a, b) => (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? ""))[0];
 	const taskById = new Map(tasks.map((t) => [t.id, t]));
 	const runningItems = (agentSessions.data ?? []).map((s) => ({
 		title: (s.taskId && taskById.get(s.taskId)?.title) || "a conversation",
@@ -658,10 +654,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 				asking: tasks.filter(
 					(t) => t.ownerAgentId === u.id && (t.need === "input" || t.need === "stuck"),
 				).length,
-				nextRun:
-					next?.nextRunAt && next.documentId
-						? { title: titles.get(next.documentId) ?? "", when: reasonWords(next) }
-						: null,
+				nextRun: null,
 				now,
 			})
 		: personStand(waiting, isMe);
@@ -715,15 +708,15 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	];
 
 	// The box's lists.
-	const reasons = startRows(u.name, view.subscriptions, titles);
-	const told = view.subscriptions.filter((s) => s.objectId === null && s.event !== null);
+	const reasons = startRows(u.name, view.follows);
+	const told = view.follows.filter((s) => s.objectId === null && s.event !== null);
 	const toldRows = [...told].sort(
 		(a, b) =>
 			Number(!(PERSON_REASONS as readonly string[]).includes(a.event ?? "")) -
 				Number(!(PERSON_REASONS as readonly string[]).includes(b.event ?? "")) ||
 			reasonWords(a).localeCompare(reasonWords(b)),
 	);
-	const follows = view.subscriptions.filter((s) => s.objectId !== null);
+	const followsList = view.follows.filter((s) => s.objectId !== null);
 	const followWords = joinWords(
 		(
 			[
@@ -734,7 +727,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 		)
 			.map(
 				([kind, word]) =>
-					[follows.filter((s) => s.event?.startsWith(`${kind}.`)).length, word] as const,
+					[followsList.filter((s) => s.event?.startsWith(`${kind}.`)).length, word] as const,
 			)
 			.filter(([n]) => n > 0)
 			.map(([n, word]) => `${n} ${word}${n === 1 ? "" : "s"}`),
@@ -990,7 +983,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 										onClick={() =>
 											void call("edit_user", {
 												id: you,
-												subscriptions: { change: [{ id: s.id, paused: !s.paused }] },
+												follows: { change: [{ id: s.id, paused: !s.paused }] },
 											}).then(after)
 										}
 									>
@@ -1054,20 +1047,12 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 					}
 					onClose={close}
 					onSave={async (save) => {
-						const before = new Set(view.subscriptions.map((s) => s.id));
-						const add = [
-							...save.times.map((schedule) => ({ schedule, prompt: "", title: save.name })),
-							...save.events.map((event: SubscriptionEventName) =>
-								agent ? { event, prompt: "", title: save.name } : { event },
-							),
-						];
+						const add = save.events.map((event: FollowEventName) => ({ event }));
 						const change = [...save.paused].map(([sid, p]) => ({ id: sid, paused: p }));
-						const r = await call("edit_user", { id: u.id, subscriptions: { add, change } });
+						const r = await call("edit_user", { id: u.id, follows: { add, change } });
 						if (!r.ok) return after(r);
 						reload();
 						close();
-						const made = r.data.subscriptions.find((s) => !before.has(s.id) && s.documentId);
-						if (agent && made?.documentId) navigate(docHref(made.documentId, true));
 						return null;
 					}}
 				/>

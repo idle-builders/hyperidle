@@ -27,7 +27,7 @@ import type { ActionResult, SendMessageInput, ThreadView } from "@hyperidle/doma
 import type { EventBus } from "@hyperidle/event-bus";
 import { eq } from "drizzle-orm";
 import { describe, expect } from "vitest";
-import { listInboxRows } from "../../user/src/subscriptions-store.js";
+import { listInboxRows } from "../../user/src/follows-store.js";
 import { test } from "../__testing__/test-fixtures.js";
 import type { ActionContext } from "../actions/action.js";
 import { buildCoreActions } from "../actions/compose.js";

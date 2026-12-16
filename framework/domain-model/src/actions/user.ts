@@ -38,9 +38,9 @@ export const PERSON_REASONS = [
 ] as const;
 export type PersonReason = (typeof PERSON_REASONS)[number];
 
-/** What a subscription can be about: an object event, or one of a person's reasons. */
-export const SUBSCRIPTION_EVENTS = [...OBJECT_EVENTS, ...PERSON_REASONS] as const;
-export type SubscriptionEventName = (typeof SUBSCRIPTION_EVENTS)[number];
+/** What a follow can be about: an object event, or one of a person's reasons. */
+export const FOLLOW_EVENTS = [...OBJECT_EVENTS, ...PERSON_REASONS] as const;
+export type FollowEventName = (typeof FOLLOW_EVENTS)[number];
 
 /** Matches the `changes` table's `changes_kind_ck` check verbatim. */
 export const CHANGE_KINDS = ["created", "changed", "message"] as const;
@@ -52,8 +52,7 @@ export type ChangeObject = (typeof CHANGE_OBJECTS)[number];
 
 /**
  * The wire shape of one `changes` row — `before`/`after` decoded, unlike the
- * DB row itself, which stores them as JSON text. Read by `open_user`'s
- * inbox and carried whole into a subscription's woken context.
+ * DB row itself, which stores them as JSON text. Read by `open_user`'s inbox.
  */
 export const ChangeRowSchema = z.object({
 	id: z.string(),
@@ -162,25 +161,22 @@ export const OpenUserInputSchema = z
 	.strict();
 export type OpenUserInput = z.infer<typeof OpenUserInputSchema>;
 
-export const SubscriptionViewSchema = z.object({
+export const FollowViewSchema = z.object({
 	id: z.string(),
-	event: z.enum(SUBSCRIPTION_EVENTS).nullable(),
+	event: z.enum(FOLLOW_EVENTS).nullable(),
 	/** The one object it follows, or null for the event about anything the user reaches. */
 	objectId: z.string().nullable(),
-	schedule: z.string().nullable(),
 	paused: z.boolean(),
-	documentId: z.string().nullable(),
-	nextRunAt: z.string().nullable(),
 });
-export type SubscriptionView = z.infer<typeof SubscriptionViewSchema>;
+export type FollowView = z.infer<typeof FollowViewSchema>;
 
 /**
- * Why an inbox row exists. A person gets `subscription` rows; an agent gets every reason it has
+ * Why an inbox row exists. A person gets `follow` rows; an agent gets every reason it has
  * to act, and its runner works through them: a message for it, a task to work or to stop, an
- * answer to its review, or a subscription firing.
+ * answer to its review, or a follow firing.
  */
 export const INBOX_REASONS = [
-	"subscription",
+	"follow",
 	"message",
 	"task_run",
 	"task_stop",
@@ -194,7 +190,7 @@ const InboxRowViewSchema = z.object({
 	reason: z.enum(INBOX_REASONS),
 	/** Null when nothing changed: a schedule fired on its own. */
 	change: ChangeRowSchema.nullable(),
-	subscriptionId: z.string().nullable(),
+	followId: z.string().nullable(),
 	/** The task, thread or review message the row is about. */
 	objectId: z.string().nullable(),
 	createdAt: z.string(),
@@ -208,7 +204,7 @@ export const UserViewSchema = z.object({
 	user: UserRowSchema.nullable(),
 	/** An agent's identity, skill and rule documents; a person's About (their `agent_file`). */
 	documentIds: z.array(z.object({ slot: z.enum(DOCUMENT_SLOTS), id: z.string() })),
-	subscriptions: z.array(SubscriptionViewSchema),
+	follows: z.array(FollowViewSchema),
 	/** Self only: newest 50, or with `unread` the oldest 50 not yet read. */
 	inbox: z.array(InboxRowViewSchema).nullable(),
 	/** Only in the answer to `edit_user {key: "new"}`: the agent's new key, shown this once. */
@@ -220,7 +216,7 @@ export const openUser: ActionDeclaration<OpenUserInput, UserView> = {
 	name: "open_user",
 	sentence:
 		"Open a user: name, role, kind, team, status, who they report to, their " +
-		"identity and skill documents, subscriptions — and, when you open " +
+		"identity and skill documents, follows — and, when you open " +
 		"yourself, your inbox. No id opens you.",
 	input: OpenUserInputSchema,
 	output: UserViewSchema,
@@ -237,35 +233,27 @@ const EditUserEdgesSchema = z
 	})
 	.strict();
 
-const AddSubscriptionSchema = z
+const AddFollowSchema = z
 	.object({
-		event: z.enum(SUBSCRIPTION_EVENTS).optional(),
+		event: z.enum(FOLLOW_EVENTS).optional(),
 		/** Follow one task, thread or document: only the event about it fires. Needs `event`. */
 		objectId: z.string().min(1).optional(),
-		schedule: z.string().min(1).optional(),
-		/** What it makes an agent do, as a document; `""` makes the document empty, to be written next. */
-		prompt: z.string().nullable().optional(),
-		/** The name of what it does — the title of its prompt document. */
-		title: z.string().min(1).optional(),
 		paused: z.boolean().optional(),
 	})
 	.strict();
-export type AddSubscriptionInput = z.infer<typeof AddSubscriptionSchema>;
+export type AddFollowInput = z.infer<typeof AddFollowSchema>;
 
-const ChangeSubscriptionSchema = z
+const ChangeFollowSchema = z
 	.object({
 		id: z.string().min(1),
-		event: z.enum(SUBSCRIPTION_EVENTS).optional(),
-		schedule: z.string().min(1).optional(),
-		prompt: z.string().nullable().optional(),
 		paused: z.boolean().optional(),
 	})
 	.strict();
 
-const EditUserSubscriptionsSchema = z
+const EditUserFollowsSchema = z
 	.object({
-		add: z.array(AddSubscriptionSchema).optional(),
-		change: z.array(ChangeSubscriptionSchema).optional(),
+		add: z.array(AddFollowSchema).optional(),
+		change: z.array(ChangeFollowSchema).optional(),
 		remove: z.array(z.string().min(1)).optional(),
 	})
 	.strict();
@@ -306,7 +294,7 @@ export const EditUserInputSchema = z
 		 */
 		identity: z.string().nullable().optional(),
 		edges: EditUserEdgesSchema.optional(),
-		subscriptions: EditUserSubscriptionsSchema.optional(),
+		follows: EditUserFollowsSchema.optional(),
 		inbox: EditUserInboxSchema.optional(),
 		/** An agent only: a fresh key, returned once. The agent's older key stops working. */
 		key: z.literal("new").optional(),
@@ -326,7 +314,7 @@ export const editUser: ActionDeclaration<EditUserInput, UserView> = {
 		"Write a user, new or existing: no id creates — a person, or an agent, owned by a person " +
 		"or not. Name, role, teams (by name — created if they do not exist; a person may be in " +
 		"several, an agent in exactly one), status, who they report " +
-		"to, subscriptions added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.",
+		"to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.",
 	input: EditUserInputSchema,
 	output: UserViewSchema,
 };
@@ -455,33 +443,25 @@ function editExistingUserInvariants(input: EditUserInput): Problem[] {
 	return problems;
 }
 
-/** `event_or_schedule` — exactly one per added subscription. */
-function subscriptionInvariants(input: EditUserInput): Problem[] {
+/** `event_required`, `follow_needs_object_event` — invariants for follows. */
+function followInvariants(input: EditUserInput): Problem[] {
 	const problems: Problem[] = [];
-	for (const subscription of input.subscriptions?.add ?? []) {
-		const hasEvent = subscription.event !== undefined;
-		const hasSchedule = subscription.schedule !== undefined;
-		if (hasEvent === hasSchedule) {
+	for (const follow of input.follows?.add ?? []) {
+		if (follow.event === undefined) {
 			problems.push({
-				code: "event_or_schedule",
-				message: "A subscription fires on exactly one of an event or a schedule.",
-				path: "subscriptions",
+				code: "event_required",
+				message: "A follow requires an event to hear.",
+				path: "follows",
 			});
 		}
-		if (subscription.objectId !== undefined && !hasEvent) {
-			problems.push({
-				code: "follow_needs_event",
-				message: "Following one object needs the event to hear about it.",
-				path: "subscriptions",
-			});
-		} else if (
-			subscription.objectId !== undefined &&
-			(PERSON_REASONS as readonly string[]).includes(subscription.event ?? "")
+		if (
+			follow.objectId !== undefined &&
+			(PERSON_REASONS as readonly string[]).includes(follow.event ?? "")
 		) {
 			problems.push({
 				code: "follow_needs_object_event",
 				message: "Following one object needs an event about objects, not a reason.",
-				path: "subscriptions",
+				path: "follows",
 			});
 		}
 	}
@@ -492,6 +472,6 @@ export function editUserInvariants(input: EditUserInput): Problem[] {
 	const isCreate = input.id === undefined;
 	return [
 		...(isCreate ? createUserInvariants(input) : editExistingUserInvariants(input)),
-		...subscriptionInvariants(input),
+		...followInvariants(input),
 	];
 }

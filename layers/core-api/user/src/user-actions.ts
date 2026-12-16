@@ -6,19 +6,19 @@
  *
  * `Action`/`ActionContext` are this Service's own structural mirror
  * (`./action-types.js`). Everything this module reaches outside its own
- * five tables (`users`, `teams`, `org_edges`, `subscriptions`, `inbox`)
+ * tables (`users`, `teams`, `org_edges`, `follows`, `inbox`)
  * arrives through `UserActionsDeps`, bound in `compose.ts` — documents
  * through the composed `search_documents`/`edit_document` runners.
  */
 import type { Change, HyperIdleDb, NewChange, NewUser, Team, WriteExecutor } from "@hyperidle/db";
 import {
-	type AddSubscriptionInput,
+	type AddFollowInput,
 	type AgentCategory,
 	type EditUserInput,
 	editUser as editUserDeclaration,
 	editUserInvariants,
+	type FollowEventName,
 	type InboxReason,
-	type ObjectEventName,
 	type OpenUserInput,
 	type OrgEdgeMechanism,
 	openUser as openUserDeclaration,
@@ -42,17 +42,16 @@ import type {
 	SearchDocumentsRunFn,
 } from "./action-types.js";
 import { type AgentIdentityPort, createAgentIdentityPort } from "./agent-identity.js";
-import { nextCronMatch, parseCron } from "./cron.js";
-import { deleteOrgEdge, listOrgEdges, resolveDisciplineUsers, upsertOrgEdge } from "./org-edges.js";
 import {
-	deleteSubscription,
-	insertSubscription,
+	deleteFollow,
+	insertFollow,
+	listFollows,
 	listInboxRows,
-	listSubscriptions,
 	markInboxRead,
 	markInboxSeen,
-	updateSubscription,
-} from "./subscriptions-store.js";
+	updateFollow,
+} from "./follows-store.js";
+import { deleteOrgEdge, listOrgEdges, resolveDisciplineUsers, upsertOrgEdge } from "./org-edges.js";
 import {
 	clearUnownedTeamAgentKeys,
 	createTeam,
@@ -87,12 +86,12 @@ export interface UserActionsDeps {
 	readonly editDocument: EditDocumentRunFn;
 	/**
 	 * A person changed what a plugin may have added — an agent's name, discipline or what it
-	 * does, or a reason's trigger — so the plugin's version is no longer the one in use. Called
-	 * inside the edit's transaction; a row no plugin added is left alone by the binding.
+	 * does — so the plugin's version is no longer the one in use. Called inside the edit's
+	 * transaction; a row no plugin added is left alone by the binding.
 	 */
 	readonly onPluginPartEdited: (
 		exec: WriteExecutor,
-		kind: "agent" | "subscription",
+		kind: "agent" | "workflow",
 		entityId: string,
 		actor: string,
 		at: string,
@@ -111,21 +110,13 @@ function problem(code: string, message: string, path?: string): { ok: false; pro
 	return { ok: false, problems: [{ code, message, ...(path ? { path } : {}) }] };
 }
 
-const RUNNABLE_STATUSES: ReadonlySet<string> = new Set(["active", "idle"]);
-
-function isRunnableAgent(kind: string, status: string): boolean {
-	return kind === "ai" && RUNNABLE_STATUSES.has(status);
-}
-
 /** `internal: true`, actor stamped to the agent whose scoped document this
  * touches — the read-only, system-level lookups `open_user`/`edit_user` make
- * for an agent's identity/skill documents and a subscription's prompt
- * document. `resolveViewer` (`@hyperidle/document`) grants a `scopeKind:
- * "user"` document to its own scope id regardless of who is actually asking
- * ("never counts as a read" only covers `open_document`'s bump — the
- * visibility gate itself is unaffected by `internal`), so these lookups run
- * as the agent, the same way `agent-identity.ts`'s `identityIdsFor` accepts
- * an explicit `viewerActor` rather than trusting whoever is asking. */
+ * for an agent's identity/skill documents. `resolveViewer` (`@hyperidle/document`)
+ * grants a `scopeKind: "user"` document to its own scope id regardless of who
+ * is actually asking, so these lookups run as the agent, the same way
+ * `agent-identity.ts`'s `identityIdsFor` accepts an explicit `viewerActor`
+ * rather than trusting whoever is asking. */
 function internalCtx(ctx: ActionContext, subjectId: string): ActionContext {
 	return { ...ctx, actor: subjectId, internal: true };
 }
@@ -305,7 +296,7 @@ async function buildUserView(
 		return {
 			user: null,
 			documentIds: [],
-			subscriptions: [],
+			follows: [],
 			inbox: null,
 		};
 	}
@@ -324,25 +315,12 @@ async function buildUserView(
 			.map((d) => ({ slot: d.slot, id: d.id }));
 	}
 
-	const subscriptionRows = await listSubscriptions(ctx.db, { userId: userRow.id });
-	const promptDocByParent = new Map<string, string>();
-	if (subscriptionRows.length > 0) {
-		const found = await deps.searchDocuments(internalCtx(ctx, userRow.id), {
-			parent: { kind: "subscription", ids: subscriptionRows.map((s) => s.id) },
-			slot: "prompt",
-		});
-		if (found.ok) {
-			for (const d of found.data) if (d.parentId) promptDocByParent.set(d.parentId, d.id);
-		}
-	}
-	const subscriptions = subscriptionRows.map((s) => ({
-		id: s.id,
-		event: s.event as ObjectEventName | null,
-		objectId: s.objectId,
-		schedule: s.schedule,
-		paused: s.paused,
-		documentId: promptDocByParent.get(s.id) ?? null,
-		nextRunAt: s.nextRunAt,
+	const followRows = await listFollows(ctx.db, { userId: userRow.id });
+	const follows = followRows.map((f) => ({
+		id: f.id,
+		event: f.event as FollowEventName,
+		objectId: f.objectId,
+		paused: f.paused,
 	}));
 
 	let inbox: UserView["inbox"] = null;
@@ -357,7 +335,7 @@ async function buildUserView(
 			id: r.id,
 			reason: r.reason as InboxReason,
 			change: r.changeId ? (changeById.get(r.changeId) ?? null) : null,
-			subscriptionId: r.subscriptionId,
+			followId: r.followId,
 			objectId: r.objectId,
 			createdAt: r.createdAt,
 			seenAt: r.seenAt,
@@ -368,7 +346,7 @@ async function buildUserView(
 	return {
 		user: row,
 		documentIds,
-		subscriptions,
+		follows,
 		inbox,
 	};
 }
@@ -394,129 +372,8 @@ function makeOpenUserRun(deps: UserActionsDeps) {
 }
 
 // ---------------------------------------------------------------------------
-// edit_user — shared subscription validation
+// edit_user — no per-follow validation needed (follows are event+objectId+paused only)
 // ---------------------------------------------------------------------------
-
-interface SubscriptionAddLike {
-	readonly event?: string;
-	readonly title?: string;
-	readonly schedule?: string;
-	readonly prompt?: string | null;
-	readonly paused?: boolean;
-}
-
-/** DB-dependent subscription problems: `schedule_for_agents_only`,
- * `prompt_for_agents_only`, `agent_not_runnable`, `invalid_schedule` — asked
- * against the row's effective kind/status AFTER this call's own edits (an
- * agent this same call just made runnable already passes). */
-function validateSubscriptionAdd(
-	sub: SubscriptionAddLike,
-	targetKind: string,
-	targetStatus: string,
-): Problem | null {
-	if (sub.schedule !== undefined && targetKind !== "ai") {
-		return {
-			code: "schedule_for_agents_only",
-			message: "Only an agent can run on a schedule.",
-			path: "subscriptions",
-		};
-	}
-	if (
-		sub.event !== undefined &&
-		(PERSON_REASONS as readonly string[]).includes(sub.event) &&
-		targetKind === "ai"
-	) {
-		return {
-			code: "reason_for_people_only",
-			message: "This reason tells a person something; an agent starts on events or times.",
-			path: "subscriptions",
-		};
-	}
-	if (sub.prompt !== undefined && sub.prompt !== null && targetKind !== "ai") {
-		return {
-			code: "prompt_for_agents_only",
-			message: "Only an agent's subscription carries a prompt.",
-			path: "subscriptions",
-		};
-	}
-	if (
-		(sub.event !== undefined || sub.schedule !== undefined) &&
-		targetKind === "ai" &&
-		!isRunnableAgent(targetKind, targetStatus)
-	) {
-		return {
-			code: "agent_not_runnable",
-			message: "This agent is not runnable — it cannot be woken.",
-			path: "subscriptions",
-		};
-	}
-	if (sub.schedule !== undefined) {
-		try {
-			parseCron(sub.schedule);
-		} catch {
-			return {
-				code: "invalid_schedule",
-				message: `'${sub.schedule}' is not a valid schedule.`,
-				path: "subscriptions",
-			};
-		}
-	}
-	return null;
-}
-
-function nextRunAtFor(schedule: string, now: string): string {
-	return nextCronMatch(parseCron(schedule), new Date(now)).toISOString();
-}
-
-async function writeSubscriptionPrompt(
-	ctx: ActionContext,
-	deps: UserActionsDeps,
-	title: string,
-	agentId: string,
-	subscriptionId: string,
-	prompt: string,
-): Promise<void> {
-	const found = await deps.searchDocuments(internalCtx(ctx, agentId), {
-		parent: { kind: "subscription", id: subscriptionId },
-		slot: "prompt",
-	});
-	const existingDoc = found.ok ? found.data[0] : undefined;
-	if (existingDoc) {
-		await deps.editDocument(internalCtx(ctx, agentId), { id: existingDoc.id, body: prompt });
-		return;
-	}
-	await deps.editDocument(internalCtx(ctx, agentId), {
-		id: `doc_sp_${subscriptionId}`,
-		title,
-		body: prompt,
-		slot: "prompt",
-		status: "active",
-		scopeKind: "user",
-		scopeId: agentId,
-		parent: { kind: "subscription", id: subscriptionId },
-	});
-}
-
-/** A prompt document is titled with the name of what it does, when it has one. */
-function promptTitle(agentName: string, title: string | undefined): string {
-	return title ?? `${agentName} — subscription prompt`;
-}
-
-async function archiveSubscriptionPrompt(
-	ctx: ActionContext,
-	deps: UserActionsDeps,
-	agentId: string,
-	subscriptionId: string,
-): Promise<void> {
-	const found = await deps.searchDocuments(internalCtx(ctx, agentId), {
-		parent: { kind: "subscription", id: subscriptionId },
-		slot: "prompt",
-	});
-	const existingDoc = found.ok ? found.data[0] : undefined;
-	if (existingDoc) {
-		await deps.editDocument(internalCtx(ctx, agentId), { id: existingDoc.id, status: "archived" });
-	}
-}
 
 /** An agent's `agent_file` says who it is; a person's says what agents should know about them. */
 function identityTitle(kind: string, name: string): string {
@@ -568,10 +425,6 @@ async function createUserRun(
 	}
 
 	const status: UserStatus = input.status ?? "active";
-	for (const sub of input.subscriptions?.add ?? []) {
-		const failure = validateSubscriptionAdd(sub, kind, status);
-		if (failure) return { ok: false, problems: [failure] };
-	}
 
 	const id = crypto.randomUUID();
 	const changeActor = callerRow ? ctx.actor : id;
@@ -596,11 +449,6 @@ async function createUserRun(
 		run: input.run === true,
 	};
 
-	const addedSubscriptions: Array<{
-		id: string;
-		prompt: string | null | undefined;
-		title: string | undefined;
-	}> = [];
 	let mainChangeRow: Change | undefined;
 	let teams: Array<{ id: string; name: string }> = [];
 
@@ -635,28 +483,23 @@ async function createUserRun(
 		}
 
 		// A new person is told about every reason until they switch one off.
-		const given = input.subscriptions?.add ?? [];
-		const reasons: AddSubscriptionInput[] =
+		const given = input.follows?.add ?? [];
+		const reasons: AddFollowInput[] =
 			kind === "human"
 				? PERSON_REASONS.filter((r) => !given.some((g) => g.event === r)).map((event) => ({
 						event,
 					}))
 				: [];
-		for (const sub of [...reasons, ...given]) {
-			const subId = crypto.randomUUID();
-			const nextRunAt = sub.schedule !== undefined ? nextRunAtFor(sub.schedule, now) : null;
-			await insertSubscription(tx, {
-				id: subId,
+		for (const f of [...reasons, ...given]) {
+			await insertFollow(tx, {
+				id: crypto.randomUUID(),
 				userId: id,
-				event: sub.event ?? null,
-				objectId: sub.objectId ?? null,
-				schedule: sub.schedule ?? null,
-				paused: sub.paused ?? false,
-				nextRunAt,
+				event: f.event ?? "",
+				objectId: f.objectId ?? null,
+				paused: f.paused ?? false,
 				createdAt: now,
 				updatedAt: now,
 			});
-			addedSubscriptions.push({ id: subId, prompt: sub.prompt, title: sub.title });
 		}
 
 		const { before, after } = stringifyChange({
@@ -689,17 +532,6 @@ async function createUserRun(
 			body: input.identity ?? "",
 			updatedBy: ctx.actor,
 		});
-	}
-	for (const sub of addedSubscriptions) {
-		if (typeof sub.prompt === "string")
-			await writeSubscriptionPrompt(
-				ctx,
-				deps,
-				promptTitle(name, sub.title),
-				id,
-				sub.id,
-				sub.prompt,
-			);
 	}
 	if (mainChangeRow) ctx.eventBus.emit(objectEvent(mainChangeRow));
 
@@ -813,39 +645,15 @@ async function editExistingUserRun(
 		}
 	}
 
-	const effectiveStatus = (input.status ?? existing.status) as UserStatus;
-	for (const sub of input.subscriptions?.add ?? []) {
-		const failure = validateSubscriptionAdd(sub, existing.kind, effectiveStatus);
-		if (failure) return { ok: false, problems: [failure] };
+	const existingFollows = await listFollows(ctx.db, { userId: id });
+	const existingFollowsById = new Map(existingFollows.map((f) => [f.id, f] as const));
+	for (const change of input.follows?.change ?? []) {
+		if (!existingFollowsById.has(change.id))
+			return problem("unknown_follow", `No follow '${change.id}' on this user.`, "follows");
 	}
-	const existingSubs = await listSubscriptions(ctx.db, { userId: id });
-	const existingSubsById = new Map(existingSubs.map((s) => [s.id, s] as const));
-	for (const change of input.subscriptions?.change ?? []) {
-		const prev = existingSubsById.get(change.id);
-		if (!prev)
-			return problem(
-				"unknown_subscription",
-				`No subscription '${change.id}' on this user.`,
-				"subscriptions",
-			);
-		if (change.event !== undefined && change.schedule !== undefined) {
-			return problem(
-				"event_or_schedule",
-				"A subscription fires on exactly one of an event or a schedule.",
-				"subscriptions",
-			);
-		}
-		const failure = validateSubscriptionAdd(change, existing.kind, effectiveStatus);
-		if (failure) return { ok: false, problems: [failure] };
-	}
-	for (const removeId of input.subscriptions?.remove ?? []) {
-		if (!existingSubsById.has(removeId)) {
-			return problem(
-				"unknown_subscription",
-				`No subscription '${removeId}' on this user.`,
-				"subscriptions",
-			);
-		}
+	for (const removeId of input.follows?.remove ?? []) {
+		if (!existingFollowsById.has(removeId))
+			return problem("unknown_follow", `No follow '${removeId}' on this user.`, "follows");
 	}
 
 	// defaultRunnerFor: validate before the transaction
@@ -893,10 +701,10 @@ async function editExistingUserRun(
 	const touchesDefaultRunner = input.defaultRunnerFor !== undefined;
 	const touchesEdges =
 		(input.edges?.add?.length ?? 0) > 0 || (input.edges?.remove?.length ?? 0) > 0;
-	const touchesSubscriptions =
-		(input.subscriptions?.add?.length ?? 0) > 0 ||
-		(input.subscriptions?.change?.length ?? 0) > 0 ||
-		(input.subscriptions?.remove?.length ?? 0) > 0;
+	const touchesFollows =
+		(input.follows?.add?.length ?? 0) > 0 ||
+		(input.follows?.change?.length ?? 0) > 0 ||
+		(input.follows?.remove?.length ?? 0) > 0;
 	// @lore: key rotation must emit user.changed — the old runner's WS subscriber gets a nudge, drains, hits 401, and marks away; no 30 s sweep needed.
 	const touchesKey = input.key !== undefined;
 	const appendsChange =
@@ -904,7 +712,7 @@ async function editExistingUserRun(
 		touchesTeams ||
 		touchesDefaultRunner ||
 		touchesEdges ||
-		touchesSubscriptions ||
+		touchesFollows ||
 		touchesKey;
 
 	const before: Record<string, unknown> = {};
@@ -917,16 +725,10 @@ async function editExistingUserRun(
 	}
 	if (touchesKey) after.keyRotated = true;
 	if (touchesEdges) after.edges = true;
-	if (touchesSubscriptions) after.subscriptions = true;
+	if (touchesFollows) after.follows = true;
 	if (touchesDefaultRunner) after.defaultRunner = { teamId: input.defaultRunnerFor, userId: id };
 
 	let teams: Array<{ id: string; name: string }> | undefined;
-	const addedSubscriptions: Array<{
-		id: string;
-		prompt: string | null | undefined;
-		title: string | undefined;
-	}> = [];
-	const changedSubscriptionPrompts: Array<{ id: string; prompt: string | null }> = [];
 	let mainChangeRow: Change | undefined;
 
 	await ctx.db.transaction(async (txRaw) => {
@@ -1006,50 +808,24 @@ async function editExistingUserRun(
 			await deleteOrgEdge(tx, edgeId);
 		}
 
-		for (const sub of input.subscriptions?.add ?? []) {
-			const subId = crypto.randomUUID();
-			const nextRunAt = sub.schedule !== undefined ? nextRunAtFor(sub.schedule, now) : null;
-			await insertSubscription(tx, {
-				id: subId,
+		for (const f of input.follows?.add ?? []) {
+			await insertFollow(tx, {
+				id: crypto.randomUUID(),
 				userId: id,
-				event: sub.event ?? null,
-				objectId: sub.objectId ?? null,
-				schedule: sub.schedule ?? null,
-				paused: sub.paused ?? false,
-				nextRunAt,
+				event: f.event ?? "",
+				objectId: f.objectId ?? null,
+				paused: f.paused ?? false,
 				createdAt: now,
 				updatedAt: now,
 			});
-			addedSubscriptions.push({ id: subId, prompt: sub.prompt, title: sub.title });
 		}
-		for (const change of input.subscriptions?.change ?? []) {
-			const subPatch: {
-				event?: string | null;
-				schedule?: string | null;
-				paused?: boolean;
-				nextRunAt?: string | null;
-				updatedAt: string;
-			} = { updatedAt: now };
-			if (change.event !== undefined) {
-				subPatch.event = change.event;
-				subPatch.schedule = null;
-				subPatch.nextRunAt = null;
-			}
-			if (change.schedule !== undefined) {
-				subPatch.event = null;
-				subPatch.schedule = change.schedule;
-				subPatch.nextRunAt = nextRunAtFor(change.schedule, now);
-			}
-			if (change.paused !== undefined) subPatch.paused = change.paused;
-			await updateSubscription(tx, change.id, subPatch);
-			if (Object.keys(subPatch).length > 1) {
-				await deps.onPluginPartEdited(tx, "subscription", change.id, ctx.actor, now);
-			}
-			if (change.prompt !== undefined)
-				changedSubscriptionPrompts.push({ id: change.id, prompt: change.prompt });
+		for (const change of input.follows?.change ?? []) {
+			const followPatch: { paused?: boolean; updatedAt: string } = { updatedAt: now };
+			if (change.paused !== undefined) followPatch.paused = change.paused;
+			await updateFollow(tx, change.id, followPatch);
 		}
-		for (const removeId of input.subscriptions?.remove ?? []) {
-			await deleteSubscription(tx, removeId);
+		for (const removeId of input.follows?.remove ?? []) {
+			await deleteFollow(tx, removeId);
 		}
 
 		if (appendsChange) {
@@ -1071,30 +847,6 @@ async function editExistingUserRun(
 			if (input.inbox.read !== undefined) await markInboxRead(tx, id, input.inbox.read, now);
 		}
 	});
-
-	for (const sub of addedSubscriptions) {
-		if (typeof sub.prompt === "string")
-			await writeSubscriptionPrompt(
-				ctx,
-				deps,
-				promptTitle(existing.name, sub.title),
-				id,
-				sub.id,
-				sub.prompt,
-			);
-	}
-	for (const change of changedSubscriptionPrompts) {
-		if (change.prompt === null) await archiveSubscriptionPrompt(ctx, deps, id, change.id);
-		else
-			await writeSubscriptionPrompt(
-				ctx,
-				deps,
-				promptTitle(existing.name, undefined),
-				id,
-				change.id,
-				change.prompt,
-			);
-	}
 
 	if (input.identity !== undefined) {
 		await identity.upsertAgentIdentity(ctx.db, {

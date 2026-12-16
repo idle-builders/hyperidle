@@ -367,7 +367,7 @@ describe("a prompt item never reaches the sandbox", () => {
 });
 
 describe("About files for a run", () => {
-	it.each(["thread", "task", "subscription"] as const)(
+	it.each(["thread", "task"] as const)(
 		"tells a %s run to read the About files it received before working",
 		async (kind) => {
 			const robinAbout = "Always sign files with -- R";
@@ -399,15 +399,6 @@ describe("About files for a run", () => {
 			const bundles = {
 				task: taskBundle,
 				thread: { kind: "thread", documents },
-				subscription: {
-					kind: "subscription",
-					subscription: { id: "sub-1", event: null, schedule: "daily" },
-					prompt: null,
-					change: null,
-					agent: taskBundle.agent,
-					team: taskBundle.team,
-					documents,
-				},
 			} as const;
 
 			const result = await assembler.assembleAgentContext({
@@ -416,7 +407,7 @@ describe("About files for a run", () => {
 				taskId: kind === "task" ? taskBundle.task.id : null,
 				agentId: taskBundle.agent.id,
 				teamId: taskBundle.team.id,
-				taskFree: kind === "subscription",
+				taskFree: kind !== "task",
 				sourceKind: kind === "thread" ? "assistant" : kind,
 				sourceId: "source-1",
 				sourceCorrelation: null,

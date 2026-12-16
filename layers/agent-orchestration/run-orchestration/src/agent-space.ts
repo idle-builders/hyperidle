@@ -136,7 +136,6 @@ export function deriveWorkingFolder(
 		taskId?: string | null;
 		callingThreadId?: string;
 		conversationRunId?: string;
-		subscriptionId?: string | null;
 		resumeSandboxPath?: string | null;
 	},
 ): string {
@@ -144,10 +143,6 @@ export function deriveWorkingFolder(
 	if (params.taskId) {
 		validateDirId(params.taskId, "taskId");
 		return path.join(spacePath, "tasks", params.taskId);
-	}
-	if (params.subscriptionId) {
-		validateDirId(params.subscriptionId, "subscriptionId");
-		return path.join(spacePath, "subscriptions", params.subscriptionId);
 	}
 	if (params.callingThreadId) {
 		validateDirId(params.callingThreadId, "callingThreadId");
@@ -157,6 +152,6 @@ export function deriveWorkingFolder(
 		return path.join(threadPath, params.conversationRunId);
 	}
 	throw new Error(
-		"deriveWorkingFolder: session has no taskId, subscriptionId, callingThreadId, or resumeSandboxPath",
+		"deriveWorkingFolder: session has no taskId, callingThreadId, or resumeSandboxPath",
 	);
 }

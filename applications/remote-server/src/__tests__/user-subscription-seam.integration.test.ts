@@ -145,10 +145,10 @@ function expectOk(res: HttpResult, what: string): Record<string, unknown> {
 	return res.json.data as Record<string, unknown>;
 }
 
-/** The `id` of the first subscription on an `edit_user` response's `subscriptions` array. */
+/** The `id` of the first follow on an `edit_user` response's `follows` array. */
 function firstSubscriptionId(data: Record<string, unknown>, what: string): string {
-	const id = (data.subscriptions as Array<{ id: string }>)[0]?.id;
-	if (!id) throw new Error(`no subscription id returned for ${what}`);
+	const id = (data.follows as Array<{ id: string }>)[0]?.id;
+	if (!id) throw new Error(`no follow id returned for ${what}`);
 	return id;
 }
 
@@ -328,7 +328,7 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 					await callAction(
 						handle,
 						"edit_user",
-						{ id: "seam-sub-person", subscriptions: { add: [{ event: "task.changed" }] } },
+						{ id: "seam-sub-person", follows: { add: [{ event: "task.changed" }] } },
 						"seam-sub-editor",
 					),
 					"subscribe person",
@@ -340,7 +340,7 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 					await callAction(
 						handle,
 						"edit_user",
-						{ id: "seam-sub-agent-in", subscriptions: { add: [{ event: "task.changed" }] } },
+						{ id: "seam-sub-agent-in", follows: { add: [{ event: "task.changed" }] } },
 						"seam-sub-editor",
 					),
 					"subscribe in-reach agent",
@@ -352,7 +352,7 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 				await callAction(
 					handle,
 					"edit_user",
-					{ id: "seam-sub-agent-out", subscriptions: { add: [{ event: "task.changed" }] } },
+					{ id: "seam-sub-agent-out", follows: { add: [{ event: "task.changed" }] } },
 					"seam-sub-editor",
 				),
 				"subscribe out-of-reach agent",
@@ -398,22 +398,20 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 				return rows.some(
 					(r) =>
 						r.userId === "seam-sub-agent-in" &&
-						r.reason === "subscription" &&
-						r.subscriptionId === agentInSubId,
+						r.reason === "follow" &&
+						r.followId === agentInSubId,
 				);
 			});
 			const allInboxRows = await db.select().from(inbox);
 			const agentInInboxRow = allInboxRows.find(
 				(r) =>
-					r.userId === "seam-sub-agent-in" &&
-					r.reason === "subscription" &&
-					r.subscriptionId === agentInSubId,
+					r.userId === "seam-sub-agent-in" && r.reason === "follow" && r.followId === agentInSubId,
 			);
 			expect(agentInInboxRow).toBeDefined();
 
 			// the out-of-reach agent got none.
 			const outReachInboxRows = allInboxRows.filter(
-				(r) => r.userId === "seam-sub-agent-out" && r.reason === "subscription",
+				(r) => r.userId === "seam-sub-agent-out" && r.reason === "follow",
 			);
 			expect(outReachInboxRows).toHaveLength(0);
 
@@ -422,7 +420,7 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 				await callAction(
 					handle,
 					"edit_user",
-					{ id: "seam-sub-person", subscriptions: { change: [{ id: personSubId, paused: true }] } },
+					{ id: "seam-sub-person", follows: { change: [{ id: personSubId, paused: true }] } },
 					"seam-sub-editor",
 				),
 				"pause person subscription",
@@ -433,7 +431,7 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 					"edit_user",
 					{
 						id: "seam-sub-agent-in",
-						subscriptions: { change: [{ id: agentInSubId, paused: true }] },
+						follows: { change: [{ id: agentInSubId, paused: true }] },
 					},
 					"seam-sub-editor",
 				),
@@ -460,9 +458,7 @@ describe("user-subscription seam — reach, wake, and pause", () => {
 			const allInboxAfterPause = await db.select().from(inbox);
 			const agentInInboxAfterPause = allInboxAfterPause.filter(
 				(r) =>
-					r.userId === "seam-sub-agent-in" &&
-					r.reason === "subscription" &&
-					r.subscriptionId === agentInSubId,
+					r.userId === "seam-sub-agent-in" && r.reason === "follow" && r.followId === agentInSubId,
 			);
 			expect(agentInInboxAfterPause).toHaveLength(1); // only the pre-pause one from above
 		} finally {

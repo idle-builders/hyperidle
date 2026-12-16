@@ -13,9 +13,9 @@
 import { randomUUID } from "node:crypto";
 import {
 	documents,
+	follows,
 	type HyperIdleDb,
 	messages,
-	subscriptions,
 	tasks,
 	teams,
 	threads,
@@ -441,41 +441,31 @@ export async function seedMessage(
 // table (migration 0086). Its only callers, the `promote_knowledge` and
 // `create_conflict_review` scenarios, are deleted in the same change.
 
-/**
- * Create a subscription row.
- *
- * @lore BC5 T7b: renamed from `seedRoutine` — a subscription fires on
- * exactly one of `event`/`schedule` (`subscriptions_trigger_ck`, migration
- * 0088); there is no `heartbeat`/`continuous`/`humanReview`/`silent`
- * vocabulary left (those were routine-only concepts with no subscription
- * analogue — an agent subscriber always wakes, unconditionally).
- */
-export async function seedSubscription(
+/** Create a follow row for a person notification rule. */
+export async function seedFollow(
 	db: HyperIdleDb,
 	opts: {
-		subscriptionId?: string;
+		followId?: string;
 		userId: string;
-		event?: string;
-		schedule?: string;
+		event: string;
+		objectId?: string;
 		paused?: boolean;
-		nextRunAt?: string;
 	},
-): Promise<{ subscriptionId: string }> {
-	const subscriptionId = opts.subscriptionId ?? randomUUID();
+): Promise<{ followId: string }> {
+	const followId = opts.followId ?? randomUUID();
 	const now = new Date().toISOString();
 
-	await db.insert(subscriptions).values({
-		id: subscriptionId,
+	await db.insert(follows).values({
+		id: followId,
 		userId: opts.userId,
-		event: opts.event ?? null,
-		schedule: opts.schedule ?? null,
+		event: opts.event,
+		objectId: opts.objectId ?? null,
 		paused: opts.paused ?? false,
-		nextRunAt: opts.nextRunAt ?? null,
 		createdAt: now,
 		updatedAt: now,
 	});
 
-	return { subscriptionId };
+	return { followId };
 }
 
 /** Create an active session (for WIP-limit testing in delegation scenarios). */

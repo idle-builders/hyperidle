@@ -18,11 +18,11 @@ import {
 	documents,
 	type HyperIdleDb,
 	plugins,
-	subscriptions,
 	teams,
 	users,
 	userTeams,
 	type WriteExecutor,
+	workflows,
 } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import { createDocumentActions, type DocumentActionsDeps } from "@hyperidle/document";
@@ -96,9 +96,9 @@ function realDocumentActions(): readonly Action[] {
 				return row !== undefined;
 			}
 			const [row] = await exec
-				.select({ id: subscriptions.id })
-				.from(subscriptions)
-				.where(eq(subscriptions.id, id))
+				.select({ id: workflows.id })
+				.from(workflows)
+				.where(eq(workflows.id, id))
 				.limit(1);
 			return row !== undefined;
 		},
@@ -159,49 +159,57 @@ function buildDeps(overrides: Partial<PlatformActionsDeps> = {}): PlatformAction
 				await exec.update(users).set(values).where(eq(users.id, id));
 			},
 		},
-		subscriptions: {
+		workflows: {
 			insert: async (exec, values, opts) => {
 				const row = {
 					id: values.id,
-					userId: values.userId,
+					teamId: values.teamId,
+					name: values.name,
 					event: values.event,
 					schedule: values.schedule,
+					filter: null,
 					paused: false,
 					nextRunAt: null,
+					steps: JSON.stringify([{ who: { type: "agent", agentId: values.agentId } }]),
 					createdAt: values.createdAt,
 					updatedAt: values.createdAt,
 				};
 				if (opts?.onConflictDoNothing) {
-					await exec.insert(subscriptions).values(row).onConflictDoNothing();
+					await exec.insert(workflows).values(row).onConflictDoNothing();
 				} else {
-					await exec.insert(subscriptions).values(row);
+					await exec.insert(workflows).values(row);
 				}
 			},
 			setLive: async (exec, ids, live) => {
 				if (ids.length === 0) return;
 				await exec
-					.update(subscriptions)
+					.update(workflows)
 					.set({ paused: !live, updatedAt: new Date().toISOString() })
-					.where(inArray(subscriptions.id, [...ids]));
+					.where(inArray(workflows.id, [...ids]));
 			},
 			remove: async (exec, ids) => {
 				if (ids.length === 0) return;
-				await exec.delete(subscriptions).where(inArray(subscriptions.id, [...ids]));
+				await exec.delete(workflows).where(inArray(workflows.id, [...ids]));
 			},
 			get: async (exec, id) => {
 				const [row] = await exec
-					.select({
-						event: subscriptions.event,
-						schedule: subscriptions.schedule,
-						userId: subscriptions.userId,
-					})
-					.from(subscriptions)
-					.where(eq(subscriptions.id, id))
+					.select({ event: workflows.event, schedule: workflows.schedule, steps: workflows.steps })
+					.from(workflows)
+					.where(eq(workflows.id, id))
 					.limit(1);
-				return row ? { label: row.event ?? row.schedule ?? "", userId: row.userId } : undefined;
+				if (!row) return undefined;
+				let agentId = "";
+				try {
+					const steps = JSON.parse(row.steps) as Array<{ who: { type: string; agentId?: string } }>;
+					const step = steps[0];
+					if (step?.who.type === "agent" && step.who.agentId) agentId = step.who.agentId;
+				} catch {
+					/* noop */
+				}
+				return { label: row.event ?? row.schedule ?? "", userId: agentId };
 			},
 			restore: async (exec, id, values) => {
-				await exec.update(subscriptions).set(values).where(eq(subscriptions.id, id));
+				await exec.update(workflows).set(values).where(eq(workflows.id, id));
 			},
 		},
 		editDocument: runnerFor(documentActions, "edit_document"),
@@ -385,9 +393,7 @@ describe("createPlatformActions", () => {
 			expect(result.data.state).toBe("enabled");
 
 			const agentContribution = result.data.contributions.find((c) => c.kind === "agent");
-			const subscriptionContribution = result.data.contributions.find(
-				(c) => c.kind === "subscription",
-			);
+			const subscriptionContribution = result.data.contributions.find((c) => c.kind === "workflow");
 			const documentContributions = result.data.contributions.filter((c) => c.kind === "document");
 			expect(agentContribution?.label).toBe("Builder");
 			expect(documentContributions.length).toBeGreaterThanOrEqual(2); // skill + agent identity + subscription prompt
@@ -400,8 +406,8 @@ describe("createPlatformActions", () => {
 
 			const [subscriptionRow] = await db
 				.select()
-				.from(subscriptions)
-				.where(eq(subscriptions.id, subscriptionContribution?.entityId ?? ""));
+				.from(workflows)
+				.where(eq(workflows.id, subscriptionContribution?.entityId ?? ""));
 			expect(subscriptionRow).toBeDefined();
 
 			for (const doc of documentContributions) {
@@ -516,17 +522,14 @@ describe("createPlatformActions", () => {
 			});
 			if (!install.ok) throw new Error("install failed");
 			const subscriptionId =
-				install.data.contributions.find((c) => c.kind === "subscription")?.entityId ?? "";
+				install.data.contributions.find((c) => c.kind === "workflow")?.entityId ?? "";
 
 			const result = await edit.run(ctxFor(db), { id: `remove-under-test@${T}`, remove: true });
 			if (!result.ok) throw new Error(`remove failed: ${JSON.stringify(result.problems)}`);
 			// The pre-remove state — "removed" is not a member of PluginListState.
 			expect(result.data.state).toBe("enabled");
 
-			const subRow = await db
-				.select()
-				.from(subscriptions)
-				.where(eq(subscriptions.id, subscriptionId));
+			const subRow = await db.select().from(workflows).where(eq(workflows.id, subscriptionId));
 			expect(subRow.map((r) => r.paused)).toEqual([true]);
 
 			// Removing the now-removed plugin again answers plugin_removed.

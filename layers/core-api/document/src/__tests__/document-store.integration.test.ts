@@ -172,7 +172,7 @@ describe("search_documents — the one query", () => {
 
 		const rows = await searchDocumentRows(
 			db,
-			{ parent: { kind: "subscription", id: "subscription-1" } },
+			{ parent: { kind: "workflow", id: "subscription-1" } },
 			ANY_VIEWER,
 		);
 

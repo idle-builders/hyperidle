@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { HyperIdleDb } from "@hyperidle/db";
 import type { InboxReason } from "@hyperidle/domain-model";
-import { insertInboxRow } from "./subscriptions-store.js";
+import { insertInboxRow } from "./follows-store.js";
 
 /** One reason for a user to look at something. `key` makes the same wake one row. */
 export interface InboxTell {
@@ -9,7 +9,7 @@ export interface InboxTell {
 	readonly reason: InboxReason;
 	readonly key: string;
 	readonly changeId?: string;
-	readonly subscriptionId?: string;
+	readonly followId?: string;
 	readonly objectId?: string;
 }
 
@@ -29,7 +29,7 @@ export async function tellUser(
 		reason: tell.reason,
 		key: tell.key,
 		changeId: tell.changeId ?? null,
-		subscriptionId: tell.subscriptionId ?? null,
+		followId: tell.followId ?? null,
 		objectId: tell.objectId ?? null,
 		createdAt: now,
 		seenAt: null,

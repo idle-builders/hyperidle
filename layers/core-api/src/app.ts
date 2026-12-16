@@ -5,9 +5,10 @@ import { EventBus } from "@hyperidle/event-bus";
 import { checkAndUnblockDependents, registerTaskLiveUpdates } from "@hyperidle/task";
 import {
 	createUpgradeTokenStore,
-	registerSubscriptionFire,
+	registerFollowFire,
 	registerUserLiveUpdates,
-	startSubscriptionClock,
+	registerWorkflowFire,
+	startWorkflowClock,
 	type UpgradeTokenStore,
 } from "@hyperidle/user";
 import { Hono } from "hono";
@@ -170,14 +171,13 @@ function buildCoreActionsBindings(options: AppOptions): Parameters<typeof buildC
 }
 
 /**
- * Registers the subscription fire mechanism
- * (the nine object events) and its schedule half, extracted out of
- * `createCoreApiApp` —
- * that function's own cognitive-complexity budget is already spent.
+ * Registers the workflow fire mechanism, follow fire mechanism, and schedule clock,
+ * extracted out of `createCoreApiApp` — that function's own cognitive-complexity
+ * budget is already spent.
  * `searchTasksRun`/`searchThreadsRun`/`searchDocumentsRun` are reach's own
  * doors (already extracted in `createCoreApiApp`, never `open_*`).
  */
-function registerSubscriptionServices(
+function registerWorkflowServices(
 	options: AppOptions,
 	db: HyperIdleDb,
 	eventBus: EventBus,
@@ -185,23 +185,30 @@ function registerSubscriptionServices(
 		readonly searchTasksRun: import("@hyperidle/user").SearchTasksReachFn;
 		readonly searchThreadsRun: import("@hyperidle/user").SearchThreadsReachFn;
 		readonly searchDocumentsRun: import("./actions/action.js").SearchDocumentsRunFn;
+		readonly editTaskRun: import("@hyperidle/user").WorkflowFireDeps["editTask"];
 	},
 ): Array<() => void> {
 	const wsPush = options.wsHub
 		? (topic: string, envelope: unknown) =>
 				options.wsHub?.broadcast(topic, JSON.stringify(envelope))
 		: undefined;
-	const unsubSubscriptionFire = registerSubscriptionFire(db, eventBus, {
+	const unsubFollowFire = registerFollowFire(db, eventBus, {
 		searchTasks: runners.searchTasksRun,
 		searchThreads: runners.searchThreadsRun,
 		searchDocuments: runners.searchDocumentsRun,
 		...(wsPush ? { wsPush } : {}),
 	});
+	const unsubWorkflowFire = registerWorkflowFire(db, eventBus, {
+		editTask: runners.editTaskRun,
+	});
 	// The schedule half — started and stopped alongside the fire mechanism.
-	const subscriptionClock = startSubscriptionClock(db, wsPush ? { wsPush } : {});
+	const workflowClock = startWorkflowClock(db, eventBus, {
+		editTask: runners.editTaskRun,
+	});
 	return [
-		unsubSubscriptionFire,
-		subscriptionClock.stop,
+		unsubFollowFire,
+		unsubWorkflowFire,
+		workflowClock.stop,
 		...(wsPush
 			? [registerTaskLiveUpdates(db, eventBus, wsPush), registerUserLiveUpdates(eventBus, wsPush)]
 			: []),
@@ -267,9 +274,9 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 				import("@hyperidle/domain-model").DocumentRow[]
 			>
 		>;
-		// Subscription reach — extracted the same
+		// Follow/workflow reach — extracted the same
 		// way `searchDocumentsRun` is, never `open_task`/`open_thread` (a
-		// subscriber's reach must never count as a read). `runnerFor` throws
+		// follower's reach must never count as a read). `runnerFor` throws
 		// its own "no such action" error, so this adds no branch here.
 		const searchTasksRun = runnerFor<
 			{ readonly ids: readonly string[] },
@@ -320,14 +327,15 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		});
 		disposers.push(unsubDepWatcher);
 
-		// The subscription fire mechanism and its
-		// schedule half, registered beside the dependency watcher above.
+		// The workflow fire mechanism, follow fire mechanism, and schedule clock,
+		// registered beside the dependency watcher above.
 		// Extracted here — this function's own cognitive-complexity budget is already spent.
 		disposers.push(
-			...registerSubscriptionServices(options, db, eventBus, {
+			...registerWorkflowServices(options, db, eventBus, {
 				searchTasksRun,
 				searchThreadsRun,
 				searchDocumentsRun,
+				editTaskRun: editTask as import("@hyperidle/user").WorkflowFireDeps["editTask"],
 			}),
 		);
 

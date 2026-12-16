@@ -1,4 +1,4 @@
-import type { SubscriptionEventName } from "@hyperidle/domain-model";
+import type { FollowEventName } from "@hyperidle/domain-model";
 import { useEffect, useState } from "react";
 import { cronOf, cronWords, EVENT_CHOICES, type Often, type Pair } from "./people-page";
 import { Seg } from "./Seg";
@@ -122,7 +122,7 @@ export interface ReasonsSave {
 	/** Reasons whose switch changed: id → now paused. */
 	paused: Map<string, boolean>;
 	times: string[];
-	events: SubscriptionEventName[];
+	events: FollowEventName[];
 	/** The name of what the new reasons make an agent do. */
 	name: string;
 }
@@ -150,7 +150,7 @@ export function StartDialog({
 	const agent = who.agent;
 	const [paused, setPaused] = useState<Map<string, boolean>>(new Map());
 	const [times, setTimes] = useState<Time[]>([]);
-	const [events, setEvents] = useState<ReadonlySet<SubscriptionEventName>>(new Set());
+	const [events, setEvents] = useState<ReadonlySet<FollowEventName>>(new Set());
 	const [name, setName] = useState("");
 	const [problem, setProblem] = useState<string | null>(null);
 	const have = new Set(rows.map((r) => r.what));
@@ -306,9 +306,7 @@ export function StartDialog({
 											key={d.event}
 											type="button"
 											aria-pressed={events.has(d.event)}
-											onClick={() =>
-												setEvents(flipIn(events, d.event) as Set<SubscriptionEventName>)
-											}
+											onClick={() => setEvents(flipIn(events, d.event) as Set<FollowEventName>)}
 										>
 											{d.words}
 										</button>

@@ -24,7 +24,7 @@ export interface ActionContext {
 	 * `true` only for an in-process, system-initiated call — bound by the
 	 * composition root itself, never set by the HTTP door or the MCP tool
 	 * loop. Gates `edit_document`'s `forbidden_parent_kind` invariant, which
-	 * refuses a client-named `agent`/`subscription` parent.
+	 * refuses a client-named `agent`/`workflow` parent.
 	 */
 	readonly internal?: boolean;
 }

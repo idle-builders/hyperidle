@@ -90,7 +90,7 @@ describe("session_not_returned carries callingThreadId", () => {
 				teamId: null,
 			},
 			callingThreadId: "thread-not-returned-1",
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const admitted = await provisioner.admit(deps, params);
 		const result = await provisioner.run(deps, params, admitted);
@@ -162,11 +162,11 @@ describe("session_not_returned carries callingThreadId", () => {
 			},
 			requestContext: {
 				requestId: "req-sub-not-returned-2",
-				sourceKind: "subscription",
+				sourceKind: "task",
 				sourceId: "sub:not-returned-2",
-				sourceCorrelation: { subscriptionId: "sub-not-returned-2" },
+				sourceCorrelation: { taskId: "sub-not-returned-2", teamId: null },
 			},
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);

@@ -1,6 +1,6 @@
 import type {
-	SubscriptionEventName,
-	SubscriptionView,
+	FollowEventName,
+	FollowView,
 	Task,
 	ThreadListRow,
 	UserRow,
@@ -111,8 +111,8 @@ export function cronOf(often: Often, day: string, time: string): string {
 	return `${at} * * ${Math.max(0, DAYS.indexOf(day))}`;
 }
 
-/** What a subscription is about, in the words a person uses. */
-export const EVENT_WORDS: Record<SubscriptionEventName, string> = {
+/** What a follow event is about, in the words a person uses. */
+export const EVENT_WORDS: Record<FollowEventName, string> = {
 	"task.created": "A task is created",
 	"task.changed": "A task changes",
 	"thread.created": "A thread starts",
@@ -131,7 +131,7 @@ export const EVENT_WORDS: Record<SubscriptionEventName, string> = {
 /** The things that can happen, as the reasons dialog offers them: what, then each way it can happen. */
 export const EVENT_CHOICES: readonly {
 	about: string;
-	does: readonly { words: string; event: SubscriptionEventName }[];
+	does: readonly { words: string; event: FollowEventName }[];
 }[] = [
 	{
 		about: "A task",
@@ -157,33 +157,27 @@ export const EVENT_CHOICES: readonly {
 	{ about: "Someone", does: [{ words: "joins the team", event: "user.created" }] },
 ];
 
-/** When a subscription fires, in words. */
-export function reasonWords(sub: Pick<SubscriptionView, "event" | "schedule">): string {
-	if (sub.schedule) return cronWords(sub.schedule);
+/** What a follow event is, in words. */
+export function reasonWords(sub: Pick<FollowView, "event">): string {
 	return sub.event ? EVENT_WORDS[sub.event] : "";
 }
 
 /** The reasons an agent starts working: the two it always has, then its own, each with what it does. */
 export function startRows(
 	name: string,
-	subs: readonly SubscriptionView[],
-	titles: ReadonlyMap<string, string>,
-): (Pair & { id?: string; paused?: boolean; documentId?: string | null })[] {
+	subs: readonly FollowView[],
+): (Pair & { id?: string; paused?: boolean })[] {
 	return [
 		{ what: `Someone mentions @${name}`, why: "it joins that thread", fixed: true },
 		{ what: "A task is handed to it", why: "it starts when a session is free", fixed: true },
 		...subs
 			.filter((s) => s.objectId === null)
-			.map((s) => {
-				const title = s.documentId ? titles.get(s.documentId) : undefined;
-				return {
-					id: s.id,
-					what: reasonWords(s),
-					why: title ? `it starts a run of ${title}` : "it starts with no document to read",
-					paused: s.paused,
-					documentId: s.documentId,
-				};
-			}),
+			.map((s) => ({
+				id: s.id,
+				what: reasonWords(s),
+				why: "it starts with no document to read",
+				paused: s.paused,
+			})),
 	];
 }
 

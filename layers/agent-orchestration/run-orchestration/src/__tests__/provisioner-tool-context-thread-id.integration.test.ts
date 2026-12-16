@@ -94,7 +94,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 				teamId: null,
 			},
 			callingThreadId: "thread-provisioner-ctx-1",
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const deps = buildDeps(runnerDb);
 		const admitted = await provisioner.admit(deps, params);
@@ -141,14 +141,13 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 				role: "builder",
 				teamId: null,
 			},
-			// Subscription routing: no callingThreadId (proving threadId is absent), subscriptionId provides the working folder.
 			requestContext: {
 				requestId: "req-sub-thread-ctx-2",
-				sourceKind: "subscription",
+				sourceKind: "task",
 				sourceId: "sub:thread-ctx-2",
-				sourceCorrelation: { subscriptionId: "sub-thread-ctx-2" },
+				sourceCorrelation: { taskId: "sub-thread-ctx-2", teamId: null },
 			},
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const deps = buildDeps(runnerDb);
 		const admitted = await provisioner.admit(deps, params);

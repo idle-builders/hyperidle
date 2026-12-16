@@ -1,83 +1,69 @@
 /**
- * Subscriptions and inbox — the single owner of `subscriptions`/`inbox` row
- * reads and writes. A subscription is one row per
- * `user · event | schedule · document? · paused`; an inbox row is one reason
- * for a person or an agent to look at something, seen and read or not.
+ * Follows and inbox — the single owner of `follows`/`inbox` row reads and writes.
+ * A follow is one row per `user · event · objectId? · paused`; an inbox row is
+ * one reason for a person to be notified.
  */
-import {
-	type HyperIdleDb,
-	inbox,
-	type NewInboxRow,
-	type NewSubscription,
-	subscriptions,
-} from "@hyperidle/db";
+import { follows, type HyperIdleDb, inbox, type NewFollow, type NewInboxRow } from "@hyperidle/db";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
-export type NewSubscriptionRow = NewSubscription;
+export type NewFollowRow = NewFollow;
 
-export interface SubscriptionsFilter {
+export interface FollowsFilter {
 	readonly ids?: readonly string[];
 	readonly userId?: string;
 	readonly event?: string;
-	/** Only the subscriptions that follow this one object. */
+	/** Only the follows that watch this one object. */
 	readonly objectId?: string;
 	readonly paused?: boolean;
 }
 
-export function listSubscriptions(
+export function listFollows(
 	db: HyperIdleDb,
-	filter: SubscriptionsFilter = {},
-): Promise<Array<typeof subscriptions.$inferSelect>> {
+	filter: FollowsFilter = {},
+): Promise<Array<typeof follows.$inferSelect>> {
 	if (filter.ids !== undefined && filter.ids.length === 0) return Promise.resolve([]);
 	const preds = [];
-	if (filter.ids !== undefined) preds.push(inArray(subscriptions.id, Array.from(filter.ids)));
-	if (filter.userId !== undefined) preds.push(eq(subscriptions.userId, filter.userId));
-	if (filter.event !== undefined) preds.push(eq(subscriptions.event, filter.event));
-	if (filter.objectId !== undefined) preds.push(eq(subscriptions.objectId, filter.objectId));
-	if (filter.paused !== undefined) preds.push(eq(subscriptions.paused, filter.paused));
+	if (filter.ids !== undefined) preds.push(inArray(follows.id, Array.from(filter.ids)));
+	if (filter.userId !== undefined) preds.push(eq(follows.userId, filter.userId));
+	if (filter.event !== undefined) preds.push(eq(follows.event, filter.event));
+	if (filter.objectId !== undefined) preds.push(eq(follows.objectId, filter.objectId));
+	if (filter.paused !== undefined) preds.push(eq(follows.paused, filter.paused));
 	return db
 		.select()
-		.from(subscriptions)
+		.from(follows)
 		.where(preds.length > 0 ? and(...preds) : undefined);
 }
 
-export async function getSubscription(
+export async function getFollow(
 	db: HyperIdleDb,
 	id: string,
-): Promise<typeof subscriptions.$inferSelect | undefined> {
-	const [row] = await db.select().from(subscriptions).where(eq(subscriptions.id, id)).limit(1);
+): Promise<typeof follows.$inferSelect | undefined> {
+	const [row] = await db.select().from(follows).where(eq(follows.id, id)).limit(1);
 	return row;
 }
 
-export async function insertSubscription(
+export async function insertFollow(
 	db: HyperIdleDb,
-	values: NewSubscriptionRow,
+	values: NewFollowRow,
 	opts?: { readonly onConflictDoNothing?: boolean },
-): Promise<typeof subscriptions.$inferSelect | undefined> {
+): Promise<typeof follows.$inferSelect | undefined> {
 	const [row] = opts?.onConflictDoNothing
-		? await db.insert(subscriptions).values(values).onConflictDoNothing().returning()
-		: await db.insert(subscriptions).values(values).returning();
+		? await db.insert(follows).values(values).onConflictDoNothing().returning()
+		: await db.insert(follows).values(values).returning();
 	if (!(row || opts?.onConflictDoNothing)) {
-		throw new Error("insertSubscription: insert returned no row");
+		throw new Error("insertFollow: insert returned no row");
 	}
 	return row;
 }
 
-export type SubscriptionPatch = Partial<
-	Pick<NewSubscription, "event" | "schedule" | "paused" | "nextRunAt" | "updatedAt">
->;
+export type FollowPatch = Partial<Pick<NewFollow, "paused" | "updatedAt">>;
 
-export async function updateSubscription(
-	db: HyperIdleDb,
-	id: string,
-	patch: SubscriptionPatch,
-): Promise<void> {
-	await db.update(subscriptions).set(patch).where(eq(subscriptions.id, id));
+export async function updateFollow(db: HyperIdleDb, id: string, patch: FollowPatch): Promise<void> {
+	await db.update(follows).set(patch).where(eq(follows.id, id));
 }
 
-/** Pause or unpause every one of these subscriptions — the plugin
- * enable/disable/remove lifecycle's `setLive`, batched by id. */
-export async function setSubscriptionsPaused(
+/** Pause or unpause every one of these follows — plugin enable/disable lifecycle's `setLive`, batched by id. */
+export async function setFollowsPaused(
 	db: HyperIdleDb,
 	ids: readonly string[],
 	paused: boolean,
@@ -85,20 +71,19 @@ export async function setSubscriptionsPaused(
 ): Promise<void> {
 	if (ids.length === 0) return;
 	await db
-		.update(subscriptions)
+		.update(follows)
 		.set({ paused, updatedAt })
-		.where(inArray(subscriptions.id, Array.from(ids)));
+		.where(inArray(follows.id, Array.from(ids)));
 }
 
-/** Hard-delete every one of these subscriptions — a reinstall's cleanup of
- * the reasons its manifest no longer declares. */
-export async function deleteSubscriptions(db: HyperIdleDb, ids: readonly string[]): Promise<void> {
+/** Hard-delete every one of these follows — a reinstall's cleanup. */
+export async function deleteFollows(db: HyperIdleDb, ids: readonly string[]): Promise<void> {
 	if (ids.length === 0) return;
-	await db.delete(subscriptions).where(inArray(subscriptions.id, Array.from(ids)));
+	await db.delete(follows).where(inArray(follows.id, Array.from(ids)));
 }
 
-export async function deleteSubscription(db: HyperIdleDb, id: string): Promise<void> {
-	await db.delete(subscriptions).where(eq(subscriptions.id, id));
+export async function deleteFollow(db: HyperIdleDb, id: string): Promise<void> {
+	await db.delete(follows).where(eq(follows.id, id));
 }
 
 // ---------------------------------------------------------------------------

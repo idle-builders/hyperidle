@@ -137,15 +137,12 @@ function makeAgent(): HeldAgent {
 			edges: [],
 		},
 		documentIds: [],
-		subscriptions: [
+		follows: [
 			{
 				id: SUB_ID,
 				event: "task.changed",
 				objectId: null,
-				schedule: null,
 				paused: false,
-				documentId: null,
-				nextRunAt: null,
 			},
 		],
 		inbox: null,
@@ -173,14 +170,14 @@ async function seedLiveRun(
 	await seedActiveSession(runnerDb, `session-${id}`);
 	await runnerDb.insert(agentSessionRequests).values({
 		id,
-		sourceKind: "subscription",
+		sourceKind: "task",
 		sourceId: `fire-${id}`,
 		streamId,
 		agentId,
 		teamId: TEAM_ID,
-		promptMode: "subscription",
+		promptMode: "task",
 		idempotencyKey: id,
-		sourceCorrelationJson: JSON.stringify({ subscriptionId: SUB_ID, teamId: TEAM_ID }),
+		sourceCorrelationJson: JSON.stringify({ taskId: TASK_ID, teamId: TEAM_ID }),
 		payloadJson: JSON.stringify({}),
 		status: "running",
 		sessionId: `session-${id}`,
@@ -201,16 +198,16 @@ const taskRunRow: InboxRowView = {
 	id: "row-busycheck",
 	reason: "task_run",
 	change: null,
-	subscriptionId: null,
+	followId: null,
 	objectId: TASK_ID,
 	createdAt: NOW,
 	seenAt: null,
 	readAt: null,
 };
 
-const subscriptionRow: InboxRowView = {
+const followRow: InboxRowView = {
 	id: "row-sub-busycheck",
-	reason: "subscription",
+	reason: "follow",
 	change: {
 		id: "change-sub-busycheck",
 		object: "task",
@@ -221,7 +218,7 @@ const subscriptionRow: InboxRowView = {
 		after: { state: "ready" },
 		at: NOW,
 	},
-	subscriptionId: SUB_ID,
+	followId: SUB_ID,
 	objectId: null,
 	createdAt: NOW,
 	seenAt: null,
@@ -245,7 +242,7 @@ const reviewAnsweredRow: InboxRowView = {
 		},
 		at: NOW,
 	},
-	subscriptionId: null,
+	followId: null,
 	objectId: "review-msg-busycheck",
 	createdAt: NOW,
 	seenAt: null,
@@ -256,7 +253,7 @@ const taskStopRow: InboxRowView = {
 	id: "row-stop-busycheck",
 	reason: "task_stop",
 	change: null,
-	subscriptionId: null,
+	followId: null,
 	objectId: TASK_ID,
 	createdAt: NOW,
 	seenAt: null,
@@ -282,7 +279,7 @@ describe("inbox busy check", () => {
 
 	test.for([
 		["task_run", taskRunRow, `task:${TASK_ID}`],
-		["subscription", subscriptionRow, `subscription:${SUB_ID}`],
+		["follow", followRow, `follow:${SUB_ID}`],
 		["review_answered new turn", reviewAnsweredRow, `thread:${THREAD_ID}`],
 	] as const)(
 		"holds back a %s row while the agent's last run there is live",
@@ -297,7 +294,7 @@ describe("inbox busy check", () => {
 
 	test.for([
 		["task_run", taskRunRow],
-		["subscription", subscriptionRow],
+		["follow", followRow],
 	] as const)(
 		"admits a %s row while the agent is live somewhere else",
 		async ([, row], { runnerDb, eventBus }) => {
@@ -329,14 +326,14 @@ describe("inbox busy check", () => {
 		const retryAfter = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 		await runnerDb.insert(agentSessionRequests).values({
 			id: "pending-backoff",
-			sourceKind: "subscription",
+			sourceKind: "task",
 			sourceId: "fire-backoff",
-			streamId: `subscription:${SUB_ID}`,
+			streamId: `task:${TASK_ID}`,
 			agentId: AGENT_ID,
 			teamId: TEAM_ID,
-			promptMode: "subscription",
+			promptMode: "task",
 			idempotencyKey: "pending-backoff",
-			sourceCorrelationJson: JSON.stringify({ subscriptionId: "sub-backoff", teamId: TEAM_ID }),
+			sourceCorrelationJson: JSON.stringify({ taskId: TASK_ID, teamId: TEAM_ID }),
 			payloadJson: JSON.stringify({}),
 			status: "pending",
 			retryAfter,
@@ -348,7 +345,7 @@ describe("inbox busy check", () => {
 		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
 		// Must NOT throw NotYet — a row stuck in backoff is not "work in progress"
 		// and must not hold the subscription.
-		await actOnInboxRow(deps, makeAgent(), subscriptionRow);
+		await actOnInboxRow(deps, makeAgent(), followRow);
 		// The backoff row + 1 new request queued by the inbox row.
 		expect(await countQueuedRequests(runnerDb)).toBe(2);
 	});

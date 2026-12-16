@@ -3,7 +3,12 @@
 // -- platform module: search_plugins / edit_plugin own the whole
 // plugin lifecycle. `Action`/`ActionContext` are this module's own
 // structural mirror — see platform-actions.ts's own header. --
-export type { Action, ActionContext, PlatformActionsDeps } from "./platform-actions.js";
+export type {
+	Action,
+	ActionContext,
+	NewPlatformWorkflow,
+	PlatformActionsDeps,
+} from "./platform-actions.js";
 export { createPlatformActions } from "./platform-actions.js";
 export type { PluginContribution } from "./plugin-contributions.js";
 export {
@@ -40,7 +45,7 @@ export type {
 	ManifestParseResult,
 	ManifestWarning,
 	ParsedPluginAgent,
-	ParsedPluginSubscription,
+	ParsedPluginWorkflow,
 	PluginManifest,
 } from "./plugin-manifest.js";
 export { parsePluginManifest } from "./plugin-manifest.js";

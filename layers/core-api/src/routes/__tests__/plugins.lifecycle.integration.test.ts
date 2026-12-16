@@ -10,9 +10,9 @@ import {
 	documents,
 	type HyperIdleDb,
 	pluginContributions,
-	subscriptions,
 	teams,
 	users,
+	workflows,
 } from "@hyperidle/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -111,7 +111,7 @@ async function removeKmPlugin(app: Hono): Promise<Response> {
 /** What the plugin contributed — the registry is the only answer now. */
 async function contributed(
 	db: HyperIdleDb,
-	kind: "agent" | "subscription" | "document",
+	kind: "agent" | "workflow" | "document",
 ): Promise<readonly string[]> {
 	const rows = await db
 		.select({ entityId: pluginContributions.entityId })
@@ -129,8 +129,8 @@ describe("plugin lifecycle: install materialises pluginId on rows", () => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
 		const subscriptionRows = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, [...(await contributed(db, "subscription"))]));
+			.from(workflows)
+			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
 		expect(subscriptionRows.length).toBeGreaterThan(0);
 		expect(subscriptionRows.every((r) => !r.paused)).toBe(true);
 		const agentRows = await db
@@ -149,8 +149,8 @@ describe("plugin lifecycle: disable deactivates materialised rows", () => {
 		expect(res.status).toBe(200);
 		const subscriptionRows = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, [...(await contributed(db, "subscription"))]));
+			.from(workflows)
+			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
 		expect(subscriptionRows.length).toBeGreaterThan(0);
 		expect(subscriptionRows.every((r) => r.paused)).toBe(true);
 		const agentRows = await db
@@ -185,8 +185,8 @@ describe("plugin lifecycle: enable reactivates materialised rows", () => {
 		expect(res.status).toBe(200);
 		const subscriptionRows = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, [...(await contributed(db, "subscription"))]));
+			.from(workflows)
+			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
 		expect(subscriptionRows.length).toBeGreaterThan(0);
 		expect(subscriptionRows.every((r) => !r.paused)).toBe(true);
 		const agentRows = await db
@@ -205,13 +205,13 @@ describe("plugin lifecycle: remove pauses what it added; switching it on undoes 
 		asPerson,
 	}) => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
-		const subscriptionIds = [...(await contributed(db, "subscription"))];
+		const subscriptionIds = [...(await contributed(db, "workflow"))];
 		const res = await removeKmPlugin(app);
 		expect(res.status).toBe(200);
 		const subscriptionRows = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, subscriptionIds));
+			.from(workflows)
+			.where(inArray(workflows.id, subscriptionIds));
 		expect(subscriptionRows.map((r) => r.paused)).toEqual(subscriptionIds.map(() => true));
 		const agentRows = await db
 			.select()
@@ -223,7 +223,7 @@ describe("plugin lifecycle: remove pauses what it added; switching it on undoes 
 
 	test("switching a removed plugin on brings it back as it was", async ({ db, app, asPerson }) => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
-		const subscriptionIds = [...(await contributed(db, "subscription"))];
+		const subscriptionIds = [...(await contributed(db, "workflow"))];
 		const documentIds = [...(await contributed(db, "document"))];
 		expect((await removeKmPlugin(app)).status).toBe(200);
 
@@ -234,8 +234,8 @@ describe("plugin lifecycle: remove pauses what it added; switching it on undoes 
 
 		const subscriptionRows = await db
 			.select()
-			.from(subscriptions)
-			.where(inArray(subscriptions.id, subscriptionIds));
+			.from(workflows)
+			.where(inArray(workflows.id, subscriptionIds));
 		expect(subscriptionRows.map((r) => r.paused)).toEqual(subscriptionIds.map(() => false));
 		const agentRows = await db
 			.select()
