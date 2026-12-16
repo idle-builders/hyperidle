@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { HyperIdleDb } from "@hyperidle/db";
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeEach, describe, expect, vi } from "vitest";
@@ -103,17 +106,29 @@ async function bootOwnedServer(db: HyperIdleDb): Promise<AsyncServerHandle> {
 }
 
 describe("ordered asynchronous server disposal", () => {
+	let dataRoot: string | undefined;
+
 	beforeEach(() => {
 		shutdown.state.events.length = 0;
 		shutdown.state.failures.clear();
 		shutdown.state.nextOwnedDb = null;
 		vi.stubEnv("HYPERIDLE_API_KEY", "test-key-server-disposal");
+		vi.stubEnv("HYPERIDLE_PROFILE", "laptop");
+		// Backups and plugin installs use sibling paths, so isolate the parent directory.
+		dataRoot = mkdtempSync(path.join(tmpdir(), "hyperidle-server-disposal-"));
+		const dataDir = path.join(dataRoot, "hyperidle-pg");
+		mkdirSync(dataDir);
+		vi.stubEnv("DATABASE_URL", dataDir);
 	});
 
 	afterEach(async () => {
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		vi.unstubAllEnvs();
+		if (dataRoot) {
+			rmSync(dataRoot, { recursive: true, force: true });
+			dataRoot = undefined;
+		}
 	});
 
 	test("runs all four shutdown phases exactly once in the required order", async ({ db }) => {
@@ -131,10 +146,10 @@ describe("ordered asynchronous server disposal", () => {
 
 		const first = server.dispose();
 		const second = server.dispose();
+		await first;
 
 		expect(first).toBeInstanceOf(Promise);
 		expect(second).toBe(first);
-		await first;
 		expect(shutdown.state.events).toEqual(expectedPhases);
 	});
 
