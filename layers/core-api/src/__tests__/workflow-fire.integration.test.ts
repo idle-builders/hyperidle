@@ -209,6 +209,11 @@ describe("event workflow", () => {
 		};
 		const threadB = await inThread("t-wf-b");
 		const threadA = await inThread("t-wf-a");
+		await act(app, "edit_task", {
+			teamId: "t-wf-a",
+			title: "Work discussed in B",
+			threadId: threadB,
+		});
 		await act(app, "send_message", { threadId: threadB, text: "other team" });
 		await act(app, "send_message", { recipients: [AGENT], text: "just between us" });
 		await settle();
@@ -217,5 +222,32 @@ describe("event workflow", () => {
 		await act(app, "send_message", { threadId: threadA, text: "our team" });
 		await settle();
 		expect(await workflowTasks(db)).toHaveLength(1);
+	});
+
+	test("user changes fire workflows for the changed user's teams", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-b",
+					name: "Write the retro",
+					event: "user.changed",
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		});
+
+		await act(app, "edit_user", { id: AGENT, name: "Agent in A" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(0);
+
+		await act(app, "edit_user", { id: FOUNDER, name: "Founder in both teams" });
+		await settle();
+		expect((await workflowTasks(db)).map((task) => task.teamId)).toEqual(["t-wf-b"]);
 	});
 });

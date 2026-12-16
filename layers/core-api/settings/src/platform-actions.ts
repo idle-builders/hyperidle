@@ -151,7 +151,13 @@ export interface PlatformActionsDeps {
 		get(
 			exec: WriteExecutor,
 			id: string,
-		): Promise<{ readonly label: string; readonly userId: string } | undefined>;
+		): Promise<
+			| (Pick<NewPlatformWorkflow, "event" | "schedule" | "filter"> & {
+					readonly label: string;
+					readonly userId: string;
+			  })
+			| undefined
+		>;
 		/** Put the plugin's trigger back, live or paused as the plugin now is. */
 		restore(
 			exec: WriteExecutor,
@@ -714,8 +720,14 @@ async function installRun(
 		for (const workflowSpec of workflows) {
 			const workflowDbId = workflowItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
 			const agentDbId = agentItemId(plugin.name, workflowSpec.agentId, scopeKind, scopeId);
-			if (await deps.workflows.get(tx, workflowDbId)) {
-				if (!editedWorkflows.has(workflowDbId)) {
+			const existing = await deps.workflows.get(tx, workflowDbId);
+			if (existing) {
+				if (
+					!editedWorkflows.has(workflowDbId) &&
+					(existing.event !== workflowSpec.event ||
+						existing.schedule !== workflowSpec.schedule ||
+						existing.filter !== workflowSpec.filter)
+				) {
 					await deps.workflows.restore(tx, workflowDbId, {
 						event: workflowSpec.event,
 						schedule: workflowSpec.schedule,

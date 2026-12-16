@@ -36,8 +36,7 @@ function parseSteps(
 }
 
 /**
- * A due schedule fires as SYSTEM_ACTOR_ID creating a task, then
- * `next_run_at` moves on whether or not anyone acts.
+ * Advance a due schedule before firing it as SYSTEM_ACTOR_ID.
  */
 async function fireSchedule(
 	db: HyperIdleDb,

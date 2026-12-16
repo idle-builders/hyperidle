@@ -180,6 +180,8 @@ describe("document-management plugin install", () => {
 		// An upgraded row that lost the plugin's trigger (an older install, no filter) gets it back
 		// on reinstall, because nobody edited it.
 		await db.update(workflows).set({ filter: null }).where(eq(workflows.id, retroId));
+		const due = "2020-01-05T03:00:00.000Z";
+		await db.update(workflows).set({ nextRunAt: due }).where(eq(workflows.id, decayId));
 
 		// Second install (reinstall) — same rows, and the plugin's trigger again.
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
@@ -192,6 +194,7 @@ describe("document-management plugin install", () => {
 			.where(inArray(workflows.id, [decayId, promotionId, retroId]));
 		expect(agentsAfter).toHaveLength(1);
 		expect(workflowsAfter).toHaveLength(3);
+		expect(workflowsAfter.find((row) => row.id === decayId)?.nextRunAt).toBe(due);
 	});
 
 	test("refuses a source folder with no plugin.json", async ({ db, app, asPerson }) => {

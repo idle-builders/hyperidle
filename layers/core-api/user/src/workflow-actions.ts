@@ -69,6 +69,9 @@ function validateFilter(
 	filter: { objectId?: string; state?: string } | undefined,
 	event: string | undefined,
 ): string | null {
+	if (!event && (filter?.objectId || filter?.state)) {
+		return "Only an event trigger can have a filter.";
+	}
 	if (!filter?.state) return null;
 	const taskEvents = new Set(["task.created", "task.changed"]);
 	if (!(event && taskEvents.has(event))) {
@@ -293,14 +296,34 @@ async function editWorkflowRun(
 		if (!(await actorInTeam(ctx, existing.teamId))) {
 			return problem("forbidden", "You are not in this team.", "change");
 		}
+		if (change.event !== undefined && change.schedule !== undefined) {
+			return problem(
+				"trigger_exclusive",
+				"A workflow fires on exactly one of event or schedule.",
+				"change",
+			);
+		}
 		if (change.schedule !== undefined) {
 			const cronErr = validateCron(change.schedule);
 			if (cronErr) return problem("invalid_schedule", cronErr, "schedule");
 		}
-		// A new event is checked against the filter it keeps, so a change never strands it.
 		if (change.filter !== undefined || change.event !== undefined) {
-			const eventForFilter = change.event ?? existing.event ?? undefined;
+			const eventForFilter = change.schedule
+				? undefined
+				: (change.event ?? existing.event ?? undefined);
+			// `filter: null` clears it; only a missing filter keeps the old one.
 			const filter = change.filter !== undefined ? change.filter : toView(existing).filter;
+			if (
+				change.filter === undefined &&
+				filter?.objectId &&
+				change.event?.split(".")[0] !== existing.event?.split(".")[0]
+			) {
+				return problem(
+					"invalid_filter",
+					"Set a new filter when changing the event's object type.",
+					"filter",
+				);
+			}
 			const filterErr = validateFilter(filter ?? undefined, eventForFilter ?? undefined);
 			if (filterErr) return problem("invalid_filter", filterErr, "filter");
 		}
@@ -341,6 +364,7 @@ async function editWorkflowRun(
 		}
 		if (change.schedule !== undefined) {
 			patch.event = null;
+			patch.filter = null;
 			patch.schedule = change.schedule;
 			patch.nextRunAt = nextRunAtFor(change.schedule, now);
 		}

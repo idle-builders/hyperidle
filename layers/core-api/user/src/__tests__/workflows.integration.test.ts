@@ -16,6 +16,7 @@ import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import type { DocumentRow, WorkflowView } from "@hyperidle/domain-model";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { EventBus } from "@hyperidle/event-bus";
+import { eq } from "drizzle-orm";
 import type { ActionContext } from "../action-types.js";
 import { registerFollowFire } from "../follow-fire.js";
 import { listInboxRows } from "../follows-store.js";
@@ -266,12 +267,34 @@ describe("edit_workflow — filter with objectId and state together", () => {
 			change: [{ id: wf?.id, event: "document.changed" }],
 		});
 		expect(moved.ok ? null : moved.problems[0]?.code).toBe("invalid_filter");
+
+		const scheduled = await editWorkflow(ctxFor(db, "agent-filter"), {
+			change: [{ id: wf?.id, schedule: "0 9 * * *" }],
+		});
+		expect(scheduled.ok ? scheduled.data[0]?.filter : scheduled.problems).toBeNull();
+
+		const invalid = await editWorkflow(ctxFor(db, "agent-filter"), {
+			change: [{ id: wf?.id, event: "task.changed", schedule: "0 9 * * *" }],
+		});
+		expect(invalid.ok ? null : invalid.problems[0]?.code).toBe("trigger_exclusive");
+
+		// Back to an event with a state filter, then clearing that filter in the same change
+		// as a new event is how to move it to an event the filter could not match.
+		await editWorkflow(ctxFor(db, "agent-filter"), {
+			change: [{ id: wf?.id, event: "task.changed", filter: { state: "done" } }],
+		});
+		const cleared = await editWorkflow(ctxFor(db, "agent-filter"), {
+			change: [{ id: wf?.id, event: "document.changed", filter: null }],
+		});
+		expect(
+			cleared.ok ? [cleared.data[0]?.event, cleared.data[0]?.filter] : cleared.problems,
+		).toEqual(["document.changed", null]);
 	});
 });
 
 // ---------------------------------------------------------------------------
 describe("workflow clock — one firing per due run", () => {
-	test("of two clocks claiming the same due run, exactly one wins", async ({ db }) => {
+	test("only one clock claims a due run, and neither can claim a paused run", async ({ db }) => {
 		await seedTeam(db, "t-claim");
 		await db.insert(workflows).values({
 			id: "wf-claim",
@@ -289,6 +312,9 @@ describe("workflow clock — one firing per due run", () => {
 			claimWorkflowRun(db, "wf-claim", PAST, next),
 		]);
 		expect(won.filter(Boolean)).toHaveLength(1);
+
+		await db.update(workflows).set({ paused: true }).where(eq(workflows.id, "wf-claim"));
+		expect(await claimWorkflowRun(db, "wf-claim", NOW, { ...next, nextRunAt: null })).toBe(false);
 	});
 });
 

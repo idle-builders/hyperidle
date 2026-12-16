@@ -123,9 +123,6 @@ async function changeReach(
 	}
 	if (change.object === "document") return documentReach(change.objectId);
 	if (change.object === "thread") {
-		const onTask = await deps.searchTasks(ctx, { threadId: change.objectId });
-		const taskTeam = onTask.ok ? onTask.data[0]?.teamId : undefined;
-		if (taskTeam) return new Set([taskTeam]);
 		const found = await deps.searchThreads(ctx, { ids: [change.objectId] });
 		const thread = found.ok ? found.data[0] : undefined;
 		if (thread?.hostKind === "team") return new Set([thread.hostId]);
@@ -242,7 +239,7 @@ async function fireForEvent(
 		if (wf.event !== event.type) return false;
 		if (!wf.teamId) return false;
 		// @lore: workflow must exist before the event it fires on (no retro-fire)
-		if (wf.createdAt > change.at) return false;
+		if (wf.createdAt >= change.at) return false;
 		// Team boundary: only fire for a change the workflow's own team can see
 		if (reach !== "all" && !reach.has(wf.teamId)) return false;
 		const filter = parseFilter(wf.filter);

@@ -193,7 +193,12 @@ function buildDeps(overrides: Partial<PlatformActionsDeps> = {}): PlatformAction
 			},
 			get: async (exec, id) => {
 				const [row] = await exec
-					.select({ event: workflows.event, schedule: workflows.schedule, steps: workflows.steps })
+					.select({
+						event: workflows.event,
+						schedule: workflows.schedule,
+						filter: workflows.filter,
+						steps: workflows.steps,
+					})
 					.from(workflows)
 					.where(eq(workflows.id, id))
 					.limit(1);
@@ -206,7 +211,13 @@ function buildDeps(overrides: Partial<PlatformActionsDeps> = {}): PlatformAction
 				} catch {
 					/* noop */
 				}
-				return { label: row.event ?? row.schedule ?? "", userId: agentId };
+				return {
+					label: row.event ?? row.schedule ?? "",
+					userId: agentId,
+					event: row.event,
+					schedule: row.schedule,
+					filter: row.filter,
+				};
 			},
 			restore: async (exec, id, values) => {
 				await exec.update(workflows).set(values).where(eq(workflows.id, id));

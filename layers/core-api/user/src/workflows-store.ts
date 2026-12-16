@@ -88,7 +88,7 @@ export async function updateWorkflow(
 }
 
 /**
- * Move a due schedule to its next run, only if it still stands at `dueAt`.
+ * Move a due schedule to its next run, only if it is live and still stands at `dueAt`.
  * True for the one caller that moved it — that caller fires, any other does not.
  */
 export async function claimWorkflowRun(
@@ -100,7 +100,7 @@ export async function claimWorkflowRun(
 	const moved = await db
 		.update(workflows)
 		.set(patch)
-		.where(and(eq(workflows.id, id), eq(workflows.nextRunAt, dueAt)))
+		.where(and(eq(workflows.id, id), eq(workflows.nextRunAt, dueAt), eq(workflows.paused, false)))
 		.returning({ id: workflows.id });
 	return moved.length > 0;
 }

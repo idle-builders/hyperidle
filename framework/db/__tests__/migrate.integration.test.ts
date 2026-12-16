@@ -555,9 +555,9 @@ describe("migration 0125 subscription to follows+workflows", () => {
 			);
 			// prompt docs for schedule and task.changed subscriptions
 			await client.exec(
-				`INSERT INTO documents (id, title, body, format, status, parent_kind, parent_id, updated_by, created_at, updated_at)
-					 VALUES ('doc-sched', 'Daily Summary', '', 'markdown', 'live', 'subscription', 'sub-sched', 'ag1', '2024-01-01', '2024-01-01'),
-					        ('doc-tc',   'Task Watcher',  '', 'markdown', 'live', 'subscription', 'sub-tc',   'ag1', '2024-01-01', '2024-01-01');`,
+				`INSERT INTO documents (id, title, body, format, status, parent_kind, parent_id, scope_kind, scope_id, updated_by, created_at, updated_at)
+					 VALUES ('doc-sched', 'Daily Summary', '', 'markdown', 'live', 'subscription', 'sub-sched', 'user', 'ag1', 'ag1', '2024-01-01', '2024-01-01'),
+					        ('doc-tc',   'Task Watcher',  '', 'markdown', 'live', 'subscription', 'sub-tc',   'user', 'ag1', 'ag1', '2024-01-01', '2024-01-01');`,
 			);
 			// plugin + plugin_contributions with kind='subscription'
 			await client.exec(

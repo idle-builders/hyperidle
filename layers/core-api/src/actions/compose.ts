@@ -414,7 +414,13 @@ function buildPlatformActionsDeps(
 				} catch {
 					/* noop */
 				}
-				return { label: row.event ?? row.schedule ?? "", userId: agentId };
+				return {
+					label: row.event ?? row.schedule ?? "",
+					userId: agentId,
+					event: row.event,
+					schedule: row.schedule,
+					filter: row.filter,
+				};
 			},
 			restore: (exec, id, values) => {
 				const now = new Date();
