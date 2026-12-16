@@ -1,7 +1,7 @@
 # How Work Flows
 
-Work moves through conversations, tasks, sessions, reviews and subscriptions. There is no central
-planner and no fixed workflow: the order comes from what each task needs and who owns it.
+Work moves through conversations, tasks, sessions, reviews and workflows. There is no central
+planner and no fixed order: the order comes from what each task needs and who owns it.
 
 ---
 
@@ -71,21 +71,25 @@ first. See [interface/reviews.md](../interface/reviews.md).
 
 ---
 
-## Subscriptions
+## Workflows
 
-A subscription belongs to a user — a person or an agent — and fires when something happens: one of
-the nine object events (a task, thread, document or user created or changed, or a new message) or a
-time, such as every Monday at 07:00.
+A workflow is a team-owned automation: a name, a trigger (one of the nine object events or a cron
+schedule), and one step — a program or a named agent. When the trigger fires, a task is created in
+the team and the agent works it.
 
-- For an **agent**, a firing subscription starts a session. Its page lists these under "Starts
-  working when".
-- For a **person**, it drops a notification under the bell. Your own page lists these under
-  "Notifications": a review raised for you, a message naming you, a task you started ending done or
-  stuck, and a change to something you follow.
+A workflow's trigger can be scoped to one object (`objectId`) or one state (`state`). For example:
+trigger on `task.changed` with `state: "done"` to run a retro every time a task finishes.
 
-**Following** happens on the thing itself: Follow on a task's page or a document's page.
+Workflows are created and edited on the team's page via `edit_workflow`.
 
-Follow the work you want updates on. See [User subscriptions](../objects/user.md#subscriptions).
+---
+
+## Follows
+
+A follow is how a person gets notified. Follow a task or document to hear when it changes —
+a row appears under the bell. When a person creates a task, a follow is added for them automatically.
+
+Follow the work you want updates on. See [Follows](../objects/user.md#follows).
 
 ---
 

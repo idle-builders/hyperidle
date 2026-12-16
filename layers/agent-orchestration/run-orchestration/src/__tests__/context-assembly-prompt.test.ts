@@ -6,9 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createContextAssembler } from "../context.js";
 
 /**
- * `assemblePrompt`/`assembleSubscriptionPrompt` are pure: token counting is
- * a local `approxTokenCount`, no `knowledge` port — `ContextAssemblyPorts`
- * is just `filesystems`, unused by any function this file exercises.
+ * `assemblePrompt` is pure: token counting is a local `approxTokenCount`, no `knowledge` port —
+ * `ContextAssemblyPorts` is just `filesystems`, unused by any function this file exercises.
  */
 const assembler = createContextAssembler({
 	filesystems: {
@@ -42,42 +41,6 @@ function sessionContext() {
 				],
 			},
 		],
-		agent: { id: "a1", name: "Ada", role: "builder" },
-		team: { id: "team1", name: "Alpha" },
-	};
-}
-
-function subscriptionContext(
-	overrides: {
-		prompt?: string | null;
-		change?: {
-			id: string;
-			object: "task" | "thread" | "document" | "user";
-			objectId: string;
-			kind: "created" | "changed" | "message";
-			actor: string;
-			before: Record<string, unknown> | null;
-			after: Record<string, unknown>;
-			at: string;
-		} | null;
-	} = {},
-) {
-	return {
-		subscription: { id: "sub1", event: "task.changed", schedule: null },
-		prompt: overrides.prompt === undefined ? "Watch for scope changes" : overrides.prompt,
-		change:
-			overrides.change === undefined
-				? {
-						id: "change1",
-						object: "task" as const,
-						objectId: "task1",
-						kind: "changed" as const,
-						actor: "user1",
-						before: { state: "todo" },
-						after: { state: "in_progress" },
-						at: "2026-09-23T00:00:00.000Z",
-					}
-				: overrides.change,
 		agent: { id: "a1", name: "Ada", role: "builder" },
 		team: { id: "team1", name: "Alpha" },
 	};
@@ -210,95 +173,6 @@ describe("assemblePrompt", () => {
 // Every session goes through the generic `assembleTaskFreePrompt` path,
 // whose `## Conversation` section is covered by
 // `generic-transcript-prompt-assembly.integration.test.ts`.
-
-describe("assembleSubscriptionPrompt", () => {
-	it("uses the subscription section instead of the task section", async () => {
-		const result = await assembler.assembleSubscriptionPrompt({
-			systemPromptText: "",
-			context: subscriptionContext(),
-			tools: [],
-			sandboxPath: "/tmp/unused",
-		});
-
-		expect(result.assembledPrompt).toContain("## Subscription");
-		expect(result.assembledPrompt).toContain("**Subscribed to:** task.changed");
-		expect(result.assembledPrompt).not.toContain("## Task");
-	});
-
-	it("renders a non-null prompt under a `### Instruction` heading", async () => {
-		const result = await assembler.assembleSubscriptionPrompt({
-			systemPromptText: "",
-			context: subscriptionContext({ prompt: "Watch for scope changes" }),
-			tools: [],
-			sandboxPath: "/tmp/unused",
-		});
-
-		expect(result.assembledPrompt).toContain("### Instruction");
-		expect(result.assembledPrompt).toContain("Watch for scope changes");
-	});
-
-	it("omits the Instruction block entirely when the prompt is null", async () => {
-		const result = await assembler.assembleSubscriptionPrompt({
-			systemPromptText: "",
-			context: subscriptionContext({ prompt: null }),
-			tools: [],
-			sandboxPath: "/tmp/unused",
-		});
-
-		expect(result.assembledPrompt).not.toContain("### Instruction");
-	});
-
-	it("renders the change under a `### What happened` heading, with object/kind/actor and before/after", async () => {
-		const result = await assembler.assembleSubscriptionPrompt({
-			systemPromptText: "",
-			context: subscriptionContext(),
-			tools: [],
-			sandboxPath: "/tmp/unused",
-		});
-
-		expect(result.assembledPrompt).toContain("### What happened");
-		expect(result.assembledPrompt).toContain("**Object:** task task1");
-		expect(result.assembledPrompt).toContain("**Kind:** changed");
-		expect(result.assembledPrompt).toContain("**Actor:** user1");
-		expect(result.assembledPrompt).toContain('"state": "todo"');
-		expect(result.assembledPrompt).toContain('"state": "in_progress"');
-	});
-
-	it("cuts a change value over 2,000 characters with a pointer back to the object", async () => {
-		const hugeAfter = { note: "x".repeat(3000) };
-		const result = await assembler.assembleSubscriptionPrompt({
-			systemPromptText: "",
-			context: subscriptionContext({
-				change: {
-					id: "change1",
-					object: "document",
-					objectId: "doc1",
-					kind: "changed",
-					actor: "user1",
-					before: null,
-					after: hugeAfter,
-					at: "2026-09-23T00:00:00.000Z",
-				},
-			}),
-			tools: [],
-			sandboxPath: "/tmp/unused",
-		});
-
-		expect(result.assembledPrompt).toContain("(open the object for the rest)");
-		expect(result.assembledPrompt).not.toContain("x".repeat(3000));
-	});
-
-	it("notes a schedule tick instead of a change when the wake carries none", async () => {
-		const result = await assembler.assembleSubscriptionPrompt({
-			systemPromptText: "",
-			context: subscriptionContext({ change: null }),
-			tools: [],
-			sandboxPath: "/tmp/unused",
-		});
-
-		expect(result.assembledPrompt).toContain("This run was woken by a schedule, not a change.");
-	});
-});
 
 describe("writeSandboxAgentsMd", () => {
 	let sandboxPath: string;

@@ -20,7 +20,7 @@ export interface AgentRunAdmissionFailedEvent {
 	readonly agentId: string;
 	readonly sourceKind: AgentSessionSourceKind;
 	readonly sourceId: string;
-	/** The thread the run would have answered in; null for a subscription run. */
+	/** The thread the run would have answered in; null for a task-free run. */
 	readonly threadId: string | null;
 	readonly taskId: string | null;
 	readonly failureCode: AgentRunAdmissionFailureCode;
@@ -222,7 +222,7 @@ export interface ChangesRow {
  * `ChangeRow`; `cascade` rides only on a kill loop's
  * descendant rows. `woke` names the agents this change's own path already
  * started work for — a person's message to their assistant, a task handed to
- * an agent, a verdict on an agent's review — so their subscriptions skip it
+ * an agent, a verdict on an agent's review — so their follow rules skip it
  * and each agent wakes once. Both live in memory only, never on the row.
  */
 export type ObjectChangeEvent = {
@@ -290,7 +290,7 @@ export interface RunFailedPermanentlyEvent {
 	readonly agentId: string;
 	readonly sourceKind: AgentSessionSourceKind;
 	readonly sourceId: string;
-	/** The thread the run was answering; null for a task or subscription run. */
+	/** The thread the run was answering; null for a task or task-free run. */
 	readonly threadId: string | null;
 	readonly taskId: string | null;
 	/** Human-readable failure reason for the notice the agent posts. */
@@ -357,7 +357,7 @@ type EventTypesComplete =
 const EventTypesComplete: EventTypesComplete = true;
 void EventTypesComplete;
 
-/** Wildcard subscription type. */
+/** Wildcard listener type. */
 export type WildcardType = "*";
 
 /** Extract the event interface for a given event type string. */
@@ -366,5 +366,5 @@ export type EventByType<T extends EventType> = Extract<DomainEvent, { type: T }>
 /** Handler function for a specific event type. */
 export type EventHandler<T extends EventType> = (event: EventByType<T>) => void;
 
-/** Handler function for wildcard subscriptions. */
+/** Handler function for wildcard listeners. */
 export type WildcardHandler = (event: DomainEvent) => void;

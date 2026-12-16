@@ -654,7 +654,6 @@ const PROMPT_MODE_BY_SOURCE: Record<string, string> = {
 	task: "task",
 	assistant: "conversation",
 	knowledge: "knowledge",
-	subscription: "subscription",
 };
 
 /** A run the runner built from an inbox row: who runs, what it is about, and what the session reads. */
@@ -667,7 +666,7 @@ export type BakedRunRequest = {
 	readonly teamId?: string;
 	readonly userId?: string;
 	readonly sourceCorrelation: AgentSessionSourceCorrelation;
-	/** A thread turn's transcript, oldest first. Absent for task and subscription runs, which carry a `contextBundle`. */
+	/** A thread turn's transcript, oldest first. Absent for task and knowledge runs, which carry a `contextBundle`. */
 	readonly transcript?: ReadonlyArray<{
 		readonly senderId: string;
 		readonly payload: string;
@@ -675,7 +674,7 @@ export type BakedRunRequest = {
 	}>;
 	readonly contextBundle?: BakedContextBundle;
 	readonly agentConfig?: BakedAgentRunnableConfig;
-	/** The thread the session answers in. Absent for a subscription run. */
+	/** The thread the session answers in. Absent for task-free runs. */
 	readonly callingThreadId?: string;
 };
 export type FindQuery =

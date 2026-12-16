@@ -75,17 +75,17 @@ export interface DocumentActionsDeps {
 		id: string,
 	) => Promise<{ readonly exists: boolean; readonly teamId?: string }>;
 	/**
-	 * Existence of an `agent`/`subscription` parent — asked only on the
+	 * Existence of an `agent`/`workflow` parent — asked only on the
 	 * internal path (`ctx.internal`), since a client-named one is refused
 	 * before this is ever reached (`forbidden_parent_kind`). Bound in
-	 * `compose.ts` to the users/subscription reads already injected
-	 * elsewhere: an agent is a `users` row, a subscription is
-	 * `@hyperidle/user`'s `getSubscription` — the user module owns
-	 * `subscriptions` too.
+	 * `compose.ts` to the users/workflows reads already injected
+	 * elsewhere: an agent is a `users` row, a workflow is
+	 * `@hyperidle/user`'s `getWorkflow` — the user module owns
+	 * `workflows` too.
 	 */
 	readonly systemParentExists: (
 		exec: WriteExecutor,
-		kind: "agent" | "subscription",
+		kind: "agent" | "workflow",
 		id: string,
 	) => Promise<boolean>;
 	/**
@@ -93,7 +93,7 @@ export interface DocumentActionsDeps {
 	 * edit's transaction when `body` changed, with who changed it.
 	 */
 	readonly onBodyChanged: (exec: WriteExecutor, documentId: string, actor: string) => Promise<void>;
-	/** Who follows the document — the user module owns subscriptions. */
+	/** Who follows the document — the user module owns follows. */
 	readonly followersOf: (exec: WriteExecutor, documentId: string) => Promise<readonly string[]>;
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 }
@@ -677,17 +677,17 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 			}
 		}
 
-		// -- the agent/subscription arm — internal-only (forbidden_parent_kind
+		// -- the agent/workflow arm — internal-only (forbidden_parent_kind
 		// already refused a client-named one above, in the pure pass), and a
 		// plain read against a table this module doesn't own, so resolving it
 		// before the transaction opens is safe the same way the task/thread
-		// arm above is. A missing agent/subscription is `parent_not_found` on the
+		// arm above is. A missing agent/workflow is `parent_not_found` on the
 		// internal path.
 		//
 		if (
 			parentActivelySet &&
 			effectiveParent !== null &&
-			(effectiveParent.kind === "agent" || effectiveParent.kind === "subscription")
+			(effectiveParent.kind === "agent" || effectiveParent.kind === "workflow")
 		) {
 			const exists = await deps.systemParentExists(
 				ctx.db,
@@ -754,7 +754,7 @@ export function createDocumentActions(deps: DocumentActionsDeps): readonly Actio
 					}
 					// A `task`/`thread` parent's existence was already checked above,
 					// before the transaction opened — and so was an `agent`/
-					// `subscription` one, through `deps.systemParentExists` (internal
+					// `workflow` one, through `deps.systemParentExists` (internal
 					// callers only; see the `forbidden_parent_kind` refusal in the
 					// pure pass).
 				}

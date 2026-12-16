@@ -15,13 +15,14 @@
 					"identity": "instructions.md"
 				}
 			],
-			"subscriptions": [
+			"workflows": [
 				{
 					"id": "task-finished",
 					"name": "A task finishes with a note on how it went",
 					"agentId": "facilitation",
 					"event": "task.changed",
-					"prompt": "If this change did not finish the task, or the task has no note on how it went, stop.\n\nRead the note. If it says something about how the team works — what went well, what went badly — write it down in your memory."
+					"filter": { "state": "done" },
+					"prompt": "If the task has no note on how it went, stop.\n\nRead the note. If it says something about how the team works — what went well, what went badly — write it down in your memory."
 				},
 				{
 					"id": "friday-proposal",

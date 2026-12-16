@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import { eq } from "drizzle-orm";
-import { documents, messages, subscriptions, tasks, teams, threads, users } from "../schema.js";
+import { documents, follows, messages, tasks, teams, threads, users } from "../schema.js";
 
 describe("database schema", () => {
 	describe("CRUD operations", () => {
@@ -175,9 +175,8 @@ describe("database schema", () => {
 			expect(result[0]?.state).toBe("in_progress");
 		});
 
-		test("inserts and reads subscriptions", async ({ db }) => {
+		test("inserts and reads follows", async ({ db }) => {
 			const now = new Date().toISOString();
-			await db.insert(teams).values({ id: "prod-1", name: "Acme", createdAt: now });
 			await db.insert(users).values({
 				id: "agent-1",
 				kind: "ai",
@@ -186,23 +185,20 @@ describe("database schema", () => {
 				status: "active",
 				createdAt: now,
 			});
-			await db.insert(subscriptions).values({
-				id: "subscription-1",
+			await db.insert(follows).values({
+				id: "follow-1",
 				userId: "agent-1",
-				schedule: "0 8 * * *",
+				event: "task.changed",
 				paused: false,
 				createdAt: now,
 				updatedAt: now,
 			});
 
-			const result = await db
-				.select()
-				.from(subscriptions)
-				.where(eq(subscriptions.id, "subscription-1"));
+			const result = await db.select().from(follows).where(eq(follows.id, "follow-1"));
 			expect(result[0]).toMatchObject({
-				id: "subscription-1",
+				id: "follow-1",
 				userId: "agent-1",
-				schedule: "0 8 * * *",
+				event: "task.changed",
 				paused: false,
 			});
 		});

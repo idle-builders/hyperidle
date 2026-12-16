@@ -275,42 +275,26 @@ describe("editUserInvariants — what a person is told about", () => {
 		],
 		["an object event can follow one object", { event: "task.changed", objectId: "t1" }, null],
 	] as const)("%s", (_, add, code) => {
-		const problems = editUserInvariants({ id: "u1", subscriptions: { add: [add] } });
+		const problems = editUserInvariants({ id: "u1", follows: { add: [add] } });
 		expect(problems[0]?.code ?? null).toBe(code);
 	});
 });
 
-describe("editUserInvariants — event_or_schedule", () => {
-	it("fires when an added subscription names neither event nor schedule", () => {
+describe("editUserInvariants — event_required", () => {
+	it("fires when an added follow names no event", () => {
 		const problems = editUserInvariants({
 			id: "u1",
-			subscriptions: { add: [{ paused: false }] },
+			follows: { add: [{ paused: false }] },
 		});
-		expect(problems.map((p) => p.code)).toContain("event_or_schedule");
+		expect(problems.map((p) => p.code)).toContain("event_required");
 	});
 
-	it("fires when an added subscription names both event and schedule", () => {
+	it("does not fire for an event-only follow", () => {
 		const problems = editUserInvariants({
 			id: "u1",
-			subscriptions: { add: [{ event: "task.changed", schedule: "0 9 * * *" }] },
+			follows: { add: [{ event: "task.changed" }] },
 		});
-		expect(problems.map((p) => p.code)).toContain("event_or_schedule");
-	});
-
-	it("does not fire for an event-only subscription", () => {
-		const problems = editUserInvariants({
-			id: "u1",
-			subscriptions: { add: [{ event: "task.changed" }] },
-		});
-		expect(problems.map((p) => p.code)).not.toContain("event_or_schedule");
-	});
-
-	it("does not fire for a schedule-only subscription", () => {
-		const problems = editUserInvariants({
-			id: "u1",
-			subscriptions: { add: [{ schedule: "0 9 * * *" }] },
-		});
-		expect(problems.map((p) => p.code)).not.toContain("event_or_schedule");
+		expect(problems.map((p) => p.code)).not.toContain("event_required");
 	});
 });
 
@@ -356,10 +340,10 @@ describe("EditUserInputSchema", () => {
 		expect(result.success).toBe(true);
 	});
 
-	it("rejects an unknown event on a subscription", () => {
+	it("rejects an unknown event on a follow", () => {
 		const result = EditUserInputSchema.safeParse({
 			id: "u1",
-			subscriptions: { add: [{ event: "not.a.real.event" }] },
+			follows: { add: [{ event: "not.a.real.event" }] },
 		});
 		expect(result.success).toBe(false);
 	});

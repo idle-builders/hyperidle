@@ -153,7 +153,7 @@ async function startEditSessionProxy(realServerUrl: string): Promise<TestProxy> 
 		});
 	});
 
-	// Forward WS upgrades as a TCP tunnel so the runner's inbox subscription works.
+	// Forward WS upgrades as a TCP tunnel so the runner's inbox listener works.
 	// Only edit_session HTTP calls are blocked; WS nudges must pass through so
 	// the scripted run fires within the test's time budget.
 	server.on("upgrade", (req, clientSocket, head) => {

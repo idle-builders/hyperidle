@@ -5,7 +5,7 @@
  * conversation (see conversations.ts).
  */
 
-import { documents, type HyperIdleDb, subscriptions } from "@hyperidle/db";
+import { documents, follows, type HyperIdleDb } from "@hyperidle/db";
 import {
 	BUILDER_ID,
 	DESIGNER_ID,
@@ -178,15 +178,13 @@ export async function seedDocuments(db: HyperIdleDb, clock: DemoClock): Promise<
 
 	for (const userId of TEN_DAYS_FOLLOWERS)
 		await db
-			.insert(subscriptions)
+			.insert(follows)
 			.values({
-				id: `demo-sub-follow-ten-days-${userId}`,
+				id: `demo-follow-ten-days-${userId}`,
 				userId,
 				event: "document.changed",
 				objectId: DOC_TEN_DAYS,
-				schedule: null,
 				paused: false,
-				nextRunAt: null,
 				createdAt: clock.daysAgo(1),
 				updatedAt: clock.daysAgo(1),
 			})

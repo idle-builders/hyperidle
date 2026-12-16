@@ -4,18 +4,10 @@ export const AGENT_SESSION_SOURCE_KINDS = [
 	"task",
 	"assistant",
 	"knowledge",
-	/** A subscription's wake — an event or schedule woke the subscriber. */
-	"subscription",
 	"review_resume",
 ] as const;
 
-export const AGENT_SESSION_PROMPT_MODES = [
-	"task",
-	"conversation",
-	"knowledge",
-	"subscription",
-	"resume",
-] as const;
+export const AGENT_SESSION_PROMPT_MODES = ["task", "conversation", "knowledge", "resume"] as const;
 
 export const AGENT_SESSION_REQUEST_STATUSES = [
 	"pending",
@@ -77,23 +69,6 @@ export const knowledgeSessionRequestInputSchema = baseInput.extend({
 	}),
 });
 
-/**
- * The request a subscription's wake starts. `changeId` is absent for a
- * schedule-fired wake (no change caused it).
- */
-export const subscriptionSessionRequestInputSchema = baseInput.extend({
-	sourceKind: z.literal("subscription"),
-	promptMode: z.literal("subscription"),
-	taskId: z.null().optional(),
-	// The subscriber's team — absent for a factory-wide agent.
-	teamId: z.string().min(1).optional(),
-	sourceCorrelation: z.object({
-		subscriptionId: z.string().min(1),
-		changeId: z.string().min(1).optional(),
-		teamId: z.string().min(1).optional(),
-	}),
-});
-
 /** The request that returns an agent to its own session carrying a verdict; no taskId, no context assembly. */
 export const reviewResumeSessionRequestInputSchema = baseInput.extend({
 	sourceKind: z.literal("review_resume"),
@@ -110,7 +85,6 @@ export const agentSessionRequestInputSchema = z.discriminatedUnion("sourceKind",
 	taskSessionRequestInputSchema,
 	assistantSessionRequestInputSchema,
 	knowledgeSessionRequestInputSchema,
-	subscriptionSessionRequestInputSchema,
 	reviewResumeSessionRequestInputSchema,
 ]);
 

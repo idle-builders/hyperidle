@@ -1,5 +1,5 @@
 /**
- * `WsConnectionHub` is pure connection/subscription/authz/broadcast
+ * `WsConnectionHub` is pure connection/topic/authz/broadcast
  * transport — it owns zero event→topic routing of its own. These tests
  * exercise the transport mechanics directly via `broadcast(topic, data)` —
  * no EventBus involved, proving the class has no EventBus dependency at all.

@@ -53,7 +53,7 @@ describe("the demo installs Team habits for the Olsen Labs global team", () => {
 
 		const reasons = await rows<{ event: string | null; schedule: string | null }>(
 			db,
-			`SELECT event, schedule FROM subscriptions WHERE user_id = '${FACILITATION_ID}' ORDER BY event`,
+			`SELECT event, schedule FROM workflows WHERE steps LIKE '%"agentId":"${FACILITATION_ID}"%' ORDER BY event`,
 		);
 		expect(reasons).toEqual([
 			{ event: "task.changed", schedule: null },

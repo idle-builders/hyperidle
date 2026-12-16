@@ -1126,7 +1126,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		// descendant's row flagged `cascade: true` so lifecycle propagation
 		// and the dependency watcher can tell a deliberate subtree kill from
 		// ordinary progress. When this edit dispatches the task to an agent, the
-		// main row names that agent as already woken, so its own subscription
+		// main row names that agent as already woken, so its own workflow
 		// does not start a second session for the same change.
 		if (mainChangeRow) {
 			ctx.eventBus.emit(

@@ -213,27 +213,27 @@ describe("a plugin's agent comes with an identity", () => {
 		expect(restored?.body, "the plugin's persona comes back").toBe(PERSONA);
 	});
 
-	test("a plugin-contributed subscription's prompt is parented to the subscription", async ({
+	test("a plugin-contributed workflow's prompt is parented to the workflow", async ({
 		db,
 		app,
 		asPerson,
 	}) => {
 		await seedFounder(db);
 		await asPerson("u-founder");
-		const dir = join(tmpdir(), `subscription-prompt-${Date.now()}`);
+		const dir = join(tmpdir(), `workflow-prompt-${Date.now()}`);
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(
 			join(dir, "plugin.json"),
 			JSON.stringify({
 				$schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-				name: "subscription-prompt-under-test",
+				name: "workflow-prompt-under-test",
 				version: "1.0.0",
 				extensions: {
 					"io.hyperidle": {
 						agents: [
 							{ id: "sweeper", name: "Sweeper", discipline: "builder", agentCategory: "team" },
 						],
-						subscriptions: [
+						workflows: [
 							{
 								id: "weekly-sweep",
 								name: "Weekly sweep",
@@ -253,16 +253,16 @@ describe("a plugin's agent comes with an identity", () => {
 		});
 		expect(res.status).toBe(200);
 
-		const [subscriptionOwner] = await db.select().from(users).where(eq(users.name, "Sweeper"));
-		expect(subscriptionOwner, "the plugin's agent exists").toBeDefined();
+		const [workflowAgent] = await db.select().from(users).where(eq(users.name, "Sweeper"));
+		expect(workflowAgent, "the plugin's agent exists").toBeDefined();
 
 		const [promptDoc] = await db
 			.select()
 			.from(documents)
 			.where(eq(documents.body, "Sweep the stale items."));
-		expect(promptDoc, "the subscription's prompt document exists").toBeDefined();
+		expect(promptDoc, "the workflow's prompt document exists").toBeDefined();
 		expect(promptDoc?.slot).toBe("prompt");
-		expect(promptDoc?.parentKind).toBe("subscription");
+		expect(promptDoc?.parentKind).toBe("workflow");
 		expect(promptDoc?.parentId).toBeTruthy();
 	});
 

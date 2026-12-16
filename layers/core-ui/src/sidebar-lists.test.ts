@@ -193,7 +193,7 @@ test.each([
 		{
 			id: "ib-1",
 			reason: "message",
-			subscriptionId: null,
+			followId: null,
 			objectId: null,
 			createdAt: "2026-10-21T09:00:00.000Z",
 			change: {

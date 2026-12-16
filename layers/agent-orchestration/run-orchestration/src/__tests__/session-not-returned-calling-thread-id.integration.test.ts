@@ -90,7 +90,7 @@ describe("session_not_returned carries callingThreadId", () => {
 				teamId: null,
 			},
 			callingThreadId: "thread-not-returned-1",
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const admitted = await provisioner.admit(deps, params);
 		const result = await provisioner.run(deps, params, admitted);
@@ -122,9 +122,9 @@ describe("session_not_returned carries callingThreadId", () => {
 			captured.push(event);
 		});
 
-		// Subscription routing: no callingThreadId (proving callingThreadId is absent from the
-		// event), subscriptionId provides the working folder. Phase 6 fires for requestContext so
-		// assembleAgentContext must be mocked rather than neverCalled.
+		// Task-free routing: no callingThreadId (proving callingThreadId is absent from the
+		// event). Phase 6 fires for requestContext so assembleAgentContext must be mocked
+		// rather than neverCalled.
 		const ports = buildRunningHarnessPorts({
 			evaluateReturn: () => "not_returned" as const,
 			assembleAgentContext: vi.fn(async () => ({ itemCount: 0, durationMs: 0, manifestPath: "" })),
@@ -151,7 +151,7 @@ describe("session_not_returned carries callingThreadId", () => {
 		};
 
 		const params: ProvisionSessionParams = {
-			taskId: null,
+			taskId: "sub-not-returned-2",
 			agentId: "agent-not-returned-2",
 			productId: "task-free",
 			agentConfig: {
@@ -162,11 +162,11 @@ describe("session_not_returned carries callingThreadId", () => {
 			},
 			requestContext: {
 				requestId: "req-sub-not-returned-2",
-				sourceKind: "subscription",
+				sourceKind: "task",
 				sourceId: "sub:not-returned-2",
-				sourceCorrelation: { subscriptionId: "sub-not-returned-2" },
+				sourceCorrelation: { taskId: "sub-not-returned-2", teamId: null },
 			},
-		} as ProvisionSessionParams;
+		} as unknown as ProvisionSessionParams;
 
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);

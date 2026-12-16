@@ -1,6 +1,6 @@
 # Session
 
-A session is a run of an agent program. It can work on a task, answer in a thread, or start from a subscription. Many sessions can happen per task. A session can wait for a review or question and carry on from the answer.
+A session is a run of an agent program. It can work on a task or answer in a thread. Many sessions can happen per task. A session can wait for a review or question and carry on from the answer.
 
 ## Server session record
 
@@ -62,7 +62,6 @@ Source: `layers/agent-orchestration/run-orchestration/src/`. The server session 
 Sessions get working folders inside the agent’s space directory. The default root is `~/HyperIdle/`. Set `HYPERIDLE_SPACES_DIR` to use a different root. The path inside the space depends on the work.
 
 - Task run: `<space>/tasks/<taskId>/`
-- Subscription run: `<space>/subscriptions/<subscriptionId>/`
 - Program run in a thread: `<space>/conversations/<threadId>/<runId>/`
 - Named agent’s turn in a thread: `<space>/conversations/<threadId>/`
 

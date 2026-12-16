@@ -38,26 +38,27 @@ import {
 } from "@hyperidle/thread";
 import {
 	createUserActions,
-	deleteSubscriptions,
+	createWorkflowActions,
+	deleteWorkflows,
 	findUser,
 	getGlobalTeam,
-	getSubscription,
 	getTeam,
+	getWorkflow,
 	type InboxTell,
-	insertSubscription,
 	insertUser,
 	insertUserIfAbsent,
+	insertWorkflow,
 	isRunnableAgent,
-	listSubscriptions,
+	listFollows,
 	listUsers,
 	nextCronMatch,
 	parseCron,
 	setAgentsStatus,
-	setSubscriptionsPaused,
 	setUserTeams,
+	setWorkflowsPaused,
 	tellUser,
-	updateSubscription,
 	updateUser,
+	updateWorkflow,
 } from "@hyperidle/user";
 import type { Action, ActionContext, SearchDocumentsRunFn } from "./action.js";
 
@@ -313,15 +314,15 @@ function buildOpenParent(
 	};
 }
 
-// document's systemParentExists port — existence of an agent/subscription parent, checked on the internal path only.
+// document's systemParentExists port — existence of an agent/workflow parent, checked on the internal path only.
 const systemParentExists: DocumentActionsDeps["systemParentExists"] = async (exec, kind, id) => {
 	if (kind === "agent") return (await findUser(exec, { id })) !== undefined;
-	return (await getSubscription(exec, id)) !== undefined;
+	return (await getWorkflow(exec, id)) !== undefined;
 };
 
-// document's followersOf port — who follows one document, read from the user module's subscriptions.
+// document's followersOf port — who follows one document, read from the user module's follows.
 const followersOf: DocumentActionsDeps["followersOf"] = async (exec, documentId) =>
-	(await listSubscriptions(exec, { objectId: documentId })).map((s) => s.userId);
+	(await listFollows(exec, { objectId: documentId })).map((f) => f.userId);
 
 // document's deps. wsPush is optional — absent in test compositions that don't need WS pushes.
 function buildDocumentActionsDeps(
@@ -358,7 +359,7 @@ function buildDocumentActionsDeps(
  * — no lazy binding needed here (unlike `document`'s own `searchDocuments`
  * closure), because `platform` is built AFTER `document`, never before.
  * Everything else outside `@hyperidle/settings`'s own three tables — an
- * agent is a `users` row, a subscription is a `subscriptions` row — is
+ * agent is a `users` row, a workflow is a `workflows` row — is
  * bound to the real function, because `@hyperidle/settings` may not import
  * `@hyperidle/user`.
  *
@@ -376,38 +377,58 @@ function buildPlatformActionsDeps(
 			list: (exec, ids) => listUsers(exec, { ids: [...ids] }),
 			restore: (exec, id, values) => updateUser(exec as HyperIdleDb, id, values),
 		},
-		subscriptions: {
+		workflows: {
 			insert: async (exec, values, opts) => {
 				const nextRunAt =
 					values.schedule !== null
 						? nextCronMatch(parseCron(values.schedule), new Date(values.createdAt)).toISOString()
 						: null;
-				await insertSubscription(
+				await insertWorkflow(
 					exec,
 					{
 						id: values.id,
-						userId: values.userId,
+						teamId: values.teamId,
+						name: values.name,
 						event: values.event,
 						schedule: values.schedule,
 						paused: false,
 						nextRunAt,
+						steps: JSON.stringify([{ who: { type: "agent", agentId: values.agentId } }]),
+						filter: values.filter,
 						createdAt: values.createdAt,
 						updatedAt: values.createdAt,
 					},
 					opts,
 				);
 			},
-			setLive: (exec, ids, live) =>
-				setSubscriptionsPaused(exec, ids, !live, new Date().toISOString()),
-			remove: (exec, ids) => deleteSubscriptions(exec, ids),
+			setLive: (exec, ids, live) => setWorkflowsPaused(exec, ids, !live, new Date().toISOString()),
+			remove: (exec, ids) => deleteWorkflows(exec, ids),
 			get: async (exec, id) => {
-				const row = await getSubscription(exec, id);
-				return row ? { label: row.event ?? row.schedule ?? "", userId: row.userId } : undefined;
+				const row = await getWorkflow(exec, id);
+				if (!row) return undefined;
+				let agentId = "";
+				try {
+					const steps = JSON.parse(row.steps) as Array<{ who: { type: string; agentId?: string } }>;
+					const step = steps[0];
+					if (step?.who.type === "agent" && step.who.agentId) agentId = step.who.agentId;
+				} catch {
+					/* noop */
+				}
+				return {
+					label: row.event ?? row.schedule ?? "",
+					userId: agentId,
+					event: row.event,
+					schedule: row.schedule,
+					filter: row.filter,
+				};
 			},
 			restore: (exec, id, values) => {
 				const now = new Date();
-				return updateSubscription(exec as HyperIdleDb, id, {
-					...values,
+				return updateWorkflow(exec as HyperIdleDb, id, {
+					event: values.event,
+					schedule: values.schedule,
+					filter: values.filter,
+					paused: values.paused,
 					nextRunAt:
 						values.schedule === null
 							? null
@@ -490,6 +511,15 @@ export function buildCoreActions(bindings: {
 	const userActions = createUserActions(
 		buildUserActionsDeps(documentActions, bindings.getRunnerConnectionCount),
 	) as readonly Action[];
+	const workflowActions = createWorkflowActions({
+		editDocument: runnerFor<EditDocumentInput, DocumentView>(documentActions, "edit_document"),
+		searchDocuments: runnerFor<SearchDocumentsInput, DocumentRow[]>(
+			documentActions,
+			"search_documents",
+		),
+		onPluginPartEdited: (exec, kind, entityId, actor, at) =>
+			markDetached(exec, { kind, entityId, ts: at, by: actor }),
+	}) as readonly Action[];
 	const sessionDeps: SessionActionsDeps = {
 		task: {
 			transitionToInProgress: (exec, taskId, now) => transitionTaskToInProgress(exec, taskId, now),
@@ -537,6 +567,7 @@ export function buildCoreActions(bindings: {
 		...documentActions,
 		...platformActions,
 		...userActions,
+		...workflowActions,
 		...sessionActions,
 	];
 }

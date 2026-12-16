@@ -188,15 +188,7 @@ describe("admitSession — baked agent-runnability config", () => {
 				teamId: "team-1",
 				persona: "You are Atlas. You never ship broken builds.",
 			},
-			contextBundle: {
-				kind: "subscription",
-				subscription: { id: "subscription-1", event: "task.changed", schedule: null },
-				prompt: null,
-				change: null,
-				agent: { id: "ba9f-agent", name: "Atlas", role: "builder" },
-				team: { id: "team-1", name: "Team" },
-				documents: [],
-			},
+			contextBundle: { kind: "thread", documents: [] },
 		};
 
 		const admitted = await provisioner.admit(buildDeps(runnerDb), params);
@@ -231,15 +223,7 @@ describe("admitSession — baked agent-runnability config", () => {
 			productId: "team-1",
 			callingThreadId: "test-thread-no-identity",
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: "team-1" },
-			contextBundle: {
-				kind: "subscription",
-				subscription: { id: "subscription-1", event: "task.changed", schedule: null },
-				prompt: null,
-				change: null,
-				agent: { id: "ba9f-agent-none", name: "Nameless", role: "builder" },
-				team: { id: "team-1", name: "Team" },
-				documents: [],
-			},
+			contextBundle: { kind: "thread", documents: [] },
 		});
 
 		// Empty, so `assemblePrompt` emits no "## Identity" section at all —

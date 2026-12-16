@@ -709,13 +709,11 @@ export function Think({ id }: { id: string }) {
 		thread.reload();
 	};
 
-	const follow = me.data?.subscriptions.find(
-		(s) => s.objectId === id && s.event === "document.changed",
-	);
+	const follow = me.data?.follows.find((s) => s.objectId === id && s.event === "document.changed");
 	const toggleFollow = async () => {
 		await call("edit_user", {
 			id: you,
-			subscriptions: follow
+			follows: follow
 				? { remove: [follow.id] }
 				: { add: [{ event: "document.changed", objectId: id }] },
 		});

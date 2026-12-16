@@ -167,19 +167,19 @@ export {
 export type { ThreadNeed } from "./actions/thread-need.js";
 export { computeThreadNeed } from "./actions/thread-need.js";
 export type {
-	AddSubscriptionInput,
+	AddFollowInput,
 	ChangeKind,
 	ChangeObject,
 	ChangeRow,
 	EditUserInput,
+	FollowEventName,
+	FollowView,
 	InboxReason,
 	InboxRowView,
 	ObjectEventName,
 	OpenUserInput,
 	PersonReason,
 	SearchUsersInput,
-	SubscriptionEventName,
-	SubscriptionView,
 	TeamMembershipSubject,
 	UserKind,
 	UserRow,
@@ -193,14 +193,14 @@ export {
 	EditUserInputSchema,
 	editUser,
 	editUserInvariants,
+	FOLLOW_EVENTS,
+	FollowViewSchema,
 	INBOX_REASONS,
 	OBJECT_EVENTS,
 	OpenUserInputSchema,
 	openUser,
 	PERSON_REASONS,
 	SearchUsersInputSchema,
-	SUBSCRIPTION_EVENTS,
-	SubscriptionViewSchema,
 	searchUsers,
 	teamMembershipProblems,
 	USER_ACTIONS,
@@ -209,6 +209,24 @@ export {
 	UserRowSchema,
 	UserViewSchema,
 } from "./actions/user.js";
+export type {
+	AddWorkflowInput,
+	EditWorkflowInput,
+	SearchWorkflowsInput,
+	Step,
+	StepWho,
+	WorkflowFilter,
+	WorkflowView,
+} from "./actions/workflow.js";
+export {
+	editWorkflow,
+	StepSchema,
+	StepWhoSchema,
+	searchWorkflows,
+	WORKFLOW_ACTIONS,
+	WorkflowFilterSchema,
+	WorkflowViewSchema,
+} from "./actions/workflow.js";
 export type { ApiErrorResponse } from "./api-types.js";
 export { API_ERROR_CODES } from "./api-types.js";
 export type { Format } from "./app-page.js";
@@ -287,7 +305,6 @@ export {
 	agentSessionRequestInputSchema,
 	assistantSessionRequestInputSchema,
 	knowledgeSessionRequestInputSchema,
-	subscriptionSessionRequestInputSchema,
 	taskSessionRequestInputSchema,
 } from "./session-request.js";
 export type {

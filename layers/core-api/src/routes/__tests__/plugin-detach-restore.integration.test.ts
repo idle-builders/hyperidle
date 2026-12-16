@@ -13,7 +13,7 @@
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { documents, type HyperIdleDb, subscriptions, teams, users, userTeams } from "@hyperidle/db";
+import { documents, type HyperIdleDb, teams, users, userTeams, workflows } from "@hyperidle/db";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, vi } from "vitest";
@@ -114,6 +114,14 @@ async function contributionsOf(app: Hono): Promise<readonly ContributionRow[]> {
 
 async function editUser(app: Hono, body: unknown): Promise<Response> {
 	return app.request("/api/actions/edit_user", {
+		method: "POST",
+		headers: auth(),
+		body: JSON.stringify(body),
+	});
+}
+
+async function editWorkflow(app: Hono, body: unknown): Promise<Response> {
+	return app.request("/api/actions/edit_workflow", {
 		method: "POST",
 		headers: auth(),
 		body: JSON.stringify(body),
@@ -270,7 +278,7 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		expect(view?.detachedAt).toBeNull();
 	});
 
-	test("editing the plugin's reason to start marks it changed by you; restore puts its trigger back", async ({
+	test("editing the plugin's reason to start marks it yours, a reinstall keeps it, restore puts its trigger back", async ({
 		db,
 		pluginsApp: app,
 		asPerson,
@@ -279,21 +287,22 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		await asPerson(FOUNDER, app);
 		await install(app);
 		const contributions = await contributionsOf(app);
-		const agentId = contributions.find((c) => c.kind === "agent")?.entityId ?? "";
-		const reasonId = contributions.find((c) => c.kind === "subscription")?.entityId ?? "";
+		const reasonId = contributions.find((c) => c.kind === "workflow")?.entityId ?? "";
 		const reasonNow = async () => {
-			const [r] = await db.select().from(subscriptions).where(eq(subscriptions.id, reasonId));
-			return { event: r?.event, schedule: r?.schedule, paused: r?.paused };
+			const [r] = await db.select().from(workflows).where(eq(workflows.id, reasonId));
+			return { event: r?.event, schedule: r?.schedule, filter: r?.filter, paused: r?.paused };
 		};
 		const plugins = await reasonNow();
 
-		const res = await editUser(app, {
-			id: agentId,
-			subscriptions: { change: [{ id: reasonId, schedule: "0 9 * * 1", paused: true }] },
+		const res = await editWorkflow(app, {
+			change: [{ id: reasonId, schedule: "0 9 * * 1", paused: true }],
 		});
 		expect(res.status).toBe(200);
 		const changed = (await contributionsOf(app)).find((c) => c.entityId === reasonId);
 		expect(changed?.detachedBy).toBe(FOUNDER);
+
+		await install(app);
+		expect((await reasonNow()).schedule, "a reinstall keeps your edit").toBe("0 9 * * 1");
 
 		const restored = await editPlugin(app, {
 			id: INSTALLED_ID,
@@ -320,7 +329,7 @@ describe("a plugin says where it came from", () => {
 		expect(plugin?.source).toEqual({ kind: "folder", address: dir, found: true });
 		expect(plugin?.installedBy).toBe(FOUNDER);
 		expect(plugin?.description).toBe(
-			"Document Librarian agent with decay, document triage, and post-task retro subscriptions.",
+			"Document Librarian agent with decay, document triage, and post-task retro workflows.",
 		);
 	});
 });

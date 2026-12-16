@@ -72,7 +72,7 @@ function addsWords(parts: readonly Part[]): string {
 		[
 			count(n("agent"), "agent"),
 			count(n("document", "skill"), "skill"),
-			count(n("subscription"), "reason to start", "reasons to start"),
+			count(n("workflow"), "reason to start", "reasons to start"),
 			count(n("mcp_server"), "service"),
 		].filter((x) => x !== null),
 	);
@@ -110,7 +110,7 @@ function partsOf(listing: PluginListing, users: readonly UserRow[]): Part[] {
 /** "Instructions, 2 skills and 2 reasons to start": what one agent gets from the plugin. */
 function comesWords(agent: string, parts: readonly Part[]): string {
 	const skills = parts.filter((p) => p.slot === "skill").length;
-	const reasons = parts.filter((p) => p.kind === "subscription" && p.agent === agent).length;
+	const reasons = parts.filter((p) => p.kind === "workflow" && p.agent === agent).length;
 	const instructions = parts.some((p) => p.slot === "agent_file" && p.agent === agent);
 	const words = [
 		instructions ? "Instructions" : null,
@@ -135,7 +135,7 @@ function changedWhat(c: PluginContributionView, agentName: string | null): [stri
 	if (c.slot === "agent_file") return [`${agentName ?? c.label}'s instructions`, "them"];
 	if (c.slot === "skill") return [c.label, "this skill"];
 	if (c.slot === "prompt") return [`${c.label}, what it asks`, "it"];
-	if (c.kind === "subscription") return [`${c.label}, when it starts`, "it"];
+	if (c.kind === "workflow") return [`${c.label}, when it starts`, "it"];
 	return [`${c.label}, the agent`, "it"];
 }
 
@@ -189,7 +189,7 @@ export function pluginPage(
 				why: forTeam ? `For every agent in ${forTeam}` : "",
 			})),
 		reasons: parts
-			.filter((p) => p.kind === "subscription")
+			.filter((p) => p.kind === "workflow")
 			.map((r) => ({ what: r.label, why: r.agent ? `Starts ${r.agent}` : "" })),
 		services: parts
 			.filter((p) => p.kind === "mcp_server")

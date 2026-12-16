@@ -1,6 +1,6 @@
 /**
- * takeAgent on an already-held agent must tear down the old WS subscription and
- * re-subscribe with the new key so inbox nudges keep arriving.
+ * takeAgent on an already-held agent must tear down the old WS listener and
+ * re-register with the new key so inbox nudges keep arriving.
  */
 
 import type { EventBus } from "@hyperidle/event-bus";
@@ -59,7 +59,7 @@ async function setup(runnerDb: RunnerDb, eventBus: EventBus) {
 							edges: [],
 						},
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});
@@ -87,7 +87,7 @@ async function setup(runnerDb: RunnerDb, eventBus: EventBus) {
 							edges: [],
 						},
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});
@@ -111,7 +111,7 @@ async function setup(runnerDb: RunnerDb, eventBus: EventBus) {
 }
 
 describe("agent runner takeAgent re-subscribe", () => {
-	test("tears down the old WS subscription and re-subscribes when key is rotated on a held agent", async ({
+	test("tears down the old WS listener and re-registers when key is rotated on a held agent", async ({
 		runnerDb,
 		eventBus,
 	}) => {
@@ -130,9 +130,9 @@ describe("agent runner takeAgent re-subscribe", () => {
 		// takeAgent on an already-held agent should swap the key and re-subscribe.
 		await runner.takeAgent(AGENT_ID);
 
-		// Old subscription must be torn down.
+		// Old listener must be torn down.
 		expect(unsubscribeSpy).toHaveBeenCalledOnce();
-		// A fresh subscription must be registered.
+		// A fresh listener must be registered.
 		expect(subscribeCallCount()).toBe(beforeTake + 1);
 		// The runner still holds the agent with the new key.
 		expect(runner.heldAgentIds()).toContain(AGENT_ID);

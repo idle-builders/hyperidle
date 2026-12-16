@@ -233,13 +233,13 @@ function TaskScreen({
 		setProblem(res.ok ? null : (res.problems[0]?.message ?? "Could not stop the session."));
 		if (res.ok) taskSessions.reload();
 	};
-	const following = me.data?.subscriptions.find(
+	const following = me.data?.follows.find(
 		(s) => s.objectId === sel.id && s.event === "task.changed",
 	);
 	const follow = async () => {
 		const done = await call("edit_user", {
 			id: you,
-			subscriptions: following
+			follows: following
 				? { remove: [following.id] }
 				: { add: [{ event: "task.changed", objectId: sel.id }] },
 		});

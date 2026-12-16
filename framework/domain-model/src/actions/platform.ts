@@ -23,7 +23,7 @@ export const PluginContributionViewSchema = z.object({
 	kind: z.enum(PLUGIN_CONTRIBUTION_KINDS),
 	/** The contributed row's id, or `<plugin name>/<server name>` for an MCP server. */
 	entityId: z.string(),
-	/** What a person calls it: an agent's name, a subscription's name, a document's title, a server's name. */
+	/** What a person calls it: an agent's name, a workflow's name, a document's title, a server's name. */
 	label: z.string(),
 	/** What `edit_plugin`'s restore names: the same as `entityId`. */
 	key: z.string(),

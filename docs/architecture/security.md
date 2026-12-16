@@ -1,6 +1,6 @@
 # Security
 
-Who may read and write what, how WebSocket subscriptions are authorized, and where secrets live.
+Who may read and write what, how WebSocket topics are authorized, and where secrets live.
 
 ## Principal
 

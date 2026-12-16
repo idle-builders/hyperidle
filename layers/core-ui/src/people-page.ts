@@ -1,9 +1,10 @@
 import type {
-	SubscriptionEventName,
-	SubscriptionView,
+	FollowEventName,
+	FollowView,
 	Task,
 	ThreadListRow,
 	UserRow,
+	WorkflowView,
 } from "@hyperidle/domain-model";
 import { NEED_WORDS, PAUSE_WORDS } from "./sidebar-lists";
 
@@ -111,8 +112,8 @@ export function cronOf(often: Often, day: string, time: string): string {
 	return `${at} * * ${Math.max(0, DAYS.indexOf(day))}`;
 }
 
-/** What a subscription is about, in the words a person uses. */
-export const EVENT_WORDS: Record<SubscriptionEventName, string> = {
+/** What a follow event is about, in the words a person uses. */
+export const EVENT_WORDS: Record<FollowEventName, string> = {
 	"task.created": "A task is created",
 	"task.changed": "A task changes",
 	"thread.created": "A thread starts",
@@ -131,13 +132,14 @@ export const EVENT_WORDS: Record<SubscriptionEventName, string> = {
 /** The things that can happen, as the reasons dialog offers them: what, then each way it can happen. */
 export const EVENT_CHOICES: readonly {
 	about: string;
-	does: readonly { words: string; event: SubscriptionEventName }[];
+	does: readonly { words: string; event: FollowEventName; filter?: { state: string } }[];
 }[] = [
 	{
 		about: "A task",
 		does: [
 			{ words: "is created", event: "task.created" },
 			{ words: "changes", event: "task.changed" },
+			{ words: "is done", event: "task.changed", filter: { state: "done" } },
 		],
 	},
 	{
@@ -157,34 +159,77 @@ export const EVENT_CHOICES: readonly {
 	{ about: "Someone", does: [{ words: "joins the team", event: "user.created" }] },
 ];
 
-/** When a subscription fires, in words. */
-export function reasonWords(sub: Pick<SubscriptionView, "event" | "schedule">): string {
-	if (sub.schedule) return cronWords(sub.schedule);
+/** What a follow event is, in words. */
+export function reasonWords(sub: Pick<FollowView, "event">): string {
 	return sub.event ? EVENT_WORDS[sub.event] : "";
 }
 
 /** The reasons an agent starts working: the two it always has, then its own, each with what it does. */
 export function startRows(
 	name: string,
-	subs: readonly SubscriptionView[],
-	titles: ReadonlyMap<string, string>,
-): (Pair & { id?: string; paused?: boolean; documentId?: string | null })[] {
+	subs: readonly FollowView[],
+): (Pair & { id?: string; paused?: boolean })[] {
 	return [
 		{ what: `Someone mentions @${name}`, why: "it joins that thread", fixed: true },
 		{ what: "A task is handed to it", why: "it starts when a session is free", fixed: true },
 		...subs
 			.filter((s) => s.objectId === null)
-			.map((s) => {
-				const title = s.documentId ? titles.get(s.documentId) : undefined;
-				return {
-					id: s.id,
-					what: reasonWords(s),
-					why: title ? `it starts a run of ${title}` : "it starts with no document to read",
-					paused: s.paused,
-					documentId: s.documentId,
-				};
-			}),
+			.map((s) => ({
+				id: s.id,
+				what: reasonWords(s),
+				why: "it starts with no document to read",
+				paused: s.paused,
+			})),
 	];
+}
+
+/** When a workflow fires, in words. */
+export function workflowWhen(wf: Pick<WorkflowView, "event" | "filter" | "schedule">): string {
+	if (wf.schedule) return cronWords(wf.schedule);
+	if (!wf.event) return "";
+	if (wf.event === "task.changed" && wf.filter?.state === "done") return "A task is done";
+	return EVENT_WORDS[wf.event];
+}
+
+/** The reasons an agent starts, computed from its workflows. */
+export function startRowsForAgent(
+	name: string,
+	workflows: readonly WorkflowView[],
+): (Pair & { id?: string; paused?: boolean })[] {
+	return [
+		{ what: `Someone mentions @${name}`, why: "it joins that thread", fixed: true },
+		{ what: "A task is handed to it", why: "it starts when a session is free", fixed: true },
+		...workflows.map((wf) => ({
+			id: wf.id,
+			what: workflowWhen(wf),
+			why: `it starts “${wf.name}”`,
+			paused: wf.paused,
+		})),
+	];
+}
+
+/** The soonest nextRunAt across scheduled workflows; null when none. */
+export function nextRunFromWorkflows(
+	workflows: readonly WorkflowView[],
+): { title: string; when: string } | null {
+	const due = workflows
+		.filter((wf) => wf.schedule !== null && wf.nextRunAt !== null && !wf.paused)
+		.sort((a, b) => (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? ""));
+	const first = due[0];
+	if (!first) return null;
+	const { nextRunAt } = first;
+	if (!nextRunAt) return null;
+	const ms = new Date(nextRunAt).getTime() - Date.now();
+	const mins = Math.round(ms / 60_000);
+	const when =
+		mins < 1
+			? "now"
+			: mins < 60
+				? `in ${mins} minute${mins === 1 ? "" : "s"}`
+				: mins < 1440
+					? `in ${Math.round(mins / 60)} hour${Math.round(mins / 60) === 1 ? "" : "s"}`
+					: `in ${Math.round(mins / 1440)} day${Math.round(mins / 1440) === 1 ? "" : "s"}`;
+	return { title: first.name, when };
 }
 
 /** How a task reads in someone's list: waiting on a person, paused, or how far it is. */

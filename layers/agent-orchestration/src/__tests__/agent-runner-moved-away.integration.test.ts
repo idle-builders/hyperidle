@@ -44,7 +44,7 @@ function buildDoor(agentHasKey: { value: boolean }): AgentRunnerDeps["door"] {
 							edges: [],
 						},
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});
@@ -100,7 +100,7 @@ function buildDoor(agentHasKey: { value: boolean }): AgentRunnerDeps["door"] {
 							],
 						},
 						documentIds: [],
-						subscriptions: [],
+						follows: [],
 						inbox: null,
 					} as O,
 				});

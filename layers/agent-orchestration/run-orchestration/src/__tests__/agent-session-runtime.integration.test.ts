@@ -122,18 +122,6 @@ function boundarySourceInput(
 					teamId: "team-boundary",
 				},
 			};
-		case "subscription":
-			return {
-				...base,
-				sourceKind,
-				taskId: null,
-				promptMode: "subscription",
-				sourceCorrelation: {
-					subscriptionId: `subscription-${suffix}`,
-					changeId: `change-${suffix}`,
-					teamId: "team-boundary",
-				},
-			};
 		case "review_resume":
 			return {
 				...base,
@@ -646,7 +634,7 @@ describe("agent session runtime consumer", () => {
 			taskId: "task-boundary",
 			forceReturnCount: 0,
 		}));
-		for (const sourceKind of ["task", "assistant", "subscription", "knowledge"] as const) {
+		for (const sourceKind of ["task", "assistant", "knowledge"] as const) {
 			const request = await createRequestForTest(
 				runnerDb,
 				boundarySourceInput(sourceKind, "boundary"),
@@ -661,9 +649,9 @@ describe("agent session runtime consumer", () => {
 				.where(eq(agentSessionRequests.id, request.id));
 			expect(row).toMatchObject({ sourceKind, status: "completed" });
 		}
-		expect(lifecycle).toHaveLength(4);
+		expect(lifecycle).toHaveLength(3);
 		expect(lifecycle.map(({ sourceKind, state }) => ({ sourceKind, state }))).toEqual(
-			["task", "assistant", "subscription", "knowledge"].map((sourceKind) => ({
+			["task", "assistant", "knowledge"].map((sourceKind) => ({
 				sourceKind,
 				state: "completed",
 			})),

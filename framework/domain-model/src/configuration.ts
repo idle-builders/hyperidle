@@ -4,7 +4,7 @@ export type PluginState = "enabled" | "disabled" | "removed";
  * The kinds stored in `plugin_contributions` rows.
  * `mcp_server` is NOT stored — it is synthesised from mcp.json at read time.
  */
-export const STORED_PLUGIN_CONTRIBUTION_KINDS = ["agent", "subscription", "document"] as const;
+export const STORED_PLUGIN_CONTRIBUTION_KINDS = ["agent", "workflow", "document"] as const;
 export type StoredPluginContributionKind = (typeof STORED_PLUGIN_CONTRIBUTION_KINDS)[number];
 
 /**
