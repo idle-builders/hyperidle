@@ -613,6 +613,42 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 				})
 			: null;
 
+	// Desktop only: linked folders in the agent's space.
+	const hasFolders = window.__HYPERIDLE__?.folders !== undefined;
+	const [folderEntries, setFolderEntries] = useState<
+		ReadonlyArray<{ name: string; path: string; isGit: boolean; isMissing: boolean }>
+	>([]);
+	const [folderProblem, setFolderProblem] = useState<string | null>(null);
+	useEffect(() => {
+		if (!(hasFolders && agent)) return;
+		void window.__HYPERIDLE__?.folders?.list(u.id).then((entries) => {
+			setFolderEntries(entries);
+		});
+	}, [hasFolders, agent, u.id]);
+
+	const handleAddFolder = (): void => {
+		void (async () => {
+			const picked = await window.__HYPERIDLE__?.folders?.pick();
+			if (!picked) return;
+			const result = await window.__HYPERIDLE__?.folders?.add(u.id, picked);
+			if (!result?.ok) {
+				setFolderProblem(result?.code ?? "Could not link folder.");
+				return;
+			}
+			setFolderProblem(null);
+			const updated = await window.__HYPERIDLE__?.folders?.list(u.id);
+			if (updated) setFolderEntries(updated);
+		})();
+	};
+
+	const handleRemoveFolder = (folderName: string): void => {
+		void (async () => {
+			await window.__HYPERIDLE__?.folders?.remove(u.id, folderName);
+			const updated = await window.__HYPERIDLE__?.folders?.list(u.id);
+			if (updated) setFolderEntries(updated);
+		})();
+	};
+
 	const byId = new Map(named.map((x) => [x.id, x]));
 	const firstNames = new Map(named.map((x) => [x.id, shortName(x)]));
 	const nameOf = (uid: string) => (uid === you ? "you" : (byId.get(uid)?.name ?? "someone"));
@@ -1018,6 +1054,40 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 							}
 							onAdd={() => void openFile()}
 						/>
+						{agent && (
+							<section className="tbox-sec">
+								<h4>Folders</h4>
+								{hasFolders ? (
+									<>
+										{folderEntries.length === 0 && (
+											<p className="tbox-none">No folders linked yet.</p>
+										)}
+										{folderEntries.map((f) => (
+											<div key={f.name} className="folder-row">
+												<span className="pair-what">{f.name}</span>
+												{mine && (
+													<button
+														type="button"
+														className="tbox-more"
+														onClick={() => handleRemoveFolder(f.name)}
+													>
+														Remove
+													</button>
+												)}
+											</div>
+										))}
+										{folderProblem && <p className="tbox-none">{folderProblem}</p>}
+										{mine && (
+											<button type="button" className="tbox-more" onClick={handleAddFolder}>
+												Add a folder
+											</button>
+										)}
+									</>
+								) : (
+									<p className="tbox-none">Folder linking requires the HyperIdle desktop app.</p>
+								)}
+							</section>
+						)}
 						{isMe && (
 							<ThisAppSection
 								app={app}

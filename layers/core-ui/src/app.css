@@ -3537,6 +3537,13 @@ button.tv-where:hover {
 .pair--go:hover .pair-what {
 	text-decoration-color: var(--ink-3);
 }
+/* a folder row: name and an inline action side by side */
+.folder-row {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: var(--sp-2);
+}
 /* one of a few, as small buttons */
 .chips {
 	display: flex;

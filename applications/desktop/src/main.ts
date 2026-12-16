@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
@@ -332,6 +333,170 @@ interface BootContext {
 
 /** The last sign-in's ID token, for the server it was meant for. */
 let signedIn: { serverUrl: string; idToken: string } | null = null;
+
+// ---- folder management (desktop-only feature) ----
+
+interface FolderInfo {
+	name: string;
+	/** Absolute path the symlink resolves to. */
+	path: string;
+	isGit: boolean;
+	isMissing: boolean;
+}
+
+/** Sanitize an agent name to a directory component, matching agent-space.ts logic. */
+function sanitizeAgentName(name: string): string {
+	return (
+		name
+			.trim()
+			.replace(/[/\\<>:"|?*]/g, "")
+			.replace(/\p{Cc}/gu, "")
+			.replace(/\s+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, 64) || "agent"
+	);
+}
+
+function computeAgentSpacePath(agentName: string): string {
+	const root = process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), "HyperIdle");
+	return path.join(root, sanitizeAgentName(agentName));
+}
+
+const RESERVED_FOLDER_NAMES = new Set([
+	"conversations",
+	"tasks",
+	".codex-owner",
+	".git",
+	".",
+	"..",
+]);
+
+function listFolderEntries(spacePath: string): FolderInfo[] {
+	if (!fs.existsSync(spacePath)) return [];
+	const results: FolderInfo[] = [];
+	for (const entry of fs.readdirSync(spacePath)) {
+		if (RESERVED_FOLDER_NAMES.has(entry)) continue;
+		const entryPath = path.join(spacePath, entry);
+		try {
+			const stat = fs.lstatSync(entryPath);
+			if (!stat.isSymbolicLink()) continue;
+			const target = fs.readlinkSync(entryPath);
+			const resolved = path.resolve(spacePath, target);
+			const isMissing = !fs.existsSync(entryPath);
+			const isGit = !isMissing && fs.existsSync(path.join(entryPath, ".git"));
+			results.push({ name: entry, path: resolved, isGit, isMissing });
+		} catch {
+			// Skip unreadable entries.
+		}
+	}
+	return results;
+}
+
+function addFolderEntry(
+	spacePath: string,
+	folderPath: string,
+	name?: string,
+): { ok: boolean; code?: string } {
+	const folderName = name ?? path.basename(folderPath);
+	if (RESERVED_FOLDER_NAMES.has(folderName)) return { ok: false, code: "RESERVED_NAME" };
+	if (folderName.includes("/") || folderName.includes("\\"))
+		return { ok: false, code: "INVALID_NAME" };
+	if (!folderName) return { ok: false, code: "INVALID_NAME" };
+	const targetPath = path.join(spacePath, folderName);
+	const targetStat = (() => {
+		try {
+			return fs.lstatSync(targetPath);
+		} catch {
+			return null;
+		}
+	})();
+	if (targetStat !== null) return { ok: false, code: "CONFLICT" };
+	if (!fs.existsSync(folderPath)) return { ok: false, code: "SOURCE_NOT_FOUND" };
+	if (!fs.statSync(folderPath).isDirectory()) return { ok: false, code: "SOURCE_NOT_DIRECTORY" };
+	fs.mkdirSync(spacePath, { recursive: true });
+	fs.symlinkSync(folderPath, targetPath);
+	return { ok: true };
+}
+
+function removeFolderEntry(spacePath: string, folderName: string): { ok: boolean; code?: string } {
+	const entryPath = path.join(spacePath, folderName);
+	let stat: fs.Stats;
+	try {
+		stat = fs.lstatSync(entryPath);
+	} catch {
+		return { ok: false, code: "NOT_FOUND" };
+	}
+	if (!stat.isSymbolicLink()) return { ok: false, code: "NOT_A_SYMLINK" };
+	fs.unlinkSync(entryPath);
+	return { ok: true };
+}
+
+async function fetchAgentSpacePath(
+	serverUrl: string,
+	personKey: string,
+	agentId: string,
+): Promise<string | null> {
+	try {
+		const res = await fetch(`${serverUrl}/api/actions/open_user`, {
+			method: "POST",
+			headers: { "X-API-Key": personKey, "Content-Type": "application/json" },
+			body: JSON.stringify({ id: agentId }),
+		});
+		if (!res.ok) return null;
+		const body = (await res.json()) as { data?: { user?: { name?: string } } };
+		const name = body.data?.user?.name;
+		return name ? computeAgentSpacePath(name) : null;
+	} catch {
+		return null;
+	}
+}
+
+function registerFolderHandlers(deps: { serverUrl: string; credentialsPath: string }): void {
+	ipcMain.handle("folder:pick", async (): Promise<string | null> => {
+		const result = await dialog.showOpenDialog({
+			properties: ["openDirectory"],
+			title: "Add a folder to this agent's space",
+			buttonLabel: "Add Folder",
+		});
+		return result.canceled ? null : (result.filePaths[0] ?? null);
+	});
+
+	ipcMain.handle("folder:list", async (_event: unknown, agentId: string): Promise<FolderInfo[]> => {
+		const personKey = readPersonKey(deps.credentialsPath) ?? "";
+		const spacePath = await fetchAgentSpacePath(deps.serverUrl, personKey, agentId);
+		if (!spacePath) return [];
+		return listFolderEntries(spacePath);
+	});
+
+	ipcMain.handle(
+		"folder:add",
+		async (
+			_event: unknown,
+			agentId: string,
+			folderPath: string,
+			name?: string,
+		): Promise<{ ok: boolean; code?: string }> => {
+			const personKey = readPersonKey(deps.credentialsPath) ?? "";
+			const spacePath = await fetchAgentSpacePath(deps.serverUrl, personKey, agentId);
+			if (!spacePath) return { ok: false, code: "AGENT_NOT_FOUND" };
+			return addFolderEntry(spacePath, folderPath, name);
+		},
+	);
+
+	ipcMain.handle(
+		"folder:remove",
+		async (
+			_event: unknown,
+			agentId: string,
+			folderName: string,
+		): Promise<{ ok: boolean; code?: string }> => {
+			const personKey = readPersonKey(deps.credentialsPath) ?? "";
+			const spacePath = await fetchAgentSpacePath(deps.serverUrl, personKey, agentId);
+			if (!spacePath) return { ok: false, code: "AGENT_NOT_FOUND" };
+			return removeFolderEntry(spacePath, folderName);
+		},
+	);
+}
 
 function registerCommonIpcHandlers(ctx: BootContext): void {
 	registerSpeechHandlers(SPEECH_HELPER);
@@ -784,6 +949,10 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	};
 
 	registerCommonIpcHandlers(ctx);
+	registerFolderHandlers({
+		serverUrl: `http://127.0.0.1:${port}`,
+		credentialsPath: ctx.credentialsPath,
+	});
 
 	const menuTemplate = buildAppMenuTemplate({
 		isDev: IS_DEV,
@@ -962,6 +1131,7 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	});
 
 	registerCommonIpcHandlers(ctx);
+	registerFolderHandlers({ serverUrl, credentialsPath: ctx.credentialsPath });
 
 	const menuTemplate = buildAppMenuTemplate({
 		isDev: IS_DEV,

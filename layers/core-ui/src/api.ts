@@ -56,6 +56,25 @@ declare global {
 				/** Adopt this agent to the local runner; resolves with the new state once the take completes. */
 				moveHere(agentId: string): Promise<{ held: boolean; movedAway: boolean } | null>;
 			};
+			/** Desktop only: manage linked folders in an agent's space. */
+			readonly folders?: {
+				/** Open the native OS folder picker. Returns null if the user cancelled. */
+				pick(): Promise<string | null>;
+				/** List linked folders in the agent's space. */
+				list(
+					agentId: string,
+				): Promise<
+					ReadonlyArray<{ name: string; path: string; isGit: boolean; isMissing: boolean }>
+				>;
+				/** Link a folder. Returns an error code if it cannot be linked. */
+				add(
+					agentId: string,
+					folderPath: string,
+					name?: string,
+				): Promise<{ ok: boolean; code?: string }>;
+				/** Unlink a folder by name. Never deletes the real folder. */
+				remove(agentId: string, folderName: string): Promise<{ ok: boolean; code?: string }>;
+			};
 		};
 	}
 }
