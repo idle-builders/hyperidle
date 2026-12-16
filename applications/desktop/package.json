@@ -28,6 +28,7 @@
 		"electron": "43.8.7",
 		"electron-builder": "^26.15.3",
 		"esbuild": "^0.28.1",
+		"jose": "^6.2.3",
 		"vitest": "*",
 		"ws": "^8.20.0",
 		"zod": "^4.3.6"
