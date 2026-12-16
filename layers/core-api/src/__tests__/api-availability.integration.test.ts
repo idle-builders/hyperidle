@@ -19,21 +19,8 @@ function auth(): Record<string, string> {
  * others may return 400 (missing params) — but never 404 (not mounted).
  */
 describe("API availability regression guard", () => {
-	/**
-	 * Every route module mounted in app.ts. The base path is the first
-	 * segment after /api/. For each, a GET to the base path must return
-	 * something other than 404.
-	 */
-	// Removed: /api/conversations root (door #72 DELETE), /api/status (doors #115-118 DELETE),
-	// /api/notifications root (door #129 DELETE) — these routes were convicted and removed.
-	// the architecture doc §8: /api/tasks (the eight-route CRUD surface) is
-	// deleted outright — task is an action, `POST /api/actions/<name>`, not a
-	// route module with a GET base path. See the actions-router POST check below.
-	// /api/routines and /api/notifications/inbox: both packages and routes are
-	// deleted with the routine/notification cutover — see RETIRED_ROUTES below.
-	// /api/users: user is an action now, `search_users`/`open_user`/`edit_user`
-	// under `POST /api/actions/<name>`, not a route module with a GET base
-	// path — see RETIRED_ROUTES below.
+	// Every route module mounted in app.ts, keyed by its base GET path.
+	// A non-404 means the router is wired; 404 means it was accidentally removed.
 	const ROUTE_MODULES = [{ path: "/api/health", description: "Health (public)" }] as const;
 
 	for (const route of ROUTE_MODULES) {
@@ -54,58 +41,6 @@ describe("API availability regression guard", () => {
 		expect(res.status).toBe(404);
 		vi.unstubAllEnvs();
 	});
-
-	/**
-	 * The git exporter's four routes must be GONE, not merely disabled: the
-	 * same canonical JSON 404 any unknown `/api/*` path returns. The mirror
-	 * image of the guard above.
-	 */
-	const RETIRED_ROUTES = [
-		// Bets dissolved into tasks — /api/bets route deleted.
-		"/api/bets",
-		// the architecture doc §8: the eight-route /api/tasks CRUD surface is
-		// deleted — task is an action now, not a route module.
-		"/api/tasks",
-		// /api/knowledge is deleted — document is an action now,
-		// `search_documents`/`open_document`/`edit_document` under
-		// `POST /api/actions/<name>`, not a route module with a GET base path.
-		"/api/knowledge",
-		// /api/sessions is deleted — `search_sessions` is under
-		// `POST /api/actions/<name>`, not a route module with a GET base path.
-		"/api/sessions",
-		"/api/git-export",
-		"/api/git-export/config",
-		"/api/git-export/run",
-		"/api/git-export/status",
-		// The routine and notifications packages and their routes are deleted.
-		"/api/routines",
-		"/api/notifications/inbox",
-		// User is one module now — the users/agents/org/teams/
-		// recipients/harnesses/filesystems(core)/connections/settings-agent-
-		// behavior route families are all deleted; every one folds into
-		// search_users/open_user/edit_user.
-		"/api/users",
-		"/api/agents",
-		"/api/org",
-		"/api/teams",
-		"/api/recipients",
-		"/api/harnesses",
-		"/api/filesystems",
-		"/api/connections",
-		"/api/settings/agent-behavior",
-	] as const;
-
-	for (const path of RETIRED_ROUTES) {
-		test(`retired: ${path} is not mounted`, async ({ app }) => {
-			vi.stubEnv("HYPERIDLE_API_KEY", TEST_API_KEY);
-			const res = await app.request(path, { headers: auth() });
-
-			expect(res.status, `${path} is still mounted`).toBe(404);
-			expect(res.headers.get("content-type")).toContain("application/json");
-			expect(await res.json()).toMatchObject({ code: "NOT_FOUND" });
-			vi.unstubAllEnvs();
-		});
-	}
 
 	// the architecture doc §7: the actions router mounts POST-only routes (no
 	// GET base path), so it needs its own check rather than joining

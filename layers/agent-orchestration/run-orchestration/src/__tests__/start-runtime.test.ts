@@ -16,7 +16,6 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 	runSession: vi.fn(async (_deps, { request }: { request: AgentSessionRequest }) => {
 		const error = state.runSessionThrows?.(request.id);
 		if (error) throw error;
-		return { mode: "admitted", sessionId: "session-mock" };
 	}),
 }));
 vi.mock("../provisioner.js", () => ({

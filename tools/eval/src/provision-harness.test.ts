@@ -114,76 +114,38 @@ vi.mock("@hyperidle/document", () => ({
 	assembleSessionDocuments: vi.fn(async () => []),
 }));
 describe("eval harness provisioning", () => {
-	/**
-	 * An eval exists to measure HyperIdle on a harness a user can actually run.
-	 * It used to assemble a private pool holding a direct in-process LLM adapter,
-	 * which meant the score said something about the model and nothing about the
-	 * harness wiring. This asserts the replacement: eval drives the SAME pool
-	 * production drives, so the adapter under measurement is a real one.
-	 */
-	it("drives the production local adapter pool, not a pool of its own", async () => {
-		let poolSeenByRunSession: AdapterPool | undefined;
-		vi.mocked(runSession).mockImplementationOnce(async (deps) => {
-			poolSeenByRunSession = (deps as unknown as { adapterPool: AdapterPool }).adapterPool;
-			const completed: Extract<Awaited<ReturnType<typeof runSession>>, { mode: "completed" }> = {
-				mode: "completed",
-				sessionId: "eval-session",
-				outcome: "completed",
-				taskId: "task",
-				forceReturnCount: 0,
-			};
-			return completed;
-		});
+	const stopBeforeExecution = new Error("Stop before agent execution");
+	const deps = {
+		db: {} as HyperIdleDb,
+		runnerDb: {} as import("@hyperidle/runner-db").RunnerDb,
+		eventBus: {} as EventBus,
+	};
+	const scenario = { taskId: "task", agentId: "agent", teamId: "team" };
 
-		const result = await runEvalSession(
-			{
-				db: {} as HyperIdleDb,
-				runnerDb: {} as import("@hyperidle/runner-db").RunnerDb,
-				eventBus: {} as EventBus,
-			},
-			{ taskId: "task", agentId: "agent", teamId: "team" },
-		);
+	it("passes the local adapter pool to session execution", async () => {
+		runSession.mockRejectedValueOnce(stopBeforeExecution);
+		await expect(runEvalSession(deps, scenario)).rejects.toBe(stopBeforeExecution);
 
 		expect(createLocalAdapterPool).toHaveBeenCalledOnce();
-		expect(poolSeenByRunSession).toBe(productionPool);
-		expect(result).toMatchObject({ sessionId: "eval-session", outcome: "completed" });
-		expect(runSession).toHaveBeenCalledOnce();
+		expect(runSession.mock.lastCall?.[0].adapterPool).toBe(productionPool);
 	});
 
-	/**
-	 * The eval calls the session runner directly, so it must bake what the
-	 * emit-time pipeline bakes — the agent's identity included. Without it a
-	 * scenario that gives its agent a persona runs an agent without one.
-	 */
 	it("bakes the agent's identity document into the session's agent config", async () => {
-		let personaSeenByRunSession: unknown;
-		vi.mocked(runSession).mockImplementationOnce(async (_deps, request) => {
-			personaSeenByRunSession = (
-				request as unknown as { input: { agentConfig: { persona?: string } } }
-			).input.agentConfig.persona;
-			return {
-				mode: "completed",
-				sessionId: "eval-session",
-				outcome: "completed",
-				taskId: "task",
-				forceReturnCount: 0,
-			};
-		});
-
-		await runEvalSession(
-			{
-				db: {} as HyperIdleDb,
-				runnerDb: {} as import("@hyperidle/runner-db").RunnerDb,
-				eventBus: {} as EventBus,
-			},
-			{ taskId: "task", agentId: "agent", teamId: "team" },
-		);
+		runSession.mockRejectedValueOnce(stopBeforeExecution);
+		await expect(runEvalSession(deps, scenario)).rejects.toBe(stopBeforeExecution);
 
 		expect(searchDocuments).toHaveBeenCalledWith(expect.objectContaining({ actor: "agent" }), {
 			parent: { kind: "agent", id: "agent" },
 			slot: "agent_file",
 			status: "active",
 		});
-		expect(personaSeenByRunSession).toBe("You are Aria.");
+		expect(runSession).toHaveBeenLastCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				input: expect.objectContaining({
+					agentConfig: expect.objectContaining({ persona: "You are Aria." }),
+				}),
+			}),
+		);
 	});
 });

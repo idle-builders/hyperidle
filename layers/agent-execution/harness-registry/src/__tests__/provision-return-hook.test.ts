@@ -1,14 +1,4 @@
-/**
- * Unit tests for provisionReturnHook.
- *
- * Covers:
- *   - Writes the correct file per channel (settings-claude, settings-codex)
- *   - No-op for sdk-inprocess, none, soft-continue (no file written)
- *   - Hook file content: bridge URL + token present; no agent-authored injection
- *   - WARN-F1: trust marker is written for settings-claude and settings-codex
- *   - WARN-F1: hook content is not-vacuous (decision:block or exit-2 semantics present)
- *   - AC4: route-checklist — handles all declared channels without throwing
- */
+/** provisionReturnHook writes the right hook file per return channel, with the bridge URL and token and a trust marker. */
 
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
@@ -284,7 +274,7 @@ describe("provisionReturnHook", () => {
 		});
 	});
 
-	// ── AC4 route-checklist: all channels handled ─────────────────────────
+	// ── every declared channel is handled ─────────────────────────
 
 	describe("provisionReturnHook handles every ReturnEnforcementChannel value", () => {
 		const allChannels: ReturnEnforcementChannel[] = [

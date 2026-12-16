@@ -1,12 +1,7 @@
 /**
  * A pre-admission provisioning failure must leave a diagnosable record.
- *
- * These tests go through the REAL composition root
- * (`buildRunOrchestrationComposition`), never `run-orchestration`'s own
- * `__tests__/test-fixtures.ts` — a port tested only through a hand-built
- * stand-in proves nothing about the wiring the server actually runs, the
- * same reason this Layer's `boot-provisioning-wiring.integration.test.ts`
- * exists.
+ * Drives the real composition root; a hand-built stand-in would prove nothing
+ * about the wiring the server actually runs.
  */
 
 import { type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";

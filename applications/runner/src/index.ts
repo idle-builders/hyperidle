@@ -65,11 +65,6 @@ export interface StartRunnerDeps {
 	 */
 	readonly notifyDesktop?: (text: string) => void;
 	/**
-	 * Override the report-retry polling interval (ms). Defaults to 10 000.
-	 * Set to a small value in integration tests so retries fire fast.
-	 */
-	readonly reportRetryIntervalMs?: number;
-	/**
 	 * Optional: the desktop/runner's own version. When provided, it is compared against
 	 * the server's version at startup; a mismatch sends a notice and aborts.
 	 */
@@ -591,7 +586,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		if (stopping) return;
 		retryTimer = setInterval(() => {
 			void retryPendingReports();
-		}, deps.reportRetryIntervalMs ?? REPORT_RETRY_INTERVAL_MS);
+		}, REPORT_RETRY_INTERVAL_MS);
 		if (retryTimer.unref) retryTimer.unref();
 	}
 

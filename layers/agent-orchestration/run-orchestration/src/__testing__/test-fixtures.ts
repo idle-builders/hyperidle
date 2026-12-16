@@ -1,23 +1,25 @@
 /**
- * Shared `admitSession`/`provisionSession` test fixture — the
- * `SessionLifecyclePorts` shape and two fake harness adapters were copied
- * near-verbatim into every provisioner test file; this is their one home.
- *
- * Also exports the vitest `test` fixture extended with `runnerDb: RunnerDb`
- * alongside the base `db: HyperIdleDb` from `@hyperidle/db/test-fixtures`.
+ * Shared test fixtures for run-orchestration integration tests.
+ * Extends the base db fixture with `runnerDb: RunnerDb` and exports port builders and an
+ * adapter that rejects if reached — provisioner tests stop before any agent runs.
  */
 
 import { test as dbTest } from "@hyperidle/db/test-fixtures";
+import { EventBus } from "@hyperidle/event-bus";
 import type { RunnerDb } from "@hyperidle/runner-db";
 import { checkin, checkout } from "@hyperidle/runner-db/test-fixtures";
 import { vi } from "vitest";
 import type { createProvisioner } from "../provisioner.js";
 
 export interface RunOrchestrationFixtures {
+	eventBus: EventBus;
 	runnerDb: RunnerDb;
 }
 
 export const test = dbTest.extend<RunOrchestrationFixtures>({
+	eventBus: async ({}, use) => {
+		await use(new EventBus());
+	},
 	runnerDb: async ({}, use) => {
 		const instance = await checkout();
 		try {
@@ -37,7 +39,7 @@ type AdmitArgs = Parameters<Provisioner["admit"]>;
 export type ProvisionSessionDeps = AdmitArgs[0];
 export type ProvisionSessionParams = AdmitArgs[1];
 type FakeAdapterPoolEntry = NonNullable<ReturnType<ProvisionSessionDeps["adapterPool"]["select"]>>;
-export type FakeHarnessAdapter = FakeAdapterPoolEntry["adapter"];
+type FakeHarnessAdapter = FakeAdapterPoolEntry["adapter"];
 
 /** A `vi.fn()` that throws if ever called — an unexpected invocation fails loudly instead of silently no-op'ing. */
 export function neverCalled(label: string) {
@@ -97,20 +99,9 @@ export function buildNeverCalledPorts(
 	return { ...base, ...overrides };
 }
 
-/**
- * `SessionLifecyclePorts` fixture for scenarios that run a session all the
- * way through harness spawn and teardown — `registerSessionRun`/
- * `deregisterSessionRun`/the enforcement registry are live `vi.fn()`s (the
- * runtime calls them on every run), and the six fields below are the ones
- * that differ per scenario across the files that used to copy this whole
- * object by hand.
- */
+/** Ports for provisioner tests that assemble a session before aborting startup. */
 export function buildRunningHarnessPorts(
 	options: {
-		readonly createReturnGate?: SessionLifecyclePorts["harnessRuntime"]["createReturnGate"];
-		readonly evaluateReturn?: SessionLifecyclePorts["harnessRuntime"]["evaluateReturn"];
-		readonly openMcpBridge?: SessionLifecyclePorts["harnessRuntime"]["openMcpBridge"];
-		readonly closeMcpBridge?: SessionLifecyclePorts["harnessRuntime"]["closeMcpBridge"];
 		readonly buildToolRegistry?: SessionLifecyclePorts["toolProvider"]["buildToolRegistry"];
 		readonly assembleAgentContext?: SessionLifecyclePorts["contextAssembly"]["assembleAgentContext"];
 		readonly writeSandboxAgentsMd?: SessionLifecyclePorts["contextAssembly"]["writeSandboxAgentsMd"];
@@ -135,20 +126,18 @@ export function buildRunningHarnessPorts(
 				incrementForce: vi.fn(),
 				unregister: vi.fn(),
 			},
-			createReturnGate:
-				options.createReturnGate ??
-				(() => ({
-					observe: () => undefined,
-					returned: false,
-					waiting: false,
-					resumed: () => undefined,
-				})),
-			evaluateReturn: options.evaluateReturn ?? (() => "returned" as const),
+			createReturnGate: () => ({
+				observe: () => undefined,
+				returned: false,
+				waiting: false,
+				resumed: () => undefined,
+			}),
+			evaluateReturn: () => "returned",
 			provisionReturnHook: async () => undefined,
 			writeCliMcpConfig: neverCalled("harnessRuntime.writeCliMcpConfig"),
 			writePluginStdioMcpEntries: neverCalled("harnessRuntime.writePluginStdioMcpEntries"),
-			openMcpBridge: options.openMcpBridge ?? neverCalled("harnessRuntime.openMcpBridge"),
-			closeMcpBridge: options.closeMcpBridge ?? neverCalled("harnessRuntime.closeMcpBridge"),
+			openMcpBridge: neverCalled("harnessRuntime.openMcpBridge"),
+			closeMcpBridge: neverCalled("harnessRuntime.closeMcpBridge"),
 		},
 		toolProvider: {
 			buildToolRegistry:
@@ -179,29 +168,6 @@ export function rejectingHarnessAdapter(
 			},
 		}),
 		stopSession: () => Promise.reject(new Error(reason)),
-		getCapabilities: () => ({
-			preCompactionTrigger: false,
-			subAgents: false,
-			modelProviders: [],
-			mcpSupport: false,
-			returnEnforcement: "none" as const,
-		}),
-	};
-}
-
-/** A harness adapter that starts, streams nothing, and completes immediately. */
-export function completingHarnessAdapter(): FakeHarnessAdapter {
-	return {
-		startSession: async (config: { sessionId: string }) => ({ sessionId: config.sessionId }),
-		streamEvents: () => ({
-			async *[Symbol.asyncIterator]() {
-				/* no events — the drain completes immediately */
-			},
-		}),
-		stopSession: async () => ({
-			outcome: "completed" as const,
-			tokenUsage: { byTier: {} },
-		}),
 		getCapabilities: () => ({
 			preCompactionTrigger: false,
 			subAgents: false,

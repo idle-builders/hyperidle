@@ -1,6 +1,7 @@
 {
 	"name": "@hyperidle/run-orchestration",
 	"version": "0.0.1",
+	"license": "Apache-2.0",
 	"private": true,
 	"type": "module",
 	"exports": {
@@ -22,7 +23,6 @@
 	},
 	"devDependencies": {
 		"@hyperidle/db": "*",
-		"@hyperidle/harness-registry": "*",
 		"@hyperidle/session-requests": "*",
 		"vitest": "^4.1.9"
 	}

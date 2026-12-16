@@ -1,8 +1,4 @@
-/**
- * AU31 §2.7/§3.1 sites 12,14 (B1): session-scoped MCP dial — `bridge.open`
- * now returns the `/api/mcp/<token>` URL directly (Row 14 MERGE: URL folded
- * into `McpToolBridge.open`; `openMcpBridgeSession` deleted).
- */
+/** Opening a session's MCP bridge returns the `/api/mcp/<token>` URL the agent dials. */
 
 import type { ToolRegistry } from "@hyperidle/harness-protocol";
 import { describe, expect, it } from "vitest";

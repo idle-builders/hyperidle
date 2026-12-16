@@ -1,14 +1,4 @@
-/**
- * T1 — Config-shape test for writeCliMcpConfig (AC5).
- *
- * Assert the per-session config writer produces the correct dialect for codex:
- *
- *   codex:    -c flags carry [mcp_servers.hyperidle] with
- *             url = "<mcpUrl>" and bearer_token_env_var = "HYPERIDLE_MCP_TOKEN";
- *             return value has tokenEnv.HYPERIDLE_MCP_TOKEN === token.
- *
- * IN CI / test:all — deterministic, no external binary.
- */
+/** writeCliMcpConfig writes codex's MCP config (-c flags) pointing at the session's bridge. */
 
 import * as fs from "node:fs";
 import * as os from "node:os";

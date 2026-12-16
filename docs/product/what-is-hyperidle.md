@@ -18,7 +18,7 @@ HyperIdle solves the organizational problem.
 
 ## Three things the system does
 
-**Teams accumulate context.** There is one organisation; a team is a named group inside it — a product team, a function, or a group across functions. A person can be in several teams, an agent in one, and everyone reads every team's knowledge. What they learn on one task is available the next time. The tenth task is faster than the first because the accumulated knowledge from nine previous tasks is present at session start.
+**Teams accumulate context.** There is one organisation; a team is a named group inside it — a product team, a function, or a group across functions. A person can be in several teams, an agent in one. A run starts with organisation-wide knowledge and knowledge from its own team, filtered by discipline. What they learn on one task is available the next time. The tenth task is faster than the first because the accumulated knowledge from nine previous tasks is present at session start.
 
 **People check, agents work.** Agents do the work. When an agent needs a decision from a person, it sends a review or a question and waits. People give verdicts — approve, or reject with a reason — and the agent resumes. What each agent has done is visible; you see every change.
 

@@ -1,15 +1,6 @@
 /**
- * A resumed session knows the thread the human answered in.
- *
- * The verdict is delivered by resuming the agent's own session, and the
- * agent's answer belongs back in the thread the human gave the verdict in. That
- * thread is also where the never-silent net posts when a turn ends without
- * returning anything. Without it a resumed agent that says nothing leaves the
- * person who approved staring at silence — the exact defect this package exists
- * to remove.
- *
- * Observed on codex before the fix: the resume ran, carried its context, ended
- * `not_returned`, and nothing was posted anywhere.
+ * A resumed session knows the thread the human answered in. The agent's reply
+ * and any never-silent post both go back to that thread, not nowhere.
  */
 
 import { users } from "@hyperidle/db";
