@@ -219,8 +219,10 @@ export type {
 	WorkflowView,
 } from "./actions/workflow.js";
 export {
+	DEFAULT_REVIEW_ROUNDS,
 	editWorkflow,
 	StepSchema,
+	StepsSchema,
 	StepWhoSchema,
 	searchWorkflows,
 	WORKFLOW_ACTIONS,

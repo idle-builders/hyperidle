@@ -17,6 +17,8 @@ import type {
 	EditTaskInput,
 	OpenThreadInput,
 	SearchDocumentsInput,
+	SendMessageInput,
+	SendMessageOutput,
 	TaskView,
 	ThreadView,
 } from "@hyperidle/domain-model";
@@ -37,6 +39,9 @@ import {
 	type ThreadActionsDeps,
 } from "@hyperidle/thread";
 import {
+	afterVerdict,
+	agentMayDecide,
+	askReviewer,
 	createUserActions,
 	createWorkflowActions,
 	deleteWorkflows,
@@ -59,6 +64,8 @@ import {
 	tellUser,
 	updateUser,
 	updateWorkflow,
+	type WorkflowStepsDeps,
+	workflowSteps,
 } from "@hyperidle/user";
 import type { Action, ActionContext, SearchDocumentsRunFn } from "./action.js";
 
@@ -167,8 +174,9 @@ async function retireRun(exec: WriteExecutor, id: string): Promise<boolean> {
 function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
-	moveTaskToReview: (taskId: string, ctx: ActionContext) => Promise<void>,
+	moveTaskToReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>,
 	settleTaskAfterVerdict: SettleTaskAfterVerdict,
+	stepDeps: WorkflowStepsDeps,
 ): ThreadActionsDeps {
 	return {
 		changes: { appendChange },
@@ -186,6 +194,7 @@ function buildThreadActionsDeps(
 		inbox: { tellAgent: agentInbox(bindings.wsPush) },
 		moveTaskToReview,
 		settleTaskAfterVerdict,
+		agentMayDecide: (taskId, ctx) => agentMayDecide(ctx.db, ctx.eventBus, taskId, stepDeps),
 		...(bindings.wsPush ? { wsPush: bindings.wsPush } : {}),
 	};
 }
@@ -197,6 +206,7 @@ function buildTaskActionsDeps(
 	searchDocuments: SearchDocumentsRunFn,
 ): TaskActionsDeps {
 	return {
+		workflowSteps,
 		changes: { appendChange },
 		inbox: { tellAgent: agentInbox(wsPush), tellAgentAlways: agentInboxAlways(wsPush) },
 		users: {
@@ -249,11 +259,36 @@ function lazySearchDocuments(getDocumentActions: () => readonly Action[]): Searc
 // @lore: resolved lazily — task actions are built after thread actions, yet a review card must move its task to review
 function lazyMoveTaskToReview(
 	getTaskActions: () => readonly Action[],
-): (taskId: string, ctx: ActionContext) => Promise<void> {
-	return async (taskId, ctx) => {
+	stepDeps: WorkflowStepsDeps,
+): (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void> {
+	return async (taskId, reviewId, ctx) => {
 		const editTask = runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task");
 		await editTask({ ...ctx, internal: true }, { id: taskId, state: "review" });
 		// non-ok silently ignored: task may already be in a terminal state
+		await askReviewer(ctx.db, ctx.eventBus, taskId, reviewId, stepDeps);
+	};
+}
+
+/** What a workflow task's steps need from task and thread, resolved lazily like the two above. */
+function lazyWorkflowStepsDeps(
+	getTaskActions: () => readonly Action[],
+	getThreadActions: () => readonly Action[],
+): WorkflowStepsDeps {
+	return {
+		openTask: async (ctx, id) => {
+			const opened = await runnerFor<{ readonly id: string }, TaskView>(
+				getTaskActions(),
+				"open_task",
+			)(ctx, { id });
+			return opened.ok ? opened.data.task : undefined;
+		},
+		editTask: (ctx, input) =>
+			runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task")(ctx, input),
+		sendMessage: (ctx, input) =>
+			runnerFor<SendMessageInput, SendMessageOutput>(getThreadActions(), "send_message")(
+				ctx,
+				input,
+			),
 	};
 }
 
@@ -271,8 +306,11 @@ type SettleTaskAfterVerdict = (
  */
 function lazySettleTaskAfterVerdict(
 	getTaskActions: () => readonly Action[],
+	stepDeps: WorkflowStepsDeps,
 ): SettleTaskAfterVerdict {
 	return async (taskId, decision, agentResumes, ctx) => {
+		// A workflow task's review settles through its steps.
+		if (await afterVerdict(ctx.db, ctx.eventBus, taskId, decision, stepDeps)) return;
 		const taskActions = getTaskActions();
 		const openTask = runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task");
 		const editTask = runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task");
@@ -490,12 +528,24 @@ export function buildCoreActions(bindings: {
 }): readonly Action[] {
 	let documentActions: readonly Action[] = [];
 	let taskActionsForThread: readonly Action[] = [];
+	let threadActionsForSteps: readonly Action[] = [];
 	const searchDocuments = lazySearchDocuments(() => documentActions);
-	const moveTaskToReview = lazyMoveTaskToReview(() => taskActionsForThread);
-	const settleTaskAfterVerdict = lazySettleTaskAfterVerdict(() => taskActionsForThread);
+	const stepDeps = lazyWorkflowStepsDeps(
+		() => taskActionsForThread,
+		() => threadActionsForSteps,
+	);
+	const moveTaskToReview = lazyMoveTaskToReview(() => taskActionsForThread, stepDeps);
+	const settleTaskAfterVerdict = lazySettleTaskAfterVerdict(() => taskActionsForThread, stepDeps);
 	const threadActions = createThreadActions(
-		buildThreadActionsDeps(bindings, searchDocuments, moveTaskToReview, settleTaskAfterVerdict),
+		buildThreadActionsDeps(
+			bindings,
+			searchDocuments,
+			moveTaskToReview,
+			settleTaskAfterVerdict,
+			stepDeps,
+		),
 	) as readonly Action[];
+	threadActionsForSteps = threadActions;
 	const adjustThread = runnerFor<AdjustThreadInput, ThreadView>(threadActions, "adjust_thread");
 	const openThread = runnerFor<OpenThreadInput, ThreadView>(threadActions, "open_thread");
 	const taskActions = createTaskActions(

@@ -41,6 +41,7 @@ import {
 	type SendMessageInput,
 	type SendMessageOutput,
 	type SessionResumeReply,
+	SYSTEM_ACTOR_ID,
 	searchThreads as searchThreadsDeclaration,
 	sendMessage as sendMessageDeclaration,
 	sendMessageInvariants,
@@ -118,8 +119,12 @@ export interface ThreadActionsDeps {
 	readonly inbox: {
 		tellAgent(db: HyperIdleDb, tell: AgentInboxTell): Promise<boolean>;
 	};
-	/** Move a task to `review` state after a review card is filed for it. Called after the message is committed. */
-	readonly moveTaskToReview: (taskId: string, ctx: ActionContext) => Promise<void>;
+	/** Move a task to `review` after a review card is filed for it, once the message is committed; `reviewId` is the card's message id. */
+	readonly moveTaskToReview: (
+		taskId: string,
+		reviewId: string,
+		ctx: ActionContext,
+	) => Promise<void>;
 	/** Settle the task a review belongs to once a person has decided it: approve closes it, reject sends it back to work. */
 	readonly settleTaskAfterVerdict: (
 		taskId: string,
@@ -128,6 +133,8 @@ export interface ThreadActionsDeps {
 		agentResumes: boolean,
 		ctx: ActionContext,
 	) => Promise<void>;
+	/** Whether an agent may give this task's verdict: a workflow put an agent or program on its review. */
+	readonly agentMayDecide: (taskId: string, ctx: ActionContext) => Promise<boolean>;
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 }
 
@@ -1125,7 +1132,15 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			}
 			if (input.verdict !== undefined) {
 				const sender = await deps.users.getUserById(ctx.db, ctx.actor);
-				if (sender?.kind !== "human") {
+				const reviewedTaskId =
+					resolvesMessageRow.type === "review"
+						? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
+						: undefined;
+				const agentDecides =
+					sender?.kind === "ai" &&
+					typeof reviewedTaskId === "string" &&
+					(await deps.agentMayDecide(reviewedTaskId, ctx));
+				if (sender?.kind !== "human" && !agentDecides) {
 					return {
 						ok: false,
 						problems: [{ code: "verdict_not_human", message: "Only a human may give a verdict." }],
@@ -1286,9 +1301,12 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 								: undefined;
 						for (const { ref, program, discipline } of programMentions) {
 							for (const member of existingMembers) {
+								// HyperIdle's own ask for a review replaces only an earlier reviewer, never the run it reviews.
 								if (
 									member.run &&
 									member.program === program &&
+									(ctx.actor !== SYSTEM_ACTOR_ID ||
+										(member.discipline ?? null) === (discipline ?? null)) &&
 									member.ownerUserId === ownerId &&
 									member.status === "active"
 								) {
@@ -1502,7 +1520,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
 		if (body.type === "review" && reviewTaskId !== null) {
-			await deps.moveTaskToReview(reviewTaskId, ctx);
+			await deps.moveTaskToReview(reviewTaskId, messageId, ctx);
 		}
 
 		// Every agent this message is for gets it in its inbox; its runner hands it to a live run in

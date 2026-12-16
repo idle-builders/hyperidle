@@ -42,9 +42,21 @@ Follows are managed via `edit_user({ follows: { add, remove, change } })`.
 
 ## Workflows
 
-A workflow is a team-owned automation: a name, a trigger (a cron schedule, or one of the 9 object events with an optional filter of `{objectId?, state?}`), and one step whose `who` is a program (`claude`, `codex`) or a named agent. Each firing creates a task in the team started by the system actor, and the agent works it through the normal task run.
+A workflow is a team-owned automation: a name, a trigger and a list of steps.
 
-A clock fires scheduled workflows; object events fire matching workflows on every change. The filter's `objectId` limits a workflow to one specific object; `state` limits it to changes that land the object in that state.
+**Trigger.** A cron schedule, one of the 9 object events with an optional filter of `{objectId?, state?}`, or neither — then it starts only by hand. The filter's `objectId` limits a workflow to one object; `state` limits it to changes that land the object in that state. A clock fires scheduled workflows; object events fire matching workflows. Each firing creates a task in the team, started by the system actor. `edit_task({ id, workflowId })` starts a workflow on an existing task by hand.
+
+**Steps.** Up to 10. Each has a `who` and an optional `does` line. A step either works or reviews (`review: true`). The first step works. A work step's `who` is a program (`claude`, `codex`) — a fresh run — or a named agent. A review step's `who` is a program, a named agent or a person.
+
+**Moving through the steps.** The task carries `workflowId`, `workflowStep` and `workflowRound`.
+- Starting the workflow gives the task to the first step's `who`.
+- When the next step reviews, the worker sends a review card. Finishing the task first is refused with `workflow_review_next`.
+- The card moves the task to that review step. HyperIdle posts in the task's thread, @mentioning the reviewer and naming the review. A program reviewer is mentioned as `@<program>/review`, which starts a fresh run.
+- An agent or program reviewer may give the verdict on that review. Otherwise only a person may.
+- Sent back: the task returns to its work step, one round more. The worker carries on with the note.
+- Approved: the task moves to the next review (the worker sends a new card), or to the next work step's `who`, or it is done.
+- When the worker finishes a work step, the task goes to the next work step's `who`.
+- After `rounds` send-backs (default 5, at most 10), the reviewer is no longer asked. The person who started the task decides — or, if an agent or the system started it, the team's default runner.
 
 Workflows are managed via `edit_workflow`.
 

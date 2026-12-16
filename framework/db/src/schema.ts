@@ -154,6 +154,14 @@ export const tasks = pgTable(
 		paused: text("paused"),
 		/** Who started it: whoever made it. */
 		startedBy: text("started_by").references(() => users.id, { onDelete: "set null" }),
+		/** The workflow it goes through; a removed workflow leaves the task where it was. */
+		workflowId: text("workflow_id").references((): AnyPgColumn => workflows.id, {
+			onDelete: "set null",
+		}),
+		/** Index of the step it is at; meaningful only with a workflow. */
+		workflowStep: integer("workflow_step"),
+		/** How often the current review sent it back. */
+		workflowRound: integer("workflow_round").notNull().default(0),
 	},
 	(table) => [
 		check("tasks_paused_ck", sql`${table.paused} IS NULL OR ${table.paused} IN ('hold','stopped')`),
@@ -343,7 +351,8 @@ export const workflows = pgTable(
 	(table) => [
 		index("workflows_team_idx").on(table.teamId),
 		index("workflows_event_idx").on(table.event).where(sql`${table.event} IS NOT NULL`),
-		check("workflows_trigger_ck", sql`(${table.event} IS NULL) <> (${table.schedule} IS NULL)`),
+		// No event and no schedule: it starts only by hand.
+		check("workflows_trigger_ck", sql`${table.event} IS NULL OR ${table.schedule} IS NULL`),
 		check(
 			"workflows_event_ck",
 			sql`${table.event} IS NULL OR ${table.event} IN (

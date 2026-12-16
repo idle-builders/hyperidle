@@ -1,0 +1,257 @@
+/**
+ * A workflow's steps, end to end through the real app: a task started on a workflow goes to its
+ * first step's who, a review card asks the review step's who, an agent's send-back returns it to
+ * the work step, approvals move it on, and a review that keeps sending back asks a person.
+ */
+
+import { type HyperIdleDb, messages, tasks, teams, users, userTeams } from "@hyperidle/db";
+import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
+import { eq } from "drizzle-orm";
+import type { Hono } from "hono";
+import { describe, expect, test } from "../__testing__/test-fixtures.js";
+
+const NOW = new Date(Date.now() - 60_000).toISOString();
+const TEAM = "t-steps";
+const PERSON = "u-steps-finn";
+const BUILDER = "u-steps-builder";
+const REVIEWER = "u-steps-reviewer";
+const DEPLOYER = "u-steps-deployer";
+
+type Body = Record<string, unknown>;
+
+async function call(
+	app: Hono,
+	name: string,
+	body: Body,
+): Promise<{ ok: boolean; data?: Body; problems?: { code: string }[] }> {
+	const res = await app.request(`/api/actions/${name}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
+	return (await res.json()) as { ok: boolean; data?: Body; problems?: { code: string }[] };
+}
+
+async function act(app: Hono, name: string, body: Body): Promise<Body> {
+	const json = await call(app, name, body);
+	if (!json.ok) throw new Error(`${name} failed: ${JSON.stringify(json)}`);
+	return json.data ?? {};
+}
+
+async function seed(db: HyperIdleDb): Promise<void> {
+	await db.insert(teams).values({ id: TEAM, name: "Product", createdAt: NOW });
+	await db
+		.insert(users)
+		.values([
+			{
+				id: PERSON,
+				kind: "human",
+				name: "Finn",
+				role: "founder",
+				status: "active",
+				createdAt: NOW,
+			},
+			{
+				id: BUILDER,
+				kind: "ai",
+				name: "Builder",
+				role: "member",
+				status: "active",
+				createdAt: NOW,
+			},
+			{
+				id: REVIEWER,
+				kind: "ai",
+				name: "Reviewer",
+				role: "member",
+				status: "active",
+				createdAt: NOW,
+			},
+			{
+				id: DEPLOYER,
+				kind: "ai",
+				name: "Deployer",
+				role: "member",
+				status: "active",
+				createdAt: NOW,
+			},
+			{ id: SYSTEM_ACTOR_ID, name: "HyperIdle", role: "system", status: "active", createdAt: NOW },
+		])
+		.onConflictDoNothing();
+	await db
+		.insert(userTeams)
+		.values([PERSON, BUILDER, REVIEWER, DEPLOYER].map((userId) => ({ userId, teamId: TEAM })));
+}
+
+async function taskRow(db: HyperIdleDb, id: string): Promise<typeof tasks.$inferSelect> {
+	const [row] = await db.select().from(tasks).where(eq(tasks.id, id));
+	if (!row) throw new Error(`no task ${id}`);
+	return row;
+}
+
+/** The newest message HyperIdle itself posted in the thread: who it asks. */
+async function lastAsk(db: HyperIdleDb, threadId: string): Promise<string | undefined> {
+	const rows = await db.select().from(messages).where(eq(messages.threadId, threadId));
+	const asks = rows.filter((m) => m.senderId === SYSTEM_ACTOR_ID);
+	const last = asks.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
+	return last ? (JSON.parse(last.payload) as { text: string }).text : undefined;
+}
+
+/** As `who`, send a review card for the task and return its message id. */
+async function sendReview(
+	app: Hono,
+	asPerson: (id: string) => Promise<void>,
+	who: string,
+	task: { id: string; threadId: string },
+): Promise<string> {
+	await asPerson(who);
+	const sent = await act(app, "send_message", {
+		threadId: task.threadId,
+		review: { title: "Ready", reasoning: ["Built it"], taskId: task.id },
+	});
+	return (sent.message as { id: string }).id;
+}
+
+async function verdict(
+	app: Hono,
+	asPerson: (id: string) => Promise<void>,
+	who: string,
+	threadId: string,
+	reviewId: string,
+	decision: "approve" | "reject",
+): Promise<void> {
+	await asPerson(who);
+	await act(app, "send_message", {
+		threadId,
+		verdict: {
+			decision,
+			resolvesMessageId: reviewId,
+			...(decision === "reject" ? { note: "Add a test" } : {}),
+		},
+	});
+}
+
+async function startOnTask(app: Hono, steps: Body[]): Promise<{ id: string; threadId: string }> {
+	const [wf] = (await act(app, "edit_workflow", {
+		add: [{ teamId: TEAM, name: "Ship a change", steps }],
+	})) as unknown as { id: string }[];
+	const made = await act(app, "edit_task", { teamId: TEAM, title: "Trial dates in UTC" });
+	const task = made.task as { id: string; threadId: string };
+	await act(app, "edit_task", { id: task.id, workflowId: wf?.id });
+	return task;
+}
+
+describe("workflow steps", () => {
+	test("build, an agent's review sends back once then passes, a person approves, a named agent finishes", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+			{ who: { type: "person", userId: PERSON }, review: true },
+			{ who: { type: "agent", agentId: DEPLOYER } },
+		]);
+		const at = async () => {
+			const row = await taskRow(db, task.id);
+			return [row.ownerAgentId, row.state, row.workflowStep, row.workflowRound];
+		};
+		expect(await at()).toEqual([BUILDER, "accepted", 0, 0]);
+
+		// The builder cannot skip the review.
+		await asPerson(BUILDER);
+		await act(app, "edit_task", { id: task.id, state: "in_progress" });
+		const skipped = await call(app, "edit_task", { id: task.id, state: "done" });
+		expect(skipped.problems?.[0]?.code).toBe("workflow_review_next");
+
+		const first = await sendReview(app, asPerson, BUILDER, task);
+		expect(await at()).toEqual([BUILDER, "review", 1, 0]);
+		expect(await lastAsk(db, task.threadId)).toMatch(/^@Reviewer Step 2 of 4/);
+
+		await verdict(app, asPerson, REVIEWER, task.threadId, first, "reject");
+		expect(await at()).toEqual([BUILDER, "in_progress", 0, 1]);
+
+		const second = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, second, "approve");
+		expect(await at()).toEqual([BUILDER, "in_progress", 2, 0]);
+
+		// Next the person reviews: finishing still needs a card.
+		await asPerson(BUILDER);
+		expect((await call(app, "edit_task", { id: task.id, state: "done" })).problems?.[0]?.code).toBe(
+			"workflow_review_next",
+		);
+		const third = await sendReview(app, asPerson, BUILDER, task);
+		expect(await lastAsk(db, task.threadId)).toMatch(/^@Finn Step 3 of 4/);
+		// An agent may not decide a person's review.
+		await asPerson(REVIEWER);
+		const agentTried = await call(app, "send_message", {
+			threadId: task.threadId,
+			verdict: { decision: "approve", resolvesMessageId: third },
+		});
+		expect(agentTried.problems?.[0]?.code).toBe("verdict_not_human");
+
+		await verdict(app, asPerson, PERSON, task.threadId, third, "approve");
+		expect(await at()).toEqual([DEPLOYER, "in_progress", 3, 0]);
+
+		await asPerson(DEPLOYER);
+		await act(app, "edit_task", { id: task.id, state: "done" });
+		expect(await at()).toEqual([DEPLOYER, "done", 3, 0]);
+	});
+
+	test("a review that keeps sending back asks a person, who decides", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true, rounds: 1 },
+		]);
+		const first = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, first, "reject");
+
+		const second = await sendReview(app, asPerson, BUILDER, task);
+		expect(await lastAsk(db, task.threadId)).toMatch(/^@Finn This was sent back 1 times/);
+		await asPerson(REVIEWER);
+		const agentTried = await call(app, "send_message", {
+			threadId: task.threadId,
+			verdict: { decision: "approve", resolvesMessageId: second },
+		});
+		expect(agentTried.problems?.[0]?.code).toBe("verdict_not_human");
+
+		await verdict(app, asPerson, PERSON, task.threadId, second, "approve");
+		const row = await taskRow(db, task.id);
+		expect([row.state, row.workflowRound]).toEqual(["done", 0]);
+	});
+
+	test("a program step gets a fresh run; a program reviewer is asked by name", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "program", program: "claude" } },
+			{ who: { type: "program", program: "codex" }, review: true },
+		]);
+		const row = await taskRow(db, task.id);
+		const [owner] = await db
+			.select()
+			.from(users)
+			.where(eq(users.id, row.ownerAgentId ?? ""));
+		expect([owner?.run, owner?.program]).toEqual([true, "claude"]);
+
+		await sendReview(app, asPerson, owner?.id ?? "", task);
+		expect(await lastAsk(db, task.threadId)).toMatch(/^@codex\/review Step 2 of 2/);
+		const reviewers = await db.select().from(users).where(eq(users.program, "codex"));
+		expect(reviewers.map((u) => [u.run, u.discipline, u.status])).toEqual([
+			[true, "review", "active"],
+		]);
+	});
+});

@@ -89,6 +89,8 @@ export type {
 	WorkflowFireDisposer,
 } from "./workflow-fire.js";
 export { registerWorkflowFire } from "./workflow-fire.js";
+export type { StepTask, WorkflowStepsDeps } from "./workflow-steps.js";
+export { afterVerdict, agentMayDecide, askReviewer, workflowSteps } from "./workflow-steps.js";
 // -- workflows store --
 export type { WorkflowsFilter } from "./workflows-store.js";
 export {

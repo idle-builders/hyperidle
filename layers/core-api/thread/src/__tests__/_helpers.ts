@@ -240,6 +240,7 @@ export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadAc
 		// @lore: no-op here; cross-module task-state effect is tested in layers/core-api/src/__tests__/
 		moveTaskToReview: async () => undefined,
 		settleTaskAfterVerdict: async () => undefined,
+		agentMayDecide: async () => false,
 		...overrides,
 	};
 }
