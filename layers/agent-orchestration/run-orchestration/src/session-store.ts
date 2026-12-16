@@ -128,8 +128,9 @@ export interface ResumableSessionInfo {
 
 /**
  * Find the latest 'done' session this agent ran in a given thread.
- * Uses sourceCorrelationJson to match direct thread turns (the threadId is
- * embedded there by actOnMessage when queuing a resume or thread-turn run).
+ * Matches any session whose sourceCorrelationJson contains the threadId — both
+ * assistant-turn sessions and task-run sessions (task runs store threadId in their
+ * sourceCorrelation when the task has a thread).
  * Returns undefined when no resumable session exists.
  */
 export async function findResumableSessionForThread(
