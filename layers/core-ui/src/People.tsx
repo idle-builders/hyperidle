@@ -483,14 +483,19 @@ export function UserScreen({ id }: { id: string }): React.ReactElement {
 			</section>
 		);
 	if (!(view.data?.user && me.data?.user)) return <section className="detail" />;
-	if (view.data.user.run)
+	if (view.data.user.run) {
+		const you = me.data.user.id;
+		const u = view.data.user;
+		const mine = u.ownerUserId === you || u.ownerUserId === null;
 		return (
 			<section className="detail">
 				<div className="detail-scroll">
 					<p>Runs appear on tasks and in conversations.</p>
+					<FolderContainer agentId={u.id} mine={mine} />
 				</div>
 			</section>
 		);
+	}
 	return (
 		<UserPage
 			key={view.data.user.id}
@@ -588,6 +593,54 @@ export function FolderSection({
 	);
 }
 
+/** Owns the state for folder listing and add/remove. Used on both agent pages and run pages. */
+export function FolderContainer({
+	agentId,
+	mine,
+}: {
+	agentId: string;
+	mine: boolean;
+}): React.ReactElement {
+	const hasFolders = window.__HYPERIDLE__?.folders !== undefined;
+	const [folderEntries, setFolderEntries] = useState<ReadonlyArray<FolderEntry>>([]);
+	const [folderProblem, setFolderProblem] = useState<string | null>(null);
+	useEffect(() => {
+		if (!hasFolders) return;
+		void window.__HYPERIDLE__?.folders?.list(agentId).then(setFolderEntries);
+	}, [hasFolders, agentId]);
+	const handleAddFolder = (): void => {
+		void (async () => {
+			const picked = await window.__HYPERIDLE__?.folders?.pick();
+			if (!picked) return;
+			const result = await window.__HYPERIDLE__?.folders?.add(agentId, picked);
+			if (!result?.ok) {
+				setFolderProblem(result?.code ?? "Could not link folder.");
+				return;
+			}
+			setFolderProblem(null);
+			const updated = await window.__HYPERIDLE__?.folders?.list(agentId);
+			if (updated) setFolderEntries(updated);
+		})();
+	};
+	const handleRemoveFolder = (folderName: string): void => {
+		void (async () => {
+			await window.__HYPERIDLE__?.folders?.remove(agentId, folderName);
+			const updated = await window.__HYPERIDLE__?.folders?.list(agentId);
+			if (updated) setFolderEntries(updated);
+		})();
+	};
+	return (
+		<FolderSection
+			hasFolders={hasFolders}
+			folderEntries={folderEntries}
+			folderProblem={folderProblem}
+			mine={mine}
+			onAdd={handleAddFolder}
+			onRemove={handleRemoveFolder}
+		/>
+	);
+}
+
 function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: () => void }) {
 	const navigate = useNavigate();
 	const now = useNow();
@@ -660,42 +713,6 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 					movedAway: runnerState.movedAway,
 				})
 			: null;
-
-	// Desktop only: linked folders in the agent's space.
-	const hasFolders = window.__HYPERIDLE__?.folders !== undefined;
-	const [folderEntries, setFolderEntries] = useState<
-		ReadonlyArray<{ name: string; path: string; isGit: boolean; isMissing: boolean }>
-	>([]);
-	const [folderProblem, setFolderProblem] = useState<string | null>(null);
-	useEffect(() => {
-		if (!(hasFolders && agent)) return;
-		void window.__HYPERIDLE__?.folders?.list(u.id).then((entries) => {
-			setFolderEntries(entries);
-		});
-	}, [hasFolders, agent, u.id]);
-
-	const handleAddFolder = (): void => {
-		void (async () => {
-			const picked = await window.__HYPERIDLE__?.folders?.pick();
-			if (!picked) return;
-			const result = await window.__HYPERIDLE__?.folders?.add(u.id, picked);
-			if (!result?.ok) {
-				setFolderProblem(result?.code ?? "Could not link folder.");
-				return;
-			}
-			setFolderProblem(null);
-			const updated = await window.__HYPERIDLE__?.folders?.list(u.id);
-			if (updated) setFolderEntries(updated);
-		})();
-	};
-
-	const handleRemoveFolder = (folderName: string): void => {
-		void (async () => {
-			await window.__HYPERIDLE__?.folders?.remove(u.id, folderName);
-			const updated = await window.__HYPERIDLE__?.folders?.list(u.id);
-			if (updated) setFolderEntries(updated);
-		})();
-	};
 
 	const byId = new Map(named.map((x) => [x.id, x]));
 	const firstNames = new Map(named.map((x) => [x.id, shortName(x)]));
@@ -1102,16 +1119,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 							}
 							onAdd={() => void openFile()}
 						/>
-						{agent && (
-							<FolderSection
-								hasFolders={hasFolders}
-								folderEntries={folderEntries}
-								folderProblem={folderProblem}
-								mine={mine}
-								onAdd={handleAddFolder}
-								onRemove={handleRemoveFolder}
-							/>
-						)}
+						{agent && <FolderContainer agentId={u.id} mine={mine} />}
 						{isMe && (
 							<ThisAppSection
 								app={app}

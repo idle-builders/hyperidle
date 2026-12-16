@@ -443,9 +443,13 @@ async function fetchAgentSpacePath(
 			body: JSON.stringify({ id: agentId }),
 		});
 		if (!res.ok) return null;
-		const body = (await res.json()) as { data?: { user?: { name?: string } } };
+		const body = (await res.json()) as { data?: { user?: { name?: string; run?: boolean } } };
 		const name = body.data?.user?.name;
-		return name ? computeAgentSpacePath(name) : null;
+		if (!name) return null;
+		// @lore: All runs for one owner share one space: "Codex for Pat" normalises to "Claude for Pat" (inbox-work.ts pattern).
+		const run = body.data?.user?.run;
+		const spaceName = run ? name.replace(/^[^ ]+ for /, "Claude for ") : name;
+		return computeAgentSpacePath(spaceName);
 	} catch {
 		return null;
 	}
