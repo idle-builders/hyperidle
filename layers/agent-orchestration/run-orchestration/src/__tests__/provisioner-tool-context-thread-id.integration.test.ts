@@ -1,9 +1,7 @@
 /**
- * `provisioner.ts`'s Phase 8 forwards `params.callingThreadId` straight onto
- * the session-scoped `ToolContext.threadId` the `reply` tool reads. Proven
- * by capturing the `ToolContext` the harness's tool registry is built with,
- * over a real (fake-adapter) `admit` + `run` pass — no live orchestration ->
- * core read, the value is forwarded verbatim from `params`.
+ * Proves `provisioner.run` forwards `params.callingThreadId` onto
+ * `ToolContext.threadId` by capturing what `buildToolRegistry` receives —
+ * buildToolRegistry fires before onBeforeHarnessStart, so the abort is safe.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -14,10 +12,10 @@ import type { RunnerDb } from "@hyperidle/runner-db";
 import { afterEach, describe, vi } from "vitest";
 import {
 	buildRunningHarnessPorts,
-	completingHarnessAdapter,
 	expect,
 	type ProvisionSessionDeps,
 	type ProvisionSessionParams,
+	rejectingHarnessAdapter,
 	test,
 } from "../__testing__/test-fixtures.js";
 import { createProvisioner } from "../provisioner.js";
@@ -39,7 +37,7 @@ function buildDeps(runnerDb: RunnerDb): ProvisionSessionDeps {
 		adapterPool: {
 			select: () => ({
 				id: "fake-adapter",
-				adapter: completingHarnessAdapter(),
+				adapter: rejectingHarnessAdapter(),
 				meta: {
 					name: "Fake",
 					type: undefined,
@@ -51,6 +49,7 @@ function buildDeps(runnerDb: RunnerDb): ProvisionSessionDeps {
 			describeSelectFailure: () => "test pool selected nothing",
 			isAtCapacity: () => false,
 		},
+		onBeforeHarnessStart: () => "abort",
 	};
 }
 
@@ -79,7 +78,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		const captured: { toolContext?: { readonly threadId?: string } } = {};
 		const ports = buildHarnessPorts(captured);
 		const provisioner = createProvisioner(ports);
-		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "au27-provisioner-thread-id-"));
+		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "provisioner-thread-id-"));
 		sandboxDirs.push(sandboxPath);
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
 
@@ -118,7 +117,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		});
 
 		const captured: { toolContext?: { readonly threadId?: string } } = {};
-		// Subscription routing requires assembleAgentContext (Phase 6 fires when requestContext is set).
+		// Subscription routing requires assembleAgentContext (requestContext is set).
 		const ports = buildRunningHarnessPorts({
 			buildToolRegistry: (ctx) => {
 				captured.toolContext = ctx;
@@ -127,7 +126,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 			assembleAgentContext: vi.fn(async () => ({ itemCount: 0, durationMs: 0, manifestPath: "" })),
 		});
 		const provisioner = createProvisioner(ports);
-		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "au27-provisioner-thread-id-"));
+		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "provisioner-thread-id-"));
 		sandboxDirs.push(sandboxPath);
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
 
