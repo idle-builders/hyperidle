@@ -28,7 +28,12 @@ mac:
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
-  # @lore: macOS notarization — release.sh submits each signed DMG, including the app inside.
+  # @lore: notarize: false — electron-builder notarizes the .app bundle only
+  # (see app-builder-lib MacTargetHelper.js:notarizeIfProvided); release.sh submits the
+  # DMG containers via notarytool, which is the outer distribution package and covers all
+  # binaries inside. On macOS 12+, a signed-but-unnotarized DMG triggers a hard Gatekeeper
+  # block (System Settings override required), so the DMG must be the notarization unit.
+  # Notarizing the .app separately would be a second redundant submission.
   notarize: false
   icon: build/icon.icns
   # The record button: macOS asks once, showing these words.
