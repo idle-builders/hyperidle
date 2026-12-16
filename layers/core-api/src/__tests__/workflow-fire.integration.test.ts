@@ -104,6 +104,7 @@ describe("event workflow", () => {
 			["t-wf-a", AGENT, "accepted", SYSTEM_ACTOR_ID],
 		]);
 		expect(fired[0]?.description).toContain("Write down what we learned.");
+		expect(fired[0]?.description).toContain(`task.changed on task ${inA}`);
 
 		await act(app, "edit_task", { id: fired[0]?.id, state: "done" });
 		await settle();
@@ -129,5 +130,36 @@ describe("event workflow", () => {
 		await act(app, "edit_task", { id: inA, state: "done" });
 		await settle();
 		expect(await workflowTasks(db)).toHaveLength(0);
+	});
+
+	test("search_workflows and a pause both name the workflow's prompt document", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		const [made] = (await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Write the retro",
+					event: "task.changed",
+					prompt: "Write down what we learned.",
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		})) as unknown as { id: string; documentId: string }[];
+		const found = (await act(app, "search_workflows", { agentId: AGENT })) as unknown as {
+			documentId: string | null;
+		}[];
+		const [paused] = (await act(app, "edit_workflow", {
+			change: [{ id: made?.id, paused: true }],
+		})) as unknown as { documentId: string | null }[];
+		expect(typeof made?.documentId).toBe("string");
+		expect([found.map((w) => w.documentId), paused?.documentId]).toEqual([
+			[made?.documentId],
+			made?.documentId,
+		]);
 	});
 });

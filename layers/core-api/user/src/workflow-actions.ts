@@ -120,24 +120,44 @@ async function actorInTeam(ctx: ActionContext, teamId: string): Promise<boolean>
 
 async function searchWorkflowsRun(
 	ctx: ActionContext,
+	deps: WorkflowActionsDeps,
 	input: SearchWorkflowsInput,
 ): Promise<Result<WorkflowView[]>> {
 	const rows = await listWorkflows(ctx.db, {
 		ids: input.ids,
-		// Filter by each named team; apply all — if multiple, return union across queries
 		...(input.teamIds?.length ? { teamIds: input.teamIds } : {}),
 		agentId: input.agentId,
 	});
 	// Non-internal calls: only return workflows in teams the caller belongs to
+	let seen = rows;
 	if (!ctx.internal) {
 		const actor = await findUser(ctx.db, { id: ctx.actor });
 		const callerTeamIds = actor?.teamIds ?? [];
 		if (callerTeamIds.length > 0) {
-			const filtered = rows.filter((r) => r.teamId !== null && callerTeamIds.includes(r.teamId));
-			return { ok: true, data: filtered.map((r) => toView(r)) };
+			seen = rows.filter((r) => r.teamId !== null && callerTeamIds.includes(r.teamId));
 		}
 	}
-	return { ok: true, data: rows.map((r) => toView(r)) };
+	const prompts = await promptDocIds(
+		ctx,
+		deps,
+		seen.map((r) => r.id),
+	);
+	return { ok: true, data: seen.map((r) => toView(r, prompts.get(r.id))) };
+}
+
+/** Each workflow's prompt document, in one lookup. */
+async function promptDocIds(
+	ctx: ActionContext,
+	deps: WorkflowActionsDeps,
+	workflowIds: readonly string[],
+): Promise<ReadonlyMap<string, string>> {
+	if (workflowIds.length === 0) return new Map();
+	const found = await deps.searchDocuments(
+		{ ...ctx, internal: true },
+		{ parent: { kind: "workflow", ids: [...workflowIds] }, slot: "prompt" },
+	);
+	if (!found.ok) return new Map();
+	return new Map(found.data.flatMap((d) => (d.parentId ? [[d.parentId, d.id] as const] : [])));
 }
 
 async function savePromptDoc(
@@ -342,7 +362,10 @@ async function editWorkflowRun(
 			}
 		}
 		const updated = await getWorkflow(ctx.db, change.id);
-		if (updated) results.push(toView(updated, documentId));
+		if (updated)
+			results.push(
+				toView(updated, documentId ?? (await promptDocIds(ctx, deps, [change.id])).get(change.id)),
+			);
 	}
 
 	for (const removeId of input.remove ?? []) {
@@ -355,7 +378,11 @@ async function editWorkflowRun(
 export function createWorkflowActions(deps: WorkflowActionsDeps): readonly Action[] {
 	const run = (ctx: ActionContext, input: EditWorkflowInput) => editWorkflowRun(ctx, deps, input);
 	return [
-		{ declaration: searchWorkflowsDeclaration, run: searchWorkflowsRun } as Action,
+		{
+			declaration: searchWorkflowsDeclaration,
+			run: (ctx: ActionContext, input: SearchWorkflowsInput) =>
+				searchWorkflowsRun(ctx, deps, input),
+		} as Action,
 		{ declaration: editWorkflowDeclaration, run } as Action,
 	];
 }

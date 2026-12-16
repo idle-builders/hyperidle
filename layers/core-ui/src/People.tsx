@@ -562,11 +562,13 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const myThreads = useAction("search_threads", {}, ["conversations"]);
 	const plugins = useAction("search_plugins", {});
 	const ownDocs = useAction("search_documents", { scopeKind: "user" }, ["documents"]);
-	const promptIds: string[] = []; // Phase A: prompt documents are on workflows, not follows
+	const agentWorkflows = useAction("search_workflows", agent ? { agentId: u.id } : {});
+	const promptIds = agent
+		? (agentWorkflows.data ?? []).flatMap((w) => (w.documentId ? [w.documentId] : []))
+		: [];
 	const fileIds = [...view.documentIds.map((d) => d.id), ...promptIds];
 	const files = useAction("search_documents", { ids: fileIds }, ["documents"]);
 	const tree = useAction("search_documents", { inTree: true });
-	const agentWorkflows = useAction("search_workflows", agent ? { agentId: u.id } : {});
 	const [dialog, setDialog] = useState<DialogId | null>(null);
 	// A dialog asked for from elsewhere: the bell's "Change what you are told about" (start).
 	const asked = search.get("open");
@@ -1069,11 +1071,13 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 										name: save.name,
 										event,
 										...(state ? { filter: { state } } : {}),
+										prompt: "",
 										steps,
 									} as AddWorkflowInput;
 								}),
 								...save.times.map(
-									(schedule) => ({ teamId, name: save.name, schedule, steps }) as AddWorkflowInput,
+									(schedule) =>
+										({ teamId, name: save.name, schedule, prompt: "", steps }) as AddWorkflowInput,
 								),
 							];
 							if (add.length === 0 && change.length === 0) {
@@ -1081,20 +1085,26 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 								close();
 								return null;
 							}
+							const before = new Set(workflows.map((w) => w.id));
 							const r = await call("edit_workflow", {
 								...(add.length > 0 ? { add } : {}),
 								...(change.length > 0 ? { change } : {}),
 							});
 							if (!r.ok) return after(r);
-						} else {
-							// Person follows: composite keys decode to the base event name (persons have no filter).
-							const add = save.events.map((key) => ({
-								event: (key.includes(":") ? key.split(":")[0] : key) as FollowEventName,
-							}));
-							const change = [...save.paused].map(([sid, p]) => ({ id: sid, paused: p }));
-							const r = await call("edit_user", { id: u.id, follows: { add, change } });
-							if (!r.ok) return after(r);
+							agentWorkflows.reload();
+							reload();
+							close();
+							const made = r.data.find((w) => !before.has(w.id) && w.documentId);
+							if (made?.documentId) navigate(docHref(made.documentId, true));
+							return null;
 						}
+						// Person follows: composite keys decode to the base event name (persons have no filter).
+						const add = save.events.map((key) => ({
+							event: (key.includes(":") ? key.split(":")[0] : key) as FollowEventName,
+						}));
+						const change = [...save.paused].map(([sid, p]) => ({ id: sid, paused: p }));
+						const r = await call("edit_user", { id: u.id, follows: { add, change } });
+						if (!r.ok) return after(r);
 						reload();
 						close();
 						return null;

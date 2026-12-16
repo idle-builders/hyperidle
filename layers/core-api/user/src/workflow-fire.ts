@@ -232,7 +232,14 @@ async function fireForEvent(
 		// Loop guard: skip if the change was made by the step's named agent
 		if (step?.who.type === "agent" && step.who.agentId === change.actor) continue;
 
-		await fireWorkflow(db, eventBus, wf, deps, now, `${change.object}.${change.kind}`);
+		await fireWorkflow(
+			db,
+			eventBus,
+			wf,
+			deps,
+			now,
+			`${change.object}.${change.kind} on ${change.object} ${change.objectId}`,
+		);
 	}
 }
 
