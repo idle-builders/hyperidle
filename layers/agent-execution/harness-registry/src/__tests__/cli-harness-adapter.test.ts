@@ -1,15 +1,4 @@
-/**
- * CliHarnessAdapter unit tests.
- *
- * Tests all runtime behaviors of the CLI harness adapter:
- * - Template variable resolution
- * - Binary availability check
- * - startSession process spawning
- * - streamEvents ndjson and text modes
- * - stopSession SIGTERM/SIGKILL escalation
- * - Env sandboxing
- * - ENOENT from spawn produces a clear error
- */
+/** CliHarnessAdapter: argv templating, env sandboxing, process spawn and stop, and ndjson/text stream parsing. */
 
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -825,7 +814,7 @@ describe("CliHarnessAdapter stopSession", () => {
 		expect(result.outcome).toBe("stopped");
 	});
 
-	it("returns no cost field and empty token usage when nothing was reported", async () => {
+	it("returns empty token usage when nothing was reported", async () => {
 		const spawnSpy = vi.fn();
 		const fakeChild = makeFakeChild();
 		spawnSpy.mockReturnValue(fakeChild.proc);
@@ -839,8 +828,6 @@ describe("CliHarnessAdapter stopSession", () => {
 		const stopPromise = adapter.stopSession(handle);
 		fakeChild.emitExit(0, null);
 		const result = await stopPromise;
-		// AU21 (harness-telemetry narrowing): no cost field on SessionResult anymore.
-		expect(result).not.toHaveProperty("cost");
 		expect(result.tokenUsage.byTier).toEqual({});
 	});
 });

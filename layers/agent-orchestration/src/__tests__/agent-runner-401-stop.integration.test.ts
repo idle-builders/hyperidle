@@ -1,7 +1,6 @@
 /**
- * On a 401 (key invalidated), the runner stops the agent's live harness sessions
- * on this runner so they do not keep going with a stale key.
- * Also covers S1 (again honoured after key rotation) and S2 (key guard in markMovedAway).
+ * On a 401, the runner stops the agent's live harness sessions so they do not
+ * keep going with a stale key. Also covers key rotation and concurrent takeAgent.
  */
 
 import type { EventBus } from "@hyperidle/event-bus";
@@ -95,7 +94,7 @@ describe("agent runner on 401", () => {
 		expect(session?.state).toBe("stopped");
 	});
 
-	test("honours again after 401 with key rotation: new key's pass runs (S1)", async ({
+	test("honours again after 401 with key rotation: drain continues with the new key", async ({
 		runnerDb,
 		eventBus,
 	}) => {
@@ -155,7 +154,7 @@ describe("agent runner on 401", () => {
 		// takeAgent: sets KEY2, calls drain again (adds to `again`).
 		await runner.takeAgent(AGENT_ID);
 
-		// Release KEY1: 401 fires. With S1 fix, key changed → continue outer → loop runs with KEY2.
+		// Release KEY1: 401 fires. Key changed → continue outer → loop runs with KEY2.
 		resolveKey1Block!();
 		await startPromise;
 
@@ -166,7 +165,7 @@ describe("agent runner on 401", () => {
 		expect(runner.movedAwayAgentIds()).not.toContain(AGENT_ID);
 	}, 10_000);
 
-	test("concurrent takeAgent during markMovedAway does not cancel its pending requests (S2)", async ({
+	test("concurrent takeAgent during markMovedAway does not cancel its pending requests", async ({
 		runnerDb,
 		eventBus,
 	}) => {
@@ -225,8 +224,7 @@ describe("agent runner on 401", () => {
 		});
 
 		// Run start() and takeAgent concurrently: takeAgent interleaves with markMovedAway's
-		// await chain (after S1 check: key still KEY1). With S2 guard, cancelAllPendingForAgent
-		// is not called after the key changes.
+		// await chain (key still KEY1). cancelAllPendingForAgent is not called after the key changes.
 		await Promise.all([runner.start(), runner.takeAgent(AGENT_ID)]);
 
 		const [req] = await runnerDb

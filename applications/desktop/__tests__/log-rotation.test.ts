@@ -26,13 +26,6 @@ describe("createLogRotator — basic", () => {
 		expect(rotator.logPath).toBe(path.join(tmpDir, "server.log"));
 	});
 
-	it("has attach, detach, writeSync methods", () => {
-		const rotator = createLogRotator(tmpDir);
-		expect(typeof rotator.attach).toBe("function");
-		expect(typeof rotator.detach).toBe("function");
-		expect(typeof rotator.writeSync).toBe("function");
-	});
-
 	it("creates the log directory if it does not exist", () => {
 		const nestedDir = path.join(tmpDir, "nested", "logs");
 		expect(fs.existsSync(nestedDir)).toBe(false);

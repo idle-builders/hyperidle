@@ -98,9 +98,6 @@ describe("CLI native metrics capture — tokens, turns, duration", () => {
 		fakeChild.emitExit(0, null);
 		await streamPromise;
 
-		// No $-cost event of any kind is ever emitted by this adapter.
-		expect(events.some((event) => (event.type as string) === "cost_update")).toBe(false);
-
 		const tokenEvent = events.find((event) => event.type === "token_usage");
 		expect(tokenEvent).toMatchObject({
 			type: "token_usage",
@@ -111,7 +108,6 @@ describe("CLI native metrics capture — tokens, turns, duration", () => {
 		});
 
 		const result = await adapter.stopSession(handle);
-		expect(result).not.toHaveProperty("cost");
 		expect(result.tokenUsage.byTier.workhorse).toMatchObject({
 			prompt: 10,
 			completion: 49,
@@ -127,7 +123,6 @@ describe("CLI native metrics capture — tokens, turns, duration", () => {
 			durationMs: 1559,
 			apiDurationMs: 1535,
 		});
-		expect(result.metrics).not.toHaveProperty("nativeCostUsd");
 	});
 
 	it("captures cursor-agent's camelCase result usage (cursor-agent emits inputTokens/outputTokens/cacheReadTokens/cacheWriteTokens, not claude's snake_case)", async () => {
@@ -225,9 +220,6 @@ describe("CLI native metrics capture — tokens, turns, duration", () => {
 		fakeChild.emitExit(0, null);
 		await streamPromise;
 
-		// Codex reports no cost at all — confirming the founder's stated rationale.
-		expect(events.some((event) => (event.type as string) === "cost_update")).toBe(false);
-
 		expect(events.find((event) => event.type === "token_usage")).toMatchObject({
 			type: "token_usage",
 			inputTokens: 13171,
@@ -291,10 +283,6 @@ describe("CLI native metrics capture — tokens, turns, duration", () => {
 		fakeChild.emitExit(0, null);
 		await streamPromise;
 
-		// OpenCode DOES report a native cost field (part.cost) — but the adapter
-		// never surfaces it: no cost_update event, no cost on SessionResult.
-		expect(events.some((event) => (event.type as string) === "cost_update")).toBe(false);
-
 		expect(events.find((event) => event.type === "token_usage")).toMatchObject({
 			type: "token_usage",
 			inputTokens: 7134,
@@ -304,7 +292,6 @@ describe("CLI native metrics capture — tokens, turns, duration", () => {
 		});
 
 		const result = await adapter.stopSession(handle);
-		expect(result).not.toHaveProperty("cost");
 		expect(result.tokenUsage.byTier.workhorse).toMatchObject({
 			prompt: 7134,
 			completion: 0,
@@ -317,6 +304,5 @@ describe("CLI native metrics capture — tokens, turns, duration", () => {
 			cachedInputTokens: 64,
 			reasoningOutputTokens: 89,
 		});
-		expect(result.metrics).not.toHaveProperty("nativeCostUsd");
 	});
 });

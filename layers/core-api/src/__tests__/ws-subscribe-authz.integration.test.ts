@@ -1,13 +1,7 @@
 /**
- * WsConnectionHub subscribe-authz contract:
- *  - global topics (`conversations`) accept any authenticated identity.
- *  - `thread:<id>` topics require `senderId ∈ thread.participants`.
- *  - subscribe returns `forbidden` on a non-participant attempt; the WS
- *    handler then sends a structured forbidden ack and DOES NOT join the
- *    topic. Subsequent broadcasts must skip the would-be subscriber.
- *
- * Calls `hub.broadcast()` directly to prove the transport/authz mechanics —
- * the hub takes no EventBus and subscribes to none.
+ * WsConnectionHub subscribe authorization: global topics accept any identity;
+ * `thread:<id>` requires membership; forbidden subscribe is never joined.
+ * Calls `hub.broadcast()` directly — the hub has no EventBus.
  */
 
 import {
@@ -38,10 +32,7 @@ function createMockClient(): WsClient & { messages: string[] } {
 	};
 }
 
-/**
- * Real deps, mirroring `create-server.ts`'s production wiring (`boot.ts`'s
- * own `createDbSubscribeAuthorizer` call).
- */
+// Real production functions — same implementations boot.ts wires.
 const REALTIME_DEPS: SubscribeAuthorizerDeps = {
 	conversation: { getThreadById: (db: HyperIdleDb, id: string) => findThread(db, { id }) },
 	document: {

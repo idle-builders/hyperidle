@@ -1,11 +1,6 @@
 /**
- * AU27 Increment 3 (Decision 3) — `createGate(requiredReturnActions?)`'s
- * predicate narrowing. A gate required to `["send_message"]` is not flipped
- * by `edit_task` — only by `send_message` itself. Absent
- * `requiredReturnActions` preserves the pre-Increment-3 default (any member
- * of the closed return set flips the gate) — proven against the SAME
- * `createReturnEnforcement()` singleton `return-gate.test.ts` exercises,
- * isolated per test so the two files never share mutable state.
+ * A gate given `requiredReturnActions` flips only on those actions; without them any member of
+ * the closed return set flips it.
  */
 import type { HarnessEvent } from "@hyperidle/harness-protocol";
 import { describe, expect, it } from "vitest";

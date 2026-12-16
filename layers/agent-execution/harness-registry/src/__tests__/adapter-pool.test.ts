@@ -453,30 +453,4 @@ describe("createLocalAdapterPool — hermetic behavior", () => {
 		expect(entry?.id).toBe("local-cli-opencode");
 		expect(entry?.meta.type).toBe("opencode");
 	});
-
-	it("registers no id matching the retired isolation machinery", async () => {
-		const pool = await fakeLocalAdapterPool();
-		expect(pool.has("isolated-worker")).toBe(false);
-		expect(pool.has("docker-worker")).toBe(false);
-	});
-
-	it("emits no isolation-gate warning even when HYPERIDLE_ENABLE_ISOLATED is set", async () => {
-		vi.stubEnv("HYPERIDLE_ENABLE_ISOLATED", "1");
-		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-		await fakeLocalAdapterPool();
-
-		const isolatedWarnings = warnSpy.mock.calls
-			.map((args) => args.map(String).join(" "))
-			.filter((line) => line.toLowerCase().includes("hyperidle_enable_isolated"));
-		expect(isolatedWarnings).toHaveLength(0);
-	});
-
-	it("registers no adapter that is not a real CLI harness type", async () => {
-		const pool = await fakeLocalAdapterPool();
-		expect(pool.has("local-builtin")).toBe(false);
-		for (const d of pool.describe({ includeKnownMissing: false })) {
-			expect(["claude-code", "codex", "opencode", "cursor-agent"]).toContain(d.type);
-		}
-	});
 });

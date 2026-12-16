@@ -1,23 +1,6 @@
 /**
- * requireHarness unit tests.
- *
- * Tests runtime behavior of the requireHarness() hard-fail helper against the
- * STRICT harness model:
- *
- *   HarnessName = "claude" | "codex" | "opencode" | "cursor-agent"
- *     - claude/codex/opencode/cursor-agent → binary-on-PATH (keychain/inherited login, NO API key)
- *                                  OpenAI, never Anthropic.
- *
- * Hard prohibitions enforced here:
- *   - NO "anthropic-key" / "openai-key" / "any-gateway-key" token is a valid HarnessName.
- *   - ANTHROPIC_API_KEY / OPENAI_API_KEY are NOT honored as a presence gate by ANY name.
- *
- * Behavior:
- *   - absent harness → THROWS (never skips), message names the missing harness +
- *     "cannot complete"; message never echoes a raw secret value.
- *   - present harness → does not throw.
- *
- * The module under test does not exist yet — these tests are intentionally RED.
+ * requireHarness hard-fails when a harness binary is missing — it never skips to green — and its
+ * message names the harness without echoing a secret. API keys are never a presence gate.
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";

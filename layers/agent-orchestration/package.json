@@ -24,7 +24,6 @@
 	"devDependencies": {
 		"@hyperidle/core-api": "*",
 		"@hyperidle/db": "*",
-		"@hyperidle/harness-registry": "*",
 		"@hyperidle/user": "*",
 		"@types/node": "^24",
 		"drizzle-orm": "^0.45.2",

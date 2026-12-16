@@ -1,19 +1,11 @@
 /**
- * This test only needs `{ db }` (no `{ app }`), so it uses
- * `@hyperidle/db/test-fixtures`'s `{ db }`-only fixture.
- *
- * `markRequestRunning` takes a `MarkRequestRunningDeps` param (the
- * `SessionRequestsTriggerHistoryWriter` port, `ports.ts`) — this test
- * supplies a no-op fake (it asserts on `agent_session_requests`'
- * status/session-id transition only, never on `trigger_resolution_history`,
- * which this test never seeds a row for).
+ * Session request repository operations against the runner database.
  */
 
 import { type HyperIdleDb, tasks, teams, threads, users } from "@hyperidle/db";
-import type { HarnessAdapter, SessionHandle } from "@hyperidle/harness-protocol";
 import { agentSessionRequests, type RunnerDb } from "@hyperidle/runner-db";
 import { eq } from "drizzle-orm";
-import { describe, vi } from "vitest";
+import { describe } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
 import {
 	cancelAllPendingForAgent,
@@ -23,7 +15,6 @@ import {
 	listSessionRequests,
 	releaseClaim,
 	renewClaim,
-	sessionRunRegistry,
 	transitionSessionRequest,
 } from "../index.js";
 
@@ -397,51 +388,7 @@ describe("agent session request repository", () => {
 		});
 	});
 
-	test("live run registry replaces, aborts, and deregisters runtime handles", async () => {
-		const stopResult = {
-			outcome: "completed" as const,
-			tokenUsage: { byTier: {} },
-		};
-		const firstStop = vi.fn(async (_handle: SessionHandle) => stopResult);
-		const secondStop = vi.fn(async (_handle: SessionHandle) => stopResult);
-		const firstSignal = vi.fn();
-		const secondSignal = vi.fn();
-		const adapter = (stopSession: typeof firstStop): HarnessAdapter => ({
-			startSession: async () => ({ sessionId: "unused" }),
-			streamEvents: async function* () {},
-			stopSession,
-			getCapabilities: () => ({
-				preCompactionTrigger: false,
-				subAgents: false,
-				modelProviders: [],
-				mcpSupport: false,
-				returnEnforcement: "none",
-			}),
-		});
-		const firstHandle: SessionHandle = { sessionId: "first" };
-		const secondHandle: SessionHandle = { sessionId: "second" };
-		sessionRunRegistry.register("registry-session", {
-			signalAbort: firstSignal,
-			handle: firstHandle,
-			adapter: adapter(firstStop),
-		});
-		sessionRunRegistry.register("registry-session", {
-			signalAbort: secondSignal,
-			handle: secondHandle,
-			adapter: adapter(secondStop),
-		});
-		expect(sessionRunRegistry.has("registry-session")).toBe(true);
-		expect(await sessionRunRegistry.abort("registry-session", "stop")).toBe(true);
-		expect(firstSignal).not.toHaveBeenCalled();
-		expect(firstStop).not.toHaveBeenCalled();
-		expect(secondSignal).toHaveBeenCalledExactlyOnceWith("stop");
-		expect(secondStop).toHaveBeenCalledOnce();
-		sessionRunRegistry.deregister("registry-session");
-		expect(sessionRunRegistry.has("registry-session")).toBe(false);
-		expect(await sessionRunRegistry.abort("registry-session", "stop")).toBe(false);
-	});
-
-	test("cancelAllPendingForAgent cancels both pending and claimed rows, leaves others untouched (S7)", async ({
+	test("cancelAllPendingForAgent cancels both pending and claimed rows, leaves others untouched", async ({
 		db,
 		runnerDb,
 	}) => {

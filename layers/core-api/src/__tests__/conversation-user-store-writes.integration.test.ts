@@ -78,10 +78,7 @@ describe("conversation-store row writes", () => {
 		expect(rows[0]?.threadId).toBe("t2");
 	});
 
-	test("adjust_thread applies a typed pinned patch (was updateThread)", async ({
-		db,
-		eventBus,
-	}) => {
+	test("adjust_thread applies a typed pinned patch", async ({ db, eventBus }) => {
 		await insertUser(db, userValues("u3"));
 		await db.insert(threads).values(threadValues("t3", "u3"));
 		const actions = buildTestActions();
