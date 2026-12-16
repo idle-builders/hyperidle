@@ -111,3 +111,11 @@ Too big for one change. Phases, each shippable:
    possible to assign just Claude or codex to a routine/workflow time and event based."
 3. **2026-12-16 — Reusable multi-step workflows with review loops**, built by people, ideally in
    the UI. Founder's example above.
+4. **2026-12-16 — The model stands; a routine is a one-step workflow; each run is a task.**
+   Founder: "Yeah the model makes sense. A routine is just a single step workflow."
+5. **2026-12-16 — Simple, reuse, clean up; UI is a stack of steps, not a graph.** Founder: "Try
+   to think simple. No new overengineeing. Simplicity wins. Reuse and adapt what exists. Cleanup
+   wins over parallel engineering." and "rather a table / stack of steps with possible loop back
+   or skip connection indication. We are not building a full blown n8n".
+
+Tracked as idle task T-v3dhsn.
