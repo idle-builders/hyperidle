@@ -621,7 +621,8 @@ async function consumeAgentSessionRequest(
 		: undefined;
 	const resume = parseBakedResume(claimedRequest);
 	const provisionParams: RunContextBundle = {
-		taskId: claimedRequest.taskId,
+		// @lore: resume taskId fallback — assistant-turn resumes carry taskId inside resume only; agentSessionRequests.taskId is null for assistant sourceKind
+		taskId: claimedRequest.taskId ?? resume?.taskId ?? null,
 		agentId: claimedRequest.agentId,
 		productId: claimedRequest.teamId ?? "task-free",
 		...(options.modelTier ? { modelTier: options.modelTier } : {}),

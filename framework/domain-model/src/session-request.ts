@@ -48,6 +48,7 @@ export const taskSessionRequestInputSchema = baseInput.extend({
 	sourceCorrelation: z.object({
 		taskId: z.string().min(1),
 		teamId: z.string().min(1),
+		threadId: z.string().min(1).optional(),
 	}),
 });
 

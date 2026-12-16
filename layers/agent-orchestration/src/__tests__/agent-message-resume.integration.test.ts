@@ -167,7 +167,8 @@ describe("agent message resume", () => {
 			.where(eq(agentSessionRequests.agentId, AGENT_ID));
 
 		expect(rows, "one resume request must be queued").toHaveLength(1);
-		const payload = JSON.parse(rows[0]?.payloadJson ?? "{}") as Record<string, unknown>;
+		const row = rows[0];
+		const payload = JSON.parse(row?.payloadJson ?? "{}") as Record<string, unknown>;
 		const resume = payload.resume as Record<string, unknown> | undefined;
 
 		expect(resume, "queued run must carry resume").toBeDefined();
@@ -176,11 +177,58 @@ describe("agent message resume", () => {
 		);
 		expect(resume?.sandboxPath, "resume must carry the prior sandbox path").toBe(SANDBOX);
 		expect(resume?.taskId, "resume must carry the prior task id").toBe(TASK_ID);
+		expect(resume?.decision, "resume must use message decision for plain thread messages").toBe(
+			"message",
+		);
 		expect(
 			(resume?.answer as { text?: string } | undefined)?.text,
-			"resume must embed the message text",
+			"resume must embed the message text as raw text",
 		).toContain(MESSAGE_TEXT);
-		expect(rows[0]?.streamId, "stream must be scoped to the thread").toBe(`thread:${THREAD_ID}`);
+		expect(row?.streamId, "stream must be scoped to the thread").toBe(`thread:${THREAD_ID}`);
+	});
+
+	test("resumes a task-run session when its sourceCorrelation includes a threadId", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		// A task-run session stores sourceKind "task" with {taskId,teamId,threadId} in its correlation.
+		await runnerDb.insert(sessions).values({
+			id: "done-session-task-run-1",
+			agentId: AGENT_ID,
+			modelTier: "fast",
+			startedAt: new Date(Date.now() - 60_000).toISOString(),
+			state: "done",
+			taskId: TASK_ID,
+			sandboxSnapshot: SANDBOX,
+			harnessSessionId: HARNESS_SESSION_ID,
+			sourceKind: "task",
+			sourceId: TASK_ID,
+			sourceCorrelationJson: JSON.stringify({
+				taskId: TASK_ID,
+				teamId: "team-resume-test",
+				threadId: THREAD_ID,
+			}),
+		});
+
+		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
+		await actOnInboxRow(deps, makeAgent(), makeMessageRow());
+
+		const rows = await runnerDb
+			.select({
+				payloadJson: agentSessionRequests.payloadJson,
+				streamId: agentSessionRequests.streamId,
+			})
+			.from(agentSessionRequests)
+			.where(eq(agentSessionRequests.agentId, AGENT_ID));
+
+		expect(rows, "one resume request must be queued for a task-run session").toHaveLength(1);
+		const payload = JSON.parse(rows[0]?.payloadJson ?? "{}") as Record<string, unknown>;
+		const resume = payload.resume as Record<string, unknown> | undefined;
+
+		expect(resume, "task-run resume must carry a resume block").toBeDefined();
+		expect(resume?.harnessSessionId).toBe(HARNESS_SESSION_ID);
+		expect(resume?.taskId, "task id must be carried from the task-run session").toBe(TASK_ID);
+		expect(resume?.decision).toBe("message");
 	});
 
 	test("queues a fresh thread turn when no resumable session exists", async ({
