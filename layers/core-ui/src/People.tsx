@@ -540,6 +540,54 @@ export function ThisAppSection({
 	);
 }
 
+export type FolderEntry = { name: string; path: string; isGit: boolean; isMissing: boolean };
+
+/** Renders the Folders box on an agent's page. Separated for testability. */
+export function FolderSection({
+	hasFolders,
+	folderEntries,
+	folderProblem,
+	mine,
+	onAdd,
+	onRemove,
+}: {
+	hasFolders: boolean;
+	folderEntries: ReadonlyArray<FolderEntry>;
+	folderProblem: string | null;
+	mine: boolean;
+	onAdd: () => void;
+	onRemove: (name: string) => void;
+}): React.ReactElement {
+	return (
+		<section className="tbox-sec">
+			<h4>Folders</h4>
+			{hasFolders ? (
+				<>
+					{folderEntries.length === 0 && <p className="tbox-none">No folders linked yet.</p>}
+					{folderEntries.map((f) => (
+						<div key={f.name} className="folder-row">
+							<span className="pair-what">{f.name}</span>
+							{mine && (
+								<button type="button" className="tbox-more" onClick={() => onRemove(f.name)}>
+									Remove
+								</button>
+							)}
+						</div>
+					))}
+					{folderProblem && <p className="tbox-none">{folderProblem}</p>}
+					{mine && (
+						<button type="button" className="tbox-more" onClick={onAdd}>
+							Add a folder
+						</button>
+					)}
+				</>
+			) : (
+				<p className="tbox-none">Folder linking requires the HyperIdle desktop app.</p>
+			)}
+		</section>
+	);
+}
+
 function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: () => void }) {
 	const navigate = useNavigate();
 	const now = useNow();
@@ -1055,38 +1103,14 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 							onAdd={() => void openFile()}
 						/>
 						{agent && (
-							<section className="tbox-sec">
-								<h4>Folders</h4>
-								{hasFolders ? (
-									<>
-										{folderEntries.length === 0 && (
-											<p className="tbox-none">No folders linked yet.</p>
-										)}
-										{folderEntries.map((f) => (
-											<div key={f.name} className="folder-row">
-												<span className="pair-what">{f.name}</span>
-												{mine && (
-													<button
-														type="button"
-														className="tbox-more"
-														onClick={() => handleRemoveFolder(f.name)}
-													>
-														Remove
-													</button>
-												)}
-											</div>
-										))}
-										{folderProblem && <p className="tbox-none">{folderProblem}</p>}
-										{mine && (
-											<button type="button" className="tbox-more" onClick={handleAddFolder}>
-												Add a folder
-											</button>
-										)}
-									</>
-								) : (
-									<p className="tbox-none">Folder linking requires the HyperIdle desktop app.</p>
-								)}
-							</section>
+							<FolderSection
+								hasFolders={hasFolders}
+								folderEntries={folderEntries}
+								folderProblem={folderProblem}
+								mine={mine}
+								onAdd={handleAddFolder}
+								onRemove={handleRemoveFolder}
+							/>
 						)}
 						{isMe && (
 							<ThisAppSection
