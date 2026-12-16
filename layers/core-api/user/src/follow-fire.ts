@@ -1,7 +1,7 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
 import type { ChangeRow, PersonReason, Problem } from "@hyperidle/domain-model";
-import { OBJECT_EVENTS, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
+import { OBJECT_EVENTS } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
 import { insertFollow, listFollows } from "./follows-store.js";
@@ -214,17 +214,21 @@ async function fireForEvent(
 	for (const follow of candidates) {
 		const follower = await findUser(db, { id: follow.userId });
 		if (!follower) continue;
+		// @lore: follows are person-only; agents have workflows instead
+		if (follower.kind !== "human") continue;
 		const reached = await reaches(db, eventBus, follower, change, deps);
 		if (!reached) continue;
-		// Skip a notice HyperIdle posts — it's for people in the thread, not for broadcasting
-		if (change.actor === SYSTEM_ACTOR_ID && change.object === "thread" && change.kind === "message")
-			continue;
+		// Broad follows (objectId null) only fire while "Something I follow changes" is on.
+		// Object-specific follows (objectId set) always fire.
+		if (follow.objectId === null && !(await hearsFollows(db, follower.id))) continue;
+		// Key is per-change (not per-follow) to prevent double notification when
+		// the same person has both a broad and an object-specific follow for one change.
 		await tellUser(
 			db,
 			{
 				userId: follower.id,
 				reason: "follow",
-				key: `change:${change.id}:follow:${follow.id}`,
+				key: `change:${change.id}`,
 				changeId: change.id,
 				followId: follow.id,
 				objectId: change.objectId,
@@ -233,6 +237,12 @@ async function fireForEvent(
 			deps.wsPush,
 		);
 	}
+}
+
+/** A person hears what they broadly follow only while "Something I follow changes" is on. */
+async function hearsFollows(db: HyperIdleDb, userId: string): Promise<boolean> {
+	const on = await listFollows(db, { userId, event: "followed.changed", paused: false });
+	return on.length > 0;
 }
 
 /** A person follows the task they start, so what happens to it reaches them. */

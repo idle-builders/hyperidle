@@ -4,6 +4,7 @@ import type {
 	Task,
 	ThreadListRow,
 	UserRow,
+	WorkflowView,
 } from "@hyperidle/domain-model";
 import { NEED_WORDS, PAUSE_WORDS } from "./sidebar-lists";
 
@@ -179,6 +180,47 @@ export function startRows(
 				paused: s.paused,
 			})),
 	];
+}
+
+/** The reasons an agent starts, computed from its workflows. */
+export function startRowsForAgent(
+	name: string,
+	workflows: readonly WorkflowView[],
+): (Pair & { id?: string; paused?: boolean })[] {
+	return [
+		{ what: `Someone mentions @${name}`, why: "it joins that thread", fixed: true },
+		{ what: "A task is handed to it", why: "it starts when a session is free", fixed: true },
+		...workflows.map((wf) => ({
+			id: wf.id,
+			what: wf.name,
+			why: wf.event ? `On ${wf.event}` : wf.schedule ? `On schedule ${wf.schedule}` : "",
+			paused: wf.paused,
+		})),
+	];
+}
+
+/** The soonest nextRunAt across scheduled workflows; null when none. */
+export function nextRunFromWorkflows(
+	workflows: readonly WorkflowView[],
+): { title: string; when: string } | null {
+	const due = workflows
+		.filter((wf) => wf.schedule !== null && wf.nextRunAt !== null && !wf.paused)
+		.sort((a, b) => (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? ""));
+	const first = due[0];
+	if (!first) return null;
+	const { nextRunAt } = first;
+	if (!nextRunAt) return null;
+	const ms = new Date(nextRunAt).getTime() - Date.now();
+	const mins = Math.round(ms / 60_000);
+	const when =
+		mins < 1
+			? "now"
+			: mins < 60
+				? `in ${mins} minute${mins === 1 ? "" : "s"}`
+				: mins < 1440
+					? `in ${Math.round(mins / 60)} hour${Math.round(mins / 60) === 1 ? "" : "s"}`
+					: `in ${Math.round(mins / 1440)} day${Math.round(mins / 1440) === 1 ? "" : "s"}`;
+	return { title: first.name, when };
 }
 
 /** How a task reads in someone's list: waiting on a person, paused, or how far it is. */

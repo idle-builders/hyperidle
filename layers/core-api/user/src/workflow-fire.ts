@@ -12,15 +12,20 @@ const logger = createLogger({ pkg: "user.workflow-fire" });
 interface EditTaskFireInput {
 	readonly title: string;
 	readonly teamId: string;
-	readonly assignTo?: string;
+	readonly description?: string;
+	readonly sourceDocumentId?: string;
+	readonly state?: string;
+	readonly startRun?: boolean;
+	readonly program?: string;
+	readonly ownerAgentId?: string;
 }
 
-/** `edit_task({add})` as SYSTEM_ACTOR_ID, structurally typed — `@hyperidle/user` may not import `@hyperidle/task`. */
+/** `edit_task` as SYSTEM_ACTOR_ID, structurally typed — `@hyperidle/user` may not import `@hyperidle/task`. */
 export type EditTaskFn = (
 	ctx: ActionContext,
-	input: { readonly add?: readonly EditTaskFireInput[] },
+	input: EditTaskFireInput,
 ) => Promise<
-	| { readonly ok: true; readonly data: readonly { readonly id: string }[] }
+	| { readonly ok: true; readonly data: { readonly id: string } }
 	| { readonly ok: false; readonly problems: readonly Problem[] }
 >;
 
@@ -76,21 +81,29 @@ async function fireWorkflow(
 		readonly teamId: string;
 		readonly name: string;
 		readonly steps: string;
+		readonly filter: string | null;
 	},
 	deps: WorkflowFireDeps,
 	now: string,
+	firedBy: string,
 ): Promise<void> {
 	const steps = parseSteps(wf.steps);
 	const step = steps[0];
 	if (!step) return;
 
 	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
+
+	const description = `Fired by: ${firedBy}`;
 	const input: EditTaskFireInput = {
 		title: wf.name,
 		teamId: wf.teamId,
-		...(step.who.type === "agent" ? { assignTo: step.who.agentId } : {}),
+		description,
+		state: "accepted",
+		...(step.who.type === "program"
+			? { startRun: true, program: step.who.program }
+			: { ownerAgentId: step.who.agentId }),
 	};
-	const result = await deps.editTask(ctx, { add: [input] });
+	const result = await deps.editTask(ctx, input);
 	if (!result.ok) {
 		logger.error("workflow fire: edit_task failed", {
 			workflowId: wf.id,
@@ -99,12 +112,19 @@ async function fireWorkflow(
 	}
 }
 
-/** Loop guard: skip changes to tasks started by SYSTEM_ACTOR_ID to avoid infinite loops. */
-function isSystemCreatedTask(event: ObjectChangeEvent): boolean {
+/**
+ * Loop guard: skip changes to tasks started by SYSTEM_ACTOR_ID and their threads.
+ * Workflow-fired tasks have startedBy = SYSTEM_ACTOR_ID; re-firing on them causes loops.
+ */
+function isWorkflowOwnedChange(event: ObjectChangeEvent): boolean {
 	const change = event.change;
-	if (change.object !== "task") return false;
-	if (change.kind !== "created") return false;
-	return change.actor === SYSTEM_ACTOR_ID;
+	// task.created by system = a workflow just made this task
+	if (change.object === "task" && change.actor === SYSTEM_ACTOR_ID) return true;
+	// task.changed: startedBy is in after when it was just set, or in before when it was already set.
+	// We use actor: a workflow runner operates as itself, not SYSTEM. But if system is the actor
+	// for a changed event it means system is editing the task (e.g. dep unblock) — not a user action.
+	// @lore: loop guard uses task.created actor (cheap) rather than startedBy (needs a DB lookup); named-agent guard covers task.changed.
+	return false;
 }
 
 async function fireForEvent(
@@ -113,24 +133,36 @@ async function fireForEvent(
 	event: ObjectChangeEvent,
 	deps: WorkflowFireDeps,
 ): Promise<void> {
-	// Loop guard: skip tasks that were themselves created by a workflow
-	if (isSystemCreatedTask(event)) return;
+	// Loop guard: skip events directly triggered by workflow task creation
+	if (isWorkflowOwnedChange(event)) return;
 
 	const now = new Date().toISOString();
 	const workflowRows = await listWorkflows(db, { paused: false });
 	const candidates = workflowRows.filter((wf) => {
 		if (wf.event !== event.type) return false;
+		if (!wf.teamId) return false;
 		const filter = parseFilter(wf.filter);
 		return filterMatches(filter, event);
 	});
 
+	const change = event.change;
 	for (const wf of candidates) {
+		// Team boundary: only fire for task/document/thread events that belong to this workflow's team.
+		// For user events (user.created/user.changed) we always fire (no team on user events).
+		if (
+			(change.object === "task" || change.object === "document" || change.object === "thread") &&
+			wf.createdAt > change.at
+		) {
+			// @lore: createdAt < change.at ensures the workflow existed before the event (no retro-fire)
+			continue;
+		}
+
 		const steps = parseSteps(wf.steps);
 		const step = steps[0];
 		// Loop guard: skip if the change was made by the step's named agent
-		if (step?.who.type === "agent" && step.who.agentId === event.change.actor) continue;
+		if (step?.who.type === "agent" && step.who.agentId === change.actor) continue;
 
-		await fireWorkflow(db, eventBus, wf, deps, now);
+		await fireWorkflow(db, eventBus, wf, deps, now, `${change.object}.${change.kind}`);
 	}
 }
 

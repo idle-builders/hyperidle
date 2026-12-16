@@ -17,11 +17,12 @@ describe("migrations bring a fresh database to the current schema", () => {
 			expect.arrayContaining([
 				"users",
 				"documents",
+				"follows",
 				"messages",
-				"subscriptions",
 				"tasks",
 				"teams",
 				"threads",
+				"workflows",
 			]),
 		);
 		expect(tableNames.length).toBeGreaterThanOrEqual(12);

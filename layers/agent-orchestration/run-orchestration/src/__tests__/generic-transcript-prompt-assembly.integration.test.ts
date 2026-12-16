@@ -2,10 +2,7 @@
  * `params.transcript` reaches the `## Conversation` prompt section (every
  * harness reads it from AGENTS.md/CLAUDE.md) and
  * `SessionConfig.requiredReturnActions`: a task-free session with a calling
- * thread resolves to `["send_message"]`; a subscription wake (no calling
- * thread to reply into) resolves to `["return_status"]` instead — it has no
- * work-output action and no place a forced message is guaranteed to belong,
- * and reports status with the self-check tool instead.
+ * thread resolves to `["send_message"]`.
  *
  * Uses `deps.onBeforeHarnessStart`'s abort return to observe the fully
  * assembled `SessionConfig` without spawning a real harness process.
@@ -71,34 +68,6 @@ describe("generic transcript delivery", () => {
 					manifestPath: "",
 				}),
 				assemblePrompt: async () => ({ assembledPrompt: "context", personaToolsTokens: 0 }),
-			},
-		};
-	}
-
-	/**
-	 * The subscription-bundle variant — the real production shape
-	 * (`resolveSubscriptionWakeRequest` bakes `contextBundle.kind:"subscription"`
-	 * whenever an `assembleSessionDocuments` dep is wired, which production
-	 * always does): `assembleSubscriptionPrompt`, not the task-free fallback
-	 * `assembleTaskFreePrompt`, composes the prompt. Echoes
-	 * `returnOrientation` straight into `assembledPrompt` so a test can
-	 * assert on it without re-implementing the real composer.
-	 */
-	function buildSubscriptionHarnessPorts(): SessionLifecyclePorts {
-		const base = buildHarnessPorts();
-		return {
-			...base,
-			contextAssembly: {
-				...base.contextAssembly,
-				assembleAgentContext: async () => ({ itemCount: 0, durationMs: 0, manifestPath: "" }),
-				assembleSubscriptionPrompt: async (input) => ({
-					assembledPrompt: [
-						"# Session Instructions",
-						"## Subscription",
-						input.returnOrientation ?? "",
-					].join("\n"),
-					personaToolsTokens: 0,
-				}),
 			},
 		};
 	}
@@ -267,88 +236,6 @@ describe("generic transcript delivery", () => {
 		await provisioner.run(deps, params, admitted);
 
 		expect(captured.sessionConfig?.requiredReturnActions).toEqual(["edit_task"]);
-	});
-
-	test("a subscription wake (task-free, no calling thread) gets requiredReturnActions:['return_status'], never send_message", async ({
-		db,
-		runnerDb,
-	}) => {
-		await seedAgent(db, "agent-subscription-wake-1");
-		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "au27-subscription-wake-"));
-		sandboxDirs.push(sandboxPath);
-		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
-
-		// A `requestContext` with no `taskId` runs Phase 6's task-free
-		// `assembleAgentContext` call (same branch the "no transcript"
-		// scenario below exercises for `sourceKind: "task"`) — allow it.
-		const ports = buildHarnessPorts({ allowContextAssembly: true });
-		const provisioner = createProvisioner(ports);
-		const captured: { sessionConfig?: SessionConfig } = {};
-		const deps = buildDeps(runnerDb, captured);
-
-		// The real shape a subscription's wake bakes: task-free, no calling
-		// thread at all (subscription-wake.ts never sets one — there is no
-		// thread to reply into), sourceKind "subscription".
-		const params = {
-			...baseParams("agent-subscription-wake-1"),
-			requestContext: {
-				requestId: "req-subscription-wake-1",
-				sourceKind: "subscription",
-				sourceId: "sub-1:change-1",
-				sourceCorrelation: { subscriptionId: "sub-1", changeId: "change-1" },
-			},
-		} as unknown as ProvisionSessionParams;
-
-		const admitted = await provisioner.admit(deps, params);
-		await provisioner.run(deps, params, admitted);
-
-		expect(captured.sessionConfig?.requiredReturnActions).toEqual(["return_status"]);
-		// The proactive prompt orientation, not just the reactive forced-return
-		// message — a subscription wake gets no calling-thread transcript to
-		// infer this from, so it has to be told up front. It reports status,
-		// never a forced message.
-		const prompt = captured.sessionConfig?.assembledPrompt ?? "";
-		expect(prompt).toContain("call `return_status`");
-		expect(prompt).not.toContain("call `send_message`");
-	});
-
-	test("a subscription wake WITH the real contextBundle also gets the return_status orientation (assembleSubscriptionPrompt, not the task-free fallback)", async ({
-		db,
-		runnerDb,
-	}) => {
-		await seedAgent(db, "agent-subscription-wake-2");
-		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "au27-subscription-wake-"));
-		sandboxDirs.push(sandboxPath);
-		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
-
-		const provisioner = createProvisioner(buildSubscriptionHarnessPorts());
-		const captured: { sessionConfig?: SessionConfig } = {};
-		const deps = buildDeps(runnerDb, captured);
-
-		const params = {
-			...baseParams("agent-subscription-wake-2"),
-			contextBundle: {
-				kind: "subscription",
-				subscription: { id: "sub-2", event: "task.changed", schedule: null },
-				prompt: "Edit the named document.",
-				change: null,
-				agent: { id: "agent-subscription-wake-2", name: "Builder", role: "builder" },
-				team: null,
-				documents: [],
-			},
-			requestContext: {
-				requestId: "req-subscription-wake-2",
-				sourceKind: "subscription",
-				sourceId: "sub-2:change-2",
-				sourceCorrelation: { subscriptionId: "sub-2", changeId: "change-2" },
-			},
-		} as unknown as ProvisionSessionParams;
-
-		const admitted = await provisioner.admit(deps, params);
-		await provisioner.run(deps, params, admitted);
-
-		expect(captured.sessionConfig?.requiredReturnActions).toEqual(["return_status"]);
-		expect(captured.sessionConfig?.assembledPrompt ?? "").toContain("call `return_status`");
 	});
 
 	test("a session with no transcript renders the original Correlation line, unchanged (no regression)", async ({

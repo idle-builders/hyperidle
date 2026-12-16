@@ -26,11 +26,7 @@ export const WorkflowFilterSchema = z
 		objectId: z.string().min(1).optional(),
 		state: z.enum(TASK_STATES).optional(),
 	})
-	.strict()
-	.refine(
-		(f) => f.state === undefined || f.objectId === undefined,
-		"A state filter applies to any task, not one specific object.",
-	);
+	.strict();
 export type WorkflowFilter = z.infer<typeof WorkflowFilterSchema>;
 
 export const WorkflowViewSchema = z.object({

@@ -5,6 +5,7 @@ import type {
 	Task,
 	UserRow,
 	UserView,
+	WorkflowView,
 } from "@hyperidle/domain-model";
 import { PERSON_REASONS } from "@hyperidle/domain-model";
 import { useEffect, useState } from "react";
@@ -28,6 +29,7 @@ import {
 	forWords,
 	type Job,
 	joinWords,
+	nextRunFromWorkflows,
 	type Pair,
 	personStand,
 	pluginName,
@@ -37,6 +39,7 @@ import {
 	sinceWords,
 	startedJobs,
 	startRows,
+	startRowsForAgent,
 	viewerMayTake,
 	waitingJobs,
 } from "./people-page";
@@ -561,6 +564,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const fileIds = [...view.documentIds.map((d) => d.id), ...promptIds];
 	const files = useAction("search_documents", { ids: fileIds }, ["documents"]);
 	const tree = useAction("search_documents", { inTree: true });
+	const agentWorkflows = useAction("search_workflows", agent ? { agentId: u.id } : {});
 	const [dialog, setDialog] = useState<DialogId | null>(null);
 	// A dialog asked for from elsewhere: the bell's "Change what you are told about" (start).
 	const asked = search.get("open");
@@ -646,6 +650,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 		title: (s.taskId && taskById.get(s.taskId)?.title) || "a conversation",
 		startedAt: s.startedAt ?? s.queuedAt ?? "",
 	}));
+	const workflows: readonly WorkflowView[] = agentWorkflows.data ?? [];
 	const stand = agent
 		? agentStand({
 				paused,
@@ -654,7 +659,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 				asking: tasks.filter(
 					(t) => t.ownerAgentId === u.id && (t.need === "input" || t.need === "stuck"),
 				).length,
-				nextRun: null,
+				nextRun: nextRunFromWorkflows(workflows),
 				now,
 			})
 		: personStand(waiting, isMe);
@@ -708,7 +713,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	];
 
 	// The box's lists.
-	const reasons = startRows(u.name, view.follows);
+	const reasons = agent ? startRowsForAgent(u.name, workflows) : startRows(u.name, view.follows);
 	const told = view.follows.filter((s) => s.objectId === null && s.event !== null);
 	const toldRows = [...told].sort(
 		(a, b) =>
@@ -1047,10 +1052,22 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 					}
 					onClose={close}
 					onSave={async (save) => {
-						const add = save.events.map((event: FollowEventName) => ({ event }));
-						const change = [...save.paused].map(([sid, p]) => ({ id: sid, paused: p }));
-						const r = await call("edit_user", { id: u.id, follows: { add, change } });
-						if (!r.ok) return after(r);
+						if (agent) {
+							// For agents, pause/unpause their workflows
+							const change = [...save.paused].map(([wid, p]) => ({ id: wid, paused: p }));
+							if (change.length === 0) {
+								reload();
+								close();
+								return null;
+							}
+							const r = await call("edit_workflow", { change });
+							if (!r.ok) return after(r);
+						} else {
+							const add = save.events.map((event: FollowEventName) => ({ event }));
+							const change = [...save.paused].map(([sid, p]) => ({ id: sid, paused: p }));
+							const r = await call("edit_user", { id: u.id, follows: { add, change } });
+							if (!r.ok) return after(r);
+						}
 						reload();
 						close();
 						return null;

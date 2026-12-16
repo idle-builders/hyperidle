@@ -7,12 +7,15 @@ import {
 	type EditWorkflowInput,
 	editWorkflow as editWorkflowDeclaration,
 	type Problem,
+	RUN_PROGRAMS,
 	type SearchWorkflowsInput,
 	searchWorkflows as searchWorkflowsDeclaration,
 	type WorkflowView,
 } from "@hyperidle/domain-model";
 import type { Action, ActionContext } from "./action-types.js";
 import { nextCronMatch, parseCron } from "./cron.js";
+import { isRunnableAgent } from "./runnable-agent.js";
+import { findUser } from "./user-store.js";
 import {
 	deleteWorkflow,
 	getWorkflow,
@@ -40,7 +43,32 @@ function nextRunAtFor(schedule: string, now: string): string | null {
 	}
 }
 
-function toView(row: Omit<NewWorkflow, "steps"> & { steps: string; id: string }): WorkflowView {
+function validateCron(schedule: string): string | null {
+	try {
+		parseCron(schedule);
+		return null;
+	} catch (err) {
+		return err instanceof Error ? err.message : "Invalid cron expression";
+	}
+}
+
+/** Reject a state filter on non-task events (state only makes sense for task.created/task.changed). */
+function validateFilter(
+	filter: { objectId?: string; state?: string } | undefined,
+	event: string | undefined,
+): string | null {
+	if (!filter?.state) return null;
+	const taskEvents = new Set(["task.created", "task.changed"]);
+	if (!(event && taskEvents.has(event))) {
+		return "A state filter is only valid with task.created or task.changed events.";
+	}
+	return null;
+}
+
+function toView(
+	row: Omit<NewWorkflow, "steps"> & { steps: string; id: string },
+	documentId?: string | null,
+): WorkflowView {
 	let steps: WorkflowView["steps"] = [];
 	try {
 		steps = JSON.parse(row.steps) as WorkflowView["steps"];
@@ -65,8 +93,17 @@ function toView(row: Omit<NewWorkflow, "steps"> & { steps: string; id: string })
 		paused: row.paused ?? false,
 		nextRunAt: row.nextRunAt ?? null,
 		steps,
-		documentId: null, // Phase A: prompt documents not yet wired to workflow views
+		documentId: documentId ?? null,
 	};
+}
+
+/** Check whether the actor is in the given team (or is an org-wide user in no team). */
+async function actorInTeam(ctx: ActionContext, teamId: string): Promise<boolean> {
+	if (ctx.internal) return true; // system calls bypass team check
+	const actor = await findUser(ctx.db, { id: ctx.actor });
+	if (!actor) return false;
+	if (actor.teamIds.length === 0) return true; // org-wide user reaches all teams
+	return actor.teamIds.includes(teamId);
 }
 
 async function searchWorkflowsRun(
@@ -75,9 +112,11 @@ async function searchWorkflowsRun(
 ): Promise<Result<WorkflowView[]>> {
 	const rows = await listWorkflows(ctx.db, {
 		ids: input.ids,
-		teamId: input.teamIds?.[0], // simplest: single-team filter
+		// Filter by each named team; apply all — if multiple, return union across queries
+		...(input.teamIds?.length ? { teamIds: input.teamIds } : {}),
+		agentId: input.agentId,
 	});
-	return { ok: true, data: rows.map(toView) };
+	return { ok: true, data: rows.map((r) => toView(r)) };
 }
 
 async function editWorkflowRun(
@@ -89,7 +128,6 @@ async function editWorkflowRun(
 	const results: WorkflowView[] = [];
 
 	for (const add of input.add ?? []) {
-		const id = crypto.randomUUID();
 		if (add.event === undefined && add.schedule === undefined) {
 			return problem("trigger_required", "A workflow needs either an event or a schedule.", "add");
 		}
@@ -100,6 +138,43 @@ async function editWorkflowRun(
 				"add",
 			);
 		}
+		// Team boundary check
+		if (!(await actorInTeam(ctx, add.teamId))) {
+			return problem("forbidden", "You are not in this team.", "teamId");
+		}
+		// Schedule validation
+		if (add.schedule !== undefined) {
+			const cronErr = validateCron(add.schedule);
+			if (cronErr) return problem("invalid_schedule", cronErr, "schedule");
+		}
+		// Filter validation: state only with task events
+		const filterErr = validateFilter(add.filter, add.event);
+		if (filterErr) return problem("invalid_filter", filterErr, "filter");
+		// Step validation: program known, agent exists and runnable
+		const step = add.steps[0];
+		if (!step) return problem("steps_required", "A workflow needs exactly one step.", "steps");
+		if (step.who.type === "program") {
+			const known = Object.keys(RUN_PROGRAMS) as string[];
+			if (!known.includes(step.who.program)) {
+				return problem(
+					"unknown_program",
+					`Unknown program '${step.who.program}'. Valid: ${known.join(", ")}.`,
+					"steps",
+				);
+			}
+		} else {
+			const agent = await findUser(ctx.db, { id: step.who.agentId });
+			if (!agent)
+				return problem("agent_not_found", `Agent '${step.who.agentId}' not found.`, "steps");
+			if (!isRunnableAgent(agent))
+				return problem(
+					"agent_not_runnable",
+					`Agent '${step.who.agentId}' is not runnable.`,
+					"steps",
+				);
+		}
+
+		const id = crypto.randomUUID();
 		const nextRunAt = add.schedule ? nextRunAtFor(add.schedule, now) : null;
 		const row: NewWorkflow = {
 			id,
@@ -122,6 +197,43 @@ async function editWorkflowRun(
 		const existing = await getWorkflow(ctx.db, change.id);
 		if (!existing) {
 			return problem("not_found", `No workflow '${change.id}'.`, "change");
+		}
+		// Team boundary check for edit
+		if (!(await actorInTeam(ctx, existing.teamId))) {
+			return problem("forbidden", "You are not in this team.", "change");
+		}
+		if (change.schedule !== undefined) {
+			const cronErr = validateCron(change.schedule);
+			if (cronErr) return problem("invalid_schedule", cronErr, "schedule");
+		}
+		const eventForFilter = change.event ?? existing.event ?? undefined;
+		if (change.filter !== undefined) {
+			const filterErr = validateFilter(change.filter ?? undefined, eventForFilter ?? undefined);
+			if (filterErr) return problem("invalid_filter", filterErr, "filter");
+		}
+		if (change.steps !== undefined) {
+			const step = change.steps[0];
+			if (!step) return problem("steps_required", "A workflow needs exactly one step.", "steps");
+			if (step.who.type === "program") {
+				const known = Object.keys(RUN_PROGRAMS) as string[];
+				if (!known.includes(step.who.program)) {
+					return problem(
+						"unknown_program",
+						`Unknown program '${step.who.program}'. Valid: ${known.join(", ")}.`,
+						"steps",
+					);
+				}
+			} else {
+				const agent = await findUser(ctx.db, { id: step.who.agentId });
+				if (!agent)
+					return problem("agent_not_found", `Agent '${step.who.agentId}' not found.`, "steps");
+				if (!isRunnableAgent(agent))
+					return problem(
+						"agent_not_runnable",
+						`Agent '${step.who.agentId}' is not runnable.`,
+						"steps",
+					);
+			}
 		}
 		const patch: Parameters<typeof updateWorkflow>[2] = { updatedAt: now };
 		if (change.name !== undefined) patch.name = change.name;

@@ -7,6 +7,7 @@ import type {
 	TASK_ACTIONS,
 	THREAD_ACTIONS,
 	USER_ACTIONS,
+	WORKFLOW_ACTIONS,
 } from "@hyperidle/domain-model";
 
 /** Every action the server runs at `POST /api/actions/<name>`, by name. */
@@ -15,7 +16,8 @@ type Actions = typeof THREAD_ACTIONS &
 	typeof DOCUMENT_ACTIONS &
 	typeof USER_ACTIONS &
 	typeof PLATFORM_ACTIONS &
-	typeof SESSION_ACTIONS;
+	typeof SESSION_ACTIONS &
+	typeof WORKFLOW_ACTIONS;
 export type ActionName = keyof Actions;
 type Parts<D> = D extends ActionDeclaration<infer I, infer O> ? { input: I; output: O } : never;
 export type InputOf<N extends ActionName> = Parts<Actions[N]>["input"];

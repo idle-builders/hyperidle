@@ -10,11 +10,14 @@ export type NewWorkflowRow = NewWorkflow;
 export interface WorkflowsFilter {
 	readonly ids?: readonly string[];
 	readonly teamId?: string;
+	/** Filter by any of these team ids — union across teams. */
+	readonly teamIds?: readonly string[];
+	/** Filter to workflows whose only step names this agent. Applied in-memory (steps is JSON). */
 	readonly agentId?: string;
 	readonly paused?: boolean;
 }
 
-export function listWorkflows(
+export async function listWorkflows(
 	db: HyperIdleDb,
 	filter: WorkflowsFilter = {},
 ): Promise<Array<typeof workflows.$inferSelect>> {
@@ -22,11 +25,29 @@ export function listWorkflows(
 	const preds = [];
 	if (filter.ids !== undefined) preds.push(inArray(workflows.id, Array.from(filter.ids)));
 	if (filter.teamId !== undefined) preds.push(eq(workflows.teamId, filter.teamId));
+	if (filter.teamIds !== undefined && filter.teamIds.length > 0) {
+		preds.push(inArray(workflows.teamId, Array.from(filter.teamIds)));
+	}
 	if (filter.paused !== undefined) preds.push(eq(workflows.paused, filter.paused));
-	return db
+	const rows = await db
 		.select()
 		.from(workflows)
 		.where(preds.length > 0 ? and(...preds) : undefined);
+	if (!filter.agentId) return rows;
+	// @lore: agentId is inside JSON steps — filter in-memory rather than a JSON SQL expression
+	const agentId = filter.agentId;
+	return rows.filter((row) => {
+		try {
+			const steps = JSON.parse(row.steps) as Array<{
+				who: { type: string; agentId?: string };
+			}>;
+			return (
+				steps.length === 1 && steps[0]?.who.type === "agent" && steps[0].who.agentId === agentId
+			);
+		} catch {
+			return false;
+		}
+	});
 }
 
 export async function getWorkflow(

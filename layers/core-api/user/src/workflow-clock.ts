@@ -57,24 +57,7 @@ async function fireSchedule(
 	const step = steps[0];
 	if (!step) return;
 
-	const now = new Date().toISOString();
-	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
-	const result = await deps.editTask(ctx, {
-		add: [
-			{
-				title: wf.name,
-				teamId: wf.teamId,
-				...(step.who.type === "agent" ? { assignTo: step.who.agentId } : {}),
-			},
-		],
-	});
-	if (!result.ok) {
-		logger.error("workflow clock: edit_task failed", {
-			workflowId: wf.id,
-			problems: result.problems,
-		});
-	}
-
+	// @lore: advance next_run_at BEFORE firing so a restart or two clocks can't double-fire
 	const nowDate = new Date();
 	let nextRunAt: string | null;
 	try {
@@ -83,6 +66,25 @@ async function fireSchedule(
 		nextRunAt = null;
 	}
 	await updateWorkflow(db, wf.id, { nextRunAt, updatedAt: nowDate.toISOString() });
+
+	const now = nowDate.toISOString();
+	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
+	const description = `Scheduled: ${wf.schedule}`;
+	const result = await deps.editTask(ctx, {
+		title: wf.name,
+		teamId: wf.teamId,
+		description,
+		state: "accepted",
+		...(step.who.type === "program"
+			? { startRun: true, program: step.who.program }
+			: { ownerAgentId: step.who.agentId }),
+	});
+	if (!result.ok) {
+		logger.error("workflow clock: edit_task failed", {
+			workflowId: wf.id,
+			problems: result.problems,
+		});
+	}
 }
 
 async function tick(db: HyperIdleDb, eventBus: EventBus, deps: WorkflowClockDeps): Promise<void> {

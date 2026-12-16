@@ -103,6 +103,8 @@ export interface NewPlatformWorkflow {
 	readonly agentId: string;
 	readonly event: string | null;
 	readonly schedule: string | null;
+	/** Serialized JSON filter string; null means no filter. */
+	readonly filter: string | null;
 	readonly createdAt: string;
 }
 
@@ -712,6 +714,7 @@ async function installRun(
 					agentId: agentDbId,
 					event: workflowSpec.event,
 					schedule: workflowSpec.schedule,
+					filter: workflowSpec.filter,
 					createdAt: installTs,
 				},
 				{ onConflictDoNothing: true },

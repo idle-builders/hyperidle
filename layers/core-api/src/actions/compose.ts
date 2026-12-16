@@ -394,7 +394,7 @@ function buildPlatformActionsDeps(
 						paused: false,
 						nextRunAt,
 						steps: JSON.stringify([{ who: { type: "agent", agentId: values.agentId } }]),
-						filter: null,
+						filter: values.filter,
 						createdAt: values.createdAt,
 						updatedAt: values.createdAt,
 					},

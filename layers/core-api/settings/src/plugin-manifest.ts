@@ -103,6 +103,8 @@ export interface ParsedPluginWorkflow {
 	readonly event: string | null;
 	readonly schedule: string | null;
 	readonly prompt: string | null;
+	/** Serialized JSON filter for event workflows; null means no filter. */
+	readonly filter: string | null;
 }
 
 // An MCP server from the plugin's mcp.json. ${PLUGIN_ROOT} and ${PLUGIN_DATA} expanded at session materialisation time.
@@ -467,6 +469,16 @@ function parsePluginWorkflow(
 		});
 		return null;
 	}
+	// Parse optional filter — only valid for event workflows; ignore for schedule
+	let filter: string | null = null;
+	if (
+		event !== null &&
+		typeof obj.filter === "object" &&
+		obj.filter !== null &&
+		!Array.isArray(obj.filter)
+	) {
+		filter = JSON.stringify(obj.filter);
+	}
 	return {
 		id: obj.id,
 		name: obj.name,
@@ -474,5 +486,6 @@ function parsePluginWorkflow(
 		event,
 		schedule,
 		prompt: typeof obj.prompt === "string" ? obj.prompt : null,
+		filter,
 	};
 }
