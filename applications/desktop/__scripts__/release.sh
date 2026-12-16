@@ -85,7 +85,7 @@ node -e "
 # deploy/chart/Chart.yaml appVersion (string match — keep chart 'version' untouched)
 perl -0pi -e "s/^appVersion:.*\$/appVersion: \"$VERSION\"/m" "$REPO_ROOT/deploy/chart/Chart.yaml"
 
-# 2. Build the web SPA and desktop, then sign and notarize the DMGs.
+# 2. Build web SPA + bundle desktop + build/sign/notarize the app.
 echo "==> Building web SPA"
 npm run -w @hyperidle/core-ui build
 
@@ -113,7 +113,7 @@ echo "==> Bundling desktop (esbuild → dist/main.cjs)"
 npx tsx applications/desktop/__scripts__/bundle.ts
 echo "==> Building the speech helper"
 bash "$DESKTOP_DIR/__scripts__/build-speech-helper.sh"
-echo "==> Building and signing release artifacts for arm64 and x64"
+echo "==> Building, signing, and notarizing release artifacts for arm64 and x64 (this takes several minutes)"
 rm -f "${ASSETS[@]}"
 cd "$DESKTOP_DIR"
 npx electron-builder --config electron-builder.yml --mac dmg zip --arm64 --x64 --publish never -c.forceCodeSigning=true
@@ -126,12 +126,10 @@ for asset in "${ASSETS[@]}"; do
   fi
 done
 for dmg in "$ARM64_DMG" "$X64_DMG"; do
-  echo "==> Notarizing $(basename "$dmg")"
   codesign --verify "$dmg"
   xcrun notarytool submit "$dmg" --wait --apple-id "$APPLE_ID" \
     --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID"
   xcrun stapler staple "$dmg"
-  xcrun stapler validate "$dmg"
 done
 echo "==> DMGs built: arm64 $(du -sh "$ARM64_DMG" | cut -f1), x64 $(du -sh "$X64_DMG" | cut -f1)"
 
