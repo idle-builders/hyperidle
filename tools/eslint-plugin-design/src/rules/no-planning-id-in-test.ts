@@ -7,12 +7,10 @@
  * (`AG4`, `AM5-T8`, `BA9b`, a task id `T-abc123`) points at a document that
  * moves or disappears; the behavior it names does not.
  *
- * Detection is anchored to the START of the filename (minus its test suffix)
- * or the START of a title string — a planning id shows up as a prefix
- * ("AG4 — parentPathFor", "AM5-T8-block-anchor.test.ts"), never buried mid
- * sentence, so anchoring avoids flagging ordinary prose that happens to
- * contain a letter+digit pair (e.g. "a11y", "oauth2" — lowercase, not matched;
- * a capitalized id only fires at position zero).
+ * A bare id is matched only at the START of a filename or title ("AG4 — …"), so prose with a
+ * letter+digit pair ("a11y", "oauth2") is not flagged. Labels that read as plan references wherever
+ * they sit are matched anywhere in a title: an id in parentheses ("… (S1)"), a "case 3 —" prefix,
+ * or a single-letter scenario prefix ("A: …").
  */
 
 import { basename } from "node:path";
@@ -26,8 +24,15 @@ const TEST_SUFFIX = /\.(test|spec)\.tsx?$/;
 // task id (T-<6 lowercase alnum>).
 const PLANNING_ID = /^(?:[A-Z]{1,2}\d{1,3}[a-z]?(?:-[A-Z]?\d+[a-z]?)?|T-[0-9a-z]{6})\b/;
 
+const PLANNING_LABEL_IN_TITLE =
+	/\((?:[A-Z]{1,2}\d{1,3}[a-z]?|T-[0-9a-z]{6})\)|^case \d+[a-z]?\b|^[A-Z]: /;
+
 function startsWithPlanningId(text: string): boolean {
 	return PLANNING_ID.test(text);
+}
+
+function titleHasPlanningLabel(text: string): boolean {
+	return startsWithPlanningId(text) || PLANNING_LABEL_IN_TITLE.test(text);
 }
 
 export const noPlanningIdInTest: Rule.RuleModule = createRule({
@@ -35,14 +40,14 @@ export const noPlanningIdInTest: Rule.RuleModule = createRule({
 		type: "problem",
 		docs: {
 			description:
-				"Forbid a track/work-item id as the file name or as the start of a describe/test/it title.",
+				"Forbid a track/work-item id or plan label in a test file name or describe/test/it title.",
 		},
 		schema: [],
 		messages: {
 			filename:
 				"Test file name '{{name}}' starts with a planning id. Name the file after the behavior it tests, not the workpackage that asked for it.",
 			title:
-				"Title '{{title}}' starts with a planning id. Say the behavior — planning labels belong in idle tasks, not test names (testing.md § Structure).",
+				"Title '{{title}}' carries a planning label. Say the behavior — planning labels belong in idle tasks, not test names (testing.md § Structure).",
 		},
 	},
 	create(context) {
@@ -60,7 +65,7 @@ export const noPlanningIdInTest: Rule.RuleModule = createRule({
 				if (!["describe", "test", "it"].includes(callee.name)) return;
 				const first = node.arguments[0];
 				if (first?.type !== "Literal" || typeof first.value !== "string") return;
-				if (startsWithPlanningId(first.value)) {
+				if (titleHasPlanningLabel(first.value)) {
 					context.report({ node: first, messageId: "title", data: { title: first.value } });
 				}
 			},
