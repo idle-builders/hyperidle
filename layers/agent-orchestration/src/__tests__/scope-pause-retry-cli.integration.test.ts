@@ -178,6 +178,7 @@ async function seedRequest(runnerDb: RunnerDb, id: string, agentId: string, crea
 		streamId: `task:cli-fire-${id}`,
 		agentId,
 		teamId: TEAM,
+		taskId: id,
 		promptMode: "task",
 		idempotencyKey: id,
 		sourceCorrelationJson: JSON.stringify({ taskId: id, teamId: TEAM }),

@@ -197,7 +197,7 @@ export const taskDispatchAttempts = pgTable(
 /**
  * the event log the action mechanism writes to, once per touched
  * object, in the same transaction as the write. Not an audit control and
- * adds no gate — the source for subscriptions and the UI stream. `before`/`after` hold only the fields that
+ * adds no gate — the source for follows, workflows and the UI stream. `before`/`after` hold only the fields that
  * differ (plus `id`), not the whole row.
  */
 export const changes = pgTable(
@@ -494,7 +494,7 @@ export const documents = pgTable(
 		// position. Non-partial (unlike doc_parent_slot_uq below) — the tree
 		// read walks ordinary children just as often as it resolves a named slot.
 		index("doc_parent_position_idx").on(table.parentKind, table.parentId, table.position),
-		// One document per named slot per parent — a subscription's prompt, an
+		// One document per named slot per parent — a workflow's prompt, an
 		// agent's identity. `slot <> 'ordinary'` leaves a parent free to hold
 		// many ordinary children (the nested-document tree), and Postgres
 		// treats NULLs as distinct by default, so unparented rows never collide.

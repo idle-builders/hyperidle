@@ -10,7 +10,7 @@ export type UserKind = (typeof USER_KINDS)[number];
 export const USER_STATUSES = ["active", "idle", "inactive", "retired"] as const;
 export type UserStatus = (typeof USER_STATUSES)[number];
 
-// Nine object events — vocabulary for subscriptions and edit_user's event field; event-bus/events.ts mirrors these as EVENT_TYPES members.
+// Nine object events — vocabulary for follows, workflows and edit_user's event field; event-bus/events.ts mirrors these as EVENT_TYPES members.
 export const OBJECT_EVENTS = [
 	"task.created",
 	"task.changed",
@@ -25,7 +25,7 @@ export const OBJECT_EVENTS = [
 export type ObjectEventName = (typeof OBJECT_EVENTS)[number];
 
 /**
- * What tells a person something, in their own words — each a subscription of theirs, fired by the
+ * What tells a person something, in their own words — each a follow of theirs, fired by the
  * object event it reads: a review raised for them, a message naming them, a task they started
  * ending done or stuck, and a change to something they follow (their one-object follows are heard
  * only while this one is on).

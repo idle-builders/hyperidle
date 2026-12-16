@@ -160,9 +160,9 @@ export function agentItemId(
 	return `pa_${sha256(`plugin-agent\0${pluginId}\0${localId}\0${scopeKind}\0${scopeId}`).slice(0, 24)}`;
 }
 
-// Stable DB id for a plugin-declared subscription. Same scope guarantee as agentItemId.
+// Stable DB id for a plugin-declared workflow. Same scope guarantee as agentItemId.
 // @lore: hash input literal stays "plugin-routine\0..." unchanged — an existing install's id must not churn on reinstall
-export function subscriptionItemId(
+export function workflowItemId(
 	pluginId: string,
 	localId: string,
 	scopeKind: string,

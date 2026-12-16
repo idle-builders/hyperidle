@@ -142,7 +142,7 @@ describe("retention reaper — individual owning-service sweeps", () => {
 			await db.insert(inbox).values({
 				id,
 				key: id,
-				reason: "subscription",
+				reason: "task_run",
 				createdAt: changeAt,
 				userId: agentId,
 				changeId: change.id,

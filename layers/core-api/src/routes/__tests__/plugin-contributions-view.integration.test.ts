@@ -111,7 +111,7 @@ describe("a plugin's contributions view lists what it contributed", () => {
 		// One agent (the Document Librarian), three workflows, and documents for
 		// the three skills plus each workflow's prompt document.
 		expect(byKind.get("agent"), "its agent must appear").toBe(1);
-		expect(byKind.get("subscription"), "its three workflows must appear").toBe(3);
+		expect(byKind.get("workflow"), "its three workflows must appear").toBe(3);
 		expect(byKind.get("document") ?? 0, "its skills must appear").toBeGreaterThanOrEqual(3);
 	});
 

@@ -193,7 +193,7 @@ describe("the demo world tells the design's story", () => {
 		expect(runs.map((r) => r.state)).toEqual([...Array(12).fill("done"), "proposed"]);
 		const monday = await rows<{ schedule: string; paused: boolean }>(
 			db,
-			"SELECT s.schedule, s.paused FROM subscriptions s JOIN users u ON u.id = s.user_id WHERE u.name = 'Growth'",
+			"SELECT w.schedule, w.paused FROM workflows w, users u WHERE w.steps LIKE '%\"agentId\":\"' || u.id || '\"%' AND u.name = 'Growth'",
 		);
 		expect(monday).toEqual([{ schedule: "0 7 * * 1", paused: false }]);
 	});
@@ -293,7 +293,8 @@ describe("the demo world tells the design's story", () => {
 			"threads",
 			"messages",
 			"documents",
-			"subscriptions",
+			"workflows",
+			"follows",
 			"inbox",
 			"plugins",
 			"plugin_contributions",

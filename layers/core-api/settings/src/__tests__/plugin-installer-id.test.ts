@@ -1,6 +1,6 @@
 /**
  * Pins the stable DB ids minted by skillItemId, agentItemId, and
- * subscriptionItemId for team-scoped installs. These ids are stored in the
+ * workflowItemId for team-scoped installs. These ids are stored in the
  * DB and must not change — a churn would create duplicates on reinstall.
  */
 

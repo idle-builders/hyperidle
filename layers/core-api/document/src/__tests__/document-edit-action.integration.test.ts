@@ -118,12 +118,12 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 	test("forbidden_parent_kind: a non-internal caller may not name a workflow parent", async ({
 		db,
 	}) => {
-		await seedUser(db, "writer-d2-subscription-1", { kind: "ai" });
-		const result = await editAction(writeDeps()).run(ctxFor(db, "writer-d2-subscription-1"), {
+		await seedUser(db, "writer-d2-workflow-1", { kind: "ai" });
+		const result = await editAction(writeDeps()).run(ctxFor(db, "writer-d2-workflow-1"), {
 			as: "document",
 			title: "Prompt body",
 			body: "x",
-			parent: { kind: "workflow", id: "no-such-subscription" },
+			parent: { kind: "workflow", id: "no-such-workflow" },
 		});
 		expect(result.ok).toBe(false);
 		if (result.ok) throw new Error("expected a refusal");
@@ -148,17 +148,17 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 	test("parent_not_found — a workflow parent that does not exist, on the internal path", async ({
 		db,
 	}) => {
-		await seedUser(db, "writer-d2-subscription-2", { kind: "ai" });
+		await seedUser(db, "writer-d2-workflow-2", { kind: "ai" });
 		const deps = writeDeps({
 			systemParentExists: async (_exec, _kind, _id) => false,
 		});
 		const result = await editAction(deps).run(
-			ctxFor(db, "writer-d2-subscription-2", { internal: true }),
+			ctxFor(db, "writer-d2-workflow-2", { internal: true }),
 			{
 				as: "document",
 				title: "Prompt body",
 				body: "x",
-				parent: { kind: "workflow", id: "no-such-subscription" },
+				parent: { kind: "workflow", id: "no-such-workflow" },
 			},
 		);
 		expect(result.ok).toBe(false);
@@ -266,7 +266,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 			title: "The prompt",
 			body: "x",
 			slot: "prompt",
-			parent: { kind: "workflow", id: "subscription-d5-1" },
+			parent: { kind: "workflow", id: "workflow-d5-1" },
 		});
 		expect(first.ok).toBe(true);
 
@@ -275,7 +275,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 			title: "A second prompt",
 			body: "y",
 			slot: "prompt",
-			parent: { kind: "workflow", id: "subscription-d5-1" },
+			parent: { kind: "workflow", id: "workflow-d5-1" },
 		});
 		expect(second.ok).toBe(false);
 		if (second.ok) throw new Error("expected a refusal");
@@ -346,14 +346,14 @@ describe("edit_document — the combined cases", () => {
 			title: "The prompt",
 			body: "x",
 			slot: "prompt",
-			parent: { kind: "workflow", id: "subscription-case2-1" },
+			parent: { kind: "workflow", id: "workflow-case2-1" },
 		});
 		expect(prompt.ok).toBe(true);
 		if (!prompt.ok) throw new Error("expected success");
 
 		const moved = await edit.run(ctx, {
 			id: prompt.data.document.id,
-			parent: { kind: "workflow", id: "subscription-case2-2" },
+			parent: { kind: "workflow", id: "workflow-case2-2" },
 		});
 		expect(moved.ok).toBe(false);
 		if (moved.ok) throw new Error("expected a refusal");

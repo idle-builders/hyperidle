@@ -180,7 +180,7 @@ describe("edit_user — a person in several teams, an agent in one", () => {
 	});
 });
 
-describe("edit_user — an agent created with identity and subscriptions in one call", () => {
+describe("edit_user — an agent created with its identity in one call", () => {
 	test("the create succeeds and every piece lands", async ({ db }) => {
 		await seedFounder(db);
 		const deps = buildDeps();
@@ -201,13 +201,10 @@ describe("edit_user — an agent created with identity and subscriptions in one 
 			teams: ["Gamma"],
 			status: "active",
 			identity: "You catalogue things.",
-			follows: { add: [{ event: "task.changed" }] },
 		});
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 
-		expect(result.data.follows).toHaveLength(1);
-		expect(result.data.follows[0]?.event).toBe("task.changed");
 		expect(result.data.documentIds.some((d) => d.slot === "agent_file")).toBe(true);
 	});
 });
@@ -297,33 +294,18 @@ describe("edit_user — retire archives the identity", () => {
 	});
 });
 
-describe("edit_user — a subscription prompt document parented to the subscription", () => {
-	test("the prompt document is parented to the subscription, in the agent's own scope", async ({
-		db,
-	}) => {
+describe("edit_user — an agent cannot be made with a follow", () => {
+	test("the create is refused: follows belong to people", async ({ db }) => {
 		await seedFounder(db);
-		const deps = buildDeps();
-		const { editUser } = actionsFor(deps);
-		const owner = await editUser(ctxFor(db, "u-founder"), {
-			kind: "human",
-			name: "Owner",
-			teams: ["Zeta"],
-		});
-		expect(owner.ok).toBe(true);
-		if (!owner.ok) return;
-		const ownerId = owner.data.user?.id as string;
-
-		const agent = await editUser(ctxFor(db, ownerId), {
+		const { editUser } = actionsFor(buildDeps());
+		const agent = await editUser(ctxFor(db, "u-founder"), {
 			kind: "ai",
 			name: "Watcher",
-			ownerUserId: ownerId,
+			ownerUserId: "u-founder",
 			teams: ["Zeta"],
 			follows: { add: [{ event: "task.changed" }] },
 		});
-		expect(agent.ok).toBe(true);
-		if (!agent.ok) return;
-		expect(agent.data.follows).toHaveLength(1);
-		expect(agent.data.follows[0]?.event).toBe("task.changed");
+		expect(agent.ok ? null : agent.problems[0]?.code).toBe("person_only");
 	});
 });
 

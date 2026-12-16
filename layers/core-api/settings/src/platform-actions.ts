@@ -53,7 +53,7 @@ import {
 	type PluginSource,
 	removePlugin,
 	skillItemId,
-	subscriptionItemId,
+	workflowItemId,
 } from "./plugin-installer.js";
 import { type PluginManifest, parseMcpJson, parsePluginManifest } from "./plugin-manifest.js";
 
@@ -94,7 +94,7 @@ type EditDocumentRunFn = (
 
 /**
  * A plugin's own workflow trigger, as `edit_plugin` writes it: exactly
- * one of `event`/`schedule` (`subscriptions_trigger_ck`, migration 0088).
+ * one of `event`/`schedule` (`workflows_trigger_ck`).
  */
 export interface NewPlatformWorkflow {
 	readonly id: string;
@@ -234,7 +234,7 @@ function problem(code: string, message: string, path?: string): { ok: false; pro
 
 // ---------------------------------------------------------------------------
 // One document a plugin contributes — a skill, an agent's identity, or a
-// subscription's prompt — before it is written.
+// workflow's prompt — before it is written.
 // ---------------------------------------------------------------------------
 
 interface ContributedDocumentSpec {
@@ -407,7 +407,7 @@ async function describeContributions(
 
 /**
  * The plugin's own version of a contributed document, read off disk. Every
- * contributed document kind (skill, agent identity, subscription prompt) needs
+ * contributed document kind (skill, agent identity, workflow prompt) needs
  * its own branch here.
  */
 function readPluginDocumentSource(
@@ -429,8 +429,8 @@ function readPluginDocumentSource(
 			if (`ki_af_${agentDbId}` === documentId) return agent.identity;
 		}
 		for (const workflow of parsed.manifest.workflows) {
-			const subscriptionDbId = subscriptionItemId(pluginName, workflow.id, scopeKind, scopeId);
-			if (`ki_rp_${subscriptionDbId}` === documentId) return workflow.prompt ?? null;
+			const workflowDbId = workflowItemId(pluginName, workflow.id, scopeKind, scopeId);
+			if (`ki_rp_${workflowDbId}` === documentId) return workflow.prompt ?? null;
 		}
 	}
 	return null;
@@ -465,7 +465,7 @@ async function restoreAgentOrReason(
 		return true;
 	}
 	const workflow = parsed.manifest.workflows.find(
-		(r) => subscriptionItemId(plugin.name, r.id, scopeKind, scopeId) === entityId,
+		(r) => workflowItemId(plugin.name, r.id, scopeKind, scopeId) === entityId,
 	);
 	if (!workflow) return false;
 	await deps.workflows.restore(ctx.db, entityId, {
@@ -663,16 +663,16 @@ async function installRun(
 	}
 
 	for (const workflowSpec of workflows) {
-		const subscriptionDbId = subscriptionItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
-		workflowIds.push(subscriptionDbId);
+		const workflowDbId = workflowItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
+		workflowIds.push(workflowDbId);
 		if (workflowSpec.prompt) {
 			documentSpecs.push({
-				id: `ki_rp_${subscriptionDbId}`,
+				id: `ki_rp_${workflowDbId}`,
 				title: workflowSpec.name || "Workflow",
 				body: workflowSpec.prompt,
 				slot: "prompt",
 				parentKind: "workflow",
-				parentId: subscriptionDbId,
+				parentId: workflowDbId,
 				scopeKind: scopeKind as ScopeKind,
 				scopeId,
 			});
@@ -703,12 +703,12 @@ async function installRun(
 		}
 
 		for (const workflowSpec of workflows) {
-			const subscriptionDbId = subscriptionItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
+			const workflowDbId = workflowItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
 			const agentDbId = agentItemId(plugin.name, workflowSpec.agentId, scopeKind, scopeId);
 			await deps.workflows.insert(
 				tx,
 				{
-					id: subscriptionDbId,
+					id: workflowDbId,
 					teamId: scopeId,
 					name: workflowSpec.name,
 					agentId: agentDbId,

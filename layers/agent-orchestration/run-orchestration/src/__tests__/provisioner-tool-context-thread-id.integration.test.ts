@@ -132,7 +132,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
 
 		const params: ProvisionSessionParams = {
-			taskId: null,
+			taskId: "sub-thread-ctx-2",
 			agentId: "agent-thread-ctx-2",
 			productId: "task-free",
 			agentConfig: {

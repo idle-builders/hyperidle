@@ -2,7 +2,7 @@
  * `search_workflows` / `edit_workflow` — the user module's workflow action list.
  * Declared in `framework/domain-model/src/actions/workflow.ts`.
  */
-import type { NewWorkflow } from "@hyperidle/db";
+import type { NewWorkflow, WriteExecutor } from "@hyperidle/db";
 import {
 	type EditWorkflowInput,
 	editWorkflow as editWorkflowDeclaration,
@@ -32,6 +32,13 @@ import {
 export interface WorkflowActionsDeps {
 	readonly editDocument: EditDocumentRunFn;
 	readonly searchDocuments: SearchDocumentsRunFn;
+	readonly onPluginPartEdited: (
+		exec: WriteExecutor,
+		kind: "agent" | "workflow",
+		entityId: string,
+		actor: string,
+		at: string,
+	) => Promise<void>;
 }
 
 type Result<T> = { ok: true; data: T } | { ok: false; problems: Problem[] };
@@ -316,6 +323,7 @@ async function editWorkflowRun(
 			patch.nextRunAt = nextRunAtFor(change.schedule, now);
 		}
 		await updateWorkflow(ctx.db, change.id, patch);
+		await deps.onPluginPartEdited(ctx.db, "workflow", change.id, ctx.actor, now);
 
 		// Update or create prompt doc if provided
 		let documentId: string | null = null;

@@ -151,7 +151,7 @@ describe("session_not_returned carries callingThreadId", () => {
 		};
 
 		const params: ProvisionSessionParams = {
-			taskId: null,
+			taskId: "sub-not-returned-2",
 			agentId: "agent-not-returned-2",
 			productId: "task-free",
 			agentConfig: {

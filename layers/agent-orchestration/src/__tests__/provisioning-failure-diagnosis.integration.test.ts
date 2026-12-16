@@ -53,6 +53,7 @@ async function seed(db: HyperIdleDb, runnerDb: RunnerDb): Promise<void> {
 		streamId: `task:${TASK_FIRE_ID}`,
 		agentId: AGENT_ID,
 		teamId: TEAM_ID,
+		taskId: "task-provdiag",
 		promptMode: "task",
 		idempotencyKey: `task:${TASK_FIRE_ID}`,
 		sourceCorrelationJson: JSON.stringify({

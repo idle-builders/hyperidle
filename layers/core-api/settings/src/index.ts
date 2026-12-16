@@ -38,7 +38,7 @@ export {
 	listInstalledPlugins,
 	removePlugin,
 	skillItemId,
-	subscriptionItemId,
+	workflowItemId,
 } from "./plugin-installer.js";
 // -- plugin manifest parsing --
 export type {

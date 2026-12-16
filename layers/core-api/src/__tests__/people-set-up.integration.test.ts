@@ -99,7 +99,7 @@ describe("setting someone up", () => {
 			db,
 			eventBus,
 		);
-		expect(refused.ok ? null : refused.problems[0]?.code).toBe("reason_for_people_only");
+		expect(refused.ok ? null : refused.problems[0]?.code).toBe("person_only");
 	});
 
 	test("a person's About is made on first ask and never overwritten", async ({ db, eventBus }) => {

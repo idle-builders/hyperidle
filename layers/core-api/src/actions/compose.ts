@@ -359,7 +359,7 @@ function buildDocumentActionsDeps(
  * — no lazy binding needed here (unlike `document`'s own `searchDocuments`
  * closure), because `platform` is built AFTER `document`, never before.
  * Everything else outside `@hyperidle/settings`'s own three tables — an
- * agent is a `users` row, a subscription is a `subscriptions` row — is
+ * agent is a `users` row, a workflow is a `workflows` row — is
  * bound to the real function, because `@hyperidle/settings` may not import
  * `@hyperidle/user`.
  *
@@ -510,6 +510,8 @@ export function buildCoreActions(bindings: {
 			documentActions,
 			"search_documents",
 		),
+		onPluginPartEdited: (exec, kind, entityId, actor, at) =>
+			markDetached(exec, { kind, entityId, ts: at, by: actor }),
 	}) as readonly Action[];
 	const sessionDeps: SessionActionsDeps = {
 		task: {

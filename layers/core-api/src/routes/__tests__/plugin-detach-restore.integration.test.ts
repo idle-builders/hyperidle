@@ -120,6 +120,14 @@ async function editUser(app: Hono, body: unknown): Promise<Response> {
 	});
 }
 
+async function editWorkflow(app: Hono, body: unknown): Promise<Response> {
+	return app.request("/api/actions/edit_workflow", {
+		method: "POST",
+		headers: auth(),
+		body: JSON.stringify(body),
+	});
+}
+
 /** One skill the plugin contributed. */
 async function aContributedSkill(app: Hono): Promise<ContributionRow> {
 	const row = (await contributionsOf(app)).find((c) => c.kind === "document");
@@ -279,7 +287,6 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		await asPerson(FOUNDER, app);
 		await install(app);
 		const contributions = await contributionsOf(app);
-		const agentId = contributions.find((c) => c.kind === "agent")?.entityId ?? "";
 		const reasonId = contributions.find((c) => c.kind === "workflow")?.entityId ?? "";
 		const reasonNow = async () => {
 			const [r] = await db.select().from(workflows).where(eq(workflows.id, reasonId));
@@ -287,9 +294,8 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		};
 		const plugins = await reasonNow();
 
-		const res = await editUser(app, {
-			id: agentId,
-			subscriptions: { change: [{ id: reasonId, schedule: "0 9 * * 1", paused: true }] },
+		const res = await editWorkflow(app, {
+			change: [{ id: reasonId, schedule: "0 9 * * 1", paused: true }],
 		});
 		expect(res.status).toBe(200);
 		const changed = (await contributionsOf(app)).find((c) => c.entityId === reasonId);

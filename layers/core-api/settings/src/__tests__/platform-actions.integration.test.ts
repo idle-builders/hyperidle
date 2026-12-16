@@ -394,10 +394,10 @@ describe("createPlatformActions", () => {
 			expect(result.data.state).toBe("enabled");
 
 			const agentContribution = result.data.contributions.find((c) => c.kind === "agent");
-			const subscriptionContribution = result.data.contributions.find((c) => c.kind === "workflow");
+			const workflowContribution = result.data.contributions.find((c) => c.kind === "workflow");
 			const documentContributions = result.data.contributions.filter((c) => c.kind === "document");
 			expect(agentContribution?.label).toBe("Builder");
-			expect(documentContributions.length).toBeGreaterThanOrEqual(2); // skill + agent identity + subscription prompt
+			expect(documentContributions.length).toBeGreaterThanOrEqual(2); // skill + agent identity + workflow prompt
 
 			const [agentRow] = await db
 				.select()
@@ -405,12 +405,12 @@ describe("createPlatformActions", () => {
 				.where(eq(users.id, agentContribution?.entityId ?? ""));
 			expect(agentRow?.status).toBe("active");
 
-			const [subscriptionRow] = await db
+			const [workflowRow] = await db
 				.select()
 				.from(workflows)
-				.where(eq(workflows.id, subscriptionContribution?.entityId ?? ""));
-			expect(subscriptionRow).toBeDefined();
-			expect(subscriptionRow?.filter).toBe(JSON.stringify({ state: "done" }));
+				.where(eq(workflows.id, workflowContribution?.entityId ?? ""));
+			expect(workflowRow).toBeDefined();
+			expect(workflowRow?.filter).toBe(JSON.stringify({ state: "done" }));
 
 			for (const doc of documentContributions) {
 				const [row] = await db.select().from(documents).where(eq(documents.id, doc.entityId));
@@ -463,7 +463,7 @@ describe("createPlatformActions", () => {
 	});
 
 	describe("edit_plugin — enable/disable", () => {
-		test("disable deactivates the agent, subscription and documents; enable revives them", async ({
+		test("disable deactivates the agent, workflow and documents; enable revives them", async ({
 			db,
 		}) => {
 			await seedFounder(db);
@@ -510,7 +510,7 @@ describe("createPlatformActions", () => {
 	});
 
 	describe("edit_plugin — remove", () => {
-		test("pauses subscriptions, deactivates the agent, archives documents; the answer is the pre-remove view", async ({
+		test("pauses workflows, deactivates the agent, archives documents; the answer is the pre-remove view", async ({
 			db,
 		}) => {
 			await seedFounder(db);
@@ -523,7 +523,7 @@ describe("createPlatformActions", () => {
 				},
 			});
 			if (!install.ok) throw new Error("install failed");
-			const subscriptionId =
+			const workflowId =
 				install.data.contributions.find((c) => c.kind === "workflow")?.entityId ?? "";
 
 			const result = await edit.run(ctxFor(db), { id: `remove-under-test@${T}`, remove: true });
@@ -531,7 +531,7 @@ describe("createPlatformActions", () => {
 			// The pre-remove state — "removed" is not a member of PluginListState.
 			expect(result.data.state).toBe("enabled");
 
-			const subRow = await db.select().from(workflows).where(eq(workflows.id, subscriptionId));
+			const subRow = await db.select().from(workflows).where(eq(workflows.id, workflowId));
 			expect(subRow.map((r) => r.paused)).toEqual([true]);
 
 			// Removing the now-removed plugin again answers plugin_removed.

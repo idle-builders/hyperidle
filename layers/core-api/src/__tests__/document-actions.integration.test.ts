@@ -12,7 +12,6 @@
 import { listChanges } from "@hyperidle/changes";
 import {
 	documents,
-	follows,
 	type HyperIdleDb,
 	pluginContributions,
 	plugins,
@@ -21,6 +20,7 @@ import {
 	threads,
 	users,
 	userTeams,
+	workflows,
 } from "@hyperidle/db";
 import type { DocumentRow, DocumentView, SearchDocumentsInput } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
@@ -255,13 +255,15 @@ async function seedTaskWithThread(db: HyperIdleDb, taskId: string, teamId: strin
 
 /** A real workflow row — `edit_document`'s internal path checks a named
  * `workflow` parent actually exists (`deps.systemParentExists`). */
-async function seedWorkflow(db: HyperIdleDb, id: string, userId: string): Promise<void> {
+async function seedWorkflow(db: HyperIdleDb, id: string, teamId: string): Promise<void> {
 	const now = new Date().toISOString();
-	await db.insert(follows).values({
+	await db.insert(workflows).values({
 		id,
-		userId,
+		teamId,
+		name: id,
 		event: "task.changed",
 		paused: false,
+		steps: "[]",
 		createdAt: now,
 		updatedAt: now,
 	});
@@ -880,7 +882,7 @@ describe("case 6 — search_documents({inTree:true}) excludes artifacts and slot
 		await seedTeam(db, "c6", asPerson);
 		await seedTaskWithThread(db, "c6-task-1", "c6");
 		await seedAgent(db, "c6-agent");
-		await seedWorkflow(db, "c6-routine-1", "c6-agent");
+		await seedWorkflow(db, "c6-routine-1", "c6");
 		const actions = buildRealActions();
 		const doors = buildDoors(app, actions, db, eventBus, {
 			agentId: "c6-agent",
@@ -996,8 +998,8 @@ describe("case 8 — a batched parent.ids search returns one row per workflow", 
 	}) => {
 		await seedTeam(db, "c8", asPerson);
 		await seedAgent(db, "c8-agent");
-		await seedWorkflow(db, "c8-routine-a", "c8-agent");
-		await seedWorkflow(db, "c8-routine-b", "c8-agent");
+		await seedWorkflow(db, "c8-routine-a", "c8");
+		await seedWorkflow(db, "c8-routine-b", "c8");
 		const actions = buildRealActions();
 		const doors = buildDoors(app, actions, db, eventBus, {
 			agentId: "c8-agent",
@@ -1190,7 +1192,7 @@ describe("case 10 — the combined cases", () => {
 	}) => {
 		await seedTeam(db, "c10c2", asPerson);
 		await seedAgent(db, "c10c2-agent");
-		await seedWorkflow(db, "c10c2-routine", "c10c2-agent");
+		await seedWorkflow(db, "c10c2-routine", "c10c2");
 		const actions = buildRealActions();
 		const doors = buildDoors(app, actions, db, eventBus, {
 			agentId: "c10c2-agent",

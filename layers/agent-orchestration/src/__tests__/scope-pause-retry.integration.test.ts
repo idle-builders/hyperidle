@@ -215,6 +215,7 @@ async function seedRequest(
 		streamId: `task:fire-${id}`,
 		agentId,
 		teamId: TEAM,
+		taskId: id,
 		promptMode: "task",
 		idempotencyKey: id,
 		sourceCorrelationJson: JSON.stringify({ taskId: id, teamId: TEAM }),

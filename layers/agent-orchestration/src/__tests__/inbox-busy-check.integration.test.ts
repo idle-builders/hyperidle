@@ -18,7 +18,6 @@ const TEAM_ID = "team-busycheck";
 const AGENT_ID = "agent-busycheck";
 const TASK_ID = "task-busycheck";
 const THREAD_ID = "thread-busycheck";
-const SUB_ID = "sub-busycheck";
 const NOW = "2026-10-01T00:00:00.000Z";
 
 function makeDoor(): CoreDoor {
@@ -137,14 +136,7 @@ function makeAgent(): HeldAgent {
 			edges: [],
 		},
 		documentIds: [],
-		follows: [
-			{
-				id: SUB_ID,
-				event: "task.changed",
-				objectId: null,
-				paused: false,
-			},
-		],
+		follows: [],
 		inbox: null,
 	};
 	return { key: "test-key", self: userView };
@@ -205,26 +197,6 @@ const taskRunRow: InboxRowView = {
 	readAt: null,
 };
 
-const followRow: InboxRowView = {
-	id: "row-sub-busycheck",
-	reason: "follow",
-	change: {
-		id: "change-sub-busycheck",
-		object: "task",
-		objectId: TASK_ID,
-		kind: "changed",
-		actor: "person-busycheck",
-		before: null,
-		after: { state: "ready" },
-		at: NOW,
-	},
-	followId: SUB_ID,
-	objectId: null,
-	createdAt: NOW,
-	seenAt: null,
-	readAt: null,
-};
-
 const reviewAnsweredRow: InboxRowView = {
 	id: "row-review-busycheck",
 	reason: "review_answered",
@@ -279,7 +251,6 @@ describe("inbox busy check", () => {
 
 	test.for([
 		["task_run", taskRunRow, `task:${TASK_ID}`],
-		["follow", followRow, `follow:${SUB_ID}`],
 		["review_answered new turn", reviewAnsweredRow, `thread:${THREAD_ID}`],
 	] as const)(
 		"holds back a %s row while the agent's last run there is live",
@@ -292,10 +263,7 @@ describe("inbox busy check", () => {
 		},
 	);
 
-	test.for([
-		["task_run", taskRunRow],
-		["follow", followRow],
-	] as const)(
+	test.for([["task_run", taskRunRow]] as const)(
 		"admits a %s row while the agent is live somewhere else",
 		async ([, row], { runnerDb, eventBus }) => {
 			await seedLiveRun(runnerDb, "live-elsewhere", "thread:some-other-thread");
@@ -344,8 +312,9 @@ describe("inbox busy check", () => {
 
 		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
 		// Must NOT throw NotYet — a row stuck in backoff is not "work in progress"
-		// and must not hold the slot.
-		await actOnInboxRow(deps, makeAgent(), followRow);
+		// and must not hold the slot. Use reviewAnsweredRow (queues to thread stream)
+		// to avoid the idempotency guard on the pending task stream.
+		await actOnInboxRow(deps, makeAgent(), reviewAnsweredRow);
 		// The backoff row + 1 new request queued by the inbox row.
 		expect(await countQueuedRequests(runnerDb)).toBe(2);
 	});

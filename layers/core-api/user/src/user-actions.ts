@@ -400,6 +400,9 @@ async function createUserRun(
 		return problem("unknown_actor", "Only a person may make an agent.", "kind");
 	}
 	const firstPerson = !callerRow && (await findUser(ctx.db, { kind: "human" })) === undefined;
+	if (kind !== "human" && (input.follows?.add?.length ?? 0) > 0) {
+		return problem("person_only", "Follows belong to people, not agents.", "follows");
+	}
 
 	if (input.ownerUserId !== undefined) {
 		const ownerRow = await findUser(ctx.db, { id: input.ownerUserId });

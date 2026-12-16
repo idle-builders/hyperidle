@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { documents, type HyperIdleDb, teams, users, userTeams, workflows } from "@hyperidle/db";
 import type { DocumentRow } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
-import { agentItemId, skillItemId, subscriptionItemId } from "@hyperidle/settings";
+import { agentItemId, skillItemId, workflowItemId } from "@hyperidle/settings";
 import { findUser } from "@hyperidle/user";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -157,9 +157,9 @@ describe("document-management plugin install", () => {
 		expect(agent?.teamIds).toEqual([T]);
 		expect(agent?.status).toBe("active");
 
-		const decayId = subscriptionItemId(PLUGIN_ID, "document-decay", "team", T);
-		const promotionId = subscriptionItemId(PLUGIN_ID, "document-triage", "team", T);
-		const retroId = subscriptionItemId(PLUGIN_ID, "post-task-retro", "team", T);
+		const decayId = workflowItemId(PLUGIN_ID, "document-decay", "team", T);
+		const promotionId = workflowItemId(PLUGIN_ID, "document-triage", "team", T);
+		const retroId = workflowItemId(PLUGIN_ID, "post-task-retro", "team", T);
 		const [decay] = await db.select().from(workflows).where(eq(workflows.id, decayId));
 		const [promotion] = await db.select().from(workflows).where(eq(workflows.id, promotionId));
 		const [retro] = await db.select().from(workflows).where(eq(workflows.id, retroId));
@@ -174,8 +174,7 @@ describe("document-management plugin install", () => {
 		const [promptDoc] = await db
 			.select()
 			.from(documents)
-			.where(and(eq(documents.parentKind, "subscription"), eq(documents.parentId, retroId)));
-		expect(promptDoc?.body).toContain("if this change did not move the task to done, stop");
+			.where(and(eq(documents.parentKind, "workflow"), eq(documents.parentId, retroId)));
 		expect(promptDoc?.body).toContain("if the task is not a root task (it has a parent), stop");
 
 		// Second install (reinstall) — onConflictDoNothing fires, same rows.
@@ -269,10 +268,10 @@ describe("document-management plugin — team-scope isolation", () => {
 		expect(agentAlpha?.teamIds).toEqual(["team-alpha"]);
 		expect(agentBeta?.teamIds).toEqual(["team-beta"]);
 
-		// Subscription ids differ and neither team's install superseded the
+		// Workflow ids differ and neither team's install superseded the
 		// other's — both stay live.
-		const decayIdAlpha = subscriptionItemId(PLUGIN_ID, "document-decay", "team", "team-alpha");
-		const decayIdBeta = subscriptionItemId(PLUGIN_ID, "document-decay", "team", "team-beta");
+		const decayIdAlpha = workflowItemId(PLUGIN_ID, "document-decay", "team", "team-alpha");
+		const decayIdBeta = workflowItemId(PLUGIN_ID, "document-decay", "team", "team-beta");
 		expect(decayIdAlpha).not.toBe(decayIdBeta);
 		const decayRowsAlpha = await db.select().from(workflows).where(eq(workflows.id, decayIdAlpha));
 		const decayRowsBeta = await db.select().from(workflows).where(eq(workflows.id, decayIdBeta));

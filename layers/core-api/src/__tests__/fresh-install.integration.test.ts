@@ -40,13 +40,12 @@ import {
 	users,
 	userTeams,
 } from "@hyperidle/db";
-import {
-	type ActionResult,
-	OBJECT_EVENTS,
-	type PluginListing,
-	type PluginView,
-	type UserRow,
-	type UserView,
+import type {
+	ActionResult,
+	PluginListing,
+	PluginView,
+	UserRow,
+	UserView,
 } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import { listInboxRows } from "@hyperidle/user";
@@ -190,21 +189,16 @@ describe("a fresh install, end to end", () => {
 			agentCategory: "individual",
 			ownerUserId: adaId,
 			teams: ["Ada's Team"],
-			subscriptions: { add: OBJECT_EVENTS.map((event) => ({ event })) },
 		});
 
-		// One agent: the person's assistant, on the picked harness, nine empty workflows.
+		// One agent: the person's assistant, on the picked harness, following nothing.
 		const agents = await call<UserRow[]>(app, "search_users", { kind: "ai" });
 		expect(agents).toHaveLength(1);
 		const assistantId = agents[0]?.id ?? "";
 		expect(agents[0]?.ownerUserId).toBe(adaId);
 		const assistant = await call<UserView>(app, "open_user", { id: assistantId });
-		expect(assistant.follows.map((s) => s.event).sort()).toEqual([...OBJECT_EVENTS].sort());
-		expect(assistant.follows.every((s) => !s.paused)).toBe(true);
+		expect(assistant.follows).toEqual([]);
 		expect(assistant.documentIds).toEqual([]);
-		expect((await db.select().from(follows)).filter((r) => r.userId === assistantId)).toHaveLength(
-			OBJECT_EVENTS.length,
-		);
 
 		// Empty lists: no prompt documents, no documents, tasks or threads.
 		expect(await db.select().from(documents)).toEqual([]);
@@ -226,15 +220,13 @@ describe("a fresh install, end to end", () => {
 		// would otherwise go unnoticed. A DM only its two members can read, and
 		// a 2-member thread auto-wakes its other party directly (never via a
 		// workflow), so the sentinel needs its OWN 3-member thread, where
-		// nobody is auto-woken and only its workflow reaches it.
+		// nobody is auto-woken and only its follow reaches it.
 		await db.insert(users).values({
 			id: "sentinel-once-install",
-			kind: "ai",
+			kind: "human",
 			name: "Sentinel",
-			role: "assistant",
+			role: "member",
 			status: "active",
-			agentCategory: "individual",
-			ownerUserId: adaId,
 			createdAt: new Date().toISOString(),
 		});
 		await db.insert(userTeams).values({ userId: "sentinel-once-install", teamId: teamA });
@@ -271,7 +263,7 @@ describe("a fresh install, end to end", () => {
 
 		await vi.waitFor(async () => {
 			const sentinelRows = await listInboxRows(db, { userId: "sentinel-once-install" });
-			expect(sentinelRows.map((r) => r.reason)).toEqual(["subscription"]);
+			expect(sentinelRows.map((r) => r.reason)).toEqual(["follow"]);
 		});
 		const assistantRows = await listInboxRows(db, { userId: assistantId });
 		expect(assistantRows.map((r) => r.reason)).toEqual(["message"]);
@@ -287,13 +279,6 @@ describe("a fresh install, end to end", () => {
 		await db
 			.delete(users)
 			.where(or(eq(users.id, "sentinel-once-install"), eq(users.id, "third-party-once-install")));
-
-		// The follows are live: a change the assistant did not start does wake it.
-		await call(app, "edit_task", { teamId: teamA, title: "Plan the week" });
-		await vi.waitFor(async () => {
-			const afterTask = await listInboxRows(db, { userId: assistantId });
-			expect(afterTask.some((r) => r.reason === "subscription")).toBe(true);
-		});
 
 		// A second person on a second team.
 		const bo = await call<UserView>(app, "edit_user", {

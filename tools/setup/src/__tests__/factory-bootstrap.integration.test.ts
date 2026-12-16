@@ -66,10 +66,7 @@ describe("runFactoryBootstrap creates the complete factory layer", () => {
 	test("no follows row is created by bootstrap", async ({ db }) => {
 		await runFactoryBootstrap(db);
 
-		const rows = await queryRows<{ count: string }>(
-			db,
-			"SELECT COUNT(*) AS count FROM subscriptions",
-		);
+		const rows = await queryRows<{ count: string }>(db, "SELECT COUNT(*) AS count FROM follows");
 		expect(Number(rows[0]?.count)).toBe(0);
 	});
 
