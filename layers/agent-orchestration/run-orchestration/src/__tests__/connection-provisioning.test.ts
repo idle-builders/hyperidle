@@ -267,25 +267,6 @@ describe("applyProvisioningPlan (relocated to agent-orchestration, unchanged beh
 		expect(fs.existsSync(path.join(sandboxPath, ".codex-home", "config.toml"))).toBe(false);
 	});
 
-	test("opencode-json: inline Bearer header, no separate tokenEnv", async () => {
-		const plan = buildTestPlan([
-			{ name: "github", url: "https://mcp.github.com", bearerToken: "tok1" },
-		]);
-
-		const result = await applyProvisioningPlan({
-			plan,
-			sandboxPath,
-			cliMcpDialect: "opencode-json",
-			claudeNative: false,
-		});
-
-		const opencodeJson = JSON.parse(
-			fs.readFileSync(path.join(sandboxPath, "opencode.json"), "utf-8"),
-		) as { mcp: Record<string, { headers?: Record<string, string> }> };
-		expect(opencodeJson.mcp.github?.headers?.Authorization).toBe("Bearer tok1");
-		expect(result.mcpTokenEnv).toEqual({});
-	});
-
 	test("claude-native: merges into existing .mcp.json (inbound hyperidle entry preserved)", async () => {
 		fs.writeFileSync(
 			path.join(sandboxPath, ".mcp.json"),

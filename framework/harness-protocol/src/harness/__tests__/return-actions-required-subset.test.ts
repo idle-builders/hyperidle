@@ -115,7 +115,6 @@ describe("isRequiredReturnAction — return predicate narrowed to a required sub
 	it("honors MCP namespacing against the required set", () => {
 		expect(isRequiredReturnAction("mcp__hyperidle__send_message", ["send_message"])).toBe(true);
 		expect(isRequiredReturnAction("mcp__hyperidle__edit_task", ["send_message"])).toBe(false);
-		expect(isRequiredReturnAction("hyperidle_send_message", ["send_message"])).toBe(true);
 	});
 
 	/**
@@ -126,7 +125,6 @@ describe("isRequiredReturnAction — return predicate narrowed to a required sub
 	it("required=['return_status'] IS satisfied by return_status", () => {
 		expect(isRequiredReturnAction("return_status", ["return_status"])).toBe(true);
 		expect(isRequiredReturnAction("mcp__hyperidle__return_status", ["return_status"])).toBe(true);
-		expect(isRequiredReturnAction("hyperidle_return_status", ["return_status"])).toBe(true);
 	});
 
 	it("return_status is NOT a satisfying action with no required subset (an unfiltered task session cannot stop by merely checking its status)", () => {

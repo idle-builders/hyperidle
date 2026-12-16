@@ -12,29 +12,13 @@
  * closed the same way: drive the production adapter and read the harness's own
  * report back.
  *
- * COVERAGE IS NOT EQUAL HERE, AND THAT IS A FACT ABOUT THE HARNESSES:
- *
- *   claude        `--effort` — verified. Its own `/model` command reports the
- *                 effort in force, and costs nothing to ask.
- *   codex         `model_reasoning_effort` — verified. Its session rollout
- *                 records `effort` next to `model` in `turn_context`.
- *   cursor-agent  declares NO options, and this file pins the reason: effort is
- *                 part of model identity (~200 flat ids ending `-low`/`-high`/
- *                 `-max`/`-fast`), and the bracket-override form its own help
- *                 text advertises is REJECTED by the binary. Proven below rather
- *                 than asserted in a comment.
- *   opencode      `--variant` — carried, NOT verified. opencode publishes no
- *                 statement of the variant a session ran with, and it silently
- *                 ignores an unknown one, so there is nothing to read back. A
- *                 lane that ran it and asserted only that the turn completed
- *                 would prove the flag is tolerated, not that it applied — a
- *                 false green. It is left out deliberately, and this paragraph
- *                 is the record of why.
+ * Coverage:
+ *   claude  `--effort` — its `/model` command reports the effort in force.
+ *   codex   `model_reasoning_effort` — its session rollout JSONL records `effort`.
  */
 
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as path from "node:path";
-import { promisify } from "node:util";
 import type { HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
 import { describe, expect, test } from "vitest";
 import { CliHarnessAdapter } from "../cli-harness-adapter.js";
@@ -48,8 +32,6 @@ import { requireHarness } from "./require-harness.js";
 import { trackHarnessSessions } from "./session-handle-tracker.js";
 
 const { track } = trackHarnessSessions();
-
-const execFileAsync = promisify(execFile);
 
 const CLAUDE_CLI_CONFIG = productionCliConfig("claude");
 
@@ -214,44 +196,4 @@ describe("[harness:codex] the configured reasoning effort is the effort codex ru
 		}
 		expect(seen[0]).not.toBe(seen[1]);
 	}, 300_000);
-});
-
-// ── cursor-agent ──────────────────────────────────────────────────────────────
-
-describe("[harness:cursor-agent] cursor takes its effort in the model id, not an option", () => {
-	requireHarness("cursor-agent");
-
-	test("the bracket-override form cursor's own help advertises is rejected by the binary", async () => {
-		// This is why `OPTION_KEYS["cursor-agent"]` is empty. `--list-models` closes
-		// with a tip advertising `--model 'id[context=1m,effort=high,fast=false]'`,
-		// so the obvious reading is that cursor takes options that way. It does not.
-		// Offering that as a control would hand someone a setting that kills every
-		// run — this test is what keeps the empty declaration honest if the binary
-		// ever changes its mind.
-		let rejected = false;
-		let message = "";
-		try {
-			const { stdout, stderr } = await execFileAsync(
-				"cursor-agent",
-				[
-					"-p",
-					"hi",
-					"--model",
-					"claude-opus-5-thinking-high[context=1m]",
-					"--trust",
-					"--output-format",
-					"stream-json",
-				],
-				{ timeout: 120_000 },
-			);
-			message = stdout + stderr;
-			rejected = /cannot use this model/i.test(message);
-		} catch (err) {
-			const e = err as { stdout?: string; stderr?: string; message?: string };
-			message = `${e.stdout ?? ""}${e.stderr ?? ""}${e.message ?? ""}`;
-			rejected = true;
-		}
-		expect(rejected, `cursor accepted a bracketed model id: ${message.slice(0, 200)}`).toBe(true);
-		expect(message.toLowerCase()).toContain("cannot use this model");
-	}, 180_000);
 });

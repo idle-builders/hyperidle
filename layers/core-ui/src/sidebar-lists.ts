@@ -107,8 +107,6 @@ export function programMark(program: string): string {
 const PROGRAM_MARKS: Readonly<Record<string, string>> = {
 	claude: "CL",
 	codex: "CX",
-	opencode: "OC",
-	cursor: "CU",
 } satisfies Record<RunProgram, string>;
 
 /** A run's full name identifies the program and the person it works for. */

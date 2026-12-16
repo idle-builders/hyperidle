@@ -75,7 +75,7 @@ describe("SANDBOX_SCAFFOLDING_PATHS drift-guard", () => {
 	});
 
 	it("covers every harness environment artifact emitted by the product writer", async () => {
-		for (const channel of ["settings-claude", "settings-codex", "process-reengage"] as const) {
+		for (const channel of ["settings-claude", "settings-codex"] as const) {
 			const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "harness-scaffold-"));
 			await provisionHarnessEnvironment({
 				sandboxPath,
@@ -86,15 +86,6 @@ describe("SANDBOX_SCAFFOLDING_PATHS drift-guard", () => {
 			assertAllCovered(channel, fs.readdirSync(sandboxPath));
 			fs.rmSync(sandboxPath, { recursive: true, force: true });
 		}
-		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "harness-scaffold-"));
-		await provisionHarnessEnvironment({
-			sandboxPath,
-			dialect: "opencode-json",
-			mcpUrl: "http://127.0.0.1/api/mcp/token",
-			token: "token",
-		});
-		assertAllCovered("opencode-json", fs.readdirSync(sandboxPath));
-		fs.rmSync(sandboxPath, { recursive: true, force: true });
 	});
 
 	it("SANDBOX_SCAFFOLDING_PATHS has no duplicate entries", () => {

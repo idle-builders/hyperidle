@@ -6,7 +6,7 @@
  * to be sourced from the gateway's `ResolvedModel`, which requires an API key
  * per provider and rejects `openai-compatible` outright on the per-agent path.
  * On a machine authenticated only by a CLI's own subscription login — the normal
- * case for claude, codex and cursor-agent — that resolution threw, the error was
+ * case for claude and codex — that resolution threw, the error was
  * swallowed in `start-runtime.ts`, `{{model}}` became `""`, and the adapter's
  * strip-empty-flag branch removed `--model` from the invocation entirely. The
  * person's choice was discarded in silence and the CLI ran its own default.
@@ -215,9 +215,9 @@ describe("the model an agent is configured with reaches its session", () => {
 		await seedAgent(db, agentId);
 		await seedTask(db, taskId);
 		// `resolveModel` rejects openai-compatible outright on the per-agent path.
-		// An opencode model id is exactly that shape, and must survive anyway.
+		// A custom model ID must survive anyway.
 		await writeAgentRunConfig(runnerDb, agentId, {
-			modelId: "openrouter/z-ai/glm-4.7-flash",
+			modelId: "custom/model",
 			modelProvider: "openai-compatible",
 		});
 
@@ -228,6 +228,6 @@ describe("the model an agent is configured with reaches its session", () => {
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);
 
-		expect(captured.sessionConfig?.selectedModel).toBe("openrouter/z-ai/glm-4.7-flash");
+		expect(captured.sessionConfig?.selectedModel).toBe("custom/model");
 	});
 });

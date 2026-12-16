@@ -51,7 +51,7 @@ export type AgentCategory = (typeof AGENT_CATEGORIES)[number];
  * Selection compares this string for exact equality (`adapter-pool.ts`'s
  * `select`), so a near-miss is as fatal as nonsense. Spellings must match exactly — a near-miss is as fatal as nonsense.
  */
-export const HARNESS_TYPES = ["claude-code", "codex", "opencode", "cursor-agent"] as const;
+export const HARNESS_TYPES = ["claude-code", "codex"] as const;
 export type HarnessType = (typeof HARNESS_TYPES)[number];
 
 /**
@@ -62,8 +62,6 @@ export type HarnessType = (typeof HARNESS_TYPES)[number];
 export const RUN_PROGRAMS = {
 	claude: "claude-code",
 	codex: "codex",
-	opencode: "opencode",
-	cursor: "cursor-agent",
 } as const satisfies Record<string, HarnessType>;
 
 export type RunProgram = keyof typeof RUN_PROGRAMS;

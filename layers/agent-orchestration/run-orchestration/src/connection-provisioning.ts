@@ -238,7 +238,6 @@ function deriveMcpServerName(
  *
  * Writes the per-harness carrier into sandboxPath:
  *   - codex-toml: returns -c flag args (no file write); mcpTokenEnv carries per-server bearer vars
- *   - opencode-json: writes/merges opencode.json with server entries + inline headers
  *   - claude-native: writes/merges .mcp.json with server entries + inline headers
  *   - no carrier: returns empty mcpTokenEnv (no write)
  *
@@ -251,7 +250,7 @@ function deriveMcpServerName(
 export function applyProvisioningPlan(args: {
 	readonly plan: ProvisioningPlan;
 	readonly sandboxPath: string;
-	readonly cliMcpDialect?: "codex-toml" | "opencode-json" | "cursor-json";
+	readonly cliMcpDialect?: "codex-toml";
 	readonly claudeNative: boolean;
 }): Promise<{
 	readonly mcpTokenEnv: Record<string, string>;
@@ -267,11 +266,6 @@ export function applyProvisioningPlan(args: {
 
 	if (cliMcpDialect === "codex-toml") {
 		return Promise.resolve(buildCodexTomlEntries({ mcpServers: plan.mcpServers }));
-	}
-
-	if (cliMcpDialect === "opencode-json") {
-		writeOpencodeJsonEntries({ sandboxPath, mcpServers: plan.mcpServers });
-		return Promise.resolve({ mcpTokenEnv: {} });
 	}
 
 	if (claudeNative) {
@@ -309,67 +303,6 @@ function buildCodexTomlEntries(params: { mcpServers: ProvisioningPlan["mcpServer
 	}
 
 	return { mcpTokenEnv: tokenEnv, cliConfigArgs };
-}
-
-/**
- * Write N MCP server entries to opencode.json.
- *
- * Token is inline in headers.Authorization (matches writeOpencodeJson
- * for the inbound hyperidle entry). Merges with existing opencode.json if present.
- *
- * @lore: opencode-json — token inline in headers.Authorization; merged alongside the existing mcp.hyperidle entry if present
- */
-function writeOpencodeJsonEntries(params: {
-	sandboxPath: string;
-	mcpServers: ProvisioningPlan["mcpServers"];
-}): void {
-	const { sandboxPath, mcpServers } = params;
-	const opencodeJsonPath = path.join(sandboxPath, "opencode.json");
-
-	// Merge with existing opencode.json if present (e.g. inbound hyperidle entry)
-	type McpEntry = {
-		type: string;
-		url: string;
-		headers?: Record<string, string>;
-		enabled: boolean;
-	};
-	type OpenCodeJson = {
-		$schema?: string;
-		mcp: Record<string, McpEntry>;
-	};
-
-	let existing: OpenCodeJson = {
-		$schema: "https://opencode.ai/config.json",
-		mcp: {},
-	};
-
-	if (fs.existsSync(opencodeJsonPath)) {
-		try {
-			existing = JSON.parse(fs.readFileSync(opencodeJsonPath, "utf-8")) as OpenCodeJson;
-			if (!existing.mcp) existing.mcp = {};
-		} catch {
-			// Corrupted file — start fresh
-			existing = { $schema: "https://opencode.ai/config.json", mcp: {} };
-		}
-	}
-
-	for (const server of mcpServers) {
-		const entry: McpEntry = {
-			type: "remote",
-			url: server.url,
-			enabled: true,
-		};
-
-		if (server.bearerToken !== undefined) {
-			entry.headers = {
-				Authorization: `Bearer ${server.bearerToken}`,
-			};
-		}
-
-		existing.mcp[server.name] = entry;
-	}
-
-	fs.writeFileSync(opencodeJsonPath, JSON.stringify(existing, null, 2), "utf-8");
 }
 
 /**

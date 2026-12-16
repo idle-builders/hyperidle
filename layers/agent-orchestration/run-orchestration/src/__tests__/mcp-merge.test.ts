@@ -244,7 +244,7 @@ describe("mergePluginMcpContributions — no dialect (claude-code)", () => {
 // ---------------------------------------------------------------------------
 
 type WriteStdioCall = {
-	readonly dialect: "codex-toml" | "opencode-json" | "cursor-json";
+	readonly dialect: "codex-toml";
 	readonly sandboxPath: string;
 	readonly servers: ReadonlyArray<{
 		readonly key: string;
@@ -325,77 +325,6 @@ describe("mergePluginMcpContributions — codex-toml dialect", () => {
 			spy,
 		);
 		// servers array is empty after filtering → callback must not be invoked
-		expect(calls).toHaveLength(0);
-	});
-});
-
-describe("mergePluginMcpContributions — opencode-json dialect", () => {
-	it("calls writeStdioEntries with opencode-json dialect and expanded servers", async () => {
-		const { calls, spy } = makeWriteSpy();
-		await mergePluginMcpContributions(
-			makePort([
-				{
-					key: "my-plugin",
-					defaultValueJson: JSON.stringify({
-						command: "node",
-						args: ["/opt/plugin/dist/server.js"],
-					}),
-					installPath: "/opt/plugin",
-				},
-			]),
-			tmpDir,
-			null,
-			"opencode-json",
-			spy,
-		);
-		expect(calls).toHaveLength(1);
-		const call = calls[0]!;
-		expect(call.dialect).toBe("opencode-json");
-		expect(call.servers[0]!.key).toBe("my-plugin");
-	});
-
-	it("does not call writeStdioEntries when rows list is empty", async () => {
-		const { calls, spy } = makeWriteSpy();
-		await mergePluginMcpContributions(makePort([]), tmpDir, null, "opencode-json", spy);
-		// empty rows → early return → callback never invoked
-		expect(calls).toHaveLength(0);
-	});
-});
-
-describe("mergePluginMcpContributions — cursor-json dialect", () => {
-	it("calls writeStdioEntries with cursor-json dialect and expanded servers", async () => {
-		const { calls, spy } = makeWriteSpy();
-		await mergePluginMcpContributions(
-			makePort([
-				{
-					key: "my-plugin",
-					defaultValueJson: JSON.stringify({
-						command: "node",
-						args: ["/opt/plugin/dist/server.js"],
-					}),
-					installPath: "/opt/plugin",
-				},
-			]),
-			tmpDir,
-			null,
-			"cursor-json",
-			spy,
-		);
-		expect(calls).toHaveLength(1);
-		const call = calls[0]!;
-		expect(call.dialect).toBe("cursor-json");
-		expect(call.servers[0]!.key).toBe("my-plugin");
-	});
-
-	it("does not call writeStdioEntries when all rows are filtered out", async () => {
-		const { calls, spy } = makeWriteSpy();
-		await mergePluginMcpContributions(
-			makePort([{ key: "bad", defaultValueJson: "not-json{{{", installPath: "/opt/plugin" }]),
-			tmpDir,
-			null,
-			"cursor-json",
-			spy,
-		);
 		expect(calls).toHaveLength(0);
 	});
 });

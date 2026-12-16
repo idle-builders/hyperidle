@@ -2,9 +2,8 @@
 # Bootstrap a working tree that has no dependencies installed yet.
 #
 # Git runs this after `git worktree add`, `git clone`, and `git checkout`, with
-# cwd set to the top of the new working tree. Every agent harness that makes a
-# worktree (Claude Code, Codex, opencode, plain git) goes through `git worktree
-# add`, so this one hook covers all of them — no per-harness hook needed.
+# cwd set to the top of the new working tree. This covers worktrees created
+# by Claude Code, Codex, and direct Git commands.
 #
 # @lore: a fresh worktree shares the repo's history but NOT its node_modules,
 # so `npm run check` / `test` / `dev` all fail in a brand-new worktree until

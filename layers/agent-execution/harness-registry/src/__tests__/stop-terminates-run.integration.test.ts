@@ -10,7 +10,7 @@
  * that stopSession + streamEvents both complete within a few seconds.
  *
  * LOCAL-ONLY LANE — needs real CLI binaries and real LLM credentials.
- * claude and cursor-agent fail on sign-in on the CI machine; codex and opencode must pass.
+ * claude fails on sign-in on the CI machine; codex must pass.
  */
 
 import type { HarnessEvent, SessionConfig } from "@hyperidle/harness-protocol";
@@ -47,14 +47,6 @@ const CASES: readonly StopCase[] = [
 		},
 	},
 	{
-		name: "opencode",
-		async buildSandbox() {
-			const s = createHarnessSandbox("stop-opencode");
-			await ensureSandboxGitRepo(s.path);
-			return { sandboxPath: s.path, cleanup: s.cleanup };
-		},
-	},
-	{
 		name: "claude",
 		async buildSandbox() {
 			const s = createHarnessSandbox("stop-claude");
@@ -62,17 +54,10 @@ const CASES: readonly StopCase[] = [
 			return { sandboxPath: s.path, cleanup: s.cleanup };
 		},
 	},
-	{
-		name: "cursor-agent",
-		async buildSandbox() {
-			const s = createHarnessSandbox("stop-cursor");
-			return { sandboxPath: s.path, cleanup: s.cleanup };
-		},
-	},
 ];
 
 describe("stopSession terminates streamEvents promptly (all harnesses)", () => {
-	requireHarness("codex", "opencode", "claude", "cursor-agent");
+	requireHarness("codex", "claude");
 
 	test.each(CASES)(
 		"$name: stop after 2 s ends the stream and returns a terminal outcome",

@@ -407,7 +407,7 @@ const CONTEXT_ASSEMBLY_DIRS = [
 	"work/artifacts",
 ] as const;
 
-// @lore: HARNESS_SKILL_DIRS — empirically verified: .claude/skills (claude+cursor+opencode), .agents/skills (codex+cursor+opencode); re-probe on harness change
+// @lore: HARNESS_SKILL_DIRS — empirically verified: .claude/skills (claude), .agents/skills (codex); re-probe on harness change
 const HARNESS_SKILL_DIRS = [".claude/skills", ".agents/skills"] as const;
 const CONTEXT_ASSEMBLY_ROOTS = [
 	...new Set(

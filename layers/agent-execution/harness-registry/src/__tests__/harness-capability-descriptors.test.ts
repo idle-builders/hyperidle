@@ -6,17 +6,17 @@ import {
 } from "../harness-capability-descriptors.js";
 import type { HarnessDiscoveryInput } from "../harness-discovery.js";
 
-const OPENCODE_META: AdapterMeta = {
-	name: "OpenCode",
-	type: "opencode",
-	modelProviders: ["anthropic", "openrouter", "openai-compatible"],
-	maxConcurrent: 8,
+const CODEX_META: AdapterMeta = {
+	name: "Codex",
+	type: "codex",
+	modelProviders: ["openai"],
+	maxConcurrent: 4,
 };
 
 const BASE_CAPS: HarnessCapabilities = {
 	preCompactionTrigger: true,
 	subAgents: false,
-	modelProviders: ["anthropic", "openrouter", "openai-compatible"],
+	modelProviders: ["openai"],
 	mcpSupport: false,
 	returnEnforcement: "none",
 };
@@ -48,7 +48,7 @@ describe("harness capability descriptor builders", () => {
 		const missing = catalog.missing(new Set<string>());
 		const missingTypes = missing.map((descriptor) => descriptor.type);
 
-		expect(missingTypes).toEqual(["codex", "claude-code", "cursor-agent", "opencode"]);
+		expect(missingTypes).toEqual(["codex", "claude-code"]);
 		expect(missing.every((descriptor) => descriptor.discovery.state === "missing")).toBe(true);
 		expect(missing.every((descriptor) => descriptor.authAction.kind === "native_cli_login")).toBe(
 			true,
@@ -64,37 +64,29 @@ describe("harness capability descriptor builders", () => {
 				version: "0.141.0",
 				// No sessionProbe — so fileEditing/toolUse must NOT be true (auth status ≠ launchable)
 			},
-			"cursor-agent": {
-				state: "unavailable",
-				reason: "No documented headless CLI surface.",
-			},
 		};
 
-		const missing = catalog.missing(new Set(["claude-code", "opencode"]), discoveries);
+		const missing = catalog.missing(new Set(["claude-code"]), discoveries);
 
 		const codex = missing.find((d) => d.type === "codex");
-		const cursor = missing.find((d) => d.type === "cursor-agent");
 
 		// Discovery state/version should be surfaced correctly
 		expect(codex?.discovery.state).toBe("ready");
 		expect(codex?.discovery.version).toBe("0.141.0");
-
-		expect(cursor?.discovery.state).toBe("unavailable");
-		expect(cursor?.discovery.reason).toContain("headless CLI surface");
 	});
 
 	it("overrides registered adapter discovery from real probe results", () => {
 		const discoveries: Record<string, HarnessDiscoveryInput> = {
-			opencode: {
+			codex: {
 				state: "unauthenticated",
-				reason: "no opencode login on this host",
+				reason: "no codex login on this host",
 			},
 		};
 
-		const descriptor = catalog.describe(OPENCODE_META, BASE_CAPS, discoveries);
+		const descriptor = catalog.describe(CODEX_META, BASE_CAPS, discoveries);
 
 		expect(descriptor.discovery.state).toBe("unauthenticated");
-		expect(descriptor.discovery.reason).toContain("opencode login");
+		expect(descriptor.discovery.reason).toContain("codex login");
 	});
 
 	it("an auth-status-only probe (no sessionProbe) surfaces discovery state", () => {
@@ -108,10 +100,7 @@ describe("harness capability descriptor builders", () => {
 			},
 		};
 
-		const missing = catalog.missing(
-			new Set(["claude-code", "cursor-agent", "opencode"]),
-			discoveries,
-		);
+		const missing = catalog.missing(new Set(["claude-code"]), discoveries);
 
 		const codex = missing.find((d) => d.type === "codex");
 		expect(codex).toBeDefined();
@@ -134,10 +123,7 @@ describe("harness capability descriptor builders", () => {
 			},
 		};
 
-		const missing = catalog.missing(
-			new Set(["claude-code", "cursor-agent", "opencode"]),
-			discoveries,
-		);
+		const missing = catalog.missing(new Set(["claude-code"]), discoveries);
 
 		const codex = missing.find((d) => d.type === "codex");
 		expect(codex).toBeDefined();

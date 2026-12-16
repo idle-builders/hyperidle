@@ -86,69 +86,6 @@ export function preMapClaudeEvent(input: unknown): Record<string, unknown> {
 }
 
 /**
- * Translate opencode `--format json` JSONL event types to canonical types.
- * opencode has no SDK adapter — MCP bridge is its only transport.
- *
- * @lore: preMapOpencodeEvent — without this all opencode events normalize to unknown; verified 1.17.8: step_finish (turn end), tool (tool call)
- */
-function preMapOpencodeEvent(input: Record<string, unknown>): Record<string, unknown> {
-	switch (input.type) {
-		case "step_finish": {
-			const props = isRecord(input.properties) ? input.properties : input;
-			const text =
-				typeof props.output === "string"
-					? props.output
-					: typeof props.text === "string"
-						? props.text
-						: typeof input.output === "string"
-							? input.output
-							: "";
-			return { type: "completion", text };
-		}
-		case "tool": {
-			const toolName =
-				typeof input.tool === "string"
-					? input.tool
-					: typeof input.name === "string"
-						? input.name
-						: "unknown";
-			const args = isRecord(input.input) ? input.input : isRecord(input.args) ? input.args : {};
-			return { type: "tool_call", toolName, args };
-		}
-		case "tool_use": {
-			// @lore: opencode tool_use — opencode emits "tool_use" (not "tool"); without this → UnknownHarnessEvent → crashed=true; name: part.tool, args: part.state.input
-			const part = isRecord(input.part) ? input.part : {};
-			const toolName =
-				typeof part.tool === "string"
-					? part.tool
-					: typeof input.tool === "string"
-						? input.tool
-						: "unknown";
-			const state = isRecord(part.state) ? part.state : {};
-			const args = isRecord(state.input)
-				? state.input
-				: isRecord(input.input)
-					? input.input
-					: isRecord(input.args)
-						? input.args
-						: {};
-			return { type: "tool_call", toolName, args };
-		}
-		case "step_start":
-			// @lore: opencode step_start — lifecycle event with no content; without this branch → UnknownHarnessEvent → crashed=true; verified opencode 1.17.11
-			return { type: "completion", text: "" };
-		case "text": {
-			// @lore: opencode text event — LLM response is in `text` events (part.text), NOT step_finish; without it drainForCompletion sees empty completions → parse fails
-			const part = isRecord(input.part) ? input.part : {};
-			const text = typeof part.text === "string" ? part.text : "";
-			return { type: "completion", text };
-		}
-		default:
-			return input;
-	}
-}
-
-/**
  * Translate codex `exec --json` NDJSON event types to canonical types.
  * codex types: thread.started, turn.started, item.started, item.completed (text), turn.completed (usage).
  *
@@ -195,8 +132,7 @@ export function normalizeHarnessEvent(input: unknown): HarnessEvent {
 		return unknownEvent(input);
 	}
 
-	const afterOpencode = preMapOpencodeEvent(input);
-	const mapped = afterOpencode === input ? preMapCodexEvent(input) : afterOpencode;
+	const mapped = preMapCodexEvent(input);
 
 	if (!(EVENT_TYPES as readonly string[]).includes(mapped.type as string)) {
 		return unknownEvent(input);

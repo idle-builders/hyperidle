@@ -17,12 +17,10 @@ describe("model options reaching a harness", () => {
 			"-c",
 			"model_reasoning_effort=xhigh",
 		]);
-		expect(modelOptionArgv("opencode", { variant: "max" })).toEqual(["--variant", "max"]);
 	});
 
-	test("a harness that declares nothing carries nothing, whatever is stored", () => {
-		expect(modelOptionArgv("cursor-agent", { effort: "high" })).toEqual([]);
-		// A harness type outside the vocabulary declares nothing either — the
+	test("a harness type outside the vocabulary declares nothing", () => {
+		// A harness type outside the vocabulary declares nothing — the
 		// stored options are dropped rather than guessed at.
 		expect(modelOptionArgv("not-a-harness", { reasoning_effort: "high" })).toEqual([]);
 	});
@@ -45,12 +43,12 @@ describe("model options reaching a harness", () => {
 	});
 
 	test("a value we cannot check is passed through rather than dropped", () => {
-		// codex and opencode publish their choices through a probe, and a failed
-		// probe is indistinguishable from "no options". Enforcing an absent list
-		// would strip a user's configuration whenever the network hiccuped.
-		expect(modelOptionArgv("opencode", { variant: "something-new" })).toEqual([
-			"--variant",
-			"something-new",
+		// codex publishes its choices through a probe, and a failed probe is
+		// indistinguishable from "no options". Enforcing an absent list would strip
+		// a user's configuration whenever the network hiccuped.
+		expect(modelOptionArgv("codex", { model_reasoning_effort: "something-new" })).toEqual([
+			"-c",
+			"model_reasoning_effort=something-new",
 		]);
 	});
 
@@ -58,7 +56,6 @@ describe("model options reaching a harness", () => {
 		expect(modelOptionArgv("claude-code", undefined)).toEqual([]);
 		expect(modelOptionArgv("claude-code", {})).toEqual([]);
 		expect(modelOptionArgv("codex", {})).toEqual([]);
-		expect(modelOptionArgv("opencode", undefined)).toEqual([]);
 		// An unknown harness is not a crash — it simply carries nothing.
 		expect(modelOptionArgv("some-future-harness", { effort: "high" })).toEqual([]);
 	});

@@ -45,7 +45,7 @@ describe("bootAgentExecution", () => {
 				.describe({ includeKnownMissing: false })
 				.map((d) => d.type);
 			for (const type of registered) {
-				expect(["claude-code", "codex", "opencode", "cursor-agent"]).toContain(type);
+				expect(["claude-code", "codex"]).toContain(type);
 			}
 		});
 	});

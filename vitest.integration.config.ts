@@ -125,10 +125,7 @@ export default defineConfig({
 					exclude: SHARED_EXCLUDE,
 					pool: "threads",
 					isolate: true,
-					setupFiles: [
-						"framework/db/src/__testing__/vitest-integration-setup.ts",
-						"layers/agent-execution/harness-registry/src/__testing__/harness-lane-cleanup.ts",
-					],
+					setupFiles: ["framework/db/src/__testing__/vitest-integration-setup.ts"],
 				},
 			},
 		],

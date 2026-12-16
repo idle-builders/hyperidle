@@ -3,7 +3,6 @@
 	"ignore": [
 		"**/.claude/**",
 		".hermes/**",
-		".opencode/**",
 		"docs/product/.vitepress/**",
 		"applications/website/.astro/**",
 		"tools/eslint-plugin-design/test-fixtures/**",
@@ -45,16 +44,11 @@
 			// the --production lane does not count, so only that lane reports it.
 			"ignoreBinaries": ["vitest"]
 		},
-		// codex and opencode are real harness binaries spawned by integration tests
-		// (BA9b-plugin-mcp-dialect-real.integration.test.ts and AN2). They are not
-		// npm packages — they are installed CLIs on PATH, like `claude` and `cursor-agent`.
+		// codex is a real harness binary spawned by integration tests
+		// (BA9b-plugin-mcp-dialect-real.integration.test.ts and AN2). It is not
+		// an npm package — it is an installed CLI on PATH, like `claude`.
 		"layers/agent-execution/harness-registry": {
-			// wired only via vitest.integration.config.ts's harness-project setupFiles,
-			// never imported by an individual test file.
-			"entry": ["src/__testing__/harness-lane-cleanup.ts!"],
-			// `ps` is the cursor-agent-worker-server sweep's process lister — a
-			// standard POSIX system binary, never a project dependency.
-			"ignoreBinaries": ["codex", "opencode", "ps"]
+			"ignoreBinaries": ["codex"]
 		},
 		"layers/core-ui": {},
 		"applications/website": {

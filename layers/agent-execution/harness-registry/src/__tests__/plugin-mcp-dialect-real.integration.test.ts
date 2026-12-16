@@ -1,48 +1,20 @@
 /**
- * Plugin stdio MCP dialect shape live-proof.
+ * Plugin stdio MCP dialect shape live-proof (codex-toml).
  *
- * The dialect config file produced by writePluginStdioMcpEntries is read and
- * accepted by the real binary in a sandbox.
+ * Verifies that `codex mcp list` accepts the plugin server's `-c` arguments.
  *
- * Proof method (codex-toml and opencode-json dialects):
- *   1. Write a minimal stdio MCP server script that advertises one uniquely-named tool
- *      (XPROBE_TOOL) to a temp file.
- *   2. Call the production writePluginStdioMcpEntries() with the dialect under test,
- *      producing the dialect config file in a sandbox directory.
- *   3. Run `codex mcp list` / `opencode mcp list` in the sandbox and assert the
- *      probe server key appears in output, proving the dialect shape is accepted.
- *
- * This settles the ⚠️ UNVERIFIED markers that were in cli-mcp-config.ts:
- *
- *   codex-toml: [mcp_servers.key] with separate command/args TOML fields — VERIFIED.
- *     `codex mcp list` shows the server as "enabled" with the correct command.
- *
- *   opencode-json: type:"local" with command as a merged [binary, ...args] array —
- *     VERIFIED. `opencode mcp list` shows the server as "connected". A string command
- *     + separate args is silently rejected ("Ignoring MCP config entry without type").
- *
- * Sanity-break:
- *   Temporarily replace `type: "local"` with `type: "wrong"` in
- *   writePluginEntriesOpencodeJson. Re-run. The opencode test goes RED because
- *   the server no longer appears as connected (opencode ignores entries with unknown
- *   types). Restore before committing.
- *
- *   For codex: temporarily change `[mcp_servers.key]` to `[mcp_server.key]` (missing
- *   's'). Re-run. The codex test goes RED because `codex mcp list` shows no servers.
+ * Sanity-break: change `[mcp_servers.key]` to `[mcp_server.key]` (missing 's').
+ * The codex test goes RED because `codex mcp list` shows no servers.
  *
  * HARNESS LANE: real binaries, zero stubs, no LLM calls.
- * Gate: requireHarness("codex") / requireHarness("opencode") — hard-fail if absent.
+ * Gate: requireHarness("codex") — hard-fail if absent.
  * Local-only: no CI job exists for this lane by design.
-
  */
 
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import {
-	buildCodexPluginConfigArgs,
-	writePluginStdioMcpEntries,
-} from "@hyperidle/harness-registry";
+import { buildCodexPluginConfigArgs } from "@hyperidle/harness-registry";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHarnessSandbox, type HarnessSandbox } from "./harness-sandbox.js";
 import { requireHarness } from "./require-harness.js";
@@ -116,8 +88,6 @@ describe("codex-toml dialect", () => {
 			},
 		];
 
-		// writePluginStdioMcpEntries is a no-op for codex-toml; use buildCodexPluginConfigArgs.
-		writePluginStdioMcpEntries({ dialect: "codex-toml", sandboxPath, servers });
 		const cArgs = buildCodexPluginConfigArgs(servers);
 		expect(cArgs.length).toBeGreaterThan(0);
 
@@ -151,7 +121,6 @@ describe("codex-toml dialect", () => {
 			},
 		];
 
-		writePluginStdioMcpEntries({ dialect: "codex-toml", sandboxPath, servers });
 		const cArgs = buildCodexPluginConfigArgs(servers);
 
 		// -c args must encode env and cwd fields.
@@ -172,85 +141,5 @@ describe("codex-toml dialect", () => {
 			encoding: "utf-8",
 		});
 		expect(result).toContain("dialect-key-env");
-	});
-});
-
-// ---------------------------------------------------------------------------
-// opencode-json dialect
-// ---------------------------------------------------------------------------
-
-describe("opencode-json dialect", () => {
-	it("writePluginStdioMcpEntries writes opencode.json with command array that opencode connects to", () => {
-		requireHarness("opencode");
-
-		writePluginStdioMcpEntries({
-			dialect: "opencode-json",
-			sandboxPath,
-			servers: [
-				{
-					key: "dialect-key",
-					config: { command: NODE_BIN, args: [probeServerScript] },
-				},
-			],
-		});
-
-		// Verify config file shape: command must be an array.
-		const jsonPath = path.join(sandboxPath, "opencode.json");
-		expect(fs.existsSync(jsonPath), `opencode.json must exist at ${jsonPath}`).toBe(true);
-		const parsed = JSON.parse(fs.readFileSync(jsonPath, "utf-8")) as {
-			mcp?: Record<string, { type: string; command?: string[] }>;
-		};
-		const entry = parsed.mcp?.["dialect-key"];
-		expect(entry?.type).toBe("local");
-		expect(Array.isArray(entry?.command)).toBe(true);
-		expect(entry?.command?.[0]).toBe(NODE_BIN);
-
-		// Run `opencode mcp list` in the sandbox cwd.
-		// opencode reads opencode.json from the cwd when run with `--pure` to skip
-		// plugin loading, and merges with the global config (~/.config/opencode/).
-		const result = execSync("opencode mcp list", {
-			cwd: sandboxPath,
-			env: { ...process.env, PWD: sandboxPath },
-			timeout: 20_000,
-			encoding: "utf-8",
-		});
-		// The server must appear and be connected (successful MCP handshake).
-		expect(result).toContain("dialect-key");
-		expect(result).toContain("connected");
-	});
-
-	it("env field is written to opencode.json and does not break connection", () => {
-		requireHarness("opencode");
-
-		writePluginStdioMcpEntries({
-			dialect: "opencode-json",
-			sandboxPath,
-			servers: [
-				{
-					key: "dialect-key-env",
-					config: {
-						command: NODE_BIN,
-						args: [probeServerScript],
-						env: { XPROBE_ENV_KEY: "xprobe-env-value" },
-					},
-				},
-			],
-		});
-
-		const jsonPath = path.join(sandboxPath, "opencode.json");
-		const parsed = JSON.parse(fs.readFileSync(jsonPath, "utf-8")) as {
-			mcp?: Record<string, { env?: Record<string, string> }>;
-		};
-		const envObj = parsed.mcp?.["dialect-key-env"]?.env;
-		expect(envObj).toEqual({ XPROBE_ENV_KEY: "xprobe-env-value" });
-
-		const result = execSync("opencode mcp list", {
-			cwd: sandboxPath,
-			env: { ...process.env, PWD: sandboxPath },
-			timeout: 20_000,
-			encoding: "utf-8",
-		});
-		expect(result).toContain("dialect-key-env");
-		expect(result).toContain("connected");
 	});
 });

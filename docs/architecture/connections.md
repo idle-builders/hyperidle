@@ -49,7 +49,7 @@ edit_user({ id: me, connections: { remove: [id] } }) → removes a held connecti
 
 ## Inherited reach
 
-`createInheritedReach()` (`layers/agent-orchestration/connections/src/inherited-reach.ts`) probes four sources — claude-code, codex, opencode, and the `gh`-CLI environment — at boot and on redetect. The fact type carries identity only; no code path copies a token into it.
+`createInheritedReach()` (`layers/agent-orchestration/connections/src/inherited-reach.ts`) probes three sources — claude-code, codex, and the `gh`-CLI environment — at boot and on redetect. The fact type carries identity only; no code path copies a token into it.
 
 ## Hard rules
 

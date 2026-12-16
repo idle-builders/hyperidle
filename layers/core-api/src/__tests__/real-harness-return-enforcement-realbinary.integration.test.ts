@@ -3,7 +3,7 @@
  *
  * ⚠️  LOCAL-ONLY LANE — NOT IN CI / NOT IN test:all / NOT IN test:integration
  *
- * These tests spawn REAL harness binaries (claude, codex, opencode) and make
+ * These tests spawn REAL harness binaries (claude, codex) and make
  * REAL LLM calls. They are:
  *   - Slow (30–90s per test, real network round trips)
  *   - Costly (real LLM tokens consumed)
@@ -29,7 +29,6 @@
 
 import { execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
@@ -396,160 +395,12 @@ describe("LIVE real-binary harness return-enforcement (local-only lane)", () => 
 		}, 30_000);
 	});
 
-	// ── OPENCODE CLI (binary+auth gated) ────────────────────────────────────
-	//
-	// OpenCode's process-reengage channel: used by CliHarnessAdapter.
-	// The local production path uses OpenCodeServeAdapter (opencode serve --port 0);
-	// these tests cover the channel provisioning and binary sanity only.
-	//
-	// @lore: opencode run does not auto-load project-local .opencode/plugins/*.ts — enforcement is HyperIdle's own process-wrapper re-invocation.
-
-	describe("[harness:opencode] opencode CLI (process-reengage channel)", () => {
-		requireHarness("opencode");
-
-		test("provision .opencode/plugins/return-signal.ts → plugin file written, process-reengage armed", async () => {
-			const sandbox = createHarnessSandbox("rgate-opencode");
-			const sandboxPath = sandbox.path;
-
-			try {
-				const bridgeToken = `opencode-test-token-${Math.random().toString(36).slice(2)}`;
-				const mcpUrl = `http://localhost:3001/api/mcp/${bridgeToken}`;
-
-				await provisionReturnHook({
-					sandboxPath,
-					channel: "process-reengage",
-					bridgeToken,
-					mcpUrl,
-					forceBudget: 2,
-				});
-
-				// The opencode plugin file must be written.
-				const pluginDir = path.join(sandboxPath, ".opencode", "plugins");
-				expect(fs.existsSync(pluginDir)).toBe(true);
-
-				const pluginFile = path.join(pluginDir, "return-signal.ts");
-				expect(fs.existsSync(pluginFile)).toBe(true);
-
-				const pluginContent = fs.readFileSync(pluginFile, "utf-8");
-				// The plugin must emit a turn-end marker on session.idle.
-				expect(pluginContent).toContain("session.idle");
-
-				// The plugin must reference the bridge URL for the re-engage callback.
-				expect(pluginContent).toContain(mcpUrl);
-			} finally {
-				await sandbox.cleanup();
-			}
-		}, 120_000);
-
-		test("LIVE: opencode binary is reachable, auth present, and version is valid", async () => {
-			// Fact 1: opencode binary executes correctly with a fast flag.
-			const { stdout: versionOut } = await execFileAsync("opencode", ["--version"], {
-				timeout: 10_000,
-			});
-			expect(versionOut.trim().length).toBeGreaterThan(0);
-			// Version should be a semver string.
-			expect(versionOut.trim()).toMatch(/^\d+\.\d+/);
-
-			// Fact 2: providers list confirms credentials present.
-			const { stdout: providersOut } = await execFileAsync("opencode", ["providers", "list"], {
-				timeout: 10_000,
-			});
-			// Should list at least one provider with credentials.
-			const hasCredentials =
-				/\d+\s+credentials/.test(providersOut) ||
-				providersOut.includes("environment variable") ||
-				providersOut.includes("API key");
-			expect(hasCredentials).toBe(true);
-		}, 30_000);
-	});
-
-	// ── CURSOR-AGENT CLI (soft-continue channel) ────────────────────────────
-
-	describe("[harness:cursor-agent] cursor-agent CLI (soft-continue channel)", () => {
-		requireHarness("cursor-agent");
-
-		test("FULL BINARY PROOF: spawn real cursor-agent headless → LLM turn completes", async () => {
-			// cursor-agent's own `returnEnforcementChannel` is "none" (CURSOR_AGENT_CLI_CONFIG,
-			// adapter-pool.ts) — its turns are held only by the drain-end gate, not a hook or
-			// re-engage loop, so this proves the same floor claude/codex/opencode each prove
-			// with their own FULL BINARY PROOF: the real binary completes a headless turn.
-			const result = await spawnDetached(
-				"cursor-agent",
-				[
-					"-p",
-					"Say exactly: HOOK_TEST_DONE",
-					"--print",
-					"--output-format",
-					"stream-json",
-					"--model",
-					HARNESS_TEST_MODELS["cursor-agent"].model,
-					"--trust",
-					"--approve-mcps",
-				],
-				{
-					cwd: os.tmpdir(),
-					env: buildCleanEnv(),
-					timeoutMs: 120_000,
-				},
-			);
-
-			if (result.exitCode === null) {
-				throw new Error(
-					`cursor-agent did not complete a headless turn. ` +
-						`stdout: "${result.stdout.slice(0, 500)}" ` +
-						`stderr: "${result.stderr.slice(0, 300)}" ` +
-						`exitCode: ${result.exitCode}`,
-				);
-			}
-			expect(result.exitCode).not.toBeNull();
-			expect(result.stdout).toContain("HOOK_TEST_DONE");
-		}, 120_000);
-
-		test("LIVE: cursor-agent binary is reachable, auth present, and version is valid", async () => {
-			const { stdout: versionOut } = await execFileAsync("cursor-agent", ["--version"], {
-				timeout: 10_000,
-			});
-			expect(versionOut.trim().length).toBeGreaterThan(0);
-
-			const { stdout: statusOut } = await execFileAsync("cursor-agent", ["status"], {
-				timeout: 10_000,
-			});
-			expect(statusOut.toLowerCase()).toContain("logged in");
-		}, 30_000);
-
-		test("LIVE: provision soft-continue channel without throw", async () => {
-			const sandbox = createHarnessSandbox("rgate-cursor-agent");
-			const sandboxPath = sandbox.path;
-
-			try {
-				const bridgeToken = `cursor-agent-test-token-${Math.random().toString(36).slice(2)}`;
-				const mcpUrl = `http://localhost:3001/api/mcp/${bridgeToken}`;
-
-				await provisionReturnHook({
-					sandboxPath,
-					channel: "soft-continue",
-					bridgeToken,
-					mcpUrl,
-					forceBudget: 2,
-				});
-				expect(fs.existsSync(path.join(sandboxPath, ".claude"))).toBe(false);
-			} finally {
-				await sandbox.cleanup();
-			}
-		});
-	});
-
-	// One behavior, looped over all four harnesses with the same body: the
+	// One behavior, looped over both harnesses with the same body: the
 	// route-level adjudication code is harness-agnostic, so a required-action
 	// session gets the identical, correct forcing message regardless of which
 	// harness's Stop hook curls it.
 	describe("the REAL /return-status route names the harness-literal 'mcp__hyperidle__reply' tool for a required-action session, not the trio", () => {
-		const HARNESSES: readonly SupportedHarnessName[] = [
-			"claude",
-			"codex",
-			"opencode",
-			"cursor-agent",
-		];
+		const HARNESSES: readonly SupportedHarnessName[] = ["claude", "codex"];
 
 		for (const harness of HARNESSES) {
 			test(`on ${harness}`, async () => {

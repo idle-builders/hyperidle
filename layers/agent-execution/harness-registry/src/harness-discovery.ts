@@ -78,50 +78,6 @@ function parseClaudeModelCommand(output: string): HarnessModelDescriptor[] {
 }
 
 /**
- * The models cursor-agent can run, from `cursor-agent --list-models`.
- *
- * The answer is account-scoped and plain text — `--list-models` ignores
- * `--output-format`, so there is no JSON form to prefer:
- *
- *   Available models
- *
- *   auto - Auto (default)
- *   composer-2.5 - Composer 2.5
- *   gpt-5.2 - GPT-5.2 (current)
- *   …
- *   Tip: use --model <id> …
- *
- * The ` (current)` / ` (default)` suffix moves between probes and is stripped from the label.
- * `auto` is dropped (hands choice back to harness). Cursor publishes no machine-readable option list.
- * Verified 2026-08-27 against a signed-in account.
- */
-function parseCursorModelList(output: string): HarnessModelDescriptor[] {
-	const models: HarnessModelDescriptor[] = [];
-	const seen = new Set<string>();
-	for (const rawLine of output.split("\n")) {
-		const line = rawLine.trim();
-		const match = /^([^\s]+)\s+-\s+(.+)$/.exec(line);
-		if (!match) continue;
-		const id = match[1];
-		const rawLabel = match[2];
-		if (!(id && rawLabel)) continue;
-		if (id === "auto") continue;
-		if (seen.has(id)) continue;
-		const label = rawLabel.replace(/\s*\((?:current|default)\)\s*$/, "").trim();
-		if (!label) continue;
-		seen.add(id);
-		models.push({
-			id,
-			label,
-			contextWindow: 0,
-			selectable: true,
-			options: [],
-		});
-	}
-	return models;
-}
-
-/**
  * The effort levels `claude --effort` accepts, from `claude --help` (2.1.220).
  *
  * A compile-time list, unlike every other harness here: claude's `/model` answer
@@ -148,118 +104,13 @@ const CLAUDE_EFFORT_OPTION: HarnessModelOptionDescriptor = {
 };
 
 /**
- * The variant option an opencode model declares.
- *
- * `opencode models --verbose` publishes a per-model `variants` map whose keys
- * are the selectable variant names and whose values are the provider config
- * each one applies. Verified live 2026-08-25: 146 of 363 models publish one, and
- * the lists genuinely differ per model.
- *
- * @lore: opencode variant option — opencode silently ignores an unknown --variant (unlike claude, which names the flag back); evidence is weaker but accepted
- */
-function opencodeModelOptions(
-	parsed: Record<string, unknown>,
-): readonly HarnessModelOptionDescriptor[] {
-	const variants = parsed.variants;
-	if (typeof variants !== "object" || variants === null || Array.isArray(variants)) return [];
-	const names = Object.keys(variants);
-	if (names.length === 0) return [];
-	return [
-		{
-			key: "variant",
-			label: "Variant",
-			helpText: "The provider settings this model runs with.",
-			control: { kind: "select", choices: names.map((name) => ({ value: name, label: name })) },
-			required: false,
-		},
-	];
-}
-
-/** Map an opencode providerID string to a valid ModelProvider or undefined. */
-function mapOpencodeProvider(
-	raw: string,
-): "anthropic" | "openrouter" | "openai-compatible" | undefined {
-	if (raw === "anthropic") return "anthropic";
-	if (raw === "openrouter") return "openrouter";
-	if (raw === "openai-compatible") return "openai-compatible";
-	return undefined;
-}
-
-/** Parse a single opencode JSON blob into a HarnessModelDescriptor, or null if invalid. */
-function parseOpencodeModelJson(raw: string): HarnessModelDescriptor | null {
-	try {
-		const parsed = JSON.parse(raw) as Record<string, unknown>;
-		const id = typeof parsed.id === "string" ? parsed.id : undefined;
-		const name = typeof parsed.name === "string" ? parsed.name : (id ?? "");
-		if (!id) return null;
-		const limitObj = parsed.limit as Record<string, unknown> | undefined;
-		const contextWindow = typeof limitObj?.context === "number" ? limitObj.context : 0;
-		const rawProvider = typeof parsed.providerID === "string" ? parsed.providerID : "";
-		const provider = mapOpencodeProvider(rawProvider);
-		return {
-			id,
-			label: name,
-			...(provider !== undefined ? { provider } : {}),
-			contextWindow,
-			selectable: true,
-			options: opencodeModelOptions(parsed),
-		};
-	} catch {
-		return null;
-	}
-}
-
-/**
- * Parse `opencode models --verbose` output into HarnessModelDescriptors.
- *
- * Real-captured format (2026-07-06):
- *   opencode/big-pickle\n{json}\nopencode/deepseek-v4-flash-free\n{json}\n...
- *
- * Each model: a "provider/id" header line followed by a JSON object.
- * The JSON has: id, name, limit.context (optional).
- *
- */
-function parseOpenCodeCatalog(output: string): HarnessModelDescriptor[] {
-	const models: HarnessModelDescriptor[] = [];
-	if (!output.trim()) return models;
-
-	// Each model: header line "provider/id" followed by a JSON block
-	// Strategy: find "word/word" header lines, then collect JSON until next header
-	const headerRe = /^\S+\/\S+\s*$/;
-	const lines = output.split("\n");
-
-	let jsonLines: string[] = [];
-
-	const flushJson = (): void => {
-		if (jsonLines.length === 0) return;
-		const raw = jsonLines.join("\n").trim();
-		jsonLines = [];
-		if (!raw) return;
-		const descriptor = parseOpencodeModelJson(raw);
-		if (descriptor) models.push(descriptor);
-	};
-
-	for (const line of lines) {
-		const stripped = stripAnsi(line.trimEnd());
-		if (headerRe.test(stripped)) {
-			flushJson();
-		} else if (stripped.startsWith("{") || jsonLines.length > 0) {
-			jsonLines.push(stripped);
-		}
-	}
-	flushJson();
-
-	return models;
-}
-
-/**
  * Result of the harmless real one-shot session probe.
  * `runtimeFromDiscovery` only sets fileEditing/toolUse `true` when
  * `sessionProbe?.ok === true` — auth status alone proves login, NOT launchability.
  */
 interface HarnessSessionProbeResult {
 	readonly ok: boolean;
-	readonly family: "codex" | "claude-code" | "opencode";
+	readonly family: "codex" | "claude-code";
 	/** First captured usage-bearing event line; committed as a test fixture. */
 	readonly capturedLine?: string;
 	/** Parsed native event type, e.g. "turn.completed" | "result". */
@@ -285,8 +136,6 @@ interface HarnessDiscoveryInput {
 interface HarnessDiscoveryResult {
 	readonly codex: HarnessDiscoveryInput;
 	readonly "claude-code": HarnessDiscoveryInput;
-	readonly opencode: HarnessDiscoveryInput;
-	readonly "cursor-agent": HarnessDiscoveryInput;
 }
 
 interface HarnessProbeDeps {
@@ -487,162 +336,88 @@ interface CliProbeConfig {
 	) => Promise<HarnessDiscoveryInput>;
 }
 
-const CLI_PROBE_CONFIGS: readonly [CliProbeConfig, CliProbeConfig, CliProbeConfig, CliProbeConfig] =
-	[
-		{
-			cli: "codex",
-			loginLabel: "Log in to Codex",
-			loginCmd: ["codex", "login"],
-			authCmd: ["codex", "login", "status"],
-			async interpretAuth(stdout, stderr, exitCode, _d, version, authAction) {
-				const authText = stdout.trim() || stderr.trim();
-				if (authText.startsWith("Logged in using")) {
-					const raw = await (_d?.readCodexModelCache ?? readCodexModelsFromDisk)();
-					const models = raw === null ? [] : parseCodexModelCache(raw);
-					return { state: "ready", version, models, authAction };
-				}
-				if (authText.startsWith("Not logged in") || exitCode !== 0) {
-					return {
-						state: "unauthenticated",
-						version,
-						reason: "codex CLI is installed but not authenticated. Run `codex login`.",
-						authAction,
-					};
-				}
-				return {
-					state: "installed",
-					version,
-					reason: `codex auth state could not be parsed. Observed stdout: ${authText.slice(0, 120)}`,
-					authAction,
-				};
-			},
-		},
-		{
-			cli: "claude",
-			loginLabel: "Log in to Claude Code",
-			loginCmd: ["claude", "auth", "login"],
-			authCmd: ["claude", "auth", "status"],
-			async interpretAuth(stdout, _stderr, exitCode, d, version, authAction) {
-				if (exitCode !== 0) {
-					return {
-						state: "installed",
-						version,
-						reason: "claude CLI is installed but `claude auth status` failed.",
-						authAction,
-					};
-				}
-				try {
-					const parsed = JSON.parse(stdout) as { loggedIn?: boolean };
-					if (parsed.loggedIn === true) {
-						// Ask claude itself what it accepts. `/model` is answered locally —
-						// no tokens, no cost, no key — see `parseClaudeModelCommand`.
-						let models: readonly HarnessModelDescriptor[] = [];
-						try {
-							const modelsResult = await runCommand(
-								["claude", "-p", "/model", "--output-format", "json"],
-								d,
-							);
-							if (modelsResult.exitCode === 0 && modelsResult.stdout.trim()) {
-								models = parseClaudeModelCommand(modelsResult.stdout);
-							}
-						} catch {
-							// degraded gracefully — models stays []
-						}
-						return { state: "ready", version, models, authAction };
-					}
-					if (parsed.loggedIn === false) {
-						return {
-							state: "unauthenticated",
-							version,
-							reason: "claude CLI is installed but not authenticated. Run `claude auth login`.",
-							authAction,
-						};
-					}
-				} catch {
-					// fall through
-				}
-				return {
-					state: "installed",
-					version,
-					reason: "claude auth status returned unparsable output.",
-					authAction,
-				};
-			},
-		},
-		{
-			cli: "opencode",
-			loginLabel: "Log in to OpenCode",
-			loginCmd: ["opencode", "providers", "login"],
-			authCmd: ["opencode", "providers", "list"],
-			async interpretAuth(stdout, _stderr, exitCode, d, version, authAction) {
-				if (exitCode !== 0) {
-					return {
-						state: "installed",
-						version,
-						reason: "opencode CLI is installed but `opencode providers list` failed.",
-						authAction,
-					};
-				}
-				const hasCredentials =
-					/\d+\s+credentials/.test(stdout) || stdout.includes("environment variable");
-				if (hasCredentials) {
-					let models: readonly HarnessModelDescriptor[] = [];
-					try {
-						const modelsResult = await runCommand(["opencode", "models", "--verbose"], d);
-						if (modelsResult.exitCode === 0 && modelsResult.stdout.trim()) {
-							models = parseOpenCodeCatalog(modelsResult.stdout);
-						}
-					} catch {
-						// degraded gracefully — models stays []
-					}
-					return { state: "ready", version, models, authAction };
-				}
+const CLI_PROBE_CONFIGS: readonly [CliProbeConfig, CliProbeConfig] = [
+	{
+		cli: "codex",
+		loginLabel: "Log in to Codex",
+		loginCmd: ["codex", "login"],
+		authCmd: ["codex", "login", "status"],
+		async interpretAuth(stdout, stderr, exitCode, _d, version, authAction) {
+			const authText = stdout.trim() || stderr.trim();
+			if (authText.startsWith("Logged in using")) {
+				const raw = await (_d?.readCodexModelCache ?? readCodexModelsFromDisk)();
+				const models = raw === null ? [] : parseCodexModelCache(raw);
+				return { state: "ready", version, models, authAction };
+			}
+			if (authText.startsWith("Not logged in") || exitCode !== 0) {
 				return {
 					state: "unauthenticated",
 					version,
-					reason:
-						"opencode CLI is installed but no providers are configured. Run `opencode providers login`.",
+					reason: "codex CLI is installed but not authenticated. Run `codex login`.",
 					authAction,
 				};
-			},
+			}
+			return {
+				state: "installed",
+				version,
+				reason: `codex auth state could not be parsed. Observed stdout: ${authText.slice(0, 120)}`,
+				authAction,
+			};
 		},
-		{
-			cli: "cursor-agent",
-			loginLabel: "Log in to Cursor",
-			loginCmd: ["cursor-agent", "login"],
-			authCmd: ["cursor-agent", "status"],
-			async interpretAuth(stdout, stderr, exitCode, d, version, authAction) {
-				const authText = stdout.trim() || stderr.trim();
-				if (authText.includes("Logged in")) {
+	},
+	{
+		cli: "claude",
+		loginLabel: "Log in to Claude Code",
+		loginCmd: ["claude", "auth", "login"],
+		authCmd: ["claude", "auth", "status"],
+		async interpretAuth(stdout, _stderr, exitCode, d, version, authAction) {
+			if (exitCode !== 0) {
+				return {
+					state: "installed",
+					version,
+					reason: "claude CLI is installed but `claude auth status` failed.",
+					authAction,
+				};
+			}
+			try {
+				const parsed = JSON.parse(stdout) as { loggedIn?: boolean };
+				if (parsed.loggedIn === true) {
+					// Ask claude itself what it accepts. `/model` is answered locally —
+					// no tokens, no cost, no key — see `parseClaudeModelCommand`.
 					let models: readonly HarnessModelDescriptor[] = [];
 					try {
-						const modelsResult = await runCommand(["cursor-agent", "--list-models"], d);
+						const modelsResult = await runCommand(
+							["claude", "-p", "/model", "--output-format", "json"],
+							d,
+						);
 						if (modelsResult.exitCode === 0 && modelsResult.stdout.trim()) {
-							models = parseCursorModelList(modelsResult.stdout);
+							models = parseClaudeModelCommand(modelsResult.stdout);
 						}
 					} catch {
 						// degraded gracefully — models stays []
 					}
 					return { state: "ready", version, models, authAction };
 				}
-				if (exitCode !== 0 || authText.includes("Not logged in")) {
+				if (parsed.loggedIn === false) {
 					return {
 						state: "unauthenticated",
 						version,
-						reason:
-							"cursor-agent CLI is installed but not authenticated. Run `cursor-agent login`.",
+						reason: "claude CLI is installed but not authenticated. Run `claude auth login`.",
 						authAction,
 					};
 				}
-				return {
-					state: "installed",
-					version,
-					reason: `cursor-agent auth state could not be parsed. Observed stdout: ${authText.slice(0, 120)}`,
-					authAction,
-				};
-			},
+			} catch {
+				// fall through
+			}
+			return {
+				state: "installed",
+				version,
+				reason: "claude auth status returned unparsable output.",
+				authAction,
+			};
 		},
-	];
+	},
+];
 
 /** Single driver for all CLI harness probes — config table above carries per-harness logic. */
 async function probeCli(
@@ -679,18 +454,14 @@ export async function discoverLocalHarnesses(
 	d?: HarnessProbeDeps,
 ): Promise<HarnessDiscoveryResult> {
 	// Run probes concurrently — they are independent filesystem probes.
-	const [codex, claudeCode, opencode, cursorAgent] = await Promise.all([
+	const [codex, claudeCode] = await Promise.all([
 		probeCli(CLI_PROBE_CONFIGS[0], d), // codex
 		probeCli(CLI_PROBE_CONFIGS[1], d), // claude-code
-		probeCli(CLI_PROBE_CONFIGS[2], d), // opencode
-		probeCli(CLI_PROBE_CONFIGS[3], d), // cursor-agent
 	]);
 
 	return {
 		codex,
 		"claude-code": claudeCode,
-		opencode,
-		"cursor-agent": cursorAgent,
 	};
 }
 

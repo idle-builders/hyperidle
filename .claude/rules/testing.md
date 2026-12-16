@@ -86,12 +86,12 @@ green. The red phase is scaffolding — once green, drop what only existed to fo
 
 ## Harness (agentic)
 
-One test per behavior, looping over all four supported harnesses with per-harness expected values,
+One test per behavior, looping over both supported harnesses with per-harness expected values,
 through one shared helper, driving the production config — never a subset, never a stub. Gate each
 lane with `requireHarness(<name>)`: a missing binary hard-fails the run, it never skips to green.
 Non-harness binaries (e.g. `gh`) use `requireBinary(<name>)` instead.
 
-The harness lane has no CI job — it needs four real CLI binaries and real LLM credentials, so it runs
+The harness lane has no CI job — it needs two real CLI binaries and real LLM credentials, so it runs
 locally only, as part of the `verify:release` checklist. If you change harness plumbing
 (`layers/agent-execution/harness-registry/`, session provisioning, CLI adapter configs,
 `require-harness.ts`) or touch a harness-facing test, run `npm run test:integration:harness` yourself
@@ -109,7 +109,7 @@ nothing does, delete it. Keep one empty-database-to-latest run as the standing c
 Decide by one question: **is the harness / agent / CLI itself the thing under test?**
 
 - **No → service integration.** Real PGlite + real Hono app via the `{ db, app, eventBus }` fixtures.
-- **Yes → harness integration.** The real installed binary, real LLM, all four harnesses, zero stubs —
+- **Yes → harness integration.** The real installed binary, real LLM, both harnesses, zero stubs —
   see Harness above.
 
 If any part of the path is stubbed, scripted, or `vi.mock`'d, it isn't an integration test — it's a

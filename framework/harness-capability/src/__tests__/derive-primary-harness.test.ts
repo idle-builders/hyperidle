@@ -51,15 +51,15 @@ describe("derivePrimaryHarness", () => {
 	});
 
 	it("names no model when the model list is empty", () => {
-		const descriptor = makeDescriptor("opencode", []);
+		const descriptor = makeDescriptor("claude-code", []);
 		const result = derivePrimaryHarness(descriptor);
-		expect(result.harnessType).toBe("opencode");
+		expect(result.harnessType).toBe("claude-code");
 		expect(result.modelId).toBeUndefined();
 	});
 
 	it("uses modelProviders[0] as provider fallback when model has no provider", () => {
 		const descriptor = makeDescriptor(
-			"opencode",
+			"codex",
 			[{ id: "glm-model", selectable: true }],
 			["openrouter"],
 		);
@@ -77,7 +77,7 @@ describe("derivePrimaryHarness", () => {
 	// choice has to beat anything the descriptor happens to list.
 	it("a model the user chose wins over the descriptor's first selectable", () => {
 		const descriptor = makeDescriptor(
-			"opencode",
+			"codex",
 			[{ id: "glm-model", provider: "openrouter", selectable: true }],
 			["openrouter"],
 		);

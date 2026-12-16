@@ -2,8 +2,8 @@
  * Unit tests for provisionReturnHook.
  *
  * Covers:
- *   - Writes the correct file per channel (settings-claude, settings-codex, process-reengage)
- *   - No-op for sdk-inprocess, none (no file written)
+ *   - Writes the correct file per channel (settings-claude, settings-codex)
+ *   - No-op for sdk-inprocess, none, soft-continue (no file written)
  *   - Hook file content: bridge URL + token present; no agent-authored injection
  *   - WARN-F1: trust marker is written for settings-claude and settings-codex
  *   - WARN-F1: hook content is not-vacuous (decision:block or exit-2 semantics present)
@@ -181,53 +181,6 @@ describe("provisionReturnHook", () => {
 		});
 	});
 
-	// ── process-reengage channel ───────────────────────────────────────────
-
-	describe("process-reengage: writes .opencode/plugins/return-signal.ts", () => {
-		it("creates .opencode/plugins/return-signal.ts", async () => {
-			await provisionReturnHook({
-				sandboxPath,
-				channel: "process-reengage",
-				bridgeToken,
-				mcpUrl,
-				forceBudget,
-			});
-
-			const pluginPath = path.join(sandboxPath, ".opencode", "plugins", "return-signal.ts");
-			expect(fs.existsSync(pluginPath)).toBe(true);
-		});
-
-		it("plugin exports a session.idle listener", async () => {
-			await provisionReturnHook({
-				sandboxPath,
-				channel: "process-reengage",
-				bridgeToken,
-				mcpUrl,
-				forceBudget,
-			});
-
-			const pluginPath = path.join(sandboxPath, ".opencode", "plugins", "return-signal.ts");
-			const content = fs.readFileSync(pluginPath, "utf-8");
-
-			expect(content).toContain("session.idle");
-		});
-
-		it("plugin references the bridge callback URL", async () => {
-			await provisionReturnHook({
-				sandboxPath,
-				channel: "process-reengage",
-				bridgeToken,
-				mcpUrl,
-				forceBudget,
-			});
-
-			const pluginPath = path.join(sandboxPath, ".opencode", "plugins", "return-signal.ts");
-			const content = fs.readFileSync(pluginPath, "utf-8");
-
-			expect(content).toContain(mcpUrl);
-		});
-	});
-
 	// ── No-op channels (no file written) ──────────────────────────────────
 
 	describe("sdk-inprocess, none: no file written", () => {
@@ -240,10 +193,9 @@ describe("provisionReturnHook", () => {
 				forceBudget,
 			});
 
-			// No .claude/settings.json, no .codex/hooks.json, no .opencode plugin.
+			// No .claude/settings.json, no .codex/hooks.json.
 			expect(fs.existsSync(path.join(sandboxPath, ".claude"))).toBe(false);
 			expect(fs.existsSync(path.join(sandboxPath, ".codex"))).toBe(false);
-			expect(fs.existsSync(path.join(sandboxPath, ".opencode"))).toBe(false);
 		});
 
 		it("none: does not write any config file", async () => {
@@ -251,16 +203,14 @@ describe("provisionReturnHook", () => {
 
 			expect(fs.existsSync(path.join(sandboxPath, ".claude"))).toBe(false);
 			expect(fs.existsSync(path.join(sandboxPath, ".codex"))).toBe(false);
-			expect(fs.existsSync(path.join(sandboxPath, ".opencode"))).toBe(false);
 		});
 	});
 
-	// ── soft-continue: no-op for now (cursor inert) ───────────────────────
+	// ── soft-continue: no-op for now ─────────────────────────────────────
 
-	describe("soft-continue: does not throw (cursor inert today)", () => {
+	describe("soft-continue: does not throw", () => {
 		it("soft-continue does not throw for an inert channel", async () => {
-			// Cursor is not spawnable today — soft-continue must be a safe no-op:
-			// no harness config file gets written for it.
+			// soft-continue must be a safe no-op: no harness config file gets written for it.
 			await provisionReturnHook({
 				sandboxPath,
 				channel: "soft-continue",
@@ -270,7 +220,6 @@ describe("provisionReturnHook", () => {
 			});
 			expect(fs.existsSync(path.join(sandboxPath, ".claude"))).toBe(false);
 			expect(fs.existsSync(path.join(sandboxPath, ".codex"))).toBe(false);
-			expect(fs.existsSync(path.join(sandboxPath, ".opencode"))).toBe(false);
 		});
 	});
 
@@ -342,7 +291,6 @@ describe("provisionReturnHook", () => {
 			"sdk-inprocess",
 			"settings-claude",
 			"settings-codex",
-			"process-reengage",
 			"soft-continue",
 			"none",
 		];

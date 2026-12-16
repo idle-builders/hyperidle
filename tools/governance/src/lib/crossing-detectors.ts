@@ -615,7 +615,7 @@ const RAW_RUNTIME_SPECIFIERS = [
  * call. Putting "every model and agent call goes through one door so it can be recorded, priced and
  * replayed" on top of a credential probe is the absurdity that ruling removes.
  */
-const HARNESS_BINARIES = new Set(["claude", "codex", "opencode", "cursor-agent"]);
+const HARNESS_BINARIES = new Set(["claude", "codex"]);
 
 /**
  * @lore AU28: `exec`/`execSync` take a whole COMMAND STRING, not a binary name, so the first

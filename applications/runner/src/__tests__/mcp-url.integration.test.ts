@@ -1,6 +1,6 @@
 /**
- * Integration test: the MCP bridge URL written into agent config files
- * (`.cursor/mcp.json`, `opencode.json`, `.claude/return-check.sh`) is
+ * Integration test: the MCP bridge URL written into agent config
+ * (e.g. `.claude/return-check.sh`) is
  * `${mcpBaseUrl}/api/mcp/${token}`.  The bridge HTTP server must serve that
  * route — not a 404.
  *

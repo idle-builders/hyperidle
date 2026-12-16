@@ -101,8 +101,6 @@ const returnStatusDefinition = {
 
 const { name: _functionName, ...returnStatusFields } = returnStatusDefinition;
 
-// @lore: return_status bare name — opencode adds `<server>_` prefix; "hyperidle_" stacks to "hyperidle_hyperidle_return_status" (unreachable); register bare
-
 // biome-ignore lint/style/useNamingConvention: the function's intrinsic .name IS the tool identifier — must stay snake_case to match "return_status".
 function return_status(): typeof returnStatusDefinition {
 	return returnStatusDefinition;

@@ -77,7 +77,7 @@ describe("agent run config store", () => {
 	test("a partial write patches only the named fields", async ({ db, runnerDb }) => {
 		await insertAgent(db, "a-partial");
 		await writeAgentRunConfig(runnerDb, "a-partial", {
-			harnessType: "opencode",
+			harnessType: "codex",
 			modelId: "claude-sonnet-4-6",
 			modelProvider: "anthropic",
 			modelOptions: {},
@@ -86,7 +86,7 @@ describe("agent run config store", () => {
 		await writeAgentRunConfig(runnerDb, "a-partial", { modelId: "claude-opus-4-8" });
 
 		expect(await readAgentRunConfig(runnerDb, "a-partial")).toEqual({
-			harnessType: "opencode",
+			harnessType: "codex",
 			modelId: "claude-opus-4-8",
 			modelProvider: "anthropic",
 			modelOptions: {},
@@ -115,10 +115,10 @@ describe("agent run config store", () => {
 	}) => {
 		await insertAgent(db, "a-first");
 
-		await writeAgentRunConfig(runnerDb, "a-first", { harnessType: "opencode" });
+		await writeAgentRunConfig(runnerDb, "a-first", { harnessType: "codex" });
 
 		expect(await readAgentRunConfig(runnerDb, "a-first")).toEqual({
-			harnessType: "opencode",
+			harnessType: "codex",
 			modelId: null,
 			modelProvider: null,
 			modelOptions: {},

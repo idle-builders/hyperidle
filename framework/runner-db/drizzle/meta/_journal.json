@@ -50,6 +50,13 @@
 			"when": 1797091200000,
 			"tag": "0006_runner_drop_subscription_requests",
 			"breakpoints": true
+		},
+		{
+			"idx": 7,
+			"version": "7",
+			"when": 1797177600000,
+			"tag": "0007_runner_retire_cursor_opencode",
+			"breakpoints": true
 		}
 	]
 }

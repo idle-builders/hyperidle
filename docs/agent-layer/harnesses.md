@@ -1,6 +1,6 @@
 # Harnesses
 
-A **harness** is the adapter that runs an agent program. Mention `@claude`, `@codex`, `@opencode`, or `@cursor-agent` in a thread to choose its program. The runner maps the run’s `users.program` to an adapter type, with `claude` mapping to `claude-code`. **Start** on a task uses Claude, and `edit_task` with `startRun: true` can supply another `program`. A named agent uses its saved harness settings.
+A **harness** is the adapter that runs an agent program. Mention `@claude` or `@codex` in a thread to choose its program. The runner maps the run’s `users.program` to an adapter type, with `claude` mapping to `claude-code`. **Start** on a task uses Claude, and `edit_task` with `startRun: true` can supply another `program`. A named agent uses its saved harness settings.
 
 ## Capability descriptor
 
@@ -8,7 +8,7 @@ Harness discovery reports a `HarnessCapabilityDescriptor` (`framework/harness-ca
 
 | Field | What it is |
 |---|---|
-| `type` | `"claude-code"` · `"codex"` · `"opencode"` · `"cursor-agent"` |
+| `type` | `"claude-code"` · `"codex"` |
 | `authAction` | How to authenticate (kind, label, command) |
 | `discovery` | Readiness state: `missing · installed · unauthenticated · ready · unavailable` |
 | `models` | List of model descriptors the harness accepts |
@@ -20,7 +20,7 @@ The descriptor describes the harness only. What an agent can reach through conne
 
 ## Discovery
 
-`discoverLocalHarnesses()` (`layers/agent-execution/harness-registry/src/harness-discovery.ts`) probes the four families concurrently. Probes run version and auth-status commands — never provider credential files, never token values.
+`discoverLocalHarnesses()` (`layers/agent-execution/harness-registry/src/harness-discovery.ts`) probes both families concurrently. Probes run version and auth-status commands — never provider credential files, never token values.
 
 | State | Meaning |
 |---|---|
@@ -32,7 +32,7 @@ The descriptor describes the harness only. What an agent can reach through conne
 
 The adapter pool (`layers/agent-execution/harness-registry/src/adapter-pool.ts`) selects the least-loaded eligible adapter with an open slot. A configured harness type restricts the selection.
 
-## The four families
+## The two families
 
 ### `codex` (OpenAI Codex CLI)
 
@@ -53,26 +53,6 @@ Auth: `native_cli_login` → `claude auth login`. Discovery: `claude --version`;
 **MCP delivery:** The provisioner writes `.mcp.json` in the working folder. It writes session instructions to `AGENTS.md` and `CLAUDE.md`. Claude receives an answer to a waiting run on stdin.
 
 **Return enforcement:** `settings-claude` — `.claude/settings.json` with a `hooks.Stop` entry whose command calls the return-status bridge.
-
-### `opencode` (OpenCode CLI)
-
-Auth: `native_cli_login` → `opencode providers login`. Discovery: `opencode --version`; `opencode providers list`.
-
-**Session:** `opencode serve --port 0`. The runner sends prompts and answers through the serve API using the OpenCode session ID. Model IDs include the provider, as in `openrouter/…`.
-
-**MCP delivery:** The adapter writes `opencode.json` in the working folder.
-
-**Return enforcement:** `process-reengage`. The adapter checks the return gate when OpenCode goes idle and sends a follow-up prompt to the same session when the gate asks for a return.
-
-### `cursor-agent` (Cursor Agent)
-
-Auth: `native_cli_login` → `cursor-agent login`. Discovery: `cursor-agent --version`; `cursor-agent status`.
-
-**Headless invocation:** `cursor-agent -p {{prompt}} --print --output-format stream-json --model {{model}} --trust --approve-mcps`. Auth is inherited from the Cursor login. Event shapes match claude-code's, so it reuses the `claude-stream-json` dialect.
-
-**MCP delivery:** `writeCliMcpConfig({ dialect: "cursor-json" })`.
-
-**Return enforcement:** `none`. The runner checks the return when the process exits. An answer goes to the Cursor conversation by resuming its saved ID. See [Return gate](./return-gate.md).
 
 ## Bring your own key
 

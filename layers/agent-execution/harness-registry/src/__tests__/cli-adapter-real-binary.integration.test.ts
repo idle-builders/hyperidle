@@ -2,8 +2,8 @@
  * cli-adapter-real-binary — LIVE real-binary CliHarnessAdapter integration tests.
  *
  * Drives the REAL production CliHarnessAdapter (parseStdoutLine, buildResult,
- * wireStdout — every line of it) against the REAL installed binary for each
- * of the four supported harnesses, through one shared behavior:
+ * wireStdout — every line of it) against the REAL installed binary for claude,
+ * through one shared behavior:
  *
  *   REAL production CliHarnessAdapter → REAL binary → REAL LLM turn →
  *   a completion event containing the exact token requested, real (>=0) token
@@ -33,8 +33,7 @@ const { track } = trackHarnessSessions();
 const ADAPTER_OK_PROMPT = "Reply with exactly the token ADAPTER_OK and nothing else.";
 
 interface HarnessCase {
-	// CliHarnessAdapter only handles claude and cursor-agent (codex/opencode use their own adapters).
-	readonly name: "claude" | "cursor-agent";
+	readonly name: "claude";
 	readonly selectedModel: string;
 	/** True when a real turn on this harness reliably emits token_usage with real counts. */
 	readonly expectsPositiveTokenUsage: boolean;
@@ -52,19 +51,10 @@ const CASES: readonly HarnessCase[] = [
 			return { sandboxPath: sandbox.path, cleanup: sandbox.cleanup };
 		},
 	},
-	{
-		name: "cursor-agent",
-		selectedModel: HARNESS_TEST_MODELS["cursor-agent"].model,
-		expectsPositiveTokenUsage: false,
-		async buildSandbox() {
-			const sandbox = createHarnessSandbox("cli-adapter-cursor");
-			return { sandboxPath: sandbox.path, cleanup: sandbox.cleanup };
-		},
-	},
 ];
 
-describe("CLI adapter (real binary, production CliHarnessAdapter path — claude and cursor-agent)", () => {
-	requireHarness("claude", "cursor-agent");
+describe("CLI adapter (real binary, production CliHarnessAdapter path — claude)", () => {
+	requireHarness("claude");
 
 	test.each(CASES)(
 		"$name: real binary → parsed ADAPTER_OK completion + real token usage + no error pollution",

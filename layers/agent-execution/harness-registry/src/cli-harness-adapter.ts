@@ -4,7 +4,7 @@
  *
  * Supports any tool that can be invoked as a subprocess. Each CLI tool is
  * registered as its own adapter instance in the pool with its own harnessType
- * (e.g. "codex", "opencode").
+ * (e.g. "codex").
  *
  */
 
@@ -24,8 +24,6 @@ import type {
 	SessionResult,
 	SessionResumeConfig,
 } from "@hyperidle/harness-protocol";
-import { isRequiredReturnAction } from "@hyperidle/harness-protocol";
-import type { EnforcementRegistry } from "./enforcement-registry.js";
 import { normalizeHarnessEvent, preMapClaudeEvent } from "./harness-event-normalization.js";
 import { modelOptionArgv } from "./model-options.js";
 
@@ -81,7 +79,7 @@ interface CliAdapterConfig {
 	/**
 	 * The return-enforcement channel for this CLI adapter.
 	 * Overrides the binary-derived default when set.
-	 * Default derivation: "codex" → "settings-codex", "opencode" → "process-reengage", else "none".
+	 * Default derivation: "codex" → "settings-codex", else "none".
 	 *
 	 */
 	readonly returnEnforcementChannel?: ReturnEnforcementChannel;
@@ -101,21 +99,17 @@ interface CliAdapterConfig {
 	 * claude-cli-adapter: Dialect tag for per-line event pre-mapping.
 	 * When set to "claude-stream-json", parseStdoutLine translates each parsed
 	 * object via preMapClaudeEvent before calling normalizeHarnessEvent.
-	 * Absent ⇒ no pre-map (codex/opencode behavior unchanged).
+	 * Absent ⇒ no pre-map (codex behavior unchanged).
 	 */
 	readonly eventDialect?: "claude-stream-json";
 	/**
 	 * Per-session MCP config file the binary reads to reach the HyperIdle bridge.
 	 * Mirrors claude's .mcp.json. Absent ⇒ binary gets no MCP wiring (builtin/SDK paths).
 	 *
-	 * "codex-toml"   — passes -c flags for [mcp_servers.hyperidle]; token delivered via
-	 *                  HYPERIDLE_MCP_TOKEN env var (outside allowlist).
-	 * "opencode-json" — writes opencode.json to sandbox cwd; token inline in headers.
+	 * "codex-toml" — passes -c flags for [mcp_servers.hyperidle]; token delivered via
+	 *               HYPERIDLE_MCP_TOKEN env var (outside allowlist).
 	 */
-	readonly mcpConfig?:
-		| { readonly dialect: "codex-toml" }
-		| { readonly dialect: "opencode-json" }
-		| { readonly dialect: "cursor-json" };
+	readonly mcpConfig?: { readonly dialect: "codex-toml" };
 	/**
 	 * Stderr lines matching any of these patterns are silently dropped (not yielded as
 	 * error events). Use for known-benign, binary-specific informational stderr output
@@ -132,8 +126,7 @@ interface CliAdapterConfig {
 	 * claude --input-format stream-json format. The binary exits when stdin
 	 * is closed (triggered automatically after the result event).
 	 *
-	 * Absent — stdin is closed immediately after spawn (existing behaviour for
-	 * codex/opencode/cursor-agent, which deliver the prompt via argv).
+	 * Absent — stdin is closed immediately after spawn (codex delivers prompt via argv).
 	 */
 	readonly stdinDelivery?: "json-stream";
 }
@@ -142,8 +135,6 @@ interface CliAdapterConfig {
 interface CliAdapterDeps {
 	/** Defaults to node:child_process.spawn. Injected in tests. */
 	readonly spawnFn?: typeof spawn;
-	/** Return-enforcement registry. Injected so the adapter and boot share one instance. */
-	readonly enforcement?: EnforcementRegistry;
 	/**
 	 * Sends a signal to a pid (or, negated, a whole process group). Defaults to
 	 * node:process.kill. Injected in tests so a fake child's fabricated pid never
@@ -162,15 +153,9 @@ interface CliAvailabilityDeps {
 }
 
 interface CliSession {
-	/** The active child process. Replaced on process-reengage re-spawns. */
+	/** The active child process. */
 	child: ChildProcess;
 	readonly sessionId: string;
-	/**
-	 * The real session UUID from SessionConfig.sessionId (not the
-	 * internal cli-session-N id). Used to look up the enforcement registry for
-	 * process-reengage re-spawn decisions.
-	 */
-	readonly configSessionId: string;
 	done: boolean;
 	exitCode: number | null;
 	exitSignal: string | null;
@@ -199,22 +184,6 @@ interface CliSession {
 	durationMs?: number;
 	apiDurationMs?: number;
 	readonly modelTier: SessionConfig["modelTier"];
-	/**
-	 * True once a return action satisfying this session's
-	 * `requiredReturnActions` (or, absent one, any return action) has been
-	 * observed in the event stream.
-	 */
-	returnSeen: boolean;
-	/** This session's required-return subset, threaded from `SessionConfig.requiredReturnActions` at spawn time. */
-	readonly requiredReturnActions?: readonly string[];
-	/**
-	 * The sandbox path for process operations.
-	 */
-	readonly sandboxPath: string;
-	/**
-	 * The resolved env for the process (includes CODEX_HOME, etc).
-	 */
-	readonly spawnEnv: Record<string, string>;
 	/**
 	 * The harness's own native session id, captured from the event stream or
 	 * assigned by us at start time (claude: --session-id). Set once the first
@@ -362,42 +331,14 @@ function extractClaudeResultMetrics(obj: Record<string, unknown>): {
 } {
 	const usage =
 		obj.usage && typeof obj.usage === "object" ? (obj.usage as Record<string, unknown>) : {};
-	// @lore: cursor-metrics — cursor-agent emits camelCase keys (inputTokens/outputTokens/cacheRead/cacheWrite) not snake_case; without mapping, 0 tokens reported
 	return {
 		durationMs: finiteNonNegative(obj.duration_ms),
 		apiDurationMs: finiteNonNegative(obj.duration_api_ms),
 		modelTurns: finiteNonNegative(obj.num_turns),
-		inputTokens: finiteNonNegative(usage.input_tokens) ?? finiteNonNegative(usage.inputTokens),
-		outputTokens: finiteNonNegative(usage.output_tokens) ?? finiteNonNegative(usage.outputTokens),
-		cachedInputTokens:
-			finiteNonNegative(usage.cache_read_input_tokens) ?? finiteNonNegative(usage.cacheReadTokens),
-		cacheCreationInputTokens:
-			finiteNonNegative(usage.cache_creation_input_tokens) ??
-			finiteNonNegative(usage.cacheWriteTokens),
-	};
-}
-
-function extractOpencodeStepMetrics(obj: Record<string, unknown>): {
-	inputTokens?: number;
-	outputTokens?: number;
-	cachedInputTokens?: number;
-	cacheCreationInputTokens?: number;
-	reasoningOutputTokens?: number;
-} {
-	const part =
-		obj.part && typeof obj.part === "object" ? (obj.part as Record<string, unknown>) : {};
-	const tokens =
-		part.tokens && typeof part.tokens === "object" ? (part.tokens as Record<string, unknown>) : {};
-	const cache =
-		tokens.cache && typeof tokens.cache === "object"
-			? (tokens.cache as Record<string, unknown>)
-			: {};
-	return {
-		inputTokens: finiteNonNegative(tokens.input),
-		outputTokens: finiteNonNegative(tokens.output),
-		cachedInputTokens: finiteNonNegative(cache.read),
-		cacheCreationInputTokens: finiteNonNegative(cache.write),
-		reasoningOutputTokens: finiteNonNegative(tokens.reasoning),
+		inputTokens: finiteNonNegative(usage.input_tokens),
+		outputTokens: finiteNonNegative(usage.output_tokens),
+		cachedInputTokens: finiteNonNegative(usage.cache_read_input_tokens),
+		cacheCreationInputTokens: finiteNonNegative(usage.cache_creation_input_tokens),
 	};
 }
 
@@ -496,25 +437,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			resolvedEnvMap.CLAUDE_CONFIG_DIR = ownClaudeDir;
 		}
 
-		// ── Per-session opencode gate env injection.
-		//
-		// XDG_CONFIG_HOME isolates opencode's config dir so the return-signal plugin
-		// in <sandbox>/.opencode/ loads while the user's global plugins do not.
-		//
-		if (this.config.binary === "opencode") {
-			// Always inject XDG_CONFIG_HOME for opencode, so the user's global
-			// ~/.config/opencode plugins and config cannot reach into the session.
-			const xdgConfigDir = path.join(config.sandboxPath, ".hyperidle", "opencode-xdg-config");
-			try {
-				fs.mkdirSync(xdgConfigDir, { recursive: true });
-				resolvedEnvMap.XDG_CONFIG_HOME = xdgConfigDir;
-			} catch {
-				// sandbox dir not yet created (test harness with fake path) — skip XDG isolation
-			}
-			// @lore: OPENCODE_PERMISSION — without it opencode asks before each tool call; non-TTY auto-rejects every tool; {"*":"allow"} grants non-interactive approval
-			resolvedEnvMap.OPENCODE_PERMISSION = '{"*":"allow"}';
-		}
-
 		// ── Per-session MCP token env var injection.
 		//
 		// The MCP token is per-session-generated and NOT in process.env.
@@ -553,7 +475,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			detached: true,
 		});
 
-		// @lore: cli-adapter-stdin — json-stream: stdin stays open for delivers; codex/opencode/cursor-agent: stdin closes at spawn, prompt via argv
+		// @lore: cli-adapter-stdin — json-stream: stdin stays open for delivers; codex: stdin closes at spawn, prompt via argv
 		if (this.config.stdinDelivery !== "json-stream") {
 			child.stdin?.end();
 		}
@@ -564,7 +486,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			child,
 			sessionId,
 			// store real config sessionId for registry lookup
-			configSessionId: config.sessionId,
 			done: false,
 			exitCode: null,
 			exitSignal: null,
@@ -590,10 +511,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			toolCalls: 0,
 			completionEvents: 0,
 			modelTier: config.modelTier,
-			returnSeen: false,
-			requiredReturnActions: config.requiredReturnActions,
-			sandboxPath: config.sandboxPath,
-			spawnEnv: sandboxedEnv,
 			// for claude, we assigned this at start time; for all other harnesses
 			// it is captured from the event stream (set in parseStdoutLine).
 			nativeSessionId: claudeAssignedSessionId,
@@ -912,44 +829,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 				}
 				break;
 			}
-			case "cursor-agent": {
-				// cursor-agent -p <msg> --print --output-format stream-json --model <m>
-				//   --trust --approve-mcps --force --resume <chat-id>
-				// @lore: cursor-agent-resume — --force required for headless resume; without it cursor-agent prompts interactively; cwd must match original session
-				// @lore: cursor-agent-silent-fail — exits 0 on wrong/missing session id, echoing the id back; caller must verify prior context from the session's content
-				args = [
-					"-p",
-					message,
-					"--print",
-					"--output-format",
-					"stream-json",
-					...(model ? ["--model", model] : []),
-					"--trust",
-					"--approve-mcps",
-					"--force",
-					"--resume",
-					nativeSessionId,
-				];
-				break;
-			}
-			case "opencode": {
-				// opencode run <msg> --dir <sandbox> --format json --pure [--model <m>]
-				//   --session <id>
-				// @lore: opencode-dir-pairing — --dir must match start-time usage; mixing (--dir at start, no --dir at resume) hangs forever with zero output
-				args = [
-					"run",
-					message,
-					"--dir",
-					sandboxPath,
-					"--format",
-					"json",
-					"--pure",
-					...(model ? ["--model", model] : []),
-					"--session",
-					nativeSessionId,
-				];
-				break;
-			}
 			default:
 				throw new Error(
 					`CliHarnessAdapter.resumeSession: binary "${this.config.binary}" does not support session resumption`,
@@ -1001,7 +880,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		const session: CliSession = {
 			child,
 			sessionId,
-			configSessionId: `resume:${nativeSessionId}`,
 			done: false,
 			exitCode: null,
 			exitSignal: null,
@@ -1027,10 +905,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			toolCalls: 0,
 			completionEvents: 0,
 			modelTier: config.modelTier,
-			returnSeen: false,
-			requiredReturnActions: undefined,
-			sandboxPath,
-			spawnEnv: sandboxedEnv,
 			// Resume sessions use the same native id we resumed into.
 			nativeSessionId,
 			stdinOpen: streamInput,
@@ -1100,7 +974,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			mcpSupport: true,
 			// Channel is explicit in config, or derived from binary name.
 			// codex → settings-codex (writes .codex/hooks.json Stop hook)
-			// opencode → process-reengage (opencode plugin + re-spawn wrapper)
 			// unknown → none (drain-gate floor backstop only)
 			returnEnforcement:
 				this.config.returnEnforcementChannel ?? deriveCliChannel(this.config.binary),
@@ -1134,26 +1007,13 @@ export class CliHarnessAdapter implements HarnessAdapter {
 				// Extract the harness's own session id from the first relevant event so that
 				// getNativeSessionId() can return it after streaming has started.
 				//
-				// codex:        thread.started carries thread_id (dot-namespaced, unique to codex)
-				// cursor-agent: system/init carries session_id (system+session_id combo only
-				//               on cursor-agent; claude emits system but never session_id)
-				// opencode:     every event carries sessionID (capital D, opencode-specific field)
-				// claude:       id was assigned by us at startSession time — not set here.
+				// codex:  thread.started carries thread_id (dot-namespaced, unique to codex)
+				// claude: id was assigned by us at startSession time — not set here.
 				if (session && !session.nativeSessionId) {
 					let capturedId: string | undefined;
 					if (obj.type === "thread.started" && typeof obj.thread_id === "string") {
 						// codex — thread.started is the session-init lifecycle event
 						capturedId = obj.thread_id;
-					} else if (
-						obj.type === "system" &&
-						typeof obj.session_id === "string" &&
-						this.config.binary === "cursor-agent"
-					) {
-						// cursor-agent — system/init line; guard on binary to avoid claude system events
-						capturedId = obj.session_id;
-					} else if (typeof obj.sessionID === "string" && this.config.binary === "opencode") {
-						// opencode — all events carry sessionID; guard on binary for safety
-						capturedId = obj.sessionID;
 					}
 					if (capturedId !== undefined) {
 						session.nativeSessionId = capturedId;
@@ -1189,22 +1049,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 					}
 				}
 
-				if (obj.type === "step_finish" && session && shouldRecordMetrics) {
-					const metrics = extractOpencodeStepMetrics(obj);
-					session.modelTurns++;
-					recordTokenUsage(
-						session,
-						{
-							inputTokens: metrics.inputTokens,
-							outputTokens: metrics.outputTokens,
-							cachedInputTokens: metrics.cachedInputTokens,
-							cacheCreationInputTokens: metrics.cacheCreationInputTokens,
-							reasoningOutputTokens: metrics.reasoningOutputTokens,
-						},
-						{ pending: true },
-					);
-				}
-
 				// claude-cli-adapter: Apply dialect pre-map if configured.
 				// preMapClaudeEvent translates claude stream-json types (assistant/result/system)
 				// to canonical HarnessEvent types before normalization.
@@ -1236,18 +1080,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 							lineIndex + 1,
 						);
 					}
-				}
-
-				// track return actions for process-reengage decisions.
-				// When the agent calls a return action satisfying this session's
-				// required subset, mark returnSeen so
-				// we skip re-engage on process exit.
-				if (
-					session &&
-					event.type === "tool_call" &&
-					isRequiredReturnAction(event.toolName, session.requiredReturnActions)
-				) {
-					session.returnSeen = true;
 				}
 
 				return event;

@@ -51,10 +51,10 @@ import {
 } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import {
+	buildCodexPluginConfigArgs,
 	createLocalAdapterPool,
 	createReturnEnforcement,
 	provisionHarnessEnvironment,
-	writePluginStdioMcpEntries,
 } from "@hyperidle/harness-registry";
 import {
 	createMcpToolBridge,
@@ -185,10 +185,7 @@ function buildEvalHarnessRuntimeAdapter(
 			await provisionHarnessEnvironment({ ...options, token: options.bridgeToken });
 		},
 		writeCliMcpConfig: (options) => provisionHarnessEnvironment(options),
-		writePluginStdioMcpEntries: (params) => {
-			writePluginStdioMcpEntries(params);
-			return [];
-		},
+		writePluginStdioMcpEntries: (params) => buildCodexPluginConfigArgs(params.servers),
 		openMcpBridge: async (session) => {
 			const { token } = await mcpBridgeRegistry.open({
 				sessionId: session.sessionId,
