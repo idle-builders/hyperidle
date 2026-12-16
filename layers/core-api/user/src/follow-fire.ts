@@ -27,14 +27,19 @@ export type SearchTasksReachFn = (
 	| { readonly ok: false; readonly problems: readonly Problem[] }
 >;
 
-/** `search_threads({ids})` run AS the follower — existence alone answers reach. */
+/** `search_threads({ids})`, structurally — a follower's reach, or a thread's host for a workflow's. */
 export type SearchThreadsReachFn = (
 	ctx: ActionContext,
 	input: { readonly ids: readonly string[] },
 ) => Promise<
 	| {
 			readonly ok: true;
-			readonly data: readonly { readonly id: string; readonly members: readonly string[] }[];
+			readonly data: readonly {
+				readonly id: string;
+				readonly members: readonly string[];
+				readonly hostKind: string;
+				readonly hostId: string;
+			}[];
 	  }
 	| { readonly ok: false; readonly problems: readonly Problem[] }
 >;
@@ -181,7 +186,7 @@ async function tellPeople(
 			{
 				userId: person.id,
 				reason: "follow",
-				key: `change:${change.id}:${reason}`,
+				key: `change:${change.id}`,
 				changeId: change.id,
 				followId: follow.id,
 				objectId: change.objectId,

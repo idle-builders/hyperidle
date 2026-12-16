@@ -79,7 +79,7 @@ describe("applyRunnerMigrations", () => {
 });
 
 describe("migration 0006 drop subscription requests", () => {
-	test("pending subscription requests are deleted; non-pending ones and other source_kinds are kept", {
+	test("every subscription request is deleted, whatever its status; other source kinds are kept", {
 		timeout: 15_000,
 	}, async () => {
 		const folder0005 = makeMigrationsFolderUpTo(tmpDir, "0005_runner_report_delivery");
@@ -97,6 +97,13 @@ describe("migration 0006 drop subscription requests", () => {
 					   ('req-sub-done',     'subscription', 'sub2', 'st2', 'ag1', 'default', '{}', 'ik2', 'completed', '2024-01-01', '2024-01-01'),
 					   ('req-task-pending', 'task',         'tk1',  'st3', 'ag1', 'default', '{}', 'ik3', 'pending',   '2024-01-01', '2024-01-01');`,
 			);
+			await client.exec(
+				`INSERT INTO agent_session_requests
+					   (id, source_kind, source_id, stream_id, agent_id, prompt_mode, source_correlation_json,
+					    idempotency_key, status, claim_token, claim_expires_at, created_at, updated_at)
+					 VALUES
+					   ('req-sub-claimed', 'subscription', 'sub3', 'st4', 'ag1', 'default', '{}', 'ik4', 'claimed', 'tok', '2024-01-01', '2024-01-01', '2024-01-01');`,
+			);
 		});
 
 		await applyRunnerMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
@@ -105,12 +112,7 @@ describe("migration 0006 drop subscription requests", () => {
 			const rows = await client.query<{ id: string }>(
 				"SELECT id FROM agent_session_requests ORDER BY id",
 			);
-			const ids = rows.rows.map((r) => r.id);
-			// pending subscription request must be gone
-			expect(ids).not.toContain("req-sub-pending");
-			// completed subscription request and non-subscription pending request are kept
-			expect(ids).toContain("req-sub-done");
-			expect(ids).toContain("req-task-pending");
+			expect(rows.rows.map((r) => r.id)).toEqual(["req-task-pending"]);
 		});
 	});
 });

@@ -421,6 +421,7 @@ function buildPlatformActionsDeps(
 				return updateWorkflow(exec as HyperIdleDb, id, {
 					event: values.event,
 					schedule: values.schedule,
+					filter: values.filter,
 					paused: values.paused,
 					nextRunAt:
 						values.schedule === null

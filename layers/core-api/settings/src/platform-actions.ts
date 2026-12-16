@@ -159,6 +159,7 @@ export interface PlatformActionsDeps {
 			values: {
 				readonly event: string | null;
 				readonly schedule: string | null;
+				readonly filter: string | null;
 				readonly paused: boolean;
 			},
 		): Promise<void>;
@@ -471,6 +472,7 @@ async function restoreAgentOrReason(
 	await deps.workflows.restore(ctx.db, entityId, {
 		event: workflow.event,
 		schedule: workflow.schedule,
+		filter: workflow.filter,
 		paused: plugin.state !== "enabled",
 	});
 	return true;
@@ -679,6 +681,13 @@ async function installRun(
 		}
 	}
 
+	// A workflow nobody has edited takes the plugin's trigger again on reinstall; an edited one keeps its own.
+	const editedWorkflows = new Set(
+		(await listContributions(ctx.db, plugin.id))
+			.filter((c) => c.kind === "workflow" && c.detachedAt !== null)
+			.map((c) => c.entityId),
+	);
+
 	// Phase 1 — agents and workflows materialize, in ONE transaction.
 	await ctx.db.transaction(async (tx) => {
 		for (const agentSpec of agents) {
@@ -705,6 +714,17 @@ async function installRun(
 		for (const workflowSpec of workflows) {
 			const workflowDbId = workflowItemId(plugin.name, workflowSpec.id, scopeKind, scopeId);
 			const agentDbId = agentItemId(plugin.name, workflowSpec.agentId, scopeKind, scopeId);
+			if (await deps.workflows.get(tx, workflowDbId)) {
+				if (!editedWorkflows.has(workflowDbId)) {
+					await deps.workflows.restore(tx, workflowDbId, {
+						event: workflowSpec.event,
+						schedule: workflowSpec.schedule,
+						filter: workflowSpec.filter,
+						paused: false,
+					});
+				}
+				continue;
+			}
 			await deps.workflows.insert(
 				tx,
 				{

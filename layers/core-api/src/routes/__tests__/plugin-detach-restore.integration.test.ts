@@ -278,7 +278,7 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		expect(view?.detachedAt).toBeNull();
 	});
 
-	test("editing the plugin's reason to start marks it changed by you; restore puts its trigger back", async ({
+	test("editing the plugin's reason to start marks it yours, a reinstall keeps it, restore puts its trigger back", async ({
 		db,
 		pluginsApp: app,
 		asPerson,
@@ -290,7 +290,7 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		const reasonId = contributions.find((c) => c.kind === "workflow")?.entityId ?? "";
 		const reasonNow = async () => {
 			const [r] = await db.select().from(workflows).where(eq(workflows.id, reasonId));
-			return { event: r?.event, schedule: r?.schedule, paused: r?.paused };
+			return { event: r?.event, schedule: r?.schedule, filter: r?.filter, paused: r?.paused };
 		};
 		const plugins = await reasonNow();
 
@@ -300,6 +300,9 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		expect(res.status).toBe(200);
 		const changed = (await contributionsOf(app)).find((c) => c.entityId === reasonId);
 		expect(changed?.detachedBy).toBe(FOUNDER);
+
+		await install(app);
+		expect((await reasonNow()).schedule, "a reinstall keeps your edit").toBe("0 9 * * 1");
 
 		const restored = await editPlugin(app, {
 			id: INSTALLED_ID,

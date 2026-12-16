@@ -162,4 +162,60 @@ describe("event workflow", () => {
 			made?.documentId,
 		]);
 	});
+
+	test("a thread.created workflow fires once for its team's new thread, never for its own task's", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Write the retro",
+					event: "thread.created",
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		});
+		await act(app, "adjust_thread", { host: { kind: "team", id: "t-wf-a" }, title: "Plans" });
+		await settle();
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(1);
+	});
+
+	test("a message fires only a workflow whose team can see the thread", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Write the retro",
+					event: "thread.message",
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		});
+		const inThread = async (teamId: string): Promise<string> => {
+			const data = await act(app, "adjust_thread", { host: { kind: "team", id: teamId } });
+			return (data.thread as { id: string }).id;
+		};
+		const threadB = await inThread("t-wf-b");
+		const threadA = await inThread("t-wf-a");
+		await act(app, "send_message", { threadId: threadB, text: "other team" });
+		await act(app, "send_message", { recipients: [AGENT], text: "just between us" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(0);
+
+		await act(app, "send_message", { threadId: threadA, text: "our team" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(1);
+	});
 });

@@ -215,6 +215,7 @@ function registerWorkflowServices(
 	const unsubWorkflowFire = registerWorkflowFire(db, eventBus, {
 		editTask: runners.editTaskRun,
 		searchTasks: runners.searchTasksRun,
+		searchThreads: runners.searchThreadsRun,
 		searchDocuments: runners.searchDocumentsRun,
 	});
 	// The schedule half — started and stopped alongside the fire mechanism.
@@ -306,7 +307,12 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		>(actions, "search_tasks");
 		const searchThreadsRun = runnerFor<
 			{ readonly ids: readonly string[] },
-			readonly { readonly id: string; readonly members: readonly string[] }[]
+			readonly {
+				readonly id: string;
+				readonly members: readonly string[];
+				readonly hostKind: string;
+				readonly hostId: string;
+			}[]
 		>(actions, "search_threads");
 		// user module: search_users/open_user/edit_user under /api/actions/<name>
 		api.route("/search", createSearchRoutes(options.db, eventBus, searchDocumentsRun));

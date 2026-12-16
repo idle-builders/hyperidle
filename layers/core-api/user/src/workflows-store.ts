@@ -87,6 +87,24 @@ export async function updateWorkflow(
 	await db.update(workflows).set(patch).where(eq(workflows.id, id));
 }
 
+/**
+ * Move a due schedule to its next run, only if it still stands at `dueAt`.
+ * True for the one caller that moved it — that caller fires, any other does not.
+ */
+export async function claimWorkflowRun(
+	db: HyperIdleDb,
+	id: string,
+	dueAt: string,
+	patch: Pick<WorkflowPatch, "nextRunAt" | "updatedAt">,
+): Promise<boolean> {
+	const moved = await db
+		.update(workflows)
+		.set(patch)
+		.where(and(eq(workflows.id, id), eq(workflows.nextRunAt, dueAt)))
+		.returning({ id: workflows.id });
+	return moved.length > 0;
+}
+
 /** Pause or unpause every one of these workflows — plugin enable/disable lifecycle's `setLive`, batched by id. */
 export async function setWorkflowsPaused(
 	db: HyperIdleDb,

@@ -5,7 +5,7 @@ import type { EventBus } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
 import { nextCronMatch, parseCron } from "./cron.js";
 import type { EditTaskFn } from "./workflow-fire.js";
-import { listDueWorkflows, updateWorkflow } from "./workflows-store.js";
+import { claimWorkflowRun, listDueWorkflows } from "./workflows-store.js";
 
 const logger = createLogger({ pkg: "user.workflow-clock" });
 
@@ -58,7 +58,7 @@ async function fireSchedule(
 	const step = steps[0];
 	if (!step) return;
 
-	// @lore: advance next_run_at BEFORE firing so a restart or two clocks can't double-fire
+	// @lore: next_run_at moves before firing, and only if still due — a restart or a second clock never fires twice
 	const nowDate = new Date();
 	let nextRunAt: string | null;
 	try {
@@ -66,7 +66,11 @@ async function fireSchedule(
 	} catch {
 		nextRunAt = null;
 	}
-	await updateWorkflow(db, wf.id, { nextRunAt, updatedAt: nowDate.toISOString() });
+	const claimed = await claimWorkflowRun(db, wf.id, wf.nextRunAt, {
+		nextRunAt,
+		updatedAt: nowDate.toISOString(),
+	});
+	if (!claimed) return;
 
 	const now = nowDate.toISOString();
 	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };

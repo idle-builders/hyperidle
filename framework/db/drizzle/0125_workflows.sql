@@ -137,6 +137,12 @@ JOIN users u ON u.id = s.user_id AND u.kind = 'ai';
 --    Drop doc_parent_kind_ck first: at 0124 it allows 'subscription' but not 'workflow'.
 ALTER TABLE "documents" DROP CONSTRAINT "doc_parent_kind_ck";
 --> statement-breakpoint
+-- A workflow belongs to a team, so its prompt moves into that team's scope.
+UPDATE "documents" d
+SET "parent_kind" = 'workflow', "scope_kind" = 'team', "scope_id" = w."team_id"
+FROM "workflows" w
+WHERE d."parent_kind" = 'subscription' AND d."parent_id" = w."id";
+--> statement-breakpoint
 UPDATE "documents" SET "parent_kind" = 'workflow' WHERE "parent_kind" = 'subscription';
 --> statement-breakpoint
 

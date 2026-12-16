@@ -686,13 +686,21 @@ describe("migration 0125 subscription to follows+workflows", () => {
 			// (sub-obj is a person sub → in follows, not workflows)
 
 			// --- prompt docs re-parented to 'workflow' ---
-			const docs = await client.query<{ id: string; parent_kind: string }>(
-				"SELECT id, parent_kind FROM documents WHERE id IN ('doc-sched','doc-tc') ORDER BY id",
+			// ...and moved into their workflow's team scope.
+			const docs = await client.query<{
+				id: string;
+				parent_kind: string;
+				scope_kind: string;
+				in_team: boolean;
+			}>(
+				`SELECT d.id, d.parent_kind, d.scope_kind, d.scope_id = w.team_id AS in_team
+				 FROM documents d JOIN workflows w ON w.id = d.parent_id
+				 WHERE d.id IN ('doc-sched','doc-tc') ORDER BY d.id`,
 			);
-			expect(docs.rows).toHaveLength(2);
-			for (const d of docs.rows) {
-				expect(d.parent_kind).toBe("workflow");
-			}
+			expect(docs.rows.map((d) => [d.id, d.parent_kind, d.scope_kind, d.in_team])).toEqual([
+				["doc-sched", "workflow", "team", true],
+				["doc-tc", "workflow", "team", true],
+			]);
 
 			// --- plugin_contributions: kind='workflow' ---
 			const pc = await client.query<{ kind: string }>(

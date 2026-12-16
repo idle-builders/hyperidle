@@ -23,6 +23,7 @@ import { createWorkflowActions } from "../workflow-actions.js";
 import type { WorkflowClockDeps } from "../workflow-clock.js";
 import { tick } from "../workflow-clock.js";
 import type { WorkflowFireDeps } from "../workflow-fire.js";
+import { claimWorkflowRun } from "../workflows-store.js";
 import { NOW, runnerFor } from "./_helpers.js";
 
 const PAST = "2020-01-01T00:00:00.000Z";
@@ -148,7 +149,7 @@ describe("workflow clock — fires task with prompt body and sourceDocumentId", 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 describe("edit_workflow — team boundary", () => {
-	test("actor outside the workflow's team is rejected", async ({ db }) => {
+	test("actor outside the workflow's team can neither change nor remove it", async ({ db }) => {
 		await seedTeam(db, "t-owner");
 		await seedTeam(db, "t-other");
 		await seedAgent(db, "agent-owner", "t-owner");
@@ -179,12 +180,13 @@ describe("edit_workflow — team boundary", () => {
 		if (!created.ok) return;
 		const wfId = created.data[0]?.id ?? "";
 
-		const result = await editWorkflow(ctxFor(db, "agent-other"), {
-			change: [{ id: wfId, name: "Hijacked" }],
-		});
-		expect(result.ok).toBe(false);
-		if (result.ok) return;
-		expect(result.problems[0]?.code).toBe("forbidden");
+		const codes = [];
+		for (const input of [{ change: [{ id: wfId, name: "Hijacked" }] }, { remove: [wfId] }]) {
+			const result = await editWorkflow(ctxFor(db, "agent-other"), input);
+			codes.push(result.ok ? null : result.problems[0]?.code);
+		}
+		expect(codes).toEqual(["forbidden", "forbidden"]);
+		expect(await db.select().from(workflows)).toHaveLength(1);
 	});
 
 	test("actor inside the workflow's team can edit it", async ({ db }) => {
@@ -258,12 +260,41 @@ describe("edit_workflow — filter with objectId and state together", () => {
 		if (!result.ok) return;
 		const wf = result.data[0];
 		expect(wf?.filter).toEqual({ objectId: "task-x", state: "done" });
+
+		// A new event its kept state filter can never match is refused, not silently stranded.
+		const moved = await editWorkflow(ctxFor(db, "agent-filter"), {
+			change: [{ id: wf?.id, event: "document.changed" }],
+		});
+		expect(moved.ok ? null : moved.problems[0]?.code).toBe("invalid_filter");
 	});
 });
 
 // ---------------------------------------------------------------------------
-describe("follow fire — dedup: one inbox row for broad + specific follow", () => {
-	test("one inbox row even when person has both a broad and an object-specific follow", async ({
+describe("workflow clock — one firing per due run", () => {
+	test("of two clocks claiming the same due run, exactly one wins", async ({ db }) => {
+		await seedTeam(db, "t-claim");
+		await db.insert(workflows).values({
+			id: "wf-claim",
+			teamId: "t-claim",
+			name: "Daily",
+			schedule: "0 9 * * *",
+			nextRunAt: PAST,
+			steps: "[]",
+			createdAt: PAST,
+			updatedAt: PAST,
+		});
+		const next = { nextRunAt: NOW, updatedAt: NOW };
+		const won = await Promise.all([
+			claimWorkflowRun(db, "wf-claim", PAST, next),
+			claimWorkflowRun(db, "wf-claim", PAST, next),
+		]);
+		expect(won.filter(Boolean)).toHaveLength(1);
+	});
+});
+
+// ---------------------------------------------------------------------------
+describe("follow fire — dedup: one inbox row per change", () => {
+	test("one inbox row when a broad follow, an object follow and a reason all match", async ({
 		db,
 	}) => {
 		await seedTeam(db, "t-dedup");
@@ -308,6 +339,15 @@ describe("follow fire — dedup: one inbox row for broad + specific follow", () 
 			updatedAt: BEFORE,
 		});
 		await db.insert(follows).values({
+			id: "f-reason",
+			userId: "person-dedup",
+			event: "started.done_or_stuck",
+			objectId: null,
+			paused: false,
+			createdAt: BEFORE,
+			updatedAt: BEFORE,
+		});
+		await db.insert(follows).values({
 			id: "f-specific",
 			userId: "person-dedup",
 			event: "task.changed",
@@ -325,7 +365,7 @@ describe("follow fire — dedup: one inbox row for broad + specific follow", () 
 					id,
 					teamId: "t-dedup",
 					ownerAgentId: null,
-					startedBy: null,
+					startedBy: "person-dedup",
 				})),
 			}),
 			searchThreads: async () => ({ ok: true as const, data: [] }),

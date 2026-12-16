@@ -297,9 +297,11 @@ async function editWorkflowRun(
 			const cronErr = validateCron(change.schedule);
 			if (cronErr) return problem("invalid_schedule", cronErr, "schedule");
 		}
-		const eventForFilter = change.event ?? existing.event ?? undefined;
-		if (change.filter !== undefined) {
-			const filterErr = validateFilter(change.filter ?? undefined, eventForFilter ?? undefined);
+		// A new event is checked against the filter it keeps, so a change never strands it.
+		if (change.filter !== undefined || change.event !== undefined) {
+			const eventForFilter = change.event ?? existing.event ?? undefined;
+			const filter = change.filter !== undefined ? change.filter : toView(existing).filter;
+			const filterErr = validateFilter(filter ?? undefined, eventForFilter ?? undefined);
 			if (filterErr) return problem("invalid_filter", filterErr, "filter");
 		}
 		if (change.steps !== undefined) {
@@ -369,6 +371,11 @@ async function editWorkflowRun(
 	}
 
 	for (const removeId of input.remove ?? []) {
+		const existing = await getWorkflow(ctx.db, removeId);
+		if (!existing) return problem("not_found", `No workflow '${removeId}'.`, "remove");
+		if (!(await actorInTeam(ctx, existing.teamId))) {
+			return problem("forbidden", "You are not in this team.", "remove");
+		}
 		await deleteWorkflow(ctx.db, removeId);
 	}
 

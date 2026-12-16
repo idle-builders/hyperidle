@@ -140,7 +140,7 @@ async function installKmPluginForTeam(
 }
 
 describe("document-management plugin install", () => {
-	test("materializes the librarian agent, its three workflows, and the retro prompt's guards — idempotent on reinstall", async ({
+	test("materializes the librarian agent, its three workflows, and the retro prompt's guards — reinstall restores an unedited trigger", async ({
 		db,
 		app,
 		asPerson,
@@ -177,8 +177,14 @@ describe("document-management plugin install", () => {
 			.where(and(eq(documents.parentKind, "workflow"), eq(documents.parentId, retroId)));
 		expect(promptDoc?.body).toContain("if the task is not a root task (it has a parent), stop");
 
-		// Second install (reinstall) — onConflictDoNothing fires, same rows.
+		// An upgraded row that lost the plugin's trigger (an older install, no filter) gets it back
+		// on reinstall, because nobody edited it.
+		await db.update(workflows).set({ filter: null }).where(eq(workflows.id, retroId));
+
+		// Second install (reinstall) — same rows, and the plugin's trigger again.
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
+		const [retroAfter] = await db.select().from(workflows).where(eq(workflows.id, retroId));
+		expect(retroAfter?.filter).toBe(JSON.stringify({ state: "done" }));
 		const agentsAfter = await db.select().from(users).where(eq(users.id, agentId));
 		const workflowsAfter = await db
 			.select()

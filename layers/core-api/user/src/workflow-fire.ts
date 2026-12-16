@@ -4,6 +4,8 @@ import type { Problem, WorkflowFilter } from "@hyperidle/domain-model";
 import { OBJECT_EVENTS, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
+import type { SearchThreadsReachFn } from "./follow-fire.js";
+import { findUser } from "./user-store.js";
 import { listWorkflows } from "./workflows-store.js";
 
 const logger = createLogger({ pkg: "user.workflow-fire" });
@@ -48,6 +50,7 @@ export type SearchTasksFireFn = (
 export interface WorkflowFireDeps {
 	readonly editTask: EditTaskFn;
 	readonly searchTasks: SearchTasksFireFn;
+	readonly searchThreads: SearchThreadsReachFn;
 	readonly searchDocuments: SearchDocumentsRunFn;
 }
 
@@ -91,34 +94,49 @@ function parseSteps(
 	}
 }
 
+/** The teams a change belongs to: some, every one (company-wide), or none a team can see. */
+type Reach = ReadonlySet<string> | "all";
+
 /**
- * Returns the teamId that owns the changed object, or null for user events
- * (which have no team boundary — a user event fires all teams' workflows).
+ * Which teams' workflows may see this change. A private one (a direct thread, a
+ * person's own document) belongs to no team, so no workflow sees it.
  */
-async function objectTeamId(
+async function changeReach(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	change: ObjectChangeEvent["change"],
 	deps: WorkflowFireDeps,
 	now: string,
-): Promise<string | null> {
+): Promise<Reach> {
 	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
+	const none: Reach = new Set();
+	const documentReach = async (id: string): Promise<Reach> => {
+		const result = await deps.searchDocuments(ctx, { ids: [id] });
+		const doc = result.ok ? result.data[0] : undefined;
+		if (doc?.scopeKind === "factory") return "all";
+		return doc?.scopeKind === "team" && doc.scopeId ? new Set([doc.scopeId]) : none;
+	};
 	if (change.object === "task") {
 		const result = await deps.searchTasks(ctx, { ids: [change.objectId] });
-		return result.ok ? (result.data[0]?.teamId ?? null) : null;
+		const teamId = result.ok ? result.data[0]?.teamId : undefined;
+		return teamId ? new Set([teamId]) : none;
 	}
-	if (change.object === "document") {
-		const result = await deps.searchDocuments(ctx, { ids: [change.objectId] });
-		const doc = result.ok ? result.data[0] : undefined;
-		return doc?.scopeKind === "team" ? (doc.scopeId ?? null) : null;
-	}
+	if (change.object === "document") return documentReach(change.objectId);
 	if (change.object === "thread") {
-		// @lore: threads have no direct teamId — find via their host task (searchTasks threadId filter)
-		const result = await deps.searchTasks(ctx, { threadId: change.objectId });
-		return result.ok ? (result.data[0]?.teamId ?? null) : null;
+		const onTask = await deps.searchTasks(ctx, { threadId: change.objectId });
+		const taskTeam = onTask.ok ? onTask.data[0]?.teamId : undefined;
+		if (taskTeam) return new Set([taskTeam]);
+		const found = await deps.searchThreads(ctx, { ids: [change.objectId] });
+		const thread = found.ok ? found.data[0] : undefined;
+		if (thread?.hostKind === "team") return new Set([thread.hostId]);
+		if (thread?.hostKind === "factory") return "all";
+		if (thread?.hostKind === "document") return documentReach(thread.hostId);
+		return none;
 	}
-	// user events have no team boundary
-	return null;
+	// change.object === "user": the teams the person or agent is in; in none means company-wide.
+	const user = await findUser(db, { id: change.objectId });
+	if (!user) return none;
+	return user.teamIds.length > 0 ? new Set(user.teamIds) : "all";
 }
 
 /**
@@ -202,8 +220,13 @@ async function fireForEvent(
 	const now = new Date().toISOString();
 	const change = event.change;
 
-	// Loop guard: task.created by SYSTEM_ACTOR_ID = a workflow just made this task
-	if (change.object === "task" && change.kind === "created" && change.actor === SYSTEM_ACTOR_ID)
+	// Loop guard: a workflow's task and its thread are created by SYSTEM_ACTOR_ID, before the
+	// task row can be looked up from its thread.
+	if (
+		(change.object === "task" || change.object === "thread") &&
+		change.kind === "created" &&
+		change.actor === SYSTEM_ACTOR_ID
+	)
 		return;
 
 	// Loop guard: skip task/thread changes where the task was started by a workflow (startedBy=SYSTEM_ACTOR_ID)
@@ -211,8 +234,8 @@ async function fireForEvent(
 	const startedBy = await changedTaskStartedBy(db, eventBus, change, deps, now);
 	if (startedBy === SYSTEM_ACTOR_ID) return;
 
-	// Resolve the team for the changed object; null = user event (no team boundary)
-	const teamId = await objectTeamId(db, eventBus, change, deps, now);
+	const reach = await changeReach(db, eventBus, change, deps, now);
+	if (reach !== "all" && reach.size === 0) return;
 
 	const workflowRows = await listWorkflows(db, { paused: false });
 	const candidates = workflowRows.filter((wf) => {
@@ -220,8 +243,8 @@ async function fireForEvent(
 		if (!wf.teamId) return false;
 		// @lore: workflow must exist before the event it fires on (no retro-fire)
 		if (wf.createdAt > change.at) return false;
-		// Team boundary: only fire for the workflow's own team
-		if (teamId !== null && teamId !== wf.teamId) return false;
+		// Team boundary: only fire for a change the workflow's own team can see
+		if (reach !== "all" && !reach.has(wf.teamId)) return false;
 		const filter = parseFilter(wf.filter);
 		return filterMatches(filter, event);
 	});
