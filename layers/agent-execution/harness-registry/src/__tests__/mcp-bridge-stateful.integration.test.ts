@@ -1,17 +1,6 @@
 /**
- * T0b — Production MCP bridge session-capability (stateful) gate.
- *
- * AC9: The production `createMcpBridge` + `createMcpRoute` handle a full
- * multi-request MCP session: initialize → list_tools → call_tool, threading
- * the `mcp-session-id` response header across requests.
- *
- * This test MUST BE RED against the current stateless bridge:
- *   `WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined })`
- * throws `Stateless transport cannot be reused across requests` on request 2.
- *
- * After T0 (the stateful flip), it turns GREEN.
- *
- * IN CI / test:all — deterministic, no external binary.
+ * The production MCP bridge serves a whole multi-request session (initialize → list_tools →
+ * call_tool), threading the `mcp-session-id` header across requests.
  */
 
 import * as fs from "node:fs";
@@ -82,9 +71,9 @@ function buildMinimalRegistry(sandboxPath: string): ToolRegistry {
 			return commitFileDef.handler(parsed.data, {
 				db: undefined!,
 				eventBus: undefined!,
-				agentId: "t0b-test",
-				sessionId: "t0b-session",
-				taskId: "t0b-task",
+				agentId: "bridge-test",
+				sessionId: "bridge-session",
+				taskId: "bridge-task",
 				sandboxPath,
 				ingestion: undefined!,
 			});
@@ -95,7 +84,7 @@ function buildMinimalRegistry(sandboxPath: string): ToolRegistry {
 
 // ── Test server helpers ───────────────────────────────────────────────────────
 
-interface T0bTestServer {
+interface BridgeTestServer {
 	readonly url: string;
 	readonly bridgeRegistry: McpToolBridge;
 	readonly enforcementReg: EnforcementRegistry;
@@ -103,15 +92,13 @@ interface T0bTestServer {
 	close(): Promise<void>;
 }
 
-async function startT0bServer(sandboxPath: string): Promise<T0bTestServer> {
+async function startBridgeServer(sandboxPath: string): Promise<BridgeTestServer> {
 	const enforcementReg = createEnforcementRegistry();
 	const bridgeRegistry = createMcpToolBridge({ enforcement: enforcementReg });
-	const testSessionId = `t0b-session-${Math.random().toString(36).slice(2, 10)}`;
+	const testSessionId = `bridge-session-${Math.random().toString(36).slice(2, 10)}`;
 
 	const registry = buildMinimalRegistry(sandboxPath);
 	// Production factory — this is the line under test.
-	// RED: sessionIdGenerator: undefined → throws on request 2.
-	// GREEN (after T0): sessionIdGenerator: () => crypto.randomUUID() → multi-request works.
 	const bridge = await bridgeRegistry.open({ sessionId: testSessionId, registry });
 
 	// Mount the production route (createMcpRoute) — no test-only overrides.
@@ -149,11 +136,11 @@ async function startT0bServer(sandboxPath: string): Promise<T0bTestServer> {
 
 describe("production MCP bridge stateful session-capability", () => {
 	let sandboxPath: string;
-	let testServer: T0bTestServer;
+	let testServer: BridgeTestServer;
 
 	beforeEach(async () => {
-		sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "t0b-mcp-"));
-		testServer = await startT0bServer(sandboxPath);
+		sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-mcp-"));
+		testServer = await startBridgeServer(sandboxPath);
 	});
 
 	afterEach(async () => {
@@ -162,32 +149,17 @@ describe("production MCP bridge stateful session-capability", () => {
 	});
 
 	test("multi-request session: initialize → list_tools → call_tool succeeds via mcp-session-id", async () => {
-		// Use the SDK Client + StreamableHTTPClientTransport pointed at the
-		// PRODUCTION server. This avoids the mcp-protocol-version foot-gun (N11)
-		// and naturally carries the mcp-session-id header on requests 2+.
-		//
-		// RED reason: the production bridge is stateless — the SDK transport
-		// issues initialize (req 1) then immediately makes a follow-up request
-		// (req 2). The stateless bridge throws on req 2:
-		//   "Stateless transport cannot be reused across requests."
-		//
-		// GREEN (after T0): stateful bridge assigns a session id and routes all
-		// subsequent requests via the mcp-session-id header.
+		// The SDK client carries the mcp-session-id header on every request after initialize.
 
 		const mcpUrl = `${testServer.url}/api/mcp/${testServer.bridge.token}`;
 
 		const transport = new StreamableHTTPClientTransport(new URL(mcpUrl));
-		const client = new Client({ name: "t0b-test-client", version: "1.0" }, { capabilities: {} });
+		const client = new Client({ name: "bridge-test-client", version: "1.0" }, { capabilities: {} });
 
-		// connect() drives the initialize handshake (request 1 + server response).
-		// On a stateless bridge, any subsequent client call that issues a request
-		// will hit the stateless guard and throw.
 		await client.connect(transport);
 
 		try {
 			// listTools() issues a tools/list request (request 2).
-			// RED: stateless bridge throws "Stateless transport cannot be reused across requests."
-			// GREEN: stateful bridge returns the registered tools list.
 			const toolsList = await client.listTools();
 
 			// Assert: the production bridge is session-capable and returned the tool list.
@@ -198,22 +170,20 @@ describe("production MCP bridge stateful session-capability", () => {
 			expect(toolNames).toContain("commit_file");
 
 			// callTool() issues a tools/call request (request 3).
-			// RED: would also fail on stateless bridge.
-			// GREEN: stateful bridge routes to registry.invoke.
 			const callResult = await client.callTool({
 				name: "commit_file",
-				arguments: { path: "t0b-proof.txt", content: "t0b-stateful-proof" },
+				arguments: { path: "bridge-proof.txt", content: "bridge-stateful-proof" },
 			});
 
 			// Assert: registry.invoke was called and returned a result.
-			// The tool writes to sandboxPath/t0b-proof.txt.
+			// The tool writes to sandboxPath/bridge-proof.txt.
 			expect(callResult).toBeDefined();
 			expect(callResult.content).toBeDefined();
 
 			// Verify the file was written (proves the full call routed to registry.invoke).
-			const proofFile = path.join(sandboxPath, "t0b-proof.txt");
+			const proofFile = path.join(sandboxPath, "bridge-proof.txt");
 			expect(fs.existsSync(proofFile)).toBe(true);
-			expect(fs.readFileSync(proofFile, "utf-8")).toBe("t0b-stateful-proof");
+			expect(fs.readFileSync(proofFile, "utf-8")).toBe("bridge-stateful-proof");
 		} finally {
 			await client.close();
 		}
@@ -244,21 +214,7 @@ describe("production MCP bridge stateful session-capability", () => {
 	}, 30_000);
 
 	test("POST without mcp-session-id header after initialize is rejected with 400 or 404", async () => {
-		// This sanity-break proves the session gate is real, not a no-op.
-		//
-		// Protocol:
-		//   1. Initialize via SDK Client → server returns mcp-session-id header.
-		//   2. Issue a raw tools/list request WITHOUT the mcp-session-id header.
-		//   3. The SDK's validateSession() must return 400 "Mcp-Session-Id header is required"
-		//      or 404 "Session not found".
-		//
-		// This proves the session gate enforces the mcp-session-id contract.
-		// Without this check, the test could vacuously green against a no-op transport.
-		//
-		// NOTE: This sanity-break only applies AFTER T0 (stateful bridge).
-		// Against the current stateless bridge (RED phase), the initialize itself
-		// may succeed but the second request throws for a different reason.
-		// We assert the response is NOT 200 (either 400 or 404).
+		// Proves the session gate is real: a request without the header is refused.
 
 		const mcpUrl = `${testServer.url}/api/mcp/${testServer.bridge.token}`;
 
@@ -276,19 +232,12 @@ describe("production MCP bridge stateful session-capability", () => {
 				params: {
 					protocolVersion: "2024-11-05",
 					capabilities: {},
-					clientInfo: { name: "t0b-sanity-break", version: "1.0" },
+					clientInfo: { name: "bridge-sanity-break", version: "1.0" },
 				},
 			}),
 		});
 
-		// The initialize request may or may not succeed on the stateless bridge.
-		// We don't assert on this — the RED assertion is on request 2.
-
 		// Step 2: Issue a tools/list WITHOUT the mcp-session-id header.
-		// On a stateful bridge (GREEN): SDK validates session → 400 "Mcp-Session-Id header is required".
-		// On a stateless bridge (RED): the first request may have been fine, but
-		//   this is NOT mcp-session-id-gated, meaning the session gate is absent.
-		// We assert the response is NOT 200 to prove the gate is real.
 		const listWithoutSessionId = await fetch(mcpUrl, {
 			method: "POST",
 			headers: {

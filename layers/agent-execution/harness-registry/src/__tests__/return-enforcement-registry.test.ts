@@ -1,27 +1,7 @@
-/**
- * Unit tests for the per-session return-enforcement registry.
- *
- * The enforcement registry is a per-session key-value store:
- *   { gate, forceCount, exempt }
- * keyed by sessionId. Used by:
- *   - the return_status tool handler (reads ctx.sessionId → registry)
- *   - the in-process SDK Stop closure (reads registry directly)
- *   - the process-wrapper re-engage (reads registry for budget tracking)
- *
- * Covers:
- *   - register / get / incrementForce / unregister lifecycle
- *   - forceCount increments correctly
- *   - unregistered sessionId returns undefined
- *   - multiple sessions are independent (no shared state)
- *   - exempt flag is preserved
- *
- * Tests FAIL (red) until:
- *   - packages/server/src/harness/return-enforcement-registry.ts is created (Task 2)
- */
+/** The per-session return-enforcement registry: register, read, count forces, unregister — sessions never share state. */
 
 import { describe, expect, it } from "vitest";
 
-// FAILS red: module does not exist yet (green phase Task 2)
 import { createReturnEnforcement } from "../return-enforcement.js";
 
 const createEnforcementRegistry = () => createReturnEnforcement();
@@ -30,7 +10,6 @@ describe("return-enforcement-registry", () => {
 	// ── Lifecycle: register / get / unregister ────────────────────────────
 
 	it("register then get returns the entry", () => {
-		// FAILS red: createEnforcementRegistry does not exist
 		const registry = createEnforcementRegistry();
 		const gate = { returned: false };
 

@@ -1,18 +1,4 @@
-/**
- * preMapCodexEvent coverage via normalizeHarnessEvent public path.
- *
- * Locks every branch of preMapCodexEvent in CI (test:all). The pre-map is
- * required for codex JSONL events to survive normalizeHarnessEvent without
- * becoming UnknownHarnessEvent errors.
- *
- * All assertions use the REAL field paths read from preMapCodexEvent's
- * implementation (item.text, usage.input_tokens / usage.output_tokens).
- *
- * The critical regression guard: turn.completed → token_usage was the
- * previously-erroring case (Fix B) that turned UnknownHarnessEvent into a
- * proper token_usage event. It must be locked here.
- *
- */
+/** Codex JSONL events map to canonical events through normalizeHarnessEvent instead of becoming UnknownHarnessEvent errors. */
 
 import { describe, expect, it } from "vitest";
 import { normalizeHarnessEvent } from "../harness-event-normalization.js";
@@ -48,9 +34,8 @@ describe("normalizeHarnessEvent — codex pre-map (preMapCodexEvent branches)", 
 	});
 
 	// ── turn.completed → token_usage ──────────────────────────────────────────
-	// CRITICAL: this is the Fix B regression guard — previously returned UnknownHarnessEvent.
 
-	it("turn.completed with usage.input_tokens + usage.output_tokens → token_usage (Fix B regression lock)", () => {
+	it("turn.completed with usage.input_tokens + usage.output_tokens → token_usage", () => {
 		// Real codex JSONL shape: { type: "turn.completed", usage: { input_tokens: N, output_tokens: M } }
 		const input = {
 			type: "turn.completed",

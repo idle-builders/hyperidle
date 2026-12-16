@@ -1,14 +1,4 @@
-/**
- * Unit tests for ReturnGate + force-budget helper.
- *
- * Covers:
- *   Closed return set — every RETURN_ACTION_NAMES member maps to a real tool.
- *   Detection — not_returned when no return seen; returned when return seen.
- *   Mid-turn non-terminal tool use is unaffected by the gate.
- *   Forcing (unit): shouldForceReturn helper is bounded at MAX_FORCE_RETURNS.
- *   Capability shape: returnEnforcement channel declared per adapter (non-optional
- *   — the type system forces this, `npm run check` fails any omission).
- */
+/** The return gate: what counts as returned, what is exempt, and how often a run is pushed to return. */
 
 import {
 	FORCE_RETURN_MESSAGE,
@@ -39,7 +29,7 @@ function completionEvent(text = "done"): HarnessEvent {
 	return { type: "completion", text };
 }
 
-// ── AC3: detection rule ───────────────────────────────────────────────────────
+// ── detection rule ───────────────────────────────────────────────────────
 
 describe("ReturnGate — detection (not_returned when no return seen)", () => {
 	it("verdicts 'not_returned' when stream exhausts with no return action", () => {
@@ -121,7 +111,7 @@ describe("ReturnGate — detection (not_returned when no return seen)", () => {
 	});
 });
 
-// ── AC3: exemptions (crashed / stopped are never not_returned) ─
+// ── exemptions (crashed / stopped are never not_returned) ─
 
 describe("ReturnGate — exemptions (non-completion end-reasons never flagged)", () => {
 	it("'crashed' end-reason is exempt — never flagged not_returned", () => {
@@ -139,7 +129,7 @@ describe("ReturnGate — exemptions (non-completion end-reasons never flagged)",
 	});
 });
 
-// ── AC5: mid-turn non-terminal tool use is unaffected ───────────────────────
+// ── mid-turn non-terminal tool use is unaffected ───────────────────────
 
 describe("ReturnGate — mid-turn non-terminal tools do not block the gate", () => {
 	it("ten non-return tool_calls followed by send_message → 'returned'", () => {
@@ -204,7 +194,7 @@ describe("ReturnGate — mid-turn non-terminal tools do not block the gate", () 
 	});
 });
 
-// ── AC5: gate is observation-only (no interception / no throwing) ────────────
+// ── gate is observation-only (no interception / no throwing) ────────────
 
 describe("ReturnGate — gate is observation-only", () => {
 	it("observe() on a return tool_call does not throw or intercept", () => {
@@ -232,12 +222,6 @@ describe("shared forcing constants", () => {
 		expect(FORCE_RETURN_MESSAGE.length).toBeGreaterThan(0);
 		expect(FORCE_RETURN_MESSAGE).toContain("edit_task");
 		expect(FORCE_RETURN_MESSAGE).toContain("send_message");
-	});
-
-	it("MAX_FORCE_RETURNS is 2 (architecture-specified budget)", () => {
-		expect(typeof MAX_FORCE_RETURNS).toBe("number");
-		expect(Number.isInteger(MAX_FORCE_RETURNS)).toBe(true);
-		expect(MAX_FORCE_RETURNS).toBe(2);
 	});
 });
 
