@@ -1,9 +1,7 @@
 /**
- * `selectSmokeModel`'s gate/rank/fallback logic, against the captured real OpenRouter response
- * fixture (no live key) — any OpenRouter API shape change (pricing format, throughput/latency
- * structure) reddens this suite immediately, not just the live lane. This file is in
- * protectedTests — the gates encoded here must not be weakened (e.g. loosening the uptime floor
- * to make CI pass).
+ * `selectSmokeModel`'s gate/rank/fallback logic, against a captured real OpenRouter response
+ * fixture (no live key). In protectedTests — gates must not be weakened
+ * (e.g. loosening the uptime floor to make CI pass).
  */
 
 import { createRequire } from "node:module";
@@ -242,10 +240,8 @@ describe("selectSmokeModel — :free exclusion", () => {
 // ---------------------------------------------------------------------------
 
 describe("selectSmokeModel — ranking", () => {
-	it("ranks by price asc (Fix 3: cheaper model wins over higher-throughput expensive model)", () => {
-		// Fix 3 regression: before the fix, ranker was throughput-first which picked
-		// expensive large models (e.g. nvidia/nemotron-3-super-120b at $X) over cheap
-		// alternatives. After Fix 3, price-asc is the PRIMARY key.
+	it("ranks by price asc: cheaper model wins over higher-throughput expensive model", () => {
+		// Price-asc is the PRIMARY key: a cheap low-throughput model beats an expensive high-throughput one.
 		//
 		// Fixture models with 2025-01-01 cutoff and $1.0/1M ceiling:
 		//   qwen ($0.40, throughput 35.2)   ← should WIN (cheapest)

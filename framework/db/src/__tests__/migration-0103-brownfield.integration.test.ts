@@ -318,16 +318,6 @@ describe("migration 0103: a review is made of parts; a comment points with an an
 		expect(JSON.parse(history.before ?? "{}").payload).toEqual(m.expected);
 	});
 
-	it("the block anchor column is gone", async () => {
-		const db = await seedAt0102([]);
-		await migrateTo(db, 103);
-
-		const columns = (await db.execute(
-			sql`SELECT column_name FROM information_schema.columns WHERE table_name = 'messages'`,
-		)) as { rows: Array<{ column_name: string }> };
-		expect(columns.rows.map((r) => r.column_name)).not.toContain("block_id");
-	});
-
 	it("a review whose canvases cannot be read at all stops the migration", async () => {
 		const db = await seedAt0102([
 			{

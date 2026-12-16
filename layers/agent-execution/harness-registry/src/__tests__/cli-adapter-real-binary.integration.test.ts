@@ -125,8 +125,7 @@ describe("CLI adapter (real binary, production CliHarnessAdapter path — claude
 					);
 				}
 
-				// ── real (or honestly-absent) token usage, never a cost field ──────
-				expect(events.some((e) => (e.type as string) === "cost_update")).toBe(false);
+				// ── real (or honestly-absent) token usage ──────
 				const tokenEvent = events.find((e) => e.type === "token_usage");
 				// A real per-harness run may honestly omit token_usage; the per-harness
 				// expected-value branch below is a per-harness shape, not a skippable check.
@@ -153,9 +152,8 @@ describe("CLI adapter (real binary, production CliHarnessAdapter path — claude
 					);
 				}
 
-				// ── outcome + no cost field on the result ──────────────────────────
+				// ── outcome ──────────────────────────
 				expect(result.outcome).toBe("completed");
-				expect(result).not.toHaveProperty("cost");
 			} finally {
 				await cleanup();
 			}

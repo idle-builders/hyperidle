@@ -1,9 +1,44 @@
-/**
- * Unit tests for sessionRunRegistry deliver and deliverToConversation.
- */
-
-import { describe, expect, it } from "vitest";
+import type { HarnessAdapter } from "@hyperidle/harness-protocol";
+import { describe, expect, it, vi } from "vitest";
 import { sessionRunRegistry } from "../session-run-registry.js";
+
+const unusedAdapter: HarnessAdapter = {
+	startSession: vi.fn(),
+	streamEvents: vi.fn(),
+	stopSession: vi.fn(),
+	getCapabilities: vi.fn(),
+};
+
+describe("sessionRunRegistry — abort", () => {
+	it("stops the replacement handle and clears it on deregistration", async () => {
+		const firstStop = vi.fn<HarnessAdapter["stopSession"]>();
+		const secondStop = vi.fn<HarnessAdapter["stopSession"]>();
+		const firstSignal = vi.fn();
+		const secondSignal = vi.fn();
+		const secondHandle = { sessionId: "replacement" };
+		const sessionId = "replaced-session";
+		sessionRunRegistry.register(sessionId, {
+			signalAbort: firstSignal,
+			handle: { sessionId: "original" },
+			adapter: { ...unusedAdapter, stopSession: firstStop },
+		});
+		sessionRunRegistry.register(sessionId, {
+			signalAbort: secondSignal,
+			handle: secondHandle,
+			adapter: { ...unusedAdapter, stopSession: secondStop },
+		});
+		try {
+			expect(await sessionRunRegistry.abort(sessionId, "stop")).toBe(true);
+			expect(firstSignal).not.toHaveBeenCalled();
+			expect(firstStop).not.toHaveBeenCalled();
+			expect(secondSignal).toHaveBeenCalledExactlyOnceWith("stop");
+			expect(secondStop).toHaveBeenCalledExactlyOnceWith(secondHandle);
+		} finally {
+			sessionRunRegistry.deregister(sessionId);
+		}
+		expect(await sessionRunRegistry.abort(sessionId, "stop")).toBe(false);
+	});
+});
 
 describe("sessionRunRegistry — deliver", () => {
 	it("calls the session's deliver fn and returns its result", async () => {
@@ -11,22 +46,7 @@ describe("sessionRunRegistry — deliver", () => {
 		sessionRunRegistry.register("s1", {
 			signalAbort: () => {},
 			handle: { sessionId: "s1" },
-			adapter: {
-				startSession: async () => ({ sessionId: "" }),
-				streamEvents: async function* () {},
-				stopSession: async () => ({
-					outcome: "completed" as const,
-					tokenUsage: { byTier: {} },
-					metrics: undefined,
-				}),
-				getCapabilities: () => ({
-					preCompactionTrigger: false,
-					subAgents: false,
-					modelProviders: [],
-					mcpSupport: false,
-					returnEnforcement: "none" as const,
-				}),
-			},
+			adapter: unusedAdapter,
 			deliver: deliverFn,
 		});
 
@@ -44,22 +64,7 @@ describe("sessionRunRegistry — deliver", () => {
 		sessionRunRegistry.register("s2", {
 			signalAbort: () => {},
 			handle: { sessionId: "s2" },
-			adapter: {
-				startSession: async () => ({ sessionId: "" }),
-				streamEvents: async function* () {},
-				stopSession: async () => ({
-					outcome: "completed" as const,
-					tokenUsage: { byTier: {} },
-					metrics: undefined,
-				}),
-				getCapabilities: () => ({
-					preCompactionTrigger: false,
-					subAgents: false,
-					modelProviders: [],
-					mcpSupport: false,
-					returnEnforcement: "none" as const,
-				}),
-			},
+			adapter: unusedAdapter,
 		});
 
 		const result = await sessionRunRegistry.deliverToSession("s2", "hello");
@@ -74,22 +79,7 @@ describe("sessionRunRegistry — deliverToConversation", () => {
 		sessionRunRegistry.register("s3", {
 			signalAbort: () => {},
 			handle: { sessionId: "s3" },
-			adapter: {
-				startSession: async () => ({ sessionId: "" }),
-				streamEvents: async function* () {},
-				stopSession: async () => ({
-					outcome: "completed" as const,
-					tokenUsage: { byTier: {} },
-					metrics: undefined,
-				}),
-				getCapabilities: () => ({
-					preCompactionTrigger: false,
-					subAgents: false,
-					modelProviders: [],
-					mcpSupport: false,
-					returnEnforcement: "none" as const,
-				}),
-			},
+			adapter: unusedAdapter,
 			deliver: deliverFn,
 			agentId: "agent-1",
 			threadId: "thread-1",
@@ -110,22 +100,7 @@ describe("sessionRunRegistry — deliverToConversation", () => {
 		sessionRunRegistry.register("s4", {
 			signalAbort: () => {},
 			handle: { sessionId: "s4" },
-			adapter: {
-				startSession: async () => ({ sessionId: "" }),
-				streamEvents: async function* () {},
-				stopSession: async () => ({
-					outcome: "completed" as const,
-					tokenUsage: { byTier: {} },
-					metrics: undefined,
-				}),
-				getCapabilities: () => ({
-					preCompactionTrigger: false,
-					subAgents: false,
-					modelProviders: [],
-					mcpSupport: false,
-					returnEnforcement: "none" as const,
-				}),
-			},
+			adapter: unusedAdapter,
 			deliver: deliverFn,
 			agentId: "agent-2",
 			threadId: "thread-2",

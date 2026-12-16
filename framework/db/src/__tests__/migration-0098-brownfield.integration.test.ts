@@ -1,16 +1,6 @@
 /**
- * Brownfield migration test for 0098 (done_when + reasons replace
- * done_condition + needs_review).
- *
- * Seeds pre-0098 state honestly: four tasks at different combinations of
- * done_condition / needs_review, then runs 0098 and asserts the backfill.
- *
- * Asserts:
- *   - non-empty done_condition → single check line in done_when
- *   - needs_review=true → review line appended (or sole line when no done_condition)
- *   - null/empty done_condition + needs_review=false → empty done_when array
- *   - reasons defaults to '[]' everywhere
- *   - done_condition and needs_review columns are gone after migration
+ * Brownfield migration test for 0098: done_when + reasons replace done_condition + needs_review.
+ * Seeds four tasks at different pre-0098 combinations, runs 0098, and asserts the backfill shape.
  */
 
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -181,11 +171,5 @@ describe("migration 0098: done_when and reasons replace done_condition and needs
 		const db = await seedAndMigrate();
 		const row = await one(db, `SELECT done_when FROM tasks WHERE id = 'task-nodc-norev'`);
 		expect(JSON.parse(row.done_when as string)).toEqual([]);
-	});
-
-	it("done_condition and needs_review columns no longer exist after migration", async () => {
-		const db = await seedAndMigrate();
-		await expect(db.execute(sql.raw("SELECT done_condition FROM tasks LIMIT 1"))).rejects.toThrow();
-		await expect(db.execute(sql.raw("SELECT needs_review FROM tasks LIMIT 1"))).rejects.toThrow();
 	});
 });

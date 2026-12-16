@@ -78,6 +78,7 @@ async function readSessionNotes(db: RunnerDb, sessionId: string): Promise<string
 }
 
 const logger = createLogger({ pkg: "run-orchestration.runtime" });
+const LOST_REQUEST_CUSTODY = "Lost request custody before admission:";
 
 type RuntimeProvisionDeps = HarnessPortDeps<RunnerDb>;
 type ExecutionPorts = Omit<RuntimePorts, "sessionProvisioner"> & {
@@ -103,7 +104,7 @@ async function reserveOrAdoptSession(
 	ports: ExecutionPorts,
 ): Promise<{ adopted: boolean; sessionId: string }> {
 	if (!(await admitOnlyWithRequestLease(db, input, ports))) {
-		throw new Error(`Request ${input.requestId} is not owned by this claim`);
+		throw new Error(`${LOST_REQUEST_CUSTODY} ${input.requestId}`);
 	}
 	const [existing] = await db
 		.select()
@@ -336,7 +337,7 @@ async function runClaimedRequest(
 				}))
 			)
 		) {
-			throw new Error(`Lost request custody before admission: ${request.id}`);
+			throw new Error(`${LOST_REQUEST_CUSTODY} ${request.id}`);
 		}
 		const reserved = await reserveOrAdoptSession(
 			deps.db,
@@ -537,6 +538,19 @@ async function runClaimedRequest(
 				});
 			}
 			throw err;
+		}
+		if (err instanceof Error && err.message === `${LOST_REQUEST_CUSTODY} ${request.id}`) {
+			// An expired lease also loses custody. Only a confirmed cancellation skips failure handling.
+			const current = await ports.sessionRequests
+				.findSessionRequest(deps.db, { by: "id", requestId: request.id })
+				.catch(() => undefined);
+			if (current?.status === "cancelled") {
+				logger.info("Run cancelled before admission", {
+					requestId: request.id,
+					agentId: request.agentId,
+				});
+				throw err;
+			}
 		}
 		logger.error("Agent run failed", {
 			requestId: request.id,

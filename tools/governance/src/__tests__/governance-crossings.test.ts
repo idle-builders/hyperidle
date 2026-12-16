@@ -802,7 +802,7 @@ describe("how a crossing is named", () => {
 	});
 });
 
-describe("companion rows (Ruling 13)", () => {
+describe("companion rows", () => {
 	/** An owner that writes two rows in one call, and one that dispatches to a single insert. */
 	const OWNERS = {
 		"layers/core-api/org/src/team-lookup.ts": `

@@ -82,7 +82,7 @@ describe("MCP public route", () => {
 		expect(response.status).toBe(401);
 	});
 
-	// ── AU27 Increment 3 (Decision 3): requiredReturnActions-aware return-status ──
+	// ── requiredReturnActions-aware return-status ──
 
 	it("forceMessage names 'reply' (not the trio) when the session's registered entry requires ['reply']", async () => {
 		const enforcement = createReturnEnforcement();

@@ -13,56 +13,12 @@
  * bump like every other message.
  */
 
-import {
-	changes,
-	type HyperIdleDb,
-	tasks,
-	teams,
-	threads,
-	users,
-	type WriteExecutor,
-} from "@hyperidle/db";
+import { changes, type HyperIdleDb, tasks, teams, threads, users } from "@hyperidle/db";
 import type { ActionResult, SendMessageInput, ThreadView } from "@hyperidle/domain-model";
 import { type EventBus, objectEvent } from "@hyperidle/event-bus";
-import { type PolicyDeps, registerLifecyclePropagation } from "@hyperidle/policy";
-import * as work from "@hyperidle/task";
-import { listMessages } from "@hyperidle/thread";
 import { eq } from "drizzle-orm";
+import { startDomainServices } from "../__testing__/start-domain-services.js";
 import { afterEach, describe, expect, test, vi } from "../__testing__/test-fixtures.js";
-import { buildCoreActions } from "../actions/compose.js";
-
-/**
- * `registerLifecyclePropagation`'s `LifecyclePropagationDeps` is
- * `Pick<PolicyDeps, "work"|"editTask"|"sendMessage">` — no item-table reads,
- * no `users` founder lookup; the ship-confirmation thread posts into the
- * task's existing thread (`lifecycle-propagation.ts`'s
- * `createShipConfirmationThread`).
- */
-function buildPolicyDeps(): PolicyDeps {
-	const actions = buildCoreActions({});
-	const editTaskAction = actions.find((a) => a.declaration.name === "edit_task");
-	if (!editTaskAction) throw new Error("edit_task action not found");
-	const sendMessageAction = actions.find((a) => a.declaration.name === "send_message");
-	if (!sendMessageAction) throw new Error("send_message action not found");
-	return {
-		work: {
-			getTaskById: (exec: WriteExecutor, id: string) => work.get(exec, "task", id),
-			listChildTasks: (exec: WriteExecutor, parentTaskId: string) =>
-				work.list(exec, "task", { parentTaskId }),
-			listAncestorIds: (exec: WriteExecutor, taskId: string) => work.listAncestorIds(exec, taskId),
-		},
-		conversation: {
-			listInitiatedVerdictMessages: (db, initiatorId, windowStart) =>
-				listMessages(db, {
-					threadInitiatorId: initiatorId,
-					types: ["verdict"],
-					since: windowStart,
-				}),
-		},
-		editTask: editTaskAction.run as PolicyDeps["editTask"],
-		sendMessage: sendMessageAction.run as PolicyDeps["sendMessage"],
-	};
-}
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -166,7 +122,7 @@ describe("registerLifecyclePropagation — ship-confirmation review", () => {
 		});
 		await asPerson("lp-reader");
 		await seedTask(db, "task-1", "in_progress");
-		unsubscribe = registerLifecyclePropagation(db, eventBus, buildPolicyDeps());
+		unsubscribe = startDomainServices(db, eventBus).stop;
 
 		// Drive via task.changed — directly write task-1 to done then emit the event.
 		// The task.changed handler in registerLifecyclePropagation will call
@@ -253,9 +209,9 @@ describe("a person's approval of a task review", () => {
 			.update(threads)
 			.set({ participants: JSON.stringify(["agent-1", "human-1"]) })
 			.where(eq(threads.id, "thr-task-ap"));
-		const deps = buildPolicyDeps();
-		unsubscribe = registerLifecyclePropagation(db, eventBus, deps);
-		const send = deps.sendMessage as unknown as (
+		const services = startDomainServices(db, eventBus);
+		unsubscribe = services.stop;
+		const send = services.sendMessage as unknown as (
 			ctx: unknown,
 			input: SendMessageInput,
 		) => Promise<ActionResult<{ message: { id: string } }>>;

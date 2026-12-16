@@ -1,24 +1,4 @@
-/**
- * T1 — Config-shape test for writeCliMcpConfig (AC5).
- *
- * Assert the per-session config writer produces the correct dialect for each binary:
- *
- *   codex:    -c flags carry [mcp_servers.hyperidle] with
- *             url = "<mcpUrl>" and bearer_token_env_var = "HYPERIDLE_MCP_TOKEN";
- *             return value has tokenEnv.HYPERIDLE_MCP_TOKEN === token.
- *
- *   opencode: opencode.json contains
- *             mcp.hyperidle = { type:"remote", url, headers:{Authorization:"Bearer <tok>"},
- *             enabled:true } and returns OPENCODE_CONFIG pointing to that file.
- *
- * This test MUST BE RED today:
- *   The `writeCliMcpConfig` function does not exist yet.
- *   Import will throw a module-not-found or named-export-not-found error.
- *
- * After T4 (green phase): writeCliMcpConfig is created → this turns GREEN.
- *
- * IN CI / test:all — deterministic, no external binary.
- */
+/** writeCliMcpConfig writes each CLI's MCP config dialect (codex -c flags, opencode.json) pointing at the session's bridge. */
 
 import * as fs from "node:fs";
 import * as os from "node:os";

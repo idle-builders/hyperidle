@@ -1,15 +1,6 @@
 /**
- * `authMiddleware` compares the API key through `crypto.timingSafeEqual`
- * (after hashing both sides to a fixed length) instead of a non-constant-time
- * `!==` string compare, so a wrong-length or wrong-value key never leaks
- * timing information.
- *
- * `vi.spyOn(crypto, "timingSafeEqual")` does not work in ESM (module
- * namespaces are frozen). Instead we `vi.mock("node:crypto")` and replace
- * the export with a tracked wrapper around the real impl. That wrapper
- * registers each call so we can assert it on both the valid + invalid
- * paths.
- *
+ * authMiddleware uses crypto.timingSafeEqual (not plain ===) so wrong-length
+ * or wrong-value keys never leak timing information.
  * @lore: the vi.mock call must live in this file, not an imported helper, so vitest's hoister pins it above every import.
  */
 
@@ -18,11 +9,7 @@ import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authMiddleware } from "../auth.js";
 
-// Tracker for `node:crypto.timingSafeEqual` invocations, populated by the
-// `vi.mock` factory below. The mock + tracker live in this file (not in a
-// shared helper) because vitest's hoister must place the `vi.mock` ABOVE
-// the `../auth.js` import — and that hoist only happens for `vi.mock`
-// calls written directly in the test module.
+// Tracks timingSafeEqual calls; populated by the vi.mock factory below.
 const actualTimingSafeEqualCalls: Array<{
 	a: Uint8Array;
 	b: Uint8Array;

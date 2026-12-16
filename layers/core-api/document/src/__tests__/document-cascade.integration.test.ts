@@ -49,7 +49,7 @@ function searchAction(
 	);
 }
 
-describe("edit_document — the scope cascade, case 1a", () => {
+describe("edit_document — the scope cascade: narrowing clamps a wider child", () => {
 	test("narrowing clamps a wider child's scopeKind AND scopeId, leaves an already-narrow grandchild untouched, and writes exactly two document change rows", async ({
 		db,
 	}) => {
@@ -122,10 +122,8 @@ describe("edit_document — the scope cascade, case 1a", () => {
 	});
 });
 
-describe("edit_document — the scope cascade family, cases 1b-1f", () => {
-	test("case 1b — widening never cascades: exactly one change row, the child untouched", async ({
-		db,
-	}) => {
+describe("edit_document — the scope cascade family: widening, named-slot, invisible child, archived", () => {
+	test("widening never cascades: exactly one change row, the child untouched", async ({ db }) => {
 		await seedTeam(db, "team-1b");
 		await seedUser(db, "writer-1b", { teamId: "team-1b" });
 		const root = await insertDocument(
@@ -160,7 +158,7 @@ describe("edit_document — the scope cascade family, cases 1b-1f", () => {
 		expect(changeRows[0]?.objectId).toBe(root.id);
 	});
 
-	test("case 1c — a named-slot child is narrowed too, its slot untouched", async ({ db }) => {
+	test("a named-slot child is narrowed too, its slot untouched", async ({ db }) => {
 		await seedUser(db, "writer-1c");
 		const root = await insertDocument(
 			db,
@@ -191,7 +189,7 @@ describe("edit_document — the scope cascade family, cases 1b-1f", () => {
 		expect(slottedRow?.slot).toBe("skill");
 	});
 
-	test("case 1d — a child the actor cannot see is narrowed too: the walk runs over the true tree, not the actor's visible set", async ({
+	test("a child the actor cannot see is narrowed too: the walk runs over the true tree, not the actor's visible set", async ({
 		db,
 	}) => {
 		await seedTeam(db, "team-1d-actor");
@@ -275,7 +273,7 @@ describe("edit_document — the scope cascade family, cases 1b-1f", () => {
 		expect(asMemory.data.map((r) => r.id)).not.toContain(child.id);
 	});
 
-	test("case 1e — an archived child is narrowed too, its status still archived", async ({ db }) => {
+	test("an archived child is narrowed too, its status still archived", async ({ db }) => {
 		await seedUser(db, "writer-1e");
 		const root = await insertDocument(
 			db,
@@ -306,7 +304,7 @@ describe("edit_document — the scope cascade family, cases 1b-1f", () => {
 		expect(archivedRow?.scopeId).toBe("team-1e");
 	});
 
-	test("case 1f — a memory can never be in the tree: giving it a parent is refused by memory_has_parent", async ({
+	test("a memory can never be in the tree: giving it a parent is refused by memory_has_parent", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-1f");
