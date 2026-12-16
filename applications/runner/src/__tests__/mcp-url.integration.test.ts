@@ -4,9 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { bootAgentExecution } from "@hyperidle/agent-execution";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { resolveFreePort, startRunner } from "../index.js";
-import { makeCorePgDb, startTestServer } from "./agent-runner-test-support.js";
 
 let tempDataDir: string;
 
@@ -15,14 +14,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	vi.unstubAllEnvs();
 	fs.rmSync(tempDataDir, { recursive: true, force: true });
 });
 
 describe("runner MCP bridge URL", () => {
 	test("the URL an agent is given reaches the runner's bridge, and so does its return-status hook", async () => {
-		const dbHandle = await makeCorePgDb(tempDataDir);
-		const server = await startTestServer(dbHandle.db);
 		const mcpPort = await resolveFreePort();
 		const execution = await bootAgentExecution({
 			mcpBaseUrl: `http://127.0.0.1:${mcpPort}`,
@@ -34,7 +30,7 @@ describe("runner MCP bridge URL", () => {
 			},
 		});
 		const runner = await startRunner({
-			serverUrl: server.url,
+			serverUrl: "http://unused.invalid",
 			personKey: "unused-person-key",
 			dataDir: tempDataDir,
 			agentExecution: execution,
@@ -56,7 +52,10 @@ describe("runner MCP bridge URL", () => {
 
 			const initialize = await fetch(url, {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: {
+					"Content-Type": "application/json",
+					Accept: "application/json, text/event-stream",
+				},
 				body: JSON.stringify({
 					jsonrpc: "2.0",
 					id: 1,
@@ -72,13 +71,13 @@ describe("runner MCP bridge URL", () => {
 				method: "POST",
 				headers: { Authorization: `Bearer ${token}` },
 			});
-			expect([initialize.status, returnStatus.status]).not.toContain(404);
+			expect(initialize.status).toBe(200);
+			expect(initialize.headers.get("mcp-session-id")).toEqual(expect.any(String));
+			expect(returnStatus.status).toBe(200);
 
 			await execution.adapters.harnessRuntime.closeMcpBridge(token);
 		} finally {
 			await runner.stop();
-			await server.dispose();
-			await dbHandle.close();
 		}
 	}, 15_000);
 });

@@ -3,54 +3,16 @@
  * error twice stops retrying and emits run_failed_permanently.
  */
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import type { EventBus, RunFailedPermanentlyEvent } from "@hyperidle/event-bus";
 import { agentSessionRequests, type RunnerDb } from "@hyperidle/runner-db";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, vi } from "vitest";
+import { describe, vi } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
-import {
-	buildRunOrchestrationComposition,
-	type ProvisionSessionDeps,
-} from "../services/run-orchestration-composition.js";
+import { buildRunOrchestrationComposition } from "../services/run-orchestration-composition.js";
 
 const TEAM = "team-scope-pause";
 
-const sandboxDirs: string[] = [];
-afterEach(() => {
-	for (const dir of sandboxDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
-});
-
-function buildDeps(db: RunnerDb, eventBus: EventBus, adapter: unknown): ProvisionSessionDeps {
-	return {
-		db,
-		eventBus,
-		adapterPool: {
-			select: () => ({
-				id: "fake-adapter",
-				adapter,
-				meta: { name: "Fake", modelProviders: [], maxConcurrent: 5 },
-			}),
-			release: () => {},
-			describeSelectFailure: () => "test pool selected nothing",
-			isAtCapacity: () => false,
-		},
-		workspace: {
-			spawn: async () => {
-				const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scope-pause-"));
-				sandboxDirs.push(dir);
-				return { sandboxId: path.basename(dir), path: dir };
-			},
-			exec: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
-			adopt: async (dir: string) => ({ sandboxId: "sb-adopted", path: dir }),
-			destroy: async () => {},
-		},
-	} as unknown as ProvisionSessionDeps;
-}
-
-function startRuntime(db: RunnerDb, eventBus: EventBus, adapter: unknown) {
+function startRuntime(db: RunnerDb, eventBus: EventBus) {
 	const composition = buildRunOrchestrationComposition({
 		harnessRuntime: {
 			enforcementRegistry: {
@@ -72,7 +34,6 @@ function startRuntime(db: RunnerDb, eventBus: EventBus, adapter: unknown) {
 	const base = composition.runtimeDeps(db, eventBus);
 	return composition.startRuntime(
 		composition.runtimeDeps(db, eventBus, {
-			runtime: buildDeps(db, eventBus, adapter),
 			composition: {
 				...base.composition,
 				writeback: { db, document: {} as never },
@@ -144,7 +105,7 @@ describe("scope-based pause and retry", () => {
 
 		await seedRequest(runnerDb, requestId, agentId, new Date().toISOString());
 		await recordFailure(requestId);
-		const runtime = await startRuntime(runnerDb, eventBus, undefined);
+		const runtime = await startRuntime(runnerDb, eventBus);
 		try {
 			emitFailure(requestId);
 

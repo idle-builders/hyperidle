@@ -87,12 +87,12 @@ async function completeTask(
 	toState: "done" | "killed",
 	cascade = false,
 ): Promise<void> {
-	const result = await db
+	const [changed] = await db
 		.update(tasks)
 		.set({ state: toState, updatedAt: new Date().toISOString() })
 		.where(and(eq(tasks.id, taskId), eq(tasks.state, fromState)))
 		.returning({ id: tasks.id });
-	expect(result.length > 0).toBe(true);
+	if (!changed) throw new Error(`Task ${taskId} was not in ${fromState}`);
 	eventBus.emit(
 		objectEvent(
 			{
@@ -117,37 +117,37 @@ describe("parent auto-completion cascade (doneWhen review fork)", () => {
 		db,
 		eventBus,
 	}) => {
-		const teamId = "bb1-p3-team";
+		const teamId = "all-done-team";
 		await seedTeam(db, teamId);
 		await seedTask(db, {
-			id: "bb1-p3-root",
+			id: "all-done-root",
 			teamId,
 			parentTaskId: null,
 			state: "accepted",
 			needsReview: false,
 		});
 		await seedTask(db, {
-			id: "bb1-p3-middle",
+			id: "all-done-middle",
 			teamId,
-			parentTaskId: "bb1-p3-root",
+			parentTaskId: "all-done-root",
 			state: "accepted",
 			needsReview: false,
 		});
 		await seedTask(db, {
-			id: "bb1-p3-leaf",
+			id: "all-done-leaf",
 			teamId,
-			parentTaskId: "bb1-p3-middle",
+			parentTaskId: "all-done-middle",
 			state: "in_progress",
 		});
 
 		const unregister = startDomainServices(db, eventBus).stop;
 		try {
-			await completeTask(db, eventBus, "bb1-p3-leaf", "in_progress", "done");
+			await completeTask(db, eventBus, "all-done-leaf", "in_progress", "done");
 
 			await vi.waitFor(
 				async () => {
-					expect(await getTaskState(db, "bb1-p3-middle")).toBe("done");
-					expect(await getTaskState(db, "bb1-p3-root")).toBe("done");
+					expect(await getTaskState(db, "all-done-middle")).toBe("done");
+					expect(await getTaskState(db, "all-done-root")).toBe("done");
 				},
 				{ timeout: 5000 },
 			);
@@ -160,37 +160,37 @@ describe("parent auto-completion cascade (doneWhen review fork)", () => {
 		db,
 		eventBus,
 	}) => {
-		const teamId = "bb1-p4-team";
+		const teamId = "review-team";
 		await seedTeam(db, teamId);
 		await seedTask(db, {
-			id: "bb1-p4-root",
+			id: "review-root",
 			teamId,
 			parentTaskId: null,
 			state: "accepted",
 			needsReview: false,
 		});
 		await seedTask(db, {
-			id: "bb1-p4-middle",
+			id: "review-middle",
 			teamId,
-			parentTaskId: "bb1-p4-root",
+			parentTaskId: "review-root",
 			state: "accepted",
 			needsReview: true,
 		});
 		await seedTask(db, {
-			id: "bb1-p4-leaf",
+			id: "review-leaf",
 			teamId,
-			parentTaskId: "bb1-p4-middle",
+			parentTaskId: "review-middle",
 			state: "in_progress",
 		});
 
 		const unregister = startDomainServices(db, eventBus).stop;
 		try {
-			await completeTask(db, eventBus, "bb1-p4-leaf", "in_progress", "done");
+			await completeTask(db, eventBus, "review-leaf", "in_progress", "done");
 
 			// Settle — middle must NOT have moved (review card does it).
 			await new Promise((r) => setTimeout(r, 300));
-			expect(await getTaskState(db, "bb1-p4-middle")).toBe("accepted");
-			expect(await getTaskState(db, "bb1-p4-root")).toBe("accepted");
+			expect(await getTaskState(db, "review-middle")).toBe("accepted");
+			expect(await getTaskState(db, "review-root")).toBe("accepted");
 		} finally {
 			unregister();
 		}
@@ -200,35 +200,35 @@ describe("parent auto-completion cascade (doneWhen review fork)", () => {
 		db,
 		eventBus,
 	}) => {
-		const teamId = "bb1-p6a-team";
+		const teamId = "mixed-team";
 		await seedTeam(db, teamId);
 		await seedTask(db, {
-			id: "bb1-p6a-root",
+			id: "mixed-root",
 			teamId,
 			parentTaskId: null,
 			state: "accepted",
 			needsReview: false,
 		});
 		await seedTask(db, {
-			id: "bb1-p6a-child-a",
+			id: "mixed-child-a",
 			teamId,
-			parentTaskId: "bb1-p6a-root",
+			parentTaskId: "mixed-root",
 			state: "killed",
 		});
 		await seedTask(db, {
-			id: "bb1-p6a-child-b",
+			id: "mixed-child-b",
 			teamId,
-			parentTaskId: "bb1-p6a-root",
+			parentTaskId: "mixed-root",
 			state: "in_progress",
 		});
 
 		const unregister = startDomainServices(db, eventBus).stop;
 		try {
-			await completeTask(db, eventBus, "bb1-p6a-child-b", "in_progress", "done");
+			await completeTask(db, eventBus, "mixed-child-b", "in_progress", "done");
 
 			await vi.waitFor(
 				async () => {
-					expect(await getTaskState(db, "bb1-p6a-root")).toBe("done");
+					expect(await getTaskState(db, "mixed-root")).toBe("done");
 				},
 				{ timeout: 5000 },
 			);
@@ -238,35 +238,35 @@ describe("parent auto-completion cascade (doneWhen review fork)", () => {
 	});
 
 	test("one live child → parent does NOT advance", async ({ db, eventBus }) => {
-		const teamId = "bb1-p6b-team";
+		const teamId = "one-live-team";
 		await seedTeam(db, teamId);
 		await seedTask(db, {
-			id: "bb1-p6b-root",
+			id: "one-live-root",
 			teamId,
 			parentTaskId: null,
 			state: "accepted",
 			needsReview: false,
 		});
 		await seedTask(db, {
-			id: "bb1-p6b-child-a",
+			id: "one-live-child-a",
 			teamId,
-			parentTaskId: "bb1-p6b-root",
+			parentTaskId: "one-live-root",
 			state: "in_progress",
 		});
 		await seedTask(db, {
-			id: "bb1-p6b-child-b",
+			id: "one-live-child-b",
 			teamId,
-			parentTaskId: "bb1-p6b-root",
+			parentTaskId: "one-live-root",
 			state: "in_progress",
 		});
 
 		const unregister = startDomainServices(db, eventBus).stop;
 		try {
-			await completeTask(db, eventBus, "bb1-p6b-child-a", "in_progress", "done");
+			await completeTask(db, eventBus, "one-live-child-a", "in_progress", "done");
 
 			// Settle — root must still be accepted since child-b is still active.
 			await new Promise((r) => setTimeout(r, 200));
-			expect(await getTaskState(db, "bb1-p6b-root")).toBe("accepted");
+			expect(await getTaskState(db, "one-live-root")).toBe("accepted");
 		} finally {
 			unregister();
 		}
@@ -276,14 +276,6 @@ describe("parent auto-completion cascade (doneWhen review fork)", () => {
 // ─── Kill cascade must not run the completion cascade ────────────────────────
 
 describe("a cascade kill does not advance ancestors", () => {
-	/**
-	 * `cascadeTaskKill` kills deepest-first; every kill emits task.changed(killed).
-	 * The handler listens for killed so the last-live-child case still advances the parent.
-	 * But a cascade kill must not complete ancestors it is about to kill.
-	 *
-	 * TO SEE THIS FAIL: delete the `event.cascade === true` early return in
-	 * `registerLifecyclePropagation`'s task handler.
-	 */
 	test("a kill marked as cascade does not advance the parent", async ({ db, eventBus }) => {
 		const teamId = "ct";
 		await seedTeam(db, teamId);

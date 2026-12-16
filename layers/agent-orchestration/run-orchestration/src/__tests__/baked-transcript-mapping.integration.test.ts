@@ -1,70 +1,10 @@
-/**
- * `consumeAgentSessionRequest`'s `parseBakedTranscript` +
- * `mapTranscriptToMessages` parse the drained request's baked raw transcript
- * rows off `payloadJson` and map them to generic chat messages onto
- * `provisionParams.transcript` — a JSON.parse + pure mapping of the
- * already-drained payload, zero orchestration -> core read.
- */
-import { type HyperIdleDb, tasks, teams, threads, users } from "@hyperidle/db";
-import { EventBus } from "@hyperidle/event-bus";
 import { agentSessionRequests, type RunnerDb } from "@hyperidle/runner-db";
 import { describe, vi } from "vitest";
 import { expect, test } from "../__testing__/test-fixtures.js";
 import { runSession } from "../runtime.js";
 import { buildTestPorts } from "./test-ports.js";
 
-async function seedTaskFixture(db: HyperIdleDb): Promise<void> {
-	const now = new Date().toISOString();
-	await db.insert(teams).values({ id: "team-1", name: "Team", createdAt: now });
-	await db.insert(users).values({
-		id: "agent-1",
-		kind: "ai",
-		name: "Agent",
-		role: "builder",
-		status: "active",
-		createdAt: now,
-	});
-	await db.insert(threads).values({
-		id: "thr-bet-1",
-		hostKind: "team",
-		hostId: "team-1",
-		initiatorId: "agent-1",
-		participants: "[]",
-		lastActiveAt: now,
-		createdAt: now,
-	});
-	await db.insert(tasks).values({
-		id: "bet-1",
-		threadId: "thr-bet-1",
-		parentTaskId: null,
-		teamId: "team-1",
-		title: "Bet",
-		description: "Bet",
-		state: "in_progress",
-		createdAt: now,
-		updatedAt: now,
-	});
-	await db.insert(threads).values({
-		id: "thr-task-1",
-		hostKind: "team",
-		hostId: "team-1",
-		initiatorId: "agent-1",
-		participants: "[]",
-		lastActiveAt: now,
-		createdAt: now,
-	});
-	await db.insert(tasks).values({
-		id: "task-1",
-		threadId: "thr-task-1",
-		parentTaskId: "bet-1",
-		teamId: "team-1",
-		title: "Task",
-		state: "accepted",
-		ownerAgentId: "agent-1",
-		createdAt: now,
-		updatedAt: now,
-	});
-}
+const stopAtAdmission = new Error("Stop at admission");
 
 async function createRequestForTest(
 	runnerDb: RunnerDb,
@@ -96,22 +36,11 @@ async function createRequestForTest(
 
 describe("consumeAgentSessionRequest — baked transcript mapping", () => {
 	test("maps baked raw transcript rows to generic chat messages, keyed on the running agent's own id", async ({
-		db,
+		eventBus,
 		runnerDb,
 	}) => {
-		await seedTaskFixture(db);
-
 		const ports = buildTestPorts();
-		vi.mocked(ports.sessionProvisioner!.admitSession).mockImplementation(async (_deps, params) => ({
-			sessionId: "session-transcript-1",
-			sessionContext: { taskId: params.taskId },
-		}));
-		vi.mocked(ports.sessionProvisioner!.runSession).mockImplementation(async () => ({
-			sessionId: "session-transcript-1",
-			outcome: "completed",
-			taskId: "task-1",
-			forceReturnCount: 0,
-		}));
+		vi.mocked(ports.sessionProvisioner!.admitSession).mockRejectedValueOnce(stopAtAdmission);
 
 		const rawTranscript = [
 			{ senderId: "user-1", payload: JSON.stringify({ text: "hello" }), type: "plain" },
@@ -127,14 +56,16 @@ describe("consumeAgentSessionRequest — baked transcript mapping", () => {
 			payloadJson: JSON.stringify({ transcript: rawTranscript }),
 		});
 
-		await runSession(
-			{
-				db: runnerDb,
-				eventBus: new EventBus(),
-				ports,
-			} as unknown as import("../contracts.js").RuntimeDeps,
-			{ mode: "durable", request },
-		);
+		await expect(
+			runSession(
+				{
+					db: runnerDb,
+					eventBus,
+					ports,
+				} as unknown as import("../contracts.js").RuntimeDeps,
+				{ mode: "durable", request },
+			),
+		).rejects.toBe(stopAtAdmission);
 
 		expect(ports.sessionProvisioner!.admitSession).toHaveBeenCalledWith(
 			expect.any(Object),
@@ -147,33 +78,24 @@ describe("consumeAgentSessionRequest — baked transcript mapping", () => {
 		);
 	});
 
-	test("omits transcript when the drained payload carries none", async ({ db, runnerDb }) => {
-		await seedTaskFixture(db);
-
+	test("omits transcript when the drained payload carries none", async ({ eventBus, runnerDb }) => {
 		const ports = buildTestPorts();
-		vi.mocked(ports.sessionProvisioner!.admitSession).mockImplementation(async (_deps, params) => ({
-			sessionId: "session-transcript-2",
-			sessionContext: { taskId: params.taskId },
-		}));
-		vi.mocked(ports.sessionProvisioner!.runSession).mockImplementation(async () => ({
-			sessionId: "session-transcript-2",
-			outcome: "completed",
-			taskId: "task-1",
-			forceReturnCount: 0,
-		}));
+		vi.mocked(ports.sessionProvisioner!.admitSession).mockRejectedValueOnce(stopAtAdmission);
 
 		const request = await createRequestForTest(runnerDb, {
 			idempotencyKey: "task:task-1:no-transcript",
 		});
 
-		await runSession(
-			{
-				db: runnerDb,
-				eventBus: new EventBus(),
-				ports,
-			} as unknown as import("../contracts.js").RuntimeDeps,
-			{ mode: "durable", request },
-		);
+		await expect(
+			runSession(
+				{
+					db: runnerDb,
+					eventBus,
+					ports,
+				} as unknown as import("../contracts.js").RuntimeDeps,
+				{ mode: "durable", request },
+			),
+		).rejects.toBe(stopAtAdmission);
 
 		const [, params] = vi.mocked(ports.sessionProvisioner!.admitSession).mock.calls[0] ?? [];
 		expect(params).toBeDefined();

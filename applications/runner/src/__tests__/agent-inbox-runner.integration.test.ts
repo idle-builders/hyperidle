@@ -169,7 +169,7 @@ describe("an agent acts on its inbox", () => {
 		}
 	}, 25_000);
 
-	test("when a thread turn is refused admission, the agent posts a notice only when humans are in the thread", async () => {
+	test("a failed admission posts one notice in the person's thread across a runner restart", async () => {
 		await withWorld(async (world, db) => {
 			await world.runner.start();
 			// Direct message to builder: thread has PERSON + BUILDER as members.

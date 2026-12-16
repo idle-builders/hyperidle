@@ -153,6 +153,9 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);
 
+		expect(captured.toolContext).toStrictEqual(
+			expect.objectContaining({ agentId: "agent-thread-ctx-2" }),
+		);
 		expect(captured.toolContext?.threadId).toBeUndefined();
 	});
 });

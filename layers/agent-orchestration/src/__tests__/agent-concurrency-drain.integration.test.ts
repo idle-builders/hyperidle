@@ -1,15 +1,15 @@
 /**
  * An agent busy in one working folder must not hold up work for other agents, and its next run
  * in that folder waits until the folder is free.
- * Drives the real composition root and the real drain; only the execution
- * adapters (harness pool, workspace) are stand-ins.
+ * Stops at the pre-start hook because queue admission is the behavior under test.
  */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
-import { EventBus } from "@hyperidle/event-bus";
+import type { EventBus } from "@hyperidle/event-bus";
+import type { RuntimeDeps } from "@hyperidle/run-orchestration";
 import {
 	agentRunConfig,
 	agentSessionRequests,
@@ -24,6 +24,8 @@ import {
 	type ProvisionSessionDeps,
 } from "../services/run-orchestration-composition.js";
 
+type BeforeHarnessStart = NonNullable<RuntimeDeps["runtime"]>["onBeforeHarnessStart"];
+
 const BUSY = "agent-busy";
 const IDLE = "agent-idle";
 const TEAM = "team-drain";
@@ -33,17 +35,25 @@ afterEach(() => {
 	for (const dir of sandboxDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function buildDeps(db: RunnerDb, eventBus: EventBus): ProvisionSessionDeps {
+function buildDeps(
+	db: RunnerDb,
+	eventBus: EventBus,
+	onBeforeHarnessStart: BeforeHarnessStart,
+	startSession: () => never,
+): ProvisionSessionDeps {
+	const unexpectedExecution = () => {
+		throw new Error("This test stops before agent execution");
+	};
 	return {
 		db,
 		eventBus,
 		adapterPool: {
 			select: () => ({
-				id: "fake-adapter",
+				id: "unused-adapter",
 				adapter: {
-					startSession: async (config: { sessionId: string }) => ({ sessionId: config.sessionId }),
-					streamEvents: () => ({ async *[Symbol.asyncIterator]() {} }),
-					stopSession: async () => ({ outcome: "completed", tokenUsage: { byTier: {} } }),
+					startSession,
+					streamEvents: unexpectedExecution,
+					stopSession: unexpectedExecution,
 					getCapabilities: () => ({
 						preCompactionTrigger: false,
 						subAgents: false,
@@ -58,6 +68,7 @@ function buildDeps(db: RunnerDb, eventBus: EventBus): ProvisionSessionDeps {
 			describeSelectFailure: () => "test pool selected nothing",
 			isAtCapacity: () => false,
 		},
+		onBeforeHarnessStart,
 		workspace: {
 			spawn: async () => {
 				const dir = fs.mkdtempSync(path.join(os.tmpdir(), "concurrency-drain-"));
@@ -71,7 +82,8 @@ function buildDeps(db: RunnerDb, eventBus: EventBus): ProvisionSessionDeps {
 	} as unknown as ProvisionSessionDeps;
 }
 
-function startRuntime(db: RunnerDb, eventBus: EventBus) {
+function startRuntime(runtime: ProvisionSessionDeps) {
+	const { db, eventBus } = runtime;
 	const composition = buildRunOrchestrationComposition({
 		harnessRuntime: {
 			enforcementRegistry: {
@@ -93,7 +105,7 @@ function startRuntime(db: RunnerDb, eventBus: EventBus) {
 	const base = composition.runtimeDeps(db, eventBus);
 	return composition.startRuntime(
 		composition.runtimeDeps(db, eventBus, {
-			runtime: buildDeps(db, eventBus),
+			runtime,
 			composition: {
 				...base.composition,
 				writeback: { db, document: {} as never },
@@ -151,12 +163,16 @@ describe("drain with one agent busy in a folder", () => {
 	test("a request for another agent is admitted, and the one for the busy folder runs once it frees", async ({
 		db,
 		runnerDb,
+		eventBus,
 	}) => {
 		await db.insert(teams).values({ id: TEAM, name: "Drain", createdAt: new Date().toISOString() });
 		await seedAgent(db, BUSY);
 		await seedAgent(db, IDLE);
-		const eventBus = new EventBus();
-		const runtime = await startRuntime(runnerDb, eventBus);
+		const beforeStart = vi.fn<NonNullable<BeforeHarnessStart>>(() => "abort");
+		const startSession = vi.fn(() => {
+			throw new Error("Agent execution must stay outside the queue test");
+		});
+		const runtime = await startRuntime(buildDeps(runnerDb, eventBus, beforeStart, startSession));
 		try {
 			// The busy agent's folder for one subscription is taken by a run already in flight.
 			const space = fs.mkdtempSync(path.join(os.tmpdir(), "concurrency-drain-space-"));
@@ -193,7 +209,11 @@ describe("drain with one agent busy in a folder", () => {
 			// A request carries a session id only once admission let it run.
 			await vi.waitFor(
 				async () =>
-					expect((await requestRow(runnerDb, "idle-new"))?.sessionId).toEqual(expect.any(String)),
+					expect(beforeStart).toHaveBeenCalledWith(
+						expect.objectContaining({
+							sessionId: (await requestRow(runnerDb, "idle-new"))?.sessionId,
+						}),
+					),
 				{ timeout: 5_000, interval: 100 },
 			);
 			expect(await requestRow(runnerDb, "busy-waiting")).toMatchObject({
@@ -207,13 +227,16 @@ describe("drain with one agent busy in a folder", () => {
 				.where(eq(sessions.id, "session-busy-running"));
 			await vi.waitFor(
 				async () =>
-					expect((await requestRow(runnerDb, "busy-waiting"))?.sessionId).toEqual(
-						expect.any(String),
+					expect(beforeStart).toHaveBeenCalledWith(
+						expect.objectContaining({
+							sessionId: (await requestRow(runnerDb, "busy-waiting"))?.sessionId,
+						}),
 					),
 				{ timeout: 5_000, interval: 100 },
 			);
 		} finally {
 			await runtime.dispose();
 		}
+		expect(startSession).not.toHaveBeenCalled();
 	});
 });
