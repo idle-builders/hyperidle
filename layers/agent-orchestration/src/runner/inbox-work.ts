@@ -321,12 +321,17 @@ async function actOnReviewAnswered(
 	const me = selfRow(agent);
 	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
 	logger.info("answer starts a new turn", { reviewMessageId, outcome: outcome.status });
-	// Core left an approved task open for the session that asked; with none coming back, the agent
-	// closes it here — by core's own rule, only when every line of it is met.
+	// Core advances workflow tasks on approval. For an ordinary task without a session to resume,
+	// close it here once every line is met.
 	if (typeof askedTaskId === "string" && replyOf(reply).decision === "approve") {
 		const asked = await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId });
 		const allMet = asked.ok && asked.data.task.doneWhen.every((l) => l.state === "met");
-		if (asked.ok && asked.data.task.state === "in_progress" && allMet) {
+		if (
+			asked.ok &&
+			!asked.data.task.workflowId &&
+			asked.data.task.state === "in_progress" &&
+			allMet
+		) {
 			const closed = await deps.door.call(agent.key, "edit_task", {
 				id: askedTaskId,
 				state: "done",

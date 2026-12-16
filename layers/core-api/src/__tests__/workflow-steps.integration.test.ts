@@ -4,7 +4,7 @@
  * the work step, approvals move it on, and a review that keeps sending back asks a person.
  */
 
-import { type HyperIdleDb, messages, tasks, teams, users, userTeams } from "@hyperidle/db";
+import { type HyperIdleDb, inbox, messages, tasks, teams, users, userTeams } from "@hyperidle/db";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -142,6 +142,27 @@ async function startOnTask(app: Hono, steps: Body[]): Promise<{ id: string; thre
 }
 
 describe("workflow steps", () => {
+	test("finishing a blocked work step wakes the next worker", async ({ db, app, asPerson }) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: DEPLOYER } },
+		]);
+		await asPerson(BUILDER);
+		await act(app, "edit_task", { id: task.id, state: "in_progress" });
+		await act(app, "edit_task", { id: task.id, state: "blocked" });
+		await act(app, "edit_task", { id: task.id, state: "done" });
+
+		const row = await taskRow(db, task.id);
+		expect([row.ownerAgentId, row.state, row.workflowStep]).toEqual([DEPLOYER, "in_progress", 1]);
+		const deliveries = await db.select().from(inbox).where(eq(inbox.userId, DEPLOYER));
+		expect(deliveries.map(({ reason, objectId }) => [reason, objectId])).toContainEqual([
+			"task_run",
+			task.id,
+		]);
+	});
+
 	test("build, an agent's review sends back once then passes, a person approves, a named agent finishes", async ({
 		db,
 		app,
@@ -180,7 +201,7 @@ describe("workflow steps", () => {
 
 		const second = await sendReview(app, asPerson, BUILDER, task);
 		await verdict(app, asPerson, REVIEWER, task.threadId, second, "approve");
-		expect(await at()).toEqual([BUILDER, "in_progress", 2, 0]);
+		expect(await at()).toEqual([BUILDER, "in_progress", 2, 1]);
 
 		// Next the person reviews: finishing still needs a card.
 		await asPerson(BUILDER);
@@ -203,6 +224,62 @@ describe("workflow steps", () => {
 		await asPerson(DEPLOYER);
 		await act(app, "edit_task", { id: task.id, state: "done" });
 		expect(await at()).toEqual([DEPLOYER, "done", 3, 0]);
+	});
+
+	test("send-backs count across a work step's reviews: a later review at its cap asks a person", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+			{ who: { type: "agent", agentId: DEPLOYER }, review: true, rounds: 1 },
+		]);
+		const first = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, first, "approve");
+		const second = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, DEPLOYER, task.threadId, second, "reject");
+		const third = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, third, "approve");
+		await sendReview(app, asPerson, BUILDER, task);
+		expect(await lastAsk(db, task.threadId)).toMatch(/^@Finn This was sent back 1 times/);
+	});
+
+	test("starting a workflow on a stuck task puts its first step to work", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const [wf] = (await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: TEAM,
+					name: "Ship a change",
+					steps: [{ who: { type: "agent", agentId: BUILDER } }],
+				},
+			],
+		})) as unknown as { id: string }[];
+		const made = await act(app, "edit_task", {
+			teamId: TEAM,
+			title: "Stuck",
+			ownerAgentId: DEPLOYER,
+			state: "accepted",
+		});
+		const id = (made.task as { id: string }).id;
+		await asPerson(DEPLOYER);
+		await act(app, "edit_task", { id, state: "in_progress" });
+		await act(app, "edit_task", { id, state: "blocked" });
+		await asPerson(PERSON);
+		await act(app, "edit_task", { id, workflowId: wf?.id });
+		const row = await taskRow(db, id);
+		expect([row.ownerAgentId, row.state]).toEqual([BUILDER, "in_progress"]);
+		const deliveries = await db.select().from(inbox).where(eq(inbox.userId, BUILDER));
+		expect(deliveries.map((d) => d.reason)).toContain("task_run");
 	});
 
 	test("a review that keeps sending back asks a person, who decides", async ({
@@ -229,8 +306,7 @@ describe("workflow steps", () => {
 		expect(agentTried.problems?.[0]?.code).toBe("verdict_not_human");
 
 		await verdict(app, asPerson, PERSON, task.threadId, second, "approve");
-		const row = await taskRow(db, task.id);
-		expect([row.state, row.workflowRound]).toEqual(["done", 0]);
+		expect((await taskRow(db, task.id)).state).toBe("done");
 	});
 
 	test("a program step gets a fresh run; a program reviewer is asked by name", async ({

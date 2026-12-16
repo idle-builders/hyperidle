@@ -56,7 +56,7 @@ A workflow is a team-owned automation: a name, a trigger and a list of steps.
 - Sent back: the task returns to its work step, one round more. The worker carries on with the note.
 - Approved: the task moves to the next review (the worker sends a new card), or to the next work step's `who`, or it is done.
 - When the worker finishes a work step, the task goes to the next work step's `who`.
-- After `rounds` send-backs (default 5, at most 10), the reviewer is no longer asked. The person who started the task decides — or, if an agent or the system started it, the team's default runner.
+- Send-backs count from the start of a work step, across all its reviews. Once they reach a review step's `rounds` (default 5, at most 10), that reviewer is no longer asked. The person who started the task decides — or, if an agent or the system started it, the team's default runner, else anyone in the team.
 
 Workflows are managed via `edit_workflow`.
 

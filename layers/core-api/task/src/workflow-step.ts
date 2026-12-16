@@ -75,14 +75,27 @@ export async function rewriteForWorkflow(
 		const first = steps?.[0];
 		if (!first)
 			return refuse("workflow_not_found", `No workflow '${input.workflowId}'.`, "workflowId");
-		const accept = !prev || prev.state === "proposed" || prev.state === "hold";
+		if (prev?.state === "done" || prev?.state === "killed") {
+			return refuse(
+				"workflow_task_closed",
+				"A finished task cannot start a workflow.",
+				"workflowId",
+			);
+		}
+		// The first step's who starts work at once: a waiting task is accepted, a stuck one resumes.
+		const start =
+			!prev || prev.state === "proposed" || prev.state === "hold"
+				? "accepted"
+				: prev.state === "blocked" || prev.state === "review"
+					? "in_progress"
+					: undefined;
 		return {
 			ok: true,
 			moves: true,
 			input: {
 				...input,
 				...takenBy(first.who),
-				...(accept && input.state === undefined ? { state: "accepted" as const } : {}),
+				...(start && input.state === undefined ? { state: start } : {}),
 				workflowStep: 0,
 				workflowRound: 0,
 			},
@@ -124,7 +137,9 @@ export async function rewriteForWorkflow(
 		input: {
 			...rest,
 			...takenBy(next.who),
-			...(prev.state === "review" ? { state: "in_progress" as const } : {}),
+			...(prev.state === "review" || prev.state === "blocked"
+				? { state: "in_progress" as const }
+				: {}),
 			workflowStep: at + 1,
 			workflowRound: 0,
 		},

@@ -1116,7 +1116,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				prev &&
 				(prev.state === "accepted" ||
 					prev.state === "in_progress" ||
-					(workflowMoves && prev.state === "review"))
+					(workflowMoves && resolvedState === "in_progress"))
 			) {
 				const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
 					taskId,

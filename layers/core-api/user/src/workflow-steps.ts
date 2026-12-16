@@ -14,7 +14,7 @@ import {
 import type { EventBus } from "@hyperidle/event-bus";
 import type { ActionContext } from "./action-types.js";
 import { listDefaultRunners } from "./team-lookup.js";
-import { findUser } from "./user-store.js";
+import { findUser, listUsers } from "./user-store.js";
 import { getWorkflow } from "./workflows-store.js";
 
 /** The parts of a task its workflow reads. */
@@ -77,12 +77,18 @@ async function mention(db: HyperIdleDb, who: StepWho): Promise<string | undefine
 	return (await findUser(db, { id: who.type === "agent" ? who.agentId : who.userId }))?.name;
 }
 
-/** The person who decides once a review has sent the task back too often: its starter, else the team's runner. */
+/**
+ * The person who decides once reviews have sent the task back too often: its starter, else the
+ * team's default runner, else anyone in the team.
+ */
 async function decider(db: HyperIdleDb, task: StepTask): Promise<string | undefined> {
 	const starter = task.startedBy ? await findUser(db, { id: task.startedBy }) : undefined;
 	if (starter?.kind === "human") return starter.name;
 	const runnerId = (await listDefaultRunners(db, [task.teamId])).get(task.teamId);
-	return runnerId ? (await findUser(db, { id: runnerId }))?.name : undefined;
+	const runner = runnerId ? await findUser(db, { id: runnerId }) : undefined;
+	if (runner) return runner.name;
+	const [anyone] = await listUsers(db, { kind: "human", teamIds: [task.teamId], status: "active" });
+	return anyone?.name;
 }
 
 /** A review card on a workflow task: it is now at the review step, and that step's who is asked. */
@@ -148,15 +154,11 @@ export async function afterVerdict(
 			workflowRound: task.workflowRound + 1,
 		});
 	} else if (steps[at + 1]?.review) {
-		await deps.editTask(ctx, {
-			id: task.id,
-			state: "in_progress",
-			workflowStep: at + 1,
-			workflowRound: 0,
-		});
+		// The send-backs count from the start of the work step, across all its reviews.
+		await deps.editTask(ctx, { id: task.id, state: "in_progress", workflowStep: at + 1 });
 	} else {
 		// The next step works, or none is left: finishing this step moves the task on.
-		await deps.editTask(ctx, { id: task.id, state: "done", workflowRound: 0 });
+		await deps.editTask(ctx, { id: task.id, state: "done" });
 	}
 	return true;
 }
