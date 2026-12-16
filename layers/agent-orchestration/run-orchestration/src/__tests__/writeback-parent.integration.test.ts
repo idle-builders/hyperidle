@@ -205,7 +205,7 @@ describe("a written-back item hangs off what the session is working on, attribut
 			agentId: "wp-agent-4",
 			modelTier: "small",
 			state: "running",
-			sourceKind: "subscription",
+			sourceKind: "knowledge",
 			startedAt: NOW,
 		});
 
@@ -230,16 +230,16 @@ describe("a written-back item hangs off what the session is working on, attribut
 			createdAt: NOW,
 		});
 		await runnerDb.insert(sessions).values({
-			id: "wp-sess-subscription",
+			id: "wp-sess-task-free",
 			taskId: null,
 			agentId: "wp-agent-3",
 			modelTier: "small",
 			state: "running",
-			sourceKind: "subscription",
+			sourceKind: "knowledge",
 			startedAt: NOW,
 		});
 
-		const { document } = await runWriteback(runnerDb, "wp-sess-subscription");
+		const { document } = await runWriteback(runnerDb, "wp-sess-task-free");
 		expect(document.editCalls).toHaveLength(1);
 		const call = document.editCalls[0] as {
 			readonly caller: { readonly actor: string };

@@ -12,7 +12,12 @@ import {
 	searchWorkflows as searchWorkflowsDeclaration,
 	type WorkflowView,
 } from "@hyperidle/domain-model";
-import type { Action, ActionContext } from "./action-types.js";
+import type {
+	Action,
+	ActionContext,
+	EditDocumentRunFn,
+	SearchDocumentsRunFn,
+} from "./action-types.js";
 import { nextCronMatch, parseCron } from "./cron.js";
 import { isRunnableAgent } from "./runnable-agent.js";
 import { findUser } from "./user-store.js";
@@ -25,8 +30,8 @@ import {
 } from "./workflows-store.js";
 
 export interface WorkflowActionsDeps {
-	/** `search_workflows` and `edit_workflow` need no external state beyond the workflows table. */
-	readonly unused?: never;
+	readonly editDocument: EditDocumentRunFn;
+	readonly searchDocuments: SearchDocumentsRunFn;
 }
 
 type Result<T> = { ok: true; data: T } | { ok: false; problems: Problem[] };
@@ -116,12 +121,65 @@ async function searchWorkflowsRun(
 		...(input.teamIds?.length ? { teamIds: input.teamIds } : {}),
 		agentId: input.agentId,
 	});
+	// Non-internal calls: only return workflows in teams the caller belongs to
+	if (!ctx.internal) {
+		const actor = await findUser(ctx.db, { id: ctx.actor });
+		const callerTeamIds = actor?.teamIds ?? [];
+		if (callerTeamIds.length > 0) {
+			const filtered = rows.filter((r) => r.teamId !== null && callerTeamIds.includes(r.teamId));
+			return { ok: true, data: filtered.map((r) => toView(r)) };
+		}
+	}
 	return { ok: true, data: rows.map((r) => toView(r)) };
+}
+
+async function savePromptDoc(
+	ctx: ActionContext,
+	deps: WorkflowActionsDeps,
+	workflowId: string,
+	teamId: string,
+	name: string,
+	promptBody: string,
+): Promise<string | null> {
+	// @lore: internal: true is required — edit_document blocks workflow parentKind from external callers
+	const internalCtx: ActionContext = { ...ctx, internal: true };
+	const result = await deps.editDocument(internalCtx, {
+		title: name,
+		body: promptBody,
+		format: "markdown",
+		status: "active",
+		slot: "prompt",
+		parent: { kind: "workflow", id: workflowId },
+		scopeKind: "team",
+		scopeId: teamId,
+	});
+	return result.ok ? result.data.document.id : null;
+}
+
+async function updatePromptDoc(
+	ctx: ActionContext,
+	deps: WorkflowActionsDeps,
+	workflowId: string,
+	newBody: string,
+): Promise<string | null> {
+	const internalCtx: ActionContext = { ...ctx, internal: true };
+	// Find existing prompt doc
+	const searchResult = await deps.searchDocuments(internalCtx, {
+		parent: { kind: "workflow", id: workflowId },
+		slot: "prompt",
+	});
+	const existing = searchResult.ok ? searchResult.data[0] : undefined;
+	if (!existing) return null;
+	const updateResult = await deps.editDocument(internalCtx, {
+		id: existing.id,
+		body: newBody,
+	});
+	return updateResult.ok ? updateResult.data.document.id : null;
 }
 
 async function editWorkflowRun(
 	ctx: ActionContext,
-	_deps: WorkflowActionsDeps,
+	deps: WorkflowActionsDeps,
 	input: EditWorkflowInput,
 ): Promise<Result<WorkflowView[]>> {
 	const now = ctx.now;
@@ -190,7 +248,13 @@ async function editWorkflowRun(
 			updatedAt: now,
 		};
 		await insertWorkflow(ctx.db, row);
-		results.push(toView({ ...row, steps: row.steps as string }));
+
+		// Save prompt doc if provided
+		let documentId: string | null = null;
+		if (add.prompt != null) {
+			documentId = await savePromptDoc(ctx, deps, id, add.teamId, add.name, add.prompt);
+		}
+		results.push(toView({ ...row, steps: row.steps as string }, documentId));
 	}
 
 	for (const change of input.change ?? []) {
@@ -252,8 +316,25 @@ async function editWorkflowRun(
 			patch.nextRunAt = nextRunAtFor(change.schedule, now);
 		}
 		await updateWorkflow(ctx.db, change.id, patch);
+
+		// Update or create prompt doc if provided
+		let documentId: string | null = null;
+		if (change.prompt != null) {
+			documentId = await updatePromptDoc(ctx, deps, change.id, change.prompt);
+			if (!documentId) {
+				// No existing doc — create one
+				documentId = await savePromptDoc(
+					ctx,
+					deps,
+					change.id,
+					existing.teamId,
+					existing.name,
+					change.prompt,
+				);
+			}
+		}
 		const updated = await getWorkflow(ctx.db, change.id);
-		if (updated) results.push(toView(updated));
+		if (updated) results.push(toView(updated, documentId));
 	}
 
 	for (const removeId of input.remove ?? []) {
@@ -263,8 +344,8 @@ async function editWorkflowRun(
 	return { ok: true, data: results };
 }
 
-export function createWorkflowActions(_deps: WorkflowActionsDeps): readonly Action[] {
-	const run = (ctx: ActionContext, input: EditWorkflowInput) => editWorkflowRun(ctx, _deps, input);
+export function createWorkflowActions(deps: WorkflowActionsDeps): readonly Action[] {
+	const run = (ctx: ActionContext, input: EditWorkflowInput) => editWorkflowRun(ctx, deps, input);
 	return [
 		{ declaration: searchWorkflowsDeclaration, run: searchWorkflowsRun } as Action,
 		{ declaration: editWorkflowDeclaration, run } as Action,

@@ -62,8 +62,8 @@ describe("runFactoryBootstrap creates the complete factory layer", () => {
 	});
 
 	// Factory bootstrap creates factory-scoped system identities, never a team or a
-	// subscription.
-	test("no subscriptions row is created by bootstrap", async ({ db }) => {
+	// follow.
+	test("no follows row is created by bootstrap", async ({ db }) => {
 		await runFactoryBootstrap(db);
 
 		const rows = await queryRows<{ count: string }>(

@@ -72,7 +72,7 @@ describe("objectEvent — builds an object-change event from a changes row", () 
 		expect(event.cascade).toBe(true);
 	});
 
-	it("every one of the nine object events round-trips through a real EventBus subscription", () => {
+	it("every one of the nine object events round-trips through a real EventBus listener", () => {
 		const bus = new EventBus();
 		const objectsAndKinds: ReadonlyArray<{
 			readonly object: "task" | "thread" | "document" | "user";

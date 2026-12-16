@@ -65,4 +65,4 @@ A bad fit: you want to automate a single workflow. Use n8n or Zapier.
 
 ---
 
-Next: [How Work Flows](./how-work-flows.md) — tasks, sessions, reviews and subscriptions.
+Next: [How Work Flows](./how-work-flows.md) — tasks, sessions, reviews and workflows.

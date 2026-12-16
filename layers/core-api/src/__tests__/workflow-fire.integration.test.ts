@@ -1,0 +1,133 @@
+/**
+ * An event workflow, end to end through the real app: `edit_workflow` saves it, a real
+ * `edit_task` change fires it, and the firing creates a real task for the step's agent —
+ * only for its own team, only on the state it filters for, and never on its own task.
+ */
+
+import { type HyperIdleDb, tasks, teams, users, userTeams } from "@hyperidle/db";
+import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
+import { eq } from "drizzle-orm";
+import type { Hono } from "hono";
+import { describe, expect, test } from "../__testing__/test-fixtures.js";
+
+const NOW = new Date(Date.now() - 60_000).toISOString();
+const FOUNDER = "u-wf-founder";
+const AGENT = "u-wf-retro";
+
+async function act(
+	app: Hono,
+	name: string,
+	body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+	const res = await app.request(`/api/actions/${name}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
+	const json = (await res.json()) as { ok: boolean; data?: Record<string, unknown> };
+	if (!json.ok) throw new Error(`${name} failed: ${JSON.stringify(json)}`);
+	return json.data ?? {};
+}
+
+async function seed(db: HyperIdleDb): Promise<void> {
+	await db.insert(teams).values([
+		{ id: "t-wf-a", name: "Team A", createdAt: NOW },
+		{ id: "t-wf-b", name: "Team B", createdAt: NOW },
+	]);
+	await db
+		.insert(users)
+		.values([
+			{
+				id: FOUNDER,
+				kind: "human",
+				name: "Founder",
+				role: "founder",
+				status: "active",
+				createdAt: NOW,
+			},
+			{ id: AGENT, kind: "ai", name: "Retro", role: "member", status: "active", createdAt: NOW },
+			{ id: SYSTEM_ACTOR_ID, name: "HyperIdle", role: "system", status: "active", createdAt: NOW },
+		])
+		.onConflictDoNothing();
+	await db.insert(userTeams).values([
+		{ userId: FOUNDER, teamId: "t-wf-a" },
+		{ userId: FOUNDER, teamId: "t-wf-b" },
+		{ userId: AGENT, teamId: "t-wf-a" },
+	]);
+}
+
+async function workflowTasks(db: HyperIdleDb): Promise<(typeof tasks.$inferSelect)[]> {
+	return db.select().from(tasks).where(eq(tasks.title, "Write the retro"));
+}
+
+async function settle(): Promise<void> {
+	await new Promise((r) => setTimeout(r, 400));
+}
+
+async function makeTask(app: Hono, teamId: string, title: string): Promise<string> {
+	const data = await act(app, "edit_task", { teamId, title });
+	return (data.task as { id: string }).id;
+}
+
+describe("event workflow", () => {
+	test("a task reaching done in its team starts one task for the agent, and its own task never re-fires it", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Write the retro",
+					event: "task.changed",
+					filter: { state: "done" },
+					prompt: "Write down what we learned.",
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		});
+
+		const inA = await makeTask(app, "t-wf-a", "Ship the thing");
+		const inB = await makeTask(app, "t-wf-b", "Other team's thing");
+		await act(app, "edit_task", { id: inA, title: "Ship the thing, renamed" });
+		await act(app, "edit_task", { id: inB, state: "done" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(0);
+
+		await act(app, "edit_task", { id: inA, state: "done" });
+		await settle();
+		const fired = await workflowTasks(db);
+		expect(fired.map((t) => [t.teamId, t.ownerAgentId, t.state, t.startedBy])).toEqual([
+			["t-wf-a", AGENT, "accepted", SYSTEM_ACTOR_ID],
+		]);
+		expect(fired[0]?.description).toContain("Write down what we learned.");
+
+		await act(app, "edit_task", { id: fired[0]?.id, state: "done" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(1);
+	});
+
+	test("a paused workflow does not fire", async ({ db, app, asPerson }) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Write the retro",
+					event: "task.changed",
+					filter: { state: "done" },
+					paused: true,
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		});
+		const inA = await makeTask(app, "t-wf-a", "Ship the thing");
+		await act(app, "edit_task", { id: inA, state: "done" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(0);
+	});
+});

@@ -135,7 +135,7 @@ describe("consumeAgentSessionRequest — callingThreadId bake", () => {
 		);
 	});
 
-	test("omits callingThreadId when the drained payload carries none (e.g. subscription_run)", async ({
+	test("omits callingThreadId when the drained payload carries none (task-free run)", async ({
 		db,
 		runnerDb,
 	}) => {

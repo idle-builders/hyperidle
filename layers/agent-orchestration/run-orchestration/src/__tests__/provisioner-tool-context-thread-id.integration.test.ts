@@ -103,7 +103,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		expect(captured.toolContext?.threadId).toBe("thread-provisioner-ctx-1");
 	});
 
-	test("a session with no baked callingThreadId gets no ToolContext.threadId (subscription_run)", async ({
+	test("a session with no baked callingThreadId gets no ToolContext.threadId", async ({
 		db,
 		runnerDb,
 	}) => {
@@ -118,7 +118,7 @@ describe("provisioner.run — ToolContext.threadId forwarded from params.calling
 		});
 
 		const captured: { toolContext?: { readonly threadId?: string } } = {};
-		// Subscription routing requires assembleAgentContext (Phase 6 fires when requestContext is set).
+		// Task-free routing requires assembleAgentContext (Phase 6 fires when requestContext is set).
 		const ports = buildRunningHarnessPorts({
 			buildToolRegistry: (ctx) => {
 				captured.toolContext = ctx;

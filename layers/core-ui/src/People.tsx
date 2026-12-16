@@ -1,6 +1,8 @@
 import type {
+	AddWorkflowInput,
 	DocumentRow,
 	FollowEventName,
+	ObjectEventName,
 	PluginListing,
 	Task,
 	UserRow,
@@ -1053,17 +1055,42 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 					onClose={close}
 					onSave={async (save) => {
 						if (agent) {
-							// For agents, pause/unpause their workflows
 							const change = [...save.paused].map(([wid, p]) => ({ id: wid, paused: p }));
-							if (change.length === 0) {
+							const teamId = home?.id ?? "";
+							const steps = [{ who: { type: "agent" as const, agentId: u.id } }];
+							// Decode composite event keys ("event" or "event:state") into workflow add entries.
+							const add = [
+								...save.events.map((key) => {
+									const colonIdx = key.indexOf(":");
+									const event = (colonIdx === -1 ? key : key.slice(0, colonIdx)) as ObjectEventName;
+									const state = colonIdx === -1 ? undefined : key.slice(colonIdx + 1);
+									return {
+										teamId,
+										name: save.name,
+										event,
+										...(state ? { filter: { state } } : {}),
+										steps,
+									} as AddWorkflowInput;
+								}),
+								...save.times.map(
+									(schedule) => ({ teamId, name: save.name, schedule, steps }) as AddWorkflowInput,
+								),
+							];
+							if (add.length === 0 && change.length === 0) {
 								reload();
 								close();
 								return null;
 							}
-							const r = await call("edit_workflow", { change });
+							const r = await call("edit_workflow", {
+								...(add.length > 0 ? { add } : {}),
+								...(change.length > 0 ? { change } : {}),
+							});
 							if (!r.ok) return after(r);
 						} else {
-							const add = save.events.map((event: FollowEventName) => ({ event }));
+							// Person follows: composite keys decode to the base event name (persons have no filter).
+							const add = save.events.map((key) => ({
+								event: (key.includes(":") ? key.split(":")[0] : key) as FollowEventName,
+							}));
 							const change = [...save.paused].map(([sid, p]) => ({ id: sid, paused: p }));
 							const r = await call("edit_user", { id: u.id, follows: { add, change } });
 							if (!r.ok) return after(r);

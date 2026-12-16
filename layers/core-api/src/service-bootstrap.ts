@@ -18,7 +18,7 @@ function identifyBootstrapOwner(
 	return Object.assign(dispose, { owner, cleanupEffect, constituents });
 }
 
-/** Default staleness bound for the subscription-session reaper (1h). */
+/** Default staleness bound for the workflow-session reaper (1h). */
 export const DEFAULT_REAPER_STALE_AFTER_MS = 60 * 60 * 1000;
 const RETENTION_REAPER_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 export const TERMINAL_LOG_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days

@@ -392,7 +392,7 @@ Respond ONLY with the JSON object. No preamble, no markdown.`;
 // @lore BC5 T7b: judgeRoutineRan/judgeDelegationOccurred DELETED — no
 // scenario called either (derived the same way judgeKnowledgeStatusChanged
 // was), and the routine entity + routine-owner delegation concept they read
-// are both gone. A subscription's wake always targets the exact subscriber,
+// are both gone. A workflow fire always targets the exact subscriber,
 // unconditionally — there is no delegate to judge.
 
 // ---------------------------------------------------------------------------
@@ -711,7 +711,7 @@ export function judgeInboxChecked(): RubricDimension {
 	};
 }
 
-/** Judge: documents with status="stale" exist (the decay subscription ran). */
+/** Judge: documents with status="stale" exist (the decay workflow ran). */
 export function judgeStaleItemsMarked(): RubricDimension {
 	return {
 		id: "stale_items_marked",

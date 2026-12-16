@@ -121,18 +121,18 @@ async function contributed(
 }
 
 describe("plugin lifecycle: install materialises pluginId on rows", () => {
-	test("after install: subscriptions and agent have pluginId set and are active", async ({
+	test("after install: workflows and agent have pluginId set and are active", async ({
 		db,
 		app,
 		asPerson,
 	}) => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
-		const subscriptionRows = await db
+		const workflowRows = await db
 			.select()
 			.from(workflows)
 			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
-		expect(subscriptionRows.length).toBeGreaterThan(0);
-		expect(subscriptionRows.every((r) => !r.paused)).toBe(true);
+		expect(workflowRows.length).toBeGreaterThan(0);
+		expect(workflowRows.every((r) => !r.paused)).toBe(true);
 		const agentRows = await db
 			.select()
 			.from(users)
@@ -143,16 +143,16 @@ describe("plugin lifecycle: install materialises pluginId on rows", () => {
 });
 
 describe("plugin lifecycle: disable deactivates materialised rows", () => {
-	test("after disable: subscriptions paused, agent inactive", async ({ db, app, asPerson }) => {
+	test("after disable: workflows paused, agent inactive", async ({ db, app, asPerson }) => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
 		const res = await disableKmPlugin(app);
 		expect(res.status).toBe(200);
-		const subscriptionRows = await db
+		const workflowRows = await db
 			.select()
 			.from(workflows)
 			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
-		expect(subscriptionRows.length).toBeGreaterThan(0);
-		expect(subscriptionRows.every((r) => r.paused)).toBe(true);
+		expect(workflowRows.length).toBeGreaterThan(0);
+		expect(workflowRows.every((r) => r.paused)).toBe(true);
 		const agentRows = await db
 			.select()
 			.from(users)
@@ -178,17 +178,17 @@ describe("plugin lifecycle: disable deactivates materialised rows", () => {
 });
 
 describe("plugin lifecycle: enable reactivates materialised rows", () => {
-	test("after enable: subscriptions live, agent active", async ({ db, app, asPerson }) => {
+	test("after enable: workflows live, agent active", async ({ db, app, asPerson }) => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
 		await disableKmPlugin(app);
 		const res = await enableKmPlugin(app);
 		expect(res.status).toBe(200);
-		const subscriptionRows = await db
+		const workflowRows = await db
 			.select()
 			.from(workflows)
 			.where(inArray(workflows.id, [...(await contributed(db, "workflow"))]));
-		expect(subscriptionRows.length).toBeGreaterThan(0);
-		expect(subscriptionRows.every((r) => !r.paused)).toBe(true);
+		expect(workflowRows.length).toBeGreaterThan(0);
+		expect(workflowRows.every((r) => !r.paused)).toBe(true);
 		const agentRows = await db
 			.select()
 			.from(users)
@@ -199,20 +199,20 @@ describe("plugin lifecycle: enable reactivates materialised rows", () => {
 });
 
 describe("plugin lifecycle: remove pauses what it added; switching it on undoes the remove", () => {
-	test("after remove: subscriptions paused, agent inactive, documents archived", async ({
+	test("after remove: workflows paused, agent inactive, documents archived", async ({
 		db,
 		app,
 		asPerson,
 	}) => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
-		const subscriptionIds = [...(await contributed(db, "workflow"))];
+		const workflowIds = [...(await contributed(db, "workflow"))];
 		const res = await removeKmPlugin(app);
 		expect(res.status).toBe(200);
-		const subscriptionRows = await db
+		const workflowRows = await db
 			.select()
 			.from(workflows)
-			.where(inArray(workflows.id, subscriptionIds));
-		expect(subscriptionRows.map((r) => r.paused)).toEqual(subscriptionIds.map(() => true));
+			.where(inArray(workflows.id, workflowIds));
+		expect(workflowRows.map((r) => r.paused)).toEqual(workflowIds.map(() => true));
 		const agentRows = await db
 			.select()
 			.from(users)
@@ -223,7 +223,7 @@ describe("plugin lifecycle: remove pauses what it added; switching it on undoes 
 
 	test("switching a removed plugin on brings it back as it was", async ({ db, app, asPerson }) => {
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
-		const subscriptionIds = [...(await contributed(db, "workflow"))];
+		const workflowIds = [...(await contributed(db, "workflow"))];
 		const documentIds = [...(await contributed(db, "document"))];
 		expect((await removeKmPlugin(app)).status).toBe(200);
 
@@ -232,11 +232,11 @@ describe("plugin lifecycle: remove pauses what it added; switching it on undoes 
 		const body = (await res.json()) as { data: { state: string } };
 		expect(body.data.state).toBe("enabled");
 
-		const subscriptionRows = await db
+		const workflowRows = await db
 			.select()
 			.from(workflows)
-			.where(inArray(workflows.id, subscriptionIds));
-		expect(subscriptionRows.map((r) => r.paused)).toEqual(subscriptionIds.map(() => false));
+			.where(inArray(workflows.id, workflowIds));
+		expect(workflowRows.map((r) => r.paused)).toEqual(workflowIds.map(() => false));
 		const agentRows = await db
 			.select()
 			.from(users)

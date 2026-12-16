@@ -1,5 +1,5 @@
 /**
- * X8: Delegation scenarios (interaction 24) — retired: subscriptions replaced
+ * X8: Delegation scenarios (interaction 24) — retired: workflows replaced
  * routines and carry no delegate candidate, so the premise these scenarios
  * tested is gone.
  *
@@ -9,16 +9,16 @@
  * owner still fires and that the intent names the owner, never that a
  * delegate is picked.
  *
- * @lore BC5 T7b: a subscription carries no WIP gate, no coalescing "running
+ * @lore BC5 T7b: a workflow carries no WIP gate, no coalescing "running
  * run" row (`routine_runs` is dropped whole) and no delegate concept at
- * all — `resolveSubscriptionWakeRequest` always targets the subscription's
- * own `userId`, unconditionally, the same as the routine it replaces did in
- * practice. What is left worth proving is that unconditional targeting:
- * regardless of the owner's WIP, the recorded `subscription_run` intent
- * names the subscriber, never anyone else.
+ * all — a workflow fire always targets the workflow's own `userId`,
+ * unconditionally, the same as the routine it replaces did in practice.
+ * What is left worth proving is that unconditional targeting: regardless of
+ * the owner's WIP, the recorded `workflow_run` intent names the subscriber,
+ * never anyone else.
  */
 
-// Delegation scenarios removed in Phase A: subscriptions are replaced by
+// Delegation scenarios removed in Phase A: workflows replaced routines
 // workflows that create tasks directly. Workflow-firing delegation tests
 // belong in a future workflow-schedule scenario.
 
@@ -26,10 +26,10 @@
 // del-owner-wip-no-delegate-defers — RETIRED
 //
 // This scenario proved a routine fires-and-defers (never skips) when both
-// the owner and a candidate delegate are WIP-full. A subscription has no
+// the owner and a candidate delegate are WIP-full. A workflow has no
 // delegate candidate to begin with — `del-successful-delegation` above
 // already covers "fires regardless of owner WIP" for the one target a
-// subscription ever has.
+// workflow ever has.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 /**
  * The platform module — `search_plugins`/`edit_plugin` own the whole plugin
  * lifecycle. Real PGlite via the `{ db }`
- * fixture. `deps.agents`/`deps.subscriptions` are backed by real queries
- * against the real `users`/`subscriptions` tables — the same crossing
+ * fixture. `deps.agents`/`deps.workflows` are backed by real queries
+ * against the real `users`/`workflows` tables — the same crossing
  * `compose.ts` binds in production, built here with raw drizzle rather than
  * importing `@hyperidle/user` (this package may not depend on it).
  * `deps.editDocument`/`deps.searchDocuments` are the REAL
@@ -167,7 +167,7 @@ function buildDeps(overrides: Partial<PlatformActionsDeps> = {}): PlatformAction
 					name: values.name,
 					event: values.event,
 					schedule: values.schedule,
-					filter: null,
+					filter: values.filter,
 					paused: false,
 					nextRunAt: null,
 					steps: JSON.stringify([{ who: { type: "agent", agentId: values.agentId } }]),
@@ -248,8 +248,8 @@ function typedActions(deps: PlatformActionsDeps): {
 	return { search: search as never, edit: edit as never };
 }
 
-/** A minimal plugin: one agent (with an identity file), one subscription
- * (with a prompt), one skill, and one MCP server in `mcp.json` — enough to
+/** A minimal plugin: one agent (with an identity file), one workflow
+ * (with a prompt and a done-state filter), one skill, and one MCP server in `mcp.json` — enough to
  * exercise every phase of the lifecycle. */
 function makePlugin(pluginId: string): string {
 	const dir = mkdtempSync(join(tmpdir(), "platform-actions-test-"));
@@ -277,12 +277,13 @@ function makePlugin(pluginId: string): string {
 							identity: "identity.md",
 						},
 					],
-					subscriptions: [
+					workflows: [
 						{
-							id: "sweep-subscription",
-							name: "Sweep Subscription",
+							id: "sweep-workflow",
+							name: "Sweep Workflow",
 							agentId: "builder",
 							event: "task.changed",
+							filter: { state: "done" },
 							prompt: "Sweep the stale items.",
 						},
 					],
@@ -342,7 +343,7 @@ describe("createPlatformActions", () => {
 			expect(plugin?.state).toBe("enabled");
 			const kinds = plugin?.contributions.map((c) => c.kind) ?? [];
 			expect(kinds).toContain("agent");
-			expect(kinds).toContain("subscription");
+			expect(kinds).toContain("workflow");
 			expect(kinds).toContain("document");
 			expect(plugin?.contributions.find((c) => c.kind === "mcp_server")).toMatchObject({
 				entityId: "search-under-test/tracker",
@@ -380,7 +381,7 @@ describe("createPlatformActions", () => {
 	});
 
 	describe("edit_plugin — install", () => {
-		test("materializes the agent, subscription and skill, all live", async ({ db }) => {
+		test("materializes the agent, workflow and skill, all live", async ({ db }) => {
 			await seedFounder(db);
 			const { edit } = typedActions(buildDeps());
 			const dir = makePlugin("install-under-test");
@@ -409,6 +410,7 @@ describe("createPlatformActions", () => {
 				.from(workflows)
 				.where(eq(workflows.id, subscriptionContribution?.entityId ?? ""));
 			expect(subscriptionRow).toBeDefined();
+			expect(subscriptionRow?.filter).toBe(JSON.stringify({ state: "done" }));
 
 			for (const doc of documentContributions) {
 				const [row] = await db.select().from(documents).where(eq(documents.id, doc.entityId));

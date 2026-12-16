@@ -86,7 +86,7 @@ export async function walkDocumentAncestorChain(
  * write that sets a parent, against LIVE state.
  *
  * Only evaluated when the new parent is a `document` — a task/thread/
- * subscription/agent parent inherits nothing and is never part of a cycle
+ * workflow/agent parent inherits nothing and is never part of a cycle
  * (existence of those other four parent kinds is
  * not this store's job — `documents` is the only table this package owns,
  * per `table-owners.json`).

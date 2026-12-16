@@ -504,7 +504,13 @@ export function buildCoreActions(bindings: {
 	const userActions = createUserActions(
 		buildUserActionsDeps(documentActions, bindings.getRunnerConnectionCount),
 	) as readonly Action[];
-	const workflowActions = createWorkflowActions({}) as readonly Action[];
+	const workflowActions = createWorkflowActions({
+		editDocument: runnerFor<EditDocumentInput, DocumentView>(documentActions, "edit_document"),
+		searchDocuments: runnerFor<SearchDocumentsInput, DocumentRow[]>(
+			documentActions,
+			"search_documents",
+		),
+	}) as readonly Action[];
 	const sessionDeps: SessionActionsDeps = {
 		task: {
 			transitionToInProgress: (exec, taskId, now) => transitionTaskToInProgress(exec, taskId, now),

@@ -182,7 +182,20 @@ function registerWorkflowServices(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	runners: {
-		readonly searchTasksRun: import("@hyperidle/user").SearchTasksReachFn;
+		// @lore: {ids?, threadId?} is a structural subtype of both SearchTasksReachFn ({ids required}) and SearchTasksFireFn ({ids?, threadId?})
+		readonly searchTasksRun: (
+			ctx: import("./actions/action.js").ActionContext,
+			input: { readonly ids?: readonly string[]; readonly threadId?: string },
+		) => Promise<
+			import("@hyperidle/domain-model").ActionResult<
+				readonly {
+					readonly id: string;
+					readonly teamId: string;
+					readonly ownerAgentId: string | null;
+					readonly startedBy: string | null;
+				}[]
+			>
+		>;
 		readonly searchThreadsRun: import("@hyperidle/user").SearchThreadsReachFn;
 		readonly searchDocumentsRun: import("./actions/action.js").SearchDocumentsRunFn;
 		readonly editTaskRun: import("@hyperidle/user").WorkflowFireDeps["editTask"];
@@ -198,12 +211,16 @@ function registerWorkflowServices(
 		searchDocuments: runners.searchDocumentsRun,
 		...(wsPush ? { wsPush } : {}),
 	});
+	// @lore: SearchTasksReachFn.input accepts {ids?, threadId?} so it structurally satisfies SearchTasksFireFn
 	const unsubWorkflowFire = registerWorkflowFire(db, eventBus, {
 		editTask: runners.editTaskRun,
+		searchTasks: runners.searchTasksRun,
+		searchDocuments: runners.searchDocumentsRun,
 	});
 	// The schedule half — started and stopped alongside the fire mechanism.
 	const workflowClock = startWorkflowClock(db, eventBus, {
 		editTask: runners.editTaskRun,
+		searchDocuments: runners.searchDocumentsRun,
 	});
 	return [
 		unsubFollowFire,
@@ -279,7 +296,7 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		// follower's reach must never count as a read). `runnerFor` throws
 		// its own "no such action" error, so this adds no branch here.
 		const searchTasksRun = runnerFor<
-			{ readonly ids: readonly string[] },
+			{ readonly ids?: readonly string[]; readonly threadId?: string },
 			readonly {
 				readonly id: string;
 				readonly teamId: string;

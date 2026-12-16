@@ -320,7 +320,7 @@ describe("a plugin says where it came from", () => {
 		expect(plugin?.source).toEqual({ kind: "folder", address: dir, found: true });
 		expect(plugin?.installedBy).toBe(FOUNDER);
 		expect(plugin?.description).toBe(
-			"Document Librarian agent with decay, document triage, and post-task retro subscriptions.",
+			"Document Librarian agent with decay, document triage, and post-task retro workflows.",
 		);
 	});
 });

@@ -1,7 +1,7 @@
 /**
- * The inbox holds a new run back only while the agent's last run in the same place (task,
- * thread or subscription) is live; runs elsewhere go ahead side by side. Applies to task_run,
- * subscription, and the new-turn path of review_answered rows.
+ * The inbox holds a new run back only while the agent's last run in the same place (task
+ * or thread) is live; runs elsewhere go ahead side by side. Applies to task_run, knowledge,
+ * and the new-turn path of review_answered rows.
  */
 
 import type { InboxRowView, UserView } from "@hyperidle/domain-model";
@@ -317,7 +317,7 @@ describe("inbox busy check", () => {
 		await expect(actOnInboxRow(deps, makeAgent(), taskStopRow)).resolves.toBeUndefined();
 	});
 
-	test("pending row in backoff (retryAfter in future) does not hold its subscription", async ({
+	test("pending row in backoff (retryAfter in future) does not hold its slot", async ({
 		runnerDb,
 		eventBus,
 	}) => {
@@ -344,7 +344,7 @@ describe("inbox busy check", () => {
 
 		const deps: InboxWorkDeps = { db: runnerDb, eventBus, door: makeDoor() };
 		// Must NOT throw NotYet — a row stuck in backoff is not "work in progress"
-		// and must not hold the subscription.
+		// and must not hold the slot.
 		await actOnInboxRow(deps, makeAgent(), followRow);
 		// The backoff row + 1 new request queued by the inbox row.
 		expect(await countQueuedRequests(runnerDb)).toBe(2);

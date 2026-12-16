@@ -5,7 +5,7 @@
  *  - ensureAgentSpace creates the space and persists its path
  *  - ensureAgentSpace reuses an existing space (no second mkdir)
  *  - two agents with the same name get different directories (collision avoidance)
- *  - deriveWorkingFolder routes by taskId, subscriptionId, callingThreadId, and resume
+ *  - deriveWorkingFolder routes by taskId, callingThreadId, and resume
  *  - real provisioner runs: task and conversation runs get isolated working folders
  *  - real provisioner runs: second conversation run reuses the same folder
  *  - real provisioner runs: space-linked git repo mounted as worktree; CLAUDE.md byte-identical
@@ -273,9 +273,6 @@ describe("deriveWorkingFolder", () => {
 		{ label: "taskId with backslash", params: { taskId: "task\\bad" } },
 		{ label: "taskId is dot", params: { taskId: "." } },
 		{ label: "taskId is dot-dot", params: { taskId: ".." } },
-		{ label: "empty subscriptionId", params: { subscriptionId: "" } },
-		{ label: "subscriptionId with slash", params: { subscriptionId: "sub/bad" } },
-		{ label: "subscriptionId is dot-dot", params: { subscriptionId: ".." } },
 		{ label: "empty callingThreadId", params: { callingThreadId: "" } },
 		{ label: "callingThreadId with slash", params: { callingThreadId: "thread/bad" } },
 		{ label: "callingThreadId is dot", params: { callingThreadId: "." } },

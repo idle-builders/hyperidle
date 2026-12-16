@@ -157,7 +157,7 @@ describe("drain with one agent busy in a folder", () => {
 		const eventBus = new EventBus();
 		const runtime = await startRuntime(runnerDb, eventBus);
 		try {
-			// The busy agent's folder for one subscription is taken by a run already in flight.
+			// The busy agent's folder is taken by a run already in flight.
 			const space = fs.mkdtempSync(path.join(os.tmpdir(), "concurrency-drain-space-"));
 			sandboxDirs.push(space);
 			await runnerDb.insert(agentRunConfig).values({ agentUserId: BUSY, spacePath: space });
@@ -169,7 +169,7 @@ describe("drain with one agent busy in a folder", () => {
 				modelTier: "workhorse",
 				startedAt: "2026-10-01T00:00:00.000Z",
 				state: "active",
-				sandboxSnapshot: path.join(space, "subscriptions", "sub-shared"),
+				sandboxSnapshot: path.join(space, "tasks", "task-shared"),
 			});
 			// Oldest pending first: the busy agent's request for the same folder sits ahead of the idle one's.
 			await seedRequest(runnerDb, "busy-waiting", BUSY, "pending", "2026-10-01T00:00:01.000Z");

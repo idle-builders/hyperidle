@@ -5,7 +5,7 @@
  * attributed to — and no list of users shows it. The welcome screen then
  * goes through POST /api/start, which runs `edit_user` in-process as nobody
  * to create the person with their team, and their assistant, owned by them,
- * on the picked harness, with no identity text and one subscription per
+ * on the picked harness, with no identity text and one follow per
  * object event, none with a prompt. After that the install holds the person,
  * their team and one agent: no second agent, no documents of any kind.
  *
@@ -90,7 +90,7 @@ describe("a fresh install", () => {
 		expect(await db.select().from(documents)).toEqual([]);
 	});
 
-	test("after the welcome screen's two calls: the person, their team and one assistant with nine empty subscriptions, the person with the four reasons", async ({
+	test("after the welcome screen's two calls: the person, their team and one assistant with nine empty follows, the person with the four reasons", async ({
 		db,
 		app,
 		asPerson,

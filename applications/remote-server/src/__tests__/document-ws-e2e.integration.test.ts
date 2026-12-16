@@ -235,7 +235,7 @@ describe("document websocket nudge — real server, real socket, both doors", ()
 		}
 	}, 30_000);
 
-	test("a socket of a user who may not read the document (another person's memory) is refused the subscription and receives nothing", async ({
+	test("a socket of a user who may not read the document (another person's memory) is refused the topic and receives nothing", async ({
 		db,
 	}) => {
 		const handle = await boot(db);

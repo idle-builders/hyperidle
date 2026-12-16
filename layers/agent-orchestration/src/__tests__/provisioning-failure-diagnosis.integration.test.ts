@@ -23,7 +23,7 @@ import {
 const TEAM_ID = "team-provdiag";
 const AGENT_ID = "agent-provdiag";
 const REQUEST_ID = "request-provdiag";
-const SUBSCRIPTION_FIRE_ID = "subscription-fire-provdiag";
+const TASK_FIRE_ID = "task-fire-provdiag";
 const NOW = "2026-08-28T14:49:37.000Z";
 
 /**
@@ -49,12 +49,12 @@ async function seed(db: HyperIdleDb, runnerDb: RunnerDb): Promise<void> {
 	await runnerDb.insert(agentSessionRequests).values({
 		id: REQUEST_ID,
 		sourceKind: "task",
-		sourceId: SUBSCRIPTION_FIRE_ID,
-		streamId: `task:${SUBSCRIPTION_FIRE_ID}`,
+		sourceId: TASK_FIRE_ID,
+		streamId: `task:${TASK_FIRE_ID}`,
 		agentId: AGENT_ID,
 		teamId: TEAM_ID,
 		promptMode: "task",
-		idempotencyKey: `task:${SUBSCRIPTION_FIRE_ID}`,
+		idempotencyKey: `task:${TASK_FIRE_ID}`,
 		sourceCorrelationJson: JSON.stringify({
 			taskId: "task-provdiag",
 			teamId: TEAM_ID,

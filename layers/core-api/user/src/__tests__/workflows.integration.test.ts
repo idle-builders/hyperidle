@@ -1,9 +1,7 @@
 /**
- * Integration proof for Phase A workflow findings:
- *   #2 — workflow fire calls editTask with flat (not nested) input
- *   #3 — edit_workflow enforces team boundary
- *   #4 — WorkflowFilterSchema allows objectId + state together
- *   #6 — follow dedup: one person with broad + specific follow gets one inbox row
+ * Workflow clock, edit_workflow and follow fire over a real DB, with small fakes for the
+ * task and document ports the user module does not own. End-to-end firing through the real
+ * app lives in core-api's workflow-fire.integration.test.ts.
  */
 import {
 	changes,
@@ -15,17 +13,19 @@ import {
 	workflows,
 } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
-import type { WorkflowView } from "@hyperidle/domain-model";
+import type { DocumentRow, WorkflowView } from "@hyperidle/domain-model";
+import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { EventBus } from "@hyperidle/event-bus";
 import type { ActionContext } from "../action-types.js";
 import { registerFollowFire } from "../follow-fire.js";
 import { listInboxRows } from "../follows-store.js";
 import { createWorkflowActions } from "../workflow-actions.js";
+import type { WorkflowClockDeps } from "../workflow-clock.js";
+import { tick } from "../workflow-clock.js";
 import type { WorkflowFireDeps } from "../workflow-fire.js";
-import { registerWorkflowFire } from "../workflow-fire.js";
 import { NOW, runnerFor } from "./_helpers.js";
 
-const LATER = "2026-01-01T00:00:01.000Z";
+const PAST = "2020-01-01T00:00:00.000Z";
 
 async function seedTeam(db: HyperIdleDb, id: string): Promise<void> {
 	await db.insert(teams).values({ id, name: id, createdAt: NOW });
@@ -59,71 +59,93 @@ function ctxFor(db: HyperIdleDb, actor: string): ActionContext {
 	return { actor, db, eventBus: new EventBus(), now: NOW };
 }
 
-// ---------------------------------------------------------------------------
-// Finding #2 — workflow fire calls editTask with flat fields
-// ---------------------------------------------------------------------------
-describe("workflow fire — editTask receives flat input", () => {
-	test("fires task creation with title and teamId at top level", async ({ db }) => {
-		await seedTeam(db, "t-fire");
-		await seedAgent(db, "agent-fire", "t-fire");
+/** Fake searchDocuments: returns empty unless the prompt slot for a specific workflowId is requested. */
+function fakeSearchDocuments(
+	promptByWorkflowId: Record<string, { id: string; body: string }>,
+): WorkflowFireDeps["searchDocuments"] {
+	return async (_ctx, input) => {
+		if (
+			input.parent?.kind === "workflow" &&
+			input.parent.id !== undefined &&
+			input.slot === "prompt"
+		) {
+			const doc = promptByWorkflowId[input.parent.id];
+			if (doc) {
+				return {
+					ok: true as const,
+					// Cast: fake only carries the fields workflow-fire reads (id, body, slot)
+					data: [
+						{
+							id: doc.id,
+							body: doc.body,
+							slot: "prompt",
+							parentKind: "workflow",
+							parentId: input.parent.id,
+							scopeKind: "team",
+							scopeId: null,
+							title: "Prompt",
+							format: "markdown",
+							status: "active",
+							version: 1,
+							createdAt: NOW,
+							updatedAt: NOW,
+							updatedBy: SYSTEM_ACTOR_ID,
+						},
+					] as unknown as readonly DocumentRow[],
+				};
+			}
+		}
+		return { ok: true as const, data: [] as unknown as readonly DocumentRow[] };
+	};
+}
 
+// ---------------------------------------------------------------------------
+describe("workflow clock — fires task with prompt body and sourceDocumentId", () => {
+	test("tick picks up prompt doc and passes body + sourceDocumentId to editTask", async ({
+		db,
+	}) => {
+		await seedTeam(db, "t-clock");
+		await seedAgent(db, "agent-clock", "t-clock");
+
+		const wfId = "wf-clock";
 		await db.insert(workflows).values({
-			id: "wf-fire",
-			teamId: "t-fire",
-			name: "Nightly report",
-			event: "task.created",
+			id: wfId,
+			teamId: "t-clock",
+			name: "Nightly codex run",
+			event: null,
 			filter: null,
-			schedule: null,
+			schedule: "0 0 * * *",
 			paused: false,
-			nextRunAt: null,
-			steps: JSON.stringify([{ who: { type: "agent", agentId: "agent-fire" } }]),
+			nextRunAt: PAST, // in the past — due on next tick
+			steps: JSON.stringify([{ who: { type: "program", program: "codex" } }]),
 			createdAt: NOW,
 			updatedAt: NOW,
 		});
 
+		const docId = "doc-clock-prompt";
+		const promptBody = "Run the full test suite and report results.";
+
 		const captured: unknown[] = [];
-		const deps: WorkflowFireDeps = {
+		const eventBus = new EventBus();
+		const deps: WorkflowClockDeps = {
 			editTask: async (_ctx, input) => {
 				captured.push(input);
-				return { ok: true as const, data: { id: "task-new" } };
+				return { ok: true as const, data: { id: "task-clock-new" } };
 			},
+			searchDocuments: fakeSearchDocuments({ [wfId]: { id: docId, body: promptBody } }),
 		};
 
-		const eventBus = new EventBus();
-		const dispose = registerWorkflowFire(db, eventBus, deps);
-		try {
-			eventBus.emit({
-				type: "task.created",
-				streamId: "task-1",
-				timestamp: Date.now(),
-				change: {
-					id: "chg-1",
-					object: "task",
-					objectId: "task-1",
-					kind: "created",
-					at: LATER,
-					actor: "u-someone-else",
-					before: null,
-					after: { title: "Seed task" },
-				},
-			});
-			// Let the async fire handler complete.
-			await new Promise<void>((resolve) => setTimeout(resolve, 50));
-		} finally {
-			dispose();
-		}
+		await tick(db, eventBus, deps);
 
 		expect(captured).toHaveLength(1);
 		const input = captured[0] as Record<string, unknown>;
-		// Flat: title and teamId at top level, not nested in {add:[...]}
-		expect(typeof input.title).toBe("string");
-		expect(input.teamId).toBe("t-fire");
-		expect(input.add).toBeUndefined();
+		expect(input.sourceDocumentId).toBe(docId);
+		expect(typeof input.description).toBe("string");
+		expect((input.description as string).startsWith(promptBody)).toBe(true);
 	});
 });
 
 // ---------------------------------------------------------------------------
-// Finding #3 — edit_workflow enforces team boundary
 // ---------------------------------------------------------------------------
 describe("edit_workflow — team boundary", () => {
 	test("actor outside the workflow's team is rejected", async ({ db }) => {
@@ -133,10 +155,15 @@ describe("edit_workflow — team boundary", () => {
 		await seedAgent(db, "agent-other", "t-other");
 		await seedAgent(db, "agent-step", "t-owner");
 
-		const actions = createWorkflowActions({});
+		const actions = createWorkflowActions({
+			editDocument: async () => ({
+				ok: false as const,
+				problems: [{ code: "unused", message: "" }],
+			}),
+			searchDocuments: async () => ({ ok: true as const, data: [] }),
+		});
 		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
 
-		// Create in t-owner as agent-owner
 		const created = await editWorkflow(ctxFor(db, "agent-owner"), {
 			add: [
 				{
@@ -151,7 +178,6 @@ describe("edit_workflow — team boundary", () => {
 		if (!created.ok) return;
 		const wfId = created.data[0]?.id ?? "";
 
-		// Try to edit as agent in t-other
 		const result = await editWorkflow(ctxFor(db, "agent-other"), {
 			change: [{ id: wfId, name: "Hijacked" }],
 		});
@@ -166,7 +192,13 @@ describe("edit_workflow — team boundary", () => {
 		await seedAgent(db, "agent-colleague", "t-same");
 		await seedAgent(db, "agent-runner", "t-same");
 
-		const actions = createWorkflowActions({});
+		const actions = createWorkflowActions({
+			editDocument: async () => ({
+				ok: false as const,
+				problems: [{ code: "unused", message: "" }],
+			}),
+			searchDocuments: async () => ({ ok: true as const, data: [] }),
+		});
 		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
 
 		const created = await editWorkflow(ctxFor(db, "agent-creator"), {
@@ -193,15 +225,19 @@ describe("edit_workflow — team boundary", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Finding #4 — WorkflowFilterSchema allows objectId + state together
-// ---------------------------------------------------------------------------
 describe("edit_workflow — filter with objectId and state together", () => {
 	test("accepts both objectId and state in a single filter", async ({ db }) => {
 		await seedTeam(db, "t-filter");
 		await seedAgent(db, "agent-filter", "t-filter");
 		await seedAgent(db, "agent-filter-step", "t-filter");
 
-		const actions = createWorkflowActions({});
+		const actions = createWorkflowActions({
+			editDocument: async () => ({
+				ok: false as const,
+				problems: [{ code: "unused", message: "" }],
+			}),
+			searchDocuments: async () => ({ ok: true as const, data: [] }),
+		});
 		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
 
 		const result = await editWorkflow(ctxFor(db, "agent-filter"), {
@@ -223,15 +259,12 @@ describe("edit_workflow — filter with objectId and state together", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Finding #6 — follow dedup: broad + specific follow → one inbox row
-// ---------------------------------------------------------------------------
 describe("follow fire — dedup: one inbox row for broad + specific follow", () => {
 	test("one inbox row even when person has both a broad and an object-specific follow", async ({
 		db,
 	}) => {
 		await seedTeam(db, "t-dedup");
 		await seedPerson(db, "person-dedup", "t-dedup");
-		// The actor needs to exist as a valid user (FK on changes.actor)
 		await db.insert(users).values({
 			id: "actor-dedup",
 			kind: "human",
@@ -240,7 +273,6 @@ describe("follow fire — dedup: one inbox row for broad + specific follow", () 
 			status: "active",
 			createdAt: NOW,
 		});
-		// The change row must exist for the inbox FK (inbox.change_id refs changes.id)
 		await db.insert(changes).values({
 			id: "chg-dedup",
 			object: "task",
@@ -254,7 +286,6 @@ describe("follow fire — dedup: one inbox row for broad + specific follow", () 
 
 		const BEFORE = "2025-12-31T00:00:00.000Z";
 
-		// Broad: "Something I follow changes" gating follow (hearsFollows requires this)
 		await db.insert(follows).values({
 			id: "f-gate",
 			userId: "person-dedup",
@@ -264,7 +295,6 @@ describe("follow fire — dedup: one inbox row for broad + specific follow", () 
 			createdAt: BEFORE,
 			updatedAt: BEFORE,
 		});
-		// Broad follow for task.changed (objectId null)
 		await db.insert(follows).values({
 			id: "f-broad",
 			userId: "person-dedup",
@@ -274,7 +304,6 @@ describe("follow fire — dedup: one inbox row for broad + specific follow", () 
 			createdAt: BEFORE,
 			updatedAt: BEFORE,
 		});
-		// Object-specific follow for the same task
 		await db.insert(follows).values({
 			id: "f-specific",
 			userId: "person-dedup",
@@ -316,14 +345,12 @@ describe("follow fire — dedup: one inbox row for broad + specific follow", () 
 					after: { state: "done" },
 				},
 			});
-			// Let the async fire handler complete.
 			await new Promise<void>((resolve) => setTimeout(resolve, 100));
 		} finally {
 			dispose();
 		}
 
 		const rows = await listInboxRows(db, { userId: "person-dedup" });
-		// Both follows matched the same change — only one row because the key is per-change
 		expect(rows).toHaveLength(1);
 	});
 });

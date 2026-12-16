@@ -70,8 +70,8 @@ interface WritebackConfig {
 	/**
 	 * What this session is working on, if anything — the parent every item it
 	 * writes back hangs off. A task session parents to its task; a conversation
-	 * session parents to its thread. A session with neither (a subscription, a
-	 * knowledge run) writes parentless items, as before.
+	 * session parents to its thread. A session with neither (a knowledge or
+	 * other task-free run) writes parentless items.
 	 */
 	parent?: { readonly kind: "task" | "thread"; readonly id: string };
 }

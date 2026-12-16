@@ -1,8 +1,8 @@
 /**
  * A plugin's contributions view lists what it actually contributed.
  *
- * The shipped `document-management` plugin brings one agent, three subscriptions
- * and three skills — `users`, `subscriptions` and `documents` rows. The view
+ * The shipped `document-management` plugin brings one agent, three workflows
+ * and three skills — `users`, `workflows` and `documents` rows. The view
  * asks the contribution registry, which names every one of them.
  */
 
@@ -97,7 +97,7 @@ async function contributionsOf(app: Hono): Promise<readonly ContributionRow[]> {
 }
 
 describe("a plugin's contributions view lists what it contributed", () => {
-	test("the shipped plugin's agent, subscriptions and skills all appear", async ({
+	test("the shipped plugin's agent, workflows and skills all appear", async ({
 		db,
 		app,
 		asPerson,
@@ -108,10 +108,10 @@ describe("a plugin's contributions view lists what it contributed", () => {
 		const byKind = new Map<string, number>();
 		for (const c of contributions) byKind.set(c.kind, (byKind.get(c.kind) ?? 0) + 1);
 
-		// One agent (the Document Librarian), three subscriptions, and documents for
-		// the three skills plus each subscription's prompt document.
+		// One agent (the Document Librarian), three workflows, and documents for
+		// the three skills plus each workflow's prompt document.
 		expect(byKind.get("agent"), "its agent must appear").toBe(1);
-		expect(byKind.get("subscription"), "its three subscriptions must appear").toBe(3);
+		expect(byKind.get("subscription"), "its three workflows must appear").toBe(3);
 		expect(byKind.get("document") ?? 0, "its skills must appear").toBeGreaterThanOrEqual(3);
 	});
 

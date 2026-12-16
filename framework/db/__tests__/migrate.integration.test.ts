@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
@@ -95,6 +96,24 @@ function makeBrokenMigrationsFolder(baseDir: string, when: number): string {
 	return folder;
 }
 
+const DRIZZLE_FOLDER = fileURLToPath(new URL("../drizzle/", import.meta.url));
+
+/** Build a migrations folder containing every migration up to and including targetTag. */
+function makeMigrationsFolderUpTo(baseDir: string, targetTag: string): string {
+	const journalRaw = fs.readFileSync(path.join(DRIZZLE_FOLDER, JOURNAL_PATH), "utf-8");
+	const fullJournal = JSON.parse(journalRaw) as Journal;
+	const targetIdx = fullJournal.entries.findIndex((e) => e.tag === targetTag);
+	if (targetIdx === -1) throw new Error(`Tag not found in journal: ${targetTag}`);
+	const entries = fullJournal.entries.slice(0, targetIdx + 1);
+	const folder = path.join(baseDir, `up-to-${targetTag}`);
+	fs.mkdirSync(path.join(folder, "meta"), { recursive: true });
+	for (const { tag } of entries) {
+		fs.copyFileSync(path.join(DRIZZLE_FOLDER, `${tag}.sql`), path.join(folder, `${tag}.sql`));
+	}
+	fs.writeFileSync(path.join(folder, JOURNAL_PATH), JSON.stringify({ ...fullJournal, entries }));
+	return folder;
+}
+
 async function withDatabase<T>(dataDir: string, run: (client: PGlite) => Promise<T>): Promise<T> {
 	const client = new PGlite(dataDir);
 	try {
@@ -154,6 +173,8 @@ const UNSEEDED_SNAPSHOTS = new Set([
 ]);
 
 // Match the pending migration's journal timestamp and check where the original data lands.
+// These entries handle tables whose structure or existence changes so direct column-by-column
+// comparison against the before snapshot cannot work. Each verify asserts the migration result.
 const UPGRADE_ALLOWANCES: Array<{
 	migration: number;
 	schema: string;
@@ -162,29 +183,42 @@ const UPGRADE_ALLOWANCES: Array<{
 	verify: (client: PGlite, before: readonly string[]) => Promise<void>;
 }> = [
 	{
-		// Migration 0125 drops the subscriptions table entirely; data is not moved.
+		// subscriptions is dropped; person rows move to follows, agent rows to workflows.
 		migration: 1797091200000,
 		schema: "public",
 		table: "subscriptions",
-		reason: "subscriptions table is dropped by migration 0125 (replaced by follows + workflows)",
+		reason: "subscriptions replaced by follows+workflows in migration 0125",
 		verify: async (client) => {
-			const result = await client.query<{ exists: boolean }>(
+			const dropped = await client.query<{ exists: boolean }>(
 				"SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'subscriptions') AS exists",
 			);
-			expect(result.rows[0]?.exists).toBe(false);
+			expect(dropped.rows[0]?.exists).toBe(false);
+			// The seeded person subscription sub1 (task.created for u1) must land in follows.
+			const f = await client.query<{ id: string; event: string }>(
+				"SELECT id, event FROM follows WHERE id = 'sub1'",
+			);
+			expect(f.rows).toHaveLength(1);
+			expect(f.rows[0]).toMatchObject({ id: "sub1", event: "task.created" });
 		},
 	},
 	{
-		// Migration 0125 deletes inbox rows with reason='subscription' before updating the constraint.
+		// inbox loses subscription_id and gains follow_id; direct column comparison would fail.
+		// Person rows get reason='follow'; agent rows are deleted.
 		migration: 1797091200000,
 		schema: "public",
 		table: "inbox",
-		reason: "inbox rows with reason='subscription' are deleted by migration 0125",
+		reason:
+			"inbox.subscription_id removed, follow_id added, reason 'subscription'→'follow' in migration 0125",
 		verify: async (client) => {
-			const result = await client.query<{ n: string }>(
+			const ib = await client.query<{ reason: string; follow_id: string | null }>(
+				"SELECT reason, follow_id FROM inbox WHERE id = 'ib1'",
+			);
+			expect(ib.rows).toHaveLength(1);
+			expect(ib.rows[0]).toMatchObject({ reason: "follow", follow_id: "sub1" });
+			const old = await client.query<{ n: number }>(
 				"SELECT COUNT(*) AS n FROM inbox WHERE reason = 'subscription'",
 			);
-			expect(result.rows[0]?.n).toBe("0");
+			expect(Number(old.rows[0]?.n)).toBe(0);
 		},
 	},
 ];
@@ -350,9 +384,10 @@ describe("upgrade from previous release preserves data", () => {
 				 VALUES ('doc1', 'Test Doc', 'Content', 'markdown', 'live', 'u1', '2024-01-01', '2024-01-01');`,
 			);
 			// (11) inbox — id, reason, key, created_at NOT NULL at baseline (migration 0114 restructured it)
+			//       subscription_id included so migration 0125 can carry follow_id forward.
 			await client.exec(
-				`INSERT INTO inbox (id, user_id, change_id, reason, key, created_at)
-				 VALUES ('ib1', 'u1', 'ch1', 'subscription', 'change:ch1', '2024-01-01');`,
+				`INSERT INTO inbox (id, user_id, change_id, reason, key, subscription_id, created_at)
+				 VALUES ('ib1', 'u1', 'ch1', 'subscription', 'change:ch1', 'sub1', '2024-01-01');`,
 			);
 			// (12) org_edges — from_user_id FK
 			await client.exec(
@@ -454,6 +489,238 @@ describe("failed migration is fully rolled back", () => {
 			INTENTIONAL_FAILURE,
 		);
 		expect(await withDatabase(dataDir, readRollbackState)).toEqual(before);
+	});
+});
+
+describe("migration 0125 subscription to follows+workflows", () => {
+	test("person subscriptions become follows, agent subscriptions become workflows, inbox and docs updated", {
+		timeout: 180_000,
+	}, async () => {
+		// Build a migrations folder containing only 0000..0124.
+		const folder0124 = makeMigrationsFolderUpTo(tmpDir, "0124_session_report_receipts");
+		const dataDir = path.join(tmpDir, "pgdata-0125-brownfield");
+
+		// Apply migrations up to 0124.
+		await applyMigrations(dataDir, folder0124);
+
+		// Seed brownfield data at the 0124 schema.
+		await withDatabase(dataDir, async (client) => {
+			// teams
+			await client.exec(
+				`INSERT INTO teams (id, name, created_at, is_global)
+					 VALUES ('t-eng', 'Engineering', '2024-01-01', false),
+					        ('t-global', 'Global', '2024-01-01', true);`,
+			);
+			// users
+			await client.exec(
+				`INSERT INTO users (id, kind, name, role, status, created_at)
+					 VALUES ('hu1',  'human', 'Alice', 'member', 'active', '2024-01-01'),
+					        ('ag1',  'ai',    'Bot1',  'agent',  'active', '2024-01-01'),
+					        ('ag2',  'ai',    'Bot2',  'agent',  'active', '2024-01-01');`,
+			);
+			// user_teams: hu1 and ag1 in t-eng; ag2 has no team
+			await client.exec(
+				`INSERT INTO user_teams (user_id, team_id)
+					 VALUES ('hu1', 't-eng'), ('ag1', 't-eng');`,
+			);
+			// person subscriptions
+			await client.exec(
+				`INSERT INTO subscriptions (id, user_id, event, created_at, updated_at)
+					 VALUES ('sub-broad',    'hu1', 'task.created',    '2024-01-01', '2024-01-01'),
+					        ('sub-followed', 'hu1', 'followed.changed','2024-01-01', '2024-01-01');`,
+			);
+			await client.exec(
+				`INSERT INTO subscriptions (id, user_id, event, object_id, created_at, updated_at)
+					 VALUES ('sub-obj', 'hu1', 'task.changed', 'some-task', '2024-01-01', '2024-01-01');`,
+			);
+			// agent schedule subscription with prompt doc
+			await client.exec(
+				`INSERT INTO subscriptions (id, user_id, schedule, next_run_at, paused, created_at, updated_at)
+					 VALUES ('sub-sched', 'ag1', '0 * * * *', '2024-02-01', false, '2024-01-01', '2024-01-01');`,
+			);
+			// agent unfiltered task.changed with prompt doc (should become paused)
+			await client.exec(
+				`INSERT INTO subscriptions (id, user_id, event, created_at, updated_at)
+					 VALUES ('sub-tc', 'ag1', 'task.changed', '2024-01-01', '2024-01-01');`,
+			);
+			// agent unfiltered thread.message (should become paused; no prompt doc → name fallback)
+			await client.exec(
+				`INSERT INTO subscriptions (id, user_id, event, created_at, updated_at)
+					 VALUES ('sub-tm', 'ag1', 'thread.message', '2024-01-01', '2024-01-01');`,
+			);
+			// agent with no team (should use global team)
+			await client.exec(
+				`INSERT INTO subscriptions (id, user_id, event, created_at, updated_at)
+					 VALUES ('sub-nt', 'ag2', 'user.created', '2024-01-01', '2024-01-01');`,
+			);
+			// prompt docs for schedule and task.changed subscriptions
+			await client.exec(
+				`INSERT INTO documents (id, title, body, format, status, parent_kind, parent_id, updated_by, created_at, updated_at)
+					 VALUES ('doc-sched', 'Daily Summary', '', 'markdown', 'live', 'subscription', 'sub-sched', 'ag1', '2024-01-01', '2024-01-01'),
+					        ('doc-tc',   'Task Watcher',  '', 'markdown', 'live', 'subscription', 'sub-tc',   'ag1', '2024-01-01', '2024-01-01');`,
+			);
+			// plugin + plugin_contributions with kind='subscription'
+			await client.exec(
+				`INSERT INTO plugins (id, name, version, state, scope_kind, scope_team_id, source_kind, source_address, installed_at, updated_at)
+					 VALUES ('pl1', 'test-plugin', '1.0.0', 'enabled', 'team', 't-eng', 'bundled', 'test-plugin', '2024-01-01', '2024-01-01');`,
+			);
+			await client.exec(
+				`INSERT INTO plugin_contributions (id, plugin_id, kind, entity_id, created_at)
+					 VALUES ('pc-sub', 'pl1', 'subscription', 'sub-sched', '2024-01-01');`,
+			);
+			// inbox: person with subscription_id; agent with subscription_id
+			await client.exec(
+				`INSERT INTO inbox (id, user_id, reason, key, subscription_id, created_at)
+					 VALUES ('ib-person', 'hu1', 'subscription', 'k-person', 'sub-broad', '2024-01-01'),
+					        ('ib-agent',  'ag1', 'subscription', 'k-agent',  'sub-sched', '2024-01-01');`,
+			);
+		});
+
+		// Apply migration 0125 (and any later ones).
+		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
+
+		// Verify every transformation.
+		await withDatabase(dataDir, async (client) => {
+			// subscriptions table must be gone
+			const tbl = await client.query<{ exists: boolean }>(
+				"SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema='public' AND table_name='subscriptions') AS exists",
+			);
+			expect(tbl.rows[0]?.exists).toBe(false);
+
+			// --- follows: all three person subscriptions ---
+			const follows = await client.query<{
+				id: string;
+				user_id: string;
+				event: string;
+				object_id: string | null;
+			}>("SELECT id, user_id, event, object_id FROM follows ORDER BY id");
+			expect(follows.rows).toHaveLength(3);
+			expect(follows.rows).toContainEqual({
+				id: "sub-broad",
+				user_id: "hu1",
+				event: "task.created",
+				object_id: null,
+			});
+			expect(follows.rows).toContainEqual({
+				id: "sub-followed",
+				user_id: "hu1",
+				event: "followed.changed",
+				object_id: null,
+			});
+			expect(follows.rows).toContainEqual({
+				id: "sub-obj",
+				user_id: "hu1",
+				event: "task.changed",
+				object_id: "some-task",
+			});
+
+			// --- workflows: 4 agent subscriptions ---
+			const wfs = await client.query<{
+				id: string;
+				team_id: string;
+				name: string;
+				event: string | null;
+				schedule: string | null;
+				filter: string | null;
+				paused: boolean;
+				next_run_at: string | null;
+				steps: string;
+			}>(
+				"SELECT id, team_id, name, event, schedule, filter, paused, next_run_at, steps FROM workflows ORDER BY id",
+			);
+			expect(wfs.rows).toHaveLength(4);
+
+			const byId = Object.fromEntries(wfs.rows.map((r) => [r.id, r]));
+
+			// sub-sched: schedule, name from doc title, paused kept, next_run_at kept
+			expect(byId["sub-sched"]).toMatchObject({
+				team_id: "t-eng",
+				name: "Daily Summary",
+				event: null,
+				schedule: "0 * * * *",
+				paused: false,
+				next_run_at: "2024-02-01",
+			});
+			expect(JSON.parse(byId["sub-sched"].steps)).toEqual([
+				{ who: { type: "agent", agentId: "ag1" } },
+			]);
+
+			// sub-tc: unfiltered task.changed → paused, name from doc title
+			expect(byId["sub-tc"]).toMatchObject({
+				team_id: "t-eng",
+				name: "Task Watcher",
+				event: "task.changed",
+				schedule: null,
+				filter: null,
+				paused: true,
+			});
+			expect(JSON.parse(byId["sub-tc"].steps)).toEqual([
+				{ who: { type: "agent", agentId: "ag1" } },
+			]);
+
+			// sub-tm: unfiltered thread.message → paused, name from fallback
+			expect(byId["sub-tm"]).toMatchObject({
+				team_id: "t-eng",
+				event: "thread.message",
+				schedule: null,
+				filter: null,
+				paused: true,
+			});
+			expect(byId["sub-tm"].name).toBe("On thread.message");
+			expect(JSON.parse(byId["sub-tm"].steps)).toEqual([
+				{ who: { type: "agent", agentId: "ag1" } },
+			]);
+
+			// sub-nt: agent with no team → global team
+			expect(byId["sub-nt"]).toMatchObject({
+				team_id: "t-global",
+				event: "user.created",
+				schedule: null,
+				paused: false,
+			});
+			expect(JSON.parse(byId["sub-nt"].steps)).toEqual([
+				{ who: { type: "agent", agentId: "ag2" } },
+			]);
+
+			// sub-obj: object follow on task.changed → has filter with objectId
+			// (sub-obj is a person sub → in follows, not workflows)
+
+			// --- prompt docs re-parented to 'workflow' ---
+			const docs = await client.query<{ id: string; parent_kind: string }>(
+				"SELECT id, parent_kind FROM documents WHERE id IN ('doc-sched','doc-tc') ORDER BY id",
+			);
+			expect(docs.rows).toHaveLength(2);
+			for (const d of docs.rows) {
+				expect(d.parent_kind).toBe("workflow");
+			}
+
+			// --- plugin_contributions: kind='workflow' ---
+			const pc = await client.query<{ kind: string }>(
+				"SELECT kind FROM plugin_contributions WHERE id = 'pc-sub'",
+			);
+			expect(pc.rows).toHaveLength(1);
+			expect(pc.rows[0].kind).toBe("workflow");
+
+			// verify constraint: 'subscription' is no longer allowed
+			const ckRows = await client.query<{ check_clause: string }>(
+				"SELECT check_clause FROM information_schema.check_constraints WHERE constraint_name = 'plugin_contributions_kind_ck'",
+			);
+			expect(ckRows.rows).toHaveLength(1);
+			expect(ckRows.rows[0].check_clause).toContain("workflow");
+			expect(ckRows.rows[0].check_clause).not.toContain("subscription");
+
+			// --- inbox: person row → reason='follow' with follow_id; agent row deleted ---
+			const person = await client.query<{ reason: string; follow_id: string | null }>(
+				"SELECT reason, follow_id FROM inbox WHERE id = 'ib-person'",
+			);
+			expect(person.rows).toHaveLength(1);
+			expect(person.rows[0]).toMatchObject({ reason: "follow", follow_id: "sub-broad" });
+
+			const agent = await client.query<{ n: number }>(
+				"SELECT COUNT(*) AS n FROM inbox WHERE id = 'ib-agent'",
+			);
+			expect(Number(agent.rows[0]?.n)).toBe(0);
+		});
 	});
 });
 

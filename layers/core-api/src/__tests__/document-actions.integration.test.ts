@@ -110,8 +110,8 @@ async function callAgent<T>(
 
 /**
  * The internal-caller path — review finding: only a system-initiated call
- * (the subscription internal path, the agent identity helper, the plugin
- * installer) may name an `agent`/`subscription` parent through
+ * (the workflow internal path, the agent identity helper, the plugin
+ * installer) may name an `agent`/`workflow` parent through
  * `edit_document`. Neither client door (`callHuman`/`callAgent`) can reach
  * it any more; this simulates the same in-process binding those composition
  * roots use by hand-setting `ctx.internal` before calling the action's `run`
@@ -253,9 +253,9 @@ async function seedTaskWithThread(db: HyperIdleDb, taskId: string, teamId: strin
 	});
 }
 
-/** A real subscription row — `edit_document`'s internal path checks a named
- * `subscription` parent actually exists (`deps.systemParentExists`). */
-async function seedSubscription(db: HyperIdleDb, id: string, userId: string): Promise<void> {
+/** A real workflow row — `edit_document`'s internal path checks a named
+ * `workflow` parent actually exists (`deps.systemParentExists`). */
+async function seedWorkflow(db: HyperIdleDb, id: string, userId: string): Promise<void> {
 	const now = new Date().toISOString();
 	await db.insert(follows).values({
 		id,
@@ -880,7 +880,7 @@ describe("case 6 — search_documents({inTree:true}) excludes artifacts and slot
 		await seedTeam(db, "c6", asPerson);
 		await seedTaskWithThread(db, "c6-task-1", "c6");
 		await seedAgent(db, "c6-agent");
-		await seedSubscription(db, "c6-routine-1", "c6-agent");
+		await seedWorkflow(db, "c6-routine-1", "c6-agent");
 		const actions = buildRealActions();
 		const doors = buildDoors(app, actions, db, eventBus, {
 			agentId: "c6-agent",
@@ -895,9 +895,9 @@ describe("case 6 — search_documents({inTree:true}) excludes artifacts and slot
 				})
 			).agent,
 		).document.id;
-		// A subscription parent is internal-only (`forbidden_parent_kind`) —
+		// A workflow parent is internal-only (`forbidden_parent_kind`) —
 		// seeded through the internal path, the same in-process binding the
-		// subscription actions use, never through a client door.
+		// workflow actions use, never through a client door.
 		const prompt = requireDoc(
 			await callInternal<DocumentView>(
 				actions,
@@ -984,11 +984,11 @@ describe('case 7 — search_documents({as:"memory"}) returns only the caller\'s 
 
 // ---------------------------------------------------------------------------
 // Case 8 — search_documents({parent:{kind: "workflow", ids:[a,b]}, slot:"prompt"})
-// returns one row per subscription, in one query.
+// returns one row per workflow, in one query.
 // ---------------------------------------------------------------------------
 
-describe("case 8 — a batched parent.ids search returns one row per subscription", () => {
-	test("both doors: exactly the two prompts, one per subscription id", async ({
+describe("case 8 — a batched parent.ids search returns one row per workflow", () => {
+	test("both doors: exactly the two prompts, one per workflow id", async ({
 		app,
 		asPerson,
 		db,
@@ -996,17 +996,17 @@ describe("case 8 — a batched parent.ids search returns one row per subscriptio
 	}) => {
 		await seedTeam(db, "c8", asPerson);
 		await seedAgent(db, "c8-agent");
-		await seedSubscription(db, "c8-routine-a", "c8-agent");
-		await seedSubscription(db, "c8-routine-b", "c8-agent");
+		await seedWorkflow(db, "c8-routine-a", "c8-agent");
+		await seedWorkflow(db, "c8-routine-b", "c8-agent");
 		const actions = buildRealActions();
 		const doors = buildDoors(app, actions, db, eventBus, {
 			agentId: "c8-agent",
 			sessionId: "c8-sess",
 		});
 
-		// A subscription parent is internal-only (`forbidden_parent_kind`) —
+		// A workflow parent is internal-only (`forbidden_parent_kind`) —
 		// both seeded through the internal path (the same in-process binding
-		// the subscription actions use), on two distinct subscription parents
+		// the workflow actions use), on two distinct workflow parents
 		// so the second write never collides with the first on the same
 		// (parent, slot).
 		const a = requireDoc(
@@ -1110,7 +1110,7 @@ describe("case 9 — an invariant refusal round-trips through both doors", () =>
 // ---------------------------------------------------------------------------
 // Case 9b — forbidden_parent_kind itself is owned by document-edit-action's
 // own integration test; what is layer-specific here is that a client-named
-// agent/subscription parent is refused at both client doors while the
+// agent/workflow parent is refused at both client doors while the
 // SAME parent kind stays reachable through the internal identity path —
 // proof the door check does not also block the system's own writes.
 // ---------------------------------------------------------------------------
@@ -1190,14 +1190,14 @@ describe("case 10 — the combined cases", () => {
 	}) => {
 		await seedTeam(db, "c10c2", asPerson);
 		await seedAgent(db, "c10c2-agent");
-		await seedSubscription(db, "c10c2-routine", "c10c2-agent");
+		await seedWorkflow(db, "c10c2-routine", "c10c2-agent");
 		const actions = buildRealActions();
 		const doors = buildDoors(app, actions, db, eventBus, {
 			agentId: "c10c2-agent",
 			sessionId: "c10c2-sess",
 		});
 		const other = requireDoc((await doors.edit({ title: "elsewhere" })).human).document.id;
-		// A subscription parent is internal-only (`forbidden_parent_kind`) —
+		// A workflow parent is internal-only (`forbidden_parent_kind`) —
 		// seeded through the internal path, never a client door.
 		const prompt = requireDoc(
 			await callInternal<DocumentView>(

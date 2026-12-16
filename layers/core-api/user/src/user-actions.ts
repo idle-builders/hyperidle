@@ -572,6 +572,15 @@ async function editExistingUserRun(
 	const existing = await findUser(ctx.db, { id });
 	if (!existing) return problem("not_found", `No user with id '${id}'.`, "id");
 
+	// Follows belong only to people — agents cannot have them
+	const willTouchFollows =
+		(input.follows?.add?.length ?? 0) > 0 ||
+		(input.follows?.change?.length ?? 0) > 0 ||
+		(input.follows?.remove?.length ?? 0) > 0;
+	if (willTouchFollows && existing.kind !== "human") {
+		return problem("person_only", "Follows belong to people, not agents.", "follows");
+	}
+
 	if (
 		existing.kind === "human" &&
 		(input.name !== undefined || input.avatarUrl !== undefined) &&

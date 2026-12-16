@@ -115,7 +115,7 @@ describe("agent runner row failure limit", () => {
 							user: fakeUser,
 							inbox: unread,
 							documentIds: [],
-							subscriptions: [],
+							follows: [],
 						} as unknown as O,
 					};
 				}
@@ -132,7 +132,7 @@ describe("agent runner row failure limit", () => {
 							user: fakeUser,
 							inbox: null,
 							documentIds: [],
-							subscriptions: [],
+							follows: [],
 						} as unknown as O,
 					};
 				}

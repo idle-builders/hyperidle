@@ -478,7 +478,7 @@ async function seedGrowthsMonday(db: HyperIdleDb, clock: DemoClock): Promise<voi
 			scopeKind: "team",
 			scopeId: PRODUCT_TEAM_ID,
 			title: "Support themes, weekly",
-			body: 'Read last week\'s support tickets and say what people struggled with most: the number of tickets, the top theme, and anything new. Each run is a part of the task "Support themes, weekly".',
+			body: "Read last week's support tickets and say what people struggled with most: the number of tickets, the top theme, and anything new.",
 			format: "markdown",
 			status: "active",
 			slot: "prompt",

@@ -1,6 +1,6 @@
 /**
  * Installing a plugin makes everything it contributed live again, whatever a
- * previous disable or remove left behind: its agent answers, its subscriptions
+ * previous disable or remove left behind: its agent answers, its workflows
  * fire and its skills reach sessions.
  */
 
@@ -99,7 +99,7 @@ async function contributed(
 }
 
 describe("installing a plugin revives everything it contributed", () => {
-	test("install over a DISABLED plugin brings its agent and subscriptions back", async ({
+	test("install over a DISABLED plugin brings its agent and workflows back", async ({
 		db,
 		app,
 		asPerson,
@@ -138,18 +138,15 @@ describe("installing a plugin revives everything it contributed", () => {
 		for (const agent of agents) {
 			expect(agent.status, `agent ${agent.id} must be live after reinstall`).toBe("active");
 		}
-		for (const subscription of rows) {
-			expect(
-				subscription.paused,
-				`subscription ${subscription.id} must be live after reinstall`,
-			).toBe(false);
+		for (const workflow of rows) {
+			expect(workflow.paused, `workflow ${workflow.id} must be live after reinstall`).toBe(false);
 		}
 		for (const skill of skills) {
 			expect(skill.status, `skill ${skill.id} must be live after reinstall`).toBe("active");
 		}
 	});
 
-	test("install over a REMOVED plugin brings its agent and subscriptions back", async ({
+	test("install over a REMOVED plugin brings its agent and workflows back", async ({
 		db,
 		app,
 		asPerson,
@@ -180,15 +177,12 @@ describe("installing a plugin revives everything it contributed", () => {
 			expect(agent.status, `agent ${agent.id} must be live after reinstall`).toBe("active");
 		}
 		expect(rows.length).toBeGreaterThan(0);
-		for (const subscription of rows) {
-			expect(
-				subscription.paused,
-				`subscription ${subscription.id} must be live after reinstall`,
-			).toBe(false);
+		for (const workflow of rows) {
+			expect(workflow.paused, `workflow ${workflow.id} must be live after reinstall`).toBe(false);
 		}
 	});
 
-	test("a subscription the plugin disabled comes back unpaused", async ({ db, app, asPerson }) => {
+	test("a workflow the plugin disabled comes back unpaused", async ({ db, app, asPerson }) => {
 		await install(db, app, () => asPerson("u-founder"));
 		expect((await editPlugin(app, { id: PLUGIN_ID, state: "disabled" })).status).toBe(200);
 		await install(db, app, () => asPerson("u-founder"));

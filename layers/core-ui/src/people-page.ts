@@ -132,13 +132,14 @@ export const EVENT_WORDS: Record<FollowEventName, string> = {
 /** The things that can happen, as the reasons dialog offers them: what, then each way it can happen. */
 export const EVENT_CHOICES: readonly {
 	about: string;
-	does: readonly { words: string; event: FollowEventName }[];
+	does: readonly { words: string; event: FollowEventName; filter?: { state: string } }[];
 }[] = [
 	{
 		about: "A task",
 		does: [
 			{ words: "is created", event: "task.created" },
 			{ words: "changes", event: "task.changed" },
+			{ words: "is done", event: "task.changed", filter: { state: "done" } },
 		],
 	},
 	{
@@ -182,6 +183,14 @@ export function startRows(
 	];
 }
 
+/** When a workflow fires, in words. */
+export function workflowWhen(wf: Pick<WorkflowView, "event" | "filter" | "schedule">): string {
+	if (wf.schedule) return cronWords(wf.schedule);
+	if (!wf.event) return "";
+	if (wf.event === "task.changed" && wf.filter?.state === "done") return "A task is done";
+	return EVENT_WORDS[wf.event];
+}
+
 /** The reasons an agent starts, computed from its workflows. */
 export function startRowsForAgent(
 	name: string,
@@ -192,8 +201,8 @@ export function startRowsForAgent(
 		{ what: "A task is handed to it", why: "it starts when a session is free", fixed: true },
 		...workflows.map((wf) => ({
 			id: wf.id,
-			what: wf.name,
-			why: wf.event ? `On ${wf.event}` : wf.schedule ? `On schedule ${wf.schedule}` : "",
+			what: workflowWhen(wf),
+			why: `it starts “${wf.name}”`,
 			paused: wf.paused,
 		})),
 	];

@@ -80,9 +80,11 @@ export type {
 	WorkflowClockConfig,
 	WorkflowClockDeps,
 } from "./workflow-clock.js";
-export { startWorkflowClock } from "./workflow-clock.js";
+export { startWorkflowClock, tick as tickWorkflowClock } from "./workflow-clock.js";
 // -- workflow fire (the nine object events fire a workflow creating a task) --
 export type {
+	EditTaskFn,
+	SearchTasksFireFn,
 	WorkflowFireDeps,
 	WorkflowFireDisposer,
 } from "./workflow-fire.js";

@@ -1,6 +1,6 @@
 # Document
 
-Every piece of written content — a knowledge article, a skill, a rule, an agent identity file, a subscription prompt — lives in one `documents` table.
+Every piece of written content — a knowledge article, a skill, a rule, an agent identity file, a workflow prompt — lives in one `documents` table.
 
 Source: `framework/domain-model/src/actions/document.ts`, `layers/core-api/document/src/`.
 
@@ -14,7 +14,7 @@ Source: `framework/domain-model/src/actions/document.ts`, `layers/core-api/docum
 - `confidence` (real, 0–1), `tags` (JSON), `version`, `lastReadAt`, `lastUsedAt`.
 - `createdAt`, `updatedAt`.
 
-`open_document` also says how many others follow the document (`followers`): a person follows it with a subscription on `document.changed` for its id, and is told when it changes — publishing included. Comments on it live in its thread (see [thread.md](thread.md#comments-on-a-document)).
+`open_document` also says how many others follow the document (`followers`): a person follows it with a `follow` on `document.changed` for its id, and is told when it changes — publishing included. Comments on it live in its thread (see [thread.md](thread.md#comments-on-a-document)).
 
 ## Apps
 
@@ -38,7 +38,7 @@ Five: `ordinary`, `skill`, `rule`, `agent_file`, `prompt`.
 - `skill` — a skill document used by agents.
 - `rule` — a rule document used by agents.
 - `agent_file` — an agent's identity file.
-- `prompt` — a subscription's prompt; parented to `subscription`.
+- `prompt` — a workflow's prompt document; parented to `workflow`.
 
 ## Scope
 
@@ -62,9 +62,9 @@ A named agent’s memory belongs to its user ID. When a program run writes with 
 
 ## Parent kinds
 
-Five: `document`, `task`, `thread`, `agent`, `subscription`. No FK — the parent may not exist. Documents form a tree up to depth 32 (`document-store.ts`).
+Five: `document`, `task`, `thread`, `agent`, `workflow`. No FK — the parent may not exist. Documents form a tree up to depth 32 (`document-store.ts`).
 
-Clients may parent to `document`, `task`, or `thread`. `agent` and `subscription` parents are internal-only (`forbidden_parent_kind`).
+Clients may parent to `document`, `task`, or `thread`. `agent` and `workflow` parents are internal-only (`forbidden_parent_kind`).
 
 ## Visibility
 

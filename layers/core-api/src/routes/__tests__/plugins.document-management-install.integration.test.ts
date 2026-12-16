@@ -1,6 +1,6 @@
 /**
  * Installing the document-management plugin materializes the librarian agent
- * (users row) and three subscription rows. A second install for the same team
+ * (users row) and three workflow rows. A second install for the same team
  * is idempotent. Two teams installing independently each compute their own
  * deterministic id from `scopeKind`/`scopeId` in the hash, so each team's
  * install is its own `plugins` row and its own skill documents, and neither
@@ -140,7 +140,7 @@ async function installKmPluginForTeam(
 }
 
 describe("document-management plugin install", () => {
-	test("materializes the librarian agent, its three subscriptions, and the retro prompt's guards — idempotent on reinstall", async ({
+	test("materializes the librarian agent, its three workflows, and the retro prompt's guards — idempotent on reinstall", async ({
 		db,
 		app,
 		asPerson,
@@ -181,12 +181,12 @@ describe("document-management plugin install", () => {
 		// Second install (reinstall) — onConflictDoNothing fires, same rows.
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
 		const agentsAfter = await db.select().from(users).where(eq(users.id, agentId));
-		const subscriptionsAfter = await db
+		const workflowsAfter = await db
 			.select()
 			.from(workflows)
 			.where(inArray(workflows.id, [decayId, promotionId, retroId]));
 		expect(agentsAfter).toHaveLength(1);
-		expect(subscriptionsAfter).toHaveLength(3);
+		expect(workflowsAfter).toHaveLength(3);
 	});
 
 	test("refuses a source folder with no plugin.json", async ({ db, app, asPerson }) => {
@@ -208,7 +208,7 @@ describe("document-management plugin install", () => {
 });
 
 describe("document-management plugin — team-scope isolation", () => {
-	test("two teams installing at team scope get independent agent, subscription, and skill-document rows", async ({
+	test("two teams installing at team scope get independent agent, workflow, and skill-document rows", async ({
 		db,
 		app,
 		eventBus,

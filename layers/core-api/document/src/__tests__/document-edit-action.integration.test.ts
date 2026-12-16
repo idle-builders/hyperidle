@@ -115,7 +115,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 		expect(result.problems[0]?.code).toBe("parent_not_found");
 	}, 5000);
 
-	test("forbidden_parent_kind: a non-internal caller may not name a subscription parent", async ({
+	test("forbidden_parent_kind: a non-internal caller may not name a workflow parent", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-d2-subscription-1", { kind: "ai" });
@@ -145,7 +145,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 		expect(result.problems[0]?.code).toBe("forbidden_parent_kind");
 	});
 
-	test("parent_not_found — a subscription parent that does not exist, on the internal path", async ({
+	test("parent_not_found — a workflow parent that does not exist, on the internal path", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-d2-subscription-2", { kind: "ai" });
@@ -252,12 +252,12 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 		expect(result.problems[0]?.code).toBe("depth_exceeded");
 	});
 
-	test("slot_taken — a second prompt on one subscription is refused, only reachable at create", async ({
+	test("slot_taken — a second prompt on one workflow is refused, only reachable at create", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-d5-1", { kind: "ai" });
-		// A subscription parent is internal-only (`forbidden_parent_kind`); D5 itself
-		// is about the slot, not the caller, so this simulates the subscriptions
+		// A workflow parent is internal-only (`forbidden_parent_kind`); D5 itself
+		// is about the slot, not the caller, so this simulates the workflows
 		// route's own in-process binding rather than a client door.
 		const edit = editAction(writeDeps({ systemParentExists: async () => true }));
 		const ctx = ctxFor(db, "writer-d5-1", { internal: true });
@@ -336,9 +336,9 @@ describe("edit_document — the combined cases", () => {
 		db,
 	}) => {
 		await seedUser(db, "writer-case2-1", { kind: "ai" });
-		// Internal, same reason as D5 above — a subscription parent is internal-only,
+		// Internal, same reason as D5 above — a workflow parent is internal-only,
 		// and this case is about I10 firing before D5, not about who may name
-		// a subscription.
+		// a workflow.
 		const edit = editAction(writeDeps({ systemParentExists: async () => true }));
 		const ctx = ctxFor(db, "writer-case2-1", { internal: true });
 		const prompt = await edit.run(ctx, {

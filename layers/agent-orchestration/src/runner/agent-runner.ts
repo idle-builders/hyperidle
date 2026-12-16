@@ -411,8 +411,8 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 			if (!keys.has(agentId)) {
 				activateAgent(agentId, given.data.key);
 			} else {
-				// Key rotated on a held agent: tear down the old WS subscription (it won't
-				// receive nudges with the new key) and re-activate so a fresh subscription is
+				// Key rotated on a held agent: tear down the old WS listener (it won't
+				// receive nudges with the new key) and re-activate so a fresh listener is
 				// registered and an immediate inbox pass is scheduled.
 				const off = unsubscribers.get(agentId);
 				if (off) {

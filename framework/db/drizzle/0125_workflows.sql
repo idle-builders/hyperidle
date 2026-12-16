@@ -134,12 +134,20 @@ JOIN users u ON u.id = s.user_id AND u.kind = 'ai';
 --> statement-breakpoint
 
 -- 6. Re-parent prompt docs from subscription → workflow (same id, so parent_id is unchanged).
+--    Drop doc_parent_kind_ck first: at 0124 it allows 'subscription' but not 'workflow'.
+ALTER TABLE "documents" DROP CONSTRAINT "doc_parent_kind_ck";
+--> statement-breakpoint
 UPDATE "documents" SET "parent_kind" = 'workflow' WHERE "parent_kind" = 'subscription';
 --> statement-breakpoint
 
 -- 7. Re-kind plugin_contributions rows from 'subscription' → 'workflow'.
---    The check constraint on plugin_contributions already accepts 'workflow'; 'subscription' was the old value.
+--    At this point the constraint only allows 'subscription', not 'workflow', so drop it first.
+ALTER TABLE "plugin_contributions" DROP CONSTRAINT "plugin_contributions_kind_ck";
+--> statement-breakpoint
 UPDATE "plugin_contributions" SET "kind" = 'workflow' WHERE "kind" = 'subscription';
+--> statement-breakpoint
+ALTER TABLE "plugin_contributions" ADD CONSTRAINT "plugin_contributions_kind_ck"
+	CHECK ("kind" IN ('agent', 'workflow', 'document'));
 --> statement-breakpoint
 
 -- 8. Drop old inbox_reason_ck before data migration (old constraint forbids 'follow').
@@ -173,9 +181,8 @@ ALTER TABLE "inbox" DROP COLUMN "subscription_id";
 DROP TABLE "subscriptions";
 --> statement-breakpoint
 
--- 13. Update doc_parent_kind_ck: 'subscription' → 'workflow'.
-ALTER TABLE "documents" DROP CONSTRAINT "doc_parent_kind_ck";
---> statement-breakpoint
+-- 13. Re-add doc_parent_kind_ck with 'workflow' in place of 'subscription'.
+--     (Dropped before step 6 to allow the UPDATE from 'subscription' to 'workflow'.)
 ALTER TABLE "documents" ADD CONSTRAINT "doc_parent_kind_ck"
   CHECK ("parent_kind" IS NULL OR "parent_kind" IN (
     'document', 'task', 'thread', 'agent', 'workflow'

@@ -13,7 +13,7 @@ Two tool names form the closed accepted-return set (`RETURN_ACTION_NAMES` in `fr
 
 A session on a task must hand it over: its required set is `["edit_task"]`, so a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id.
 
-A subscription run without a task returns through `return_status`. The gate checks the tool against the return required for the session using `isRequiredReturnAction`. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix and the `hyperidle_` OpenCode prefix before the membership check.
+The gate checks the tool against the return required for the session using `isRequiredReturnAction`. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix and the `hyperidle_` OpenCode prefix before the membership check.
 
 ## Waiting
 
@@ -21,7 +21,7 @@ Sending a `review` or `questionnaire` with `send_message` puts the run in `waiti
 
 The runner pushes the answer into the live session through Claude stdin, a Codex turn, or an OpenCode prompt. It resets the wait and the return budget for that turn. If live delivery is unavailable, the runner resumes the program conversation by its saved ID. Cursor uses this resume path. If no session can take the answer, the runner can start a new turn in the thread.
 
-Handing over a run's task or marking it `done` retires the run. The runner stops any held process and releases its key and inbox subscription.
+Handing over a run's task or marking it `done` retires the run. The runner stops any held process and releases its key and inbox listener.
 
 ## Exemptions
 

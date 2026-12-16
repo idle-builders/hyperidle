@@ -119,7 +119,7 @@ describe("EventBus", () => {
 		expect(received).toEqual(["t1"]);
 	});
 
-	it("wildcard subscription receives all events", () => {
+	it("wildcard listener receives all events", () => {
 		const bus = new EventBus();
 		const received: DomainEvent[] = [];
 

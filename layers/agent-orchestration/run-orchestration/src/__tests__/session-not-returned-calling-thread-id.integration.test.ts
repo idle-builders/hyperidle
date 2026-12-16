@@ -122,9 +122,9 @@ describe("session_not_returned carries callingThreadId", () => {
 			captured.push(event);
 		});
 
-		// Subscription routing: no callingThreadId (proving callingThreadId is absent from the
-		// event), subscriptionId provides the working folder. Phase 6 fires for requestContext so
-		// assembleAgentContext must be mocked rather than neverCalled.
+		// Task-free routing: no callingThreadId (proving callingThreadId is absent from the
+		// event). Phase 6 fires for requestContext so assembleAgentContext must be mocked
+		// rather than neverCalled.
 		const ports = buildRunningHarnessPorts({
 			evaluateReturn: () => "not_returned" as const,
 			assembleAgentContext: vi.fn(async () => ({ itemCount: 0, durationMs: 0, manifestPath: "" })),

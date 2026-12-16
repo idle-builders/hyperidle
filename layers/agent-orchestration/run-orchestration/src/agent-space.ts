@@ -123,11 +123,10 @@ function validateDirId(id: string, label: string): void {
  * Priority:
  *   1. `resume.sandboxPath` — resumed session reuses the original folder.
  *   2. `taskId`             — `<space>/tasks/<taskId>/`
- *   3. `subscriptionId`     — `<space>/subscriptions/<subscriptionId>/`
- *   4. `callingThreadId`    — `<space>/conversations/<callingThreadId>/`, with a subfolder for each program run
+ *   3. `callingThreadId`    — `<space>/conversations/<callingThreadId>/`, with a subfolder for each program run
  *
  * Every real run carries one of these; a session with none is a caller bug.
- * taskId, subscriptionId, and callingThreadId must be non-empty and must not
+ * taskId and callingThreadId must be non-empty and must not
  * contain path separators or be '.' / '..'.
  */
 export function deriveWorkingFolder(

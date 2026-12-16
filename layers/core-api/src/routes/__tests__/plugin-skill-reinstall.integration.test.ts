@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 /** A minimal plugin with one skill and nothing else — a `document`
- * contribution, no agent, no subscription. */
+ * contribution, no agent, no workflow. */
 function makePlugin(opts: { discipline?: string } = {}): string {
 	const dir = join(tmpdir(), `skill-reinstall-${Date.now()}-${Math.round(performance.now())}`);
 	mkdirSync(join(dir, "skills", SKILL_DIR), { recursive: true });

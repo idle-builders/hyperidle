@@ -213,7 +213,7 @@ describe("a plugin's agent comes with an identity", () => {
 		expect(restored?.body, "the plugin's persona comes back").toBe(PERSONA);
 	});
 
-	test("a plugin-contributed subscription's prompt is parented to the subscription", async ({
+	test("a plugin-contributed workflow's prompt is parented to the workflow", async ({
 		db,
 		app,
 		asPerson,
