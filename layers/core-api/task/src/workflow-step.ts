@@ -51,6 +51,15 @@ export async function rewriteForWorkflow(
 		);
 	}
 
+	// While a task goes through a workflow, its steps decide who has it.
+	if (prev?.workflowId && !ctx.internal && (input.ownerAgentId !== undefined || input.startRun)) {
+		return refuse(
+			"workflow_owner",
+			"This task goes through a workflow: its steps decide who has it. After a review, wait for the verdict.",
+			"ownerAgentId",
+		);
+	}
+
 	if (input.workflowId !== undefined) {
 		if (prev?.workflowId) {
 			return refuse("workflow_already", "This task already goes through a workflow.", "workflowId");

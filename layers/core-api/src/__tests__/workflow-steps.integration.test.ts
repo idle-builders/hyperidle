@@ -169,6 +169,10 @@ describe("workflow steps", () => {
 
 		const first = await sendReview(app, asPerson, BUILDER, task);
 		expect(await at()).toEqual([BUILDER, "review", 1, 0]);
+		// Nor hand the task to its reviewer: the steps decide who has it.
+		await asPerson(BUILDER);
+		const handed = await call(app, "edit_task", { id: task.id, ownerAgentId: REVIEWER });
+		expect(handed.problems?.[0]?.code).toBe("workflow_owner");
 		expect(await lastAsk(db, task.threadId)).toMatch(/^@Reviewer Step 2 of 4/);
 
 		await verdict(app, asPerson, REVIEWER, task.threadId, first, "reject");
