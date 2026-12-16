@@ -91,7 +91,8 @@ export function listPendingByStream(db: RunnerDb, streamId: string) {
 	return listPendingByStreamInternal(db, streamId);
 }
 
-/** Cancel the runs still waiting to start on these tasks — one agent's, or everyone's — so a stop also stops what has not begun. */
+/** Cancel the runs still waiting to start on these tasks — one agent's, or everyone's — so a stop also stops what has not begun.
+ * @lore: claimed rows are also cancelled; a drain-loop claim between inbox processing and this call must not proceed after task reassignment. */
 export async function cancelPendingForTasks(
 	db: RunnerDb,
 	taskIds: readonly string[],
@@ -101,11 +102,18 @@ export async function cancelPendingForTasks(
 	if (taskIds.length === 0) return 0;
 	const cancelled = await db
 		.update(agentSessionRequests)
-		.set({ status: "cancelled", updatedAt: now })
+		.set({
+			status: "cancelled",
+			claimToken: null,
+			claimExpiresAt: null,
+			claimedBy: null,
+			claimedAt: null,
+			updatedAt: now,
+		})
 		.where(
 			and(
 				inArray(agentSessionRequests.taskId, [...taskIds]),
-				eq(agentSessionRequests.status, "pending"),
+				inArray(agentSessionRequests.status, ["pending", "claimed"]),
 				...(agentId ? [eq(agentSessionRequests.agentId, agentId)] : []),
 			),
 		)
