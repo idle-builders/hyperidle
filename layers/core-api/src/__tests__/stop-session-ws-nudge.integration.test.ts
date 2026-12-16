@@ -1,12 +1,9 @@
 /**
  * stop_session inserts the inbox row AND nudges the agent's runner via WS.
- *
- * Before the fix, insertStopRow used bare insertInboxRow (no nudge), so the
- * runner only saw the stop row on its next 30-second sweep — ~20 s latency.
- * The fix wires it through tellUser, which pushes to `user:<agentId>` the
- * same way all other inbox tells do.
+ * The nudge reaches the runner through tellUser → `user:<agentId>` push.
  */
-import { agentSessions, type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
+import { agentSessions, type HyperIdleDb, inbox, teams, users, userTeams } from "@hyperidle/db";
+import { and, eq } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
 import type { ActionContext } from "../actions/action.js";
@@ -59,8 +56,7 @@ describe("stop_session — WS nudge", () => {
 			wsPush: (topic, envelope) => pushes.push({ topic, envelope }),
 		});
 		const stopAction = actions.find((a) => a.declaration.name === "stop_session");
-		expect(stopAction).toBeDefined();
-		if (!stopAction) return;
+		if (!stopAction) throw new Error("stop_session action not found in core actions");
 
 		const ctx: ActionContext = { actor: "human-stop-ws", db, eventBus, now: NOW };
 		const result = await stopAction.run(ctx, { id: "sess-stop-ws" });
@@ -73,17 +69,26 @@ describe("stop_session — WS nudge", () => {
 		expect(inboxNudges).toContain("inbox");
 	});
 
-	test("no wsPush binding — stop row is inserted, no throw", async ({ db, eventBus }) => {
+	test("no wsPush binding — stop inbox row is still inserted for the agent", async ({
+		db,
+		eventBus,
+	}) => {
 		await seedAgentAndOwner(db);
 
 		const actions = buildCoreActions({});
 		const stopAction = actions.find((a) => a.declaration.name === "stop_session");
-		expect(stopAction).toBeDefined();
-		if (!stopAction) return;
+		if (!stopAction) throw new Error("stop_session action not found in core actions");
 
 		const ctx: ActionContext = { actor: "human-stop-ws", db, eventBus, now: NOW };
 		const result = await stopAction.run(ctx, { id: "sess-stop-ws" });
 
 		expect(result.ok).toBe(true);
+		// The stop row is an inbox entry for the agent — the runner reads it on its
+		// next sweep. Session state stays "running" until the runner acknowledges it.
+		const stopRows = await db
+			.select({ reason: inbox.reason })
+			.from(inbox)
+			.where(and(eq(inbox.userId, "agent-stop-ws"), eq(inbox.reason, "stop")));
+		expect(stopRows.length).toBeGreaterThan(0);
 	});
 });

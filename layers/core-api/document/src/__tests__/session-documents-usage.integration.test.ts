@@ -114,7 +114,7 @@ describe("assembleSessionDocuments — session_use_count", () => {
 	});
 });
 
-describe("assembleSessionDocuments: parentChain (review.md B4)", () => {
+describe("assembleSessionDocuments: parentChain", () => {
 	test("an ordinary item's baked parentChain matches its real ancestors — not the [] default", async ({
 		db,
 	}) => {

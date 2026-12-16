@@ -1,19 +1,7 @@
 /**
  * A human and an agent put a document into a conversation the same way.
- *
- * Both paths go through one door — `POST /api/actions/edit_document` with
- * `parent: { kind: "thread", id }`. That single door is what makes them
- * indistinguishable, and this test pins the properties that must not drift:
- * same parent, same status, same role, same shape on the way back out.
- * `search_documents({ parent })` reads "what's in this conversation" and
- * `search_documents({ inTree: true })` reads "what's in the browsable tree".
- *
- * **What this does not prove.** The agent payload below transcribes the shape
- * the agent's real call site sends rather than driving that call site: one
- * lives behind the agent harness and the other (`AssistantOverlay`'s send
- * path, for the human) in the browser. Each side asserts its own payload in
- * its own package. Closing the gap end to end is a harness-lane job, and the
- * harness lane has no CI runner by design.
+ * Both paths use `POST /api/actions/edit_document` with `parent: { kind: "thread", id }`.
+ * This pins: same parent, same status, same slot, same rendered body.
  */
 
 import { type HyperIdleDb, teams, threads, users } from "@hyperidle/db";

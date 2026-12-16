@@ -697,7 +697,9 @@ describe("edit_user — key minting security rules", () => {
 		const { editUser } = actionsFor(buildDeps());
 		const result = await editUser(ctxFor(db, "u-founder"), { id: "u-owned-agent-2", key: "new" });
 		expect(result.ok).toBe(true);
-		expect(result.ok && result.data.key).toBeDefined();
+		if (!result.ok) throw new Error("editUser failed");
+		expect(typeof result.data.key).toBe("string");
+		expect(result.data.key?.length).toBeGreaterThan(0);
 	});
 
 	test("team member may give key to an unowned team agent", async ({ db }) => {
@@ -728,7 +730,9 @@ describe("edit_user — key minting security rules", () => {
 		const { editUser } = actionsFor(buildDeps());
 		const result = await editUser(ctxFor(db, "u-team-member"), { id: "u-team-agent", key: "new" });
 		expect(result.ok).toBe(true);
-		expect(result.ok && result.data.key).toBeDefined();
+		if (!result.ok) throw new Error("editUser failed");
+		expect(typeof result.data.key).toBe("string");
+		expect(result.data.key?.length).toBeGreaterThan(0);
 	});
 
 	test("non-team-member is refused for an unowned team agent", async ({ db }) => {

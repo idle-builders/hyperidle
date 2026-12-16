@@ -332,7 +332,7 @@ describe("edit_document — D-invariants (document parent/state checks)", () => 
 });
 
 describe("edit_document — the combined cases", () => {
-	test("case 2 — moving a slotted document is refused by I10 before D5 is ever consulted", async ({
+	test("moving a slotted document is refused before the parent-move rule is ever consulted", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-case2-1", { kind: "ai" });
@@ -360,7 +360,7 @@ describe("edit_document — the combined cases", () => {
 		expect(moved.problems[0]?.code).toBe("slotted_document_cannot_move");
 	});
 
-	test("case 3 — an explicit thread parent wins over the calling task's stamp", async ({ db }) => {
+	test("an explicit thread parent wins over the calling task's stamp", async ({ db }) => {
 		await seedUser(db, "writer-case3-1", { kind: "ai" });
 		const deps = writeDeps({
 			openParent: async (_ctx, kind, id) => {
@@ -385,7 +385,7 @@ describe("edit_document — the combined cases", () => {
 		expect(result.data.document.parentId).toBe("thread-case3-1");
 	});
 
-	test("case 5 — memory + slot: the slot is silently forced to ordinary, no problem raised", async ({
+	test("memory + slot: the slot is silently forced to ordinary, no problem raised", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-case5-1");
@@ -400,7 +400,7 @@ describe("edit_document — the combined cases", () => {
 		expect(result.data.document.slot).toBe("ordinary");
 	});
 
-	test("case 6 — upsert-with-id + version: a version on a create is ignored, the row is created", async ({
+	test("upsert-with-id + version: a version on a create is ignored, the row is created", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-case6-1");
@@ -416,7 +416,7 @@ describe("edit_document — the combined cases", () => {
 		expect(result.data.document.version).toBe(1);
 	});
 
-	test("case 7 — upsert-with-id + visibility: an invisible existing id answers not_found and creates nothing", async ({
+	test("upsert-with-id + visibility: an invisible existing id answers not_found and creates nothing", async ({
 		db,
 	}) => {
 		await seedUser(db, "case7-writer-a");
@@ -444,7 +444,7 @@ describe("edit_document — the combined cases", () => {
 		expect(rows).toHaveLength(1);
 	});
 
-	test("case 8 — an artifact cannot be private, and a teammate on a different team can read a shared-task artifact", async ({
+	test("an artifact cannot be private, and a teammate on a different team can read a shared-task artifact", async ({
 		db,
 	}) => {
 		await seedUser(db, "writer-case8-1", { kind: "ai" });

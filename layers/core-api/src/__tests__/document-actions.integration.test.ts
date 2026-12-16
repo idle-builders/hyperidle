@@ -389,7 +389,7 @@ function requireDoc(result: DoorResult<DocumentView>): DocumentView {
 // Case 1 — create, open, every field.
 // ---------------------------------------------------------------------------
 
-describe("case 1 — create a document, read it back with open_document, every field", () => {
+describe("create a document, read it back with open_document, every field", () => {
 	test("both doors: created row and reopened view agree on every field", async ({
 		app,
 		asPerson,
@@ -460,7 +460,7 @@ describe("case 1 — create a document, read it back with open_document, every f
 // Case 2 — as:"memory".
 // ---------------------------------------------------------------------------
 
-describe('case 2 — create as:"memory"', () => {
+describe('create as:"memory"', () => {
 	test("scopeKind is user, scopeId is the actor, parentKind is null — both doors", async ({
 		app,
 		asPerson,
@@ -494,7 +494,7 @@ describe('case 2 — create as:"memory"', () => {
 // stays refused, explicit `as:"memory"` or not.
 // ---------------------------------------------------------------------------
 
-describe("case 2b — a user-scoped document IN the tree is a private document, not a memory", () => {
+describe("a user-scoped document IN the tree is a private document, not a memory", () => {
 	test('widening it to team is a real scope change — as:"document", not forced back, no forcing no-op', async ({
 		app,
 		asPerson,
@@ -659,7 +659,7 @@ describe("case 2b — a user-scoped document IN the tree is a private document, 
 // Case 3 — an agent's owner sees its memory; a third person gets not_found.
 // ---------------------------------------------------------------------------
 
-describe("case 3 — an agent's memory is visible to its owner, not to a third person", () => {
+describe("an agent's memory is visible to its owner, not to a third person", () => {
 	test("owner opens it; a stranger gets not_found", async ({ db, eventBus }) => {
 		await seedTeam(db, "c3");
 		await seedHuman(db, "c3-owner");
@@ -704,7 +704,7 @@ describe("case 3 — an agent's memory is visible to its owner, not to a third p
 // Case 4 — as:"artifact" with no parent.
 // ---------------------------------------------------------------------------
 
-describe('case 4 — create as:"artifact" with no explicit parent', () => {
+describe('create as:"artifact" with no explicit parent', () => {
 	test("agent arm stamps the calling task; human arm (no calling task) is refused artifact_no_parent", async ({
 		app,
 		asPerson,
@@ -758,7 +758,7 @@ async function buildFourLevelTree(
 	return { r, c, m, m2, g };
 }
 
-describe("case 5 — a tree: ancestors root-first, ordered children, siblings excluding self", () => {
+describe("a tree: ancestors root-first, ordered children, siblings excluding self", () => {
 	test("both doors agree on the shape of an identically-built tree", async ({
 		app,
 		asPerson,
@@ -811,7 +811,7 @@ describe("case 5 — a tree: ancestors root-first, ordered children, siblings ex
 // document of a team they are not in, ancestors included.
 // ---------------------------------------------------------------------------
 
-describe("case 5b — a person reads a document of a team they are not in", () => {
+describe("a person reads a document of a team they are not in", () => {
 	test("open_document and search_documents both reach it, its team-B ancestor included", async ({
 		db,
 		eventBus,
@@ -878,7 +878,7 @@ describe("case 5b — a person reads a document of a team they are not in", () =
 // documents.
 // ---------------------------------------------------------------------------
 
-describe("case 6 — search_documents({inTree:true}) excludes artifacts and slotted documents", () => {
+describe("search_documents({inTree:true}) excludes artifacts and slotted documents", () => {
 	test("both doors", async ({ app, db, asPerson, eventBus }) => {
 		await seedTeam(db, "c6", asPerson);
 		await seedTaskWithThread(db, "c6-task-1", "c6");
@@ -932,7 +932,7 @@ describe("case 6 — search_documents({inTree:true}) excludes artifacts and slot
 // Case 7 — search_documents({as:"memory"}) returns only the caller's own.
 // ---------------------------------------------------------------------------
 
-describe('case 7 — search_documents({as:"memory"}) returns only the caller\'s own', () => {
+describe('search_documents({as:"memory"}) returns only the caller\'s own', () => {
 	test("both doors: never another actor's memory", async ({ app, asPerson, db, eventBus }) => {
 		await seedTeam(db, "c7", asPerson);
 		await seedHuman(db, "c7-other-human");
@@ -990,7 +990,7 @@ describe('case 7 — search_documents({as:"memory"}) returns only the caller\'s 
 // returns one row per subscription, in one query.
 // ---------------------------------------------------------------------------
 
-describe("case 8 — a batched parent.ids search returns one row per subscription", () => {
+describe("a batched parent.ids search returns one row per subscription", () => {
 	test("both doors: exactly the two prompts, one per subscription id", async ({
 		app,
 		asPerson,
@@ -1052,7 +1052,7 @@ describe("case 8 — a batched parent.ids search returns one row per subscriptio
 // this suite is not the place to re-walk the list.
 // ---------------------------------------------------------------------------
 
-describe("case 9 — an invariant refusal round-trips through both doors", () => {
+describe("an invariant refusal round-trips through both doors", () => {
 	test("a pure invariant refusal (title_required) reaches both doors with the same code", async ({
 		app,
 		asPerson,
@@ -1118,7 +1118,7 @@ describe("case 9 — an invariant refusal round-trips through both doors", () =>
 // proof the door check does not also block the system's own writes.
 // ---------------------------------------------------------------------------
 
-describe("case 9b — forbidden_parent_kind refuses client doors, not the internal path", () => {
+describe("forbidden_parent_kind refuses client doors, not the internal path", () => {
 	test("HTTP door and tool door both refuse a client-named agent parent", async ({
 		app,
 		asPerson,
@@ -1180,11 +1180,10 @@ describe("case 9b — forbidden_parent_kind refuses client doors, not the intern
 });
 
 // ---------------------------------------------------------------------------
-// Case 10 — the eight combined cases of §4.3 (the cascade family, case 1, is
-// its own describe block — case 14 below).
+// Combined scope/visibility cases (§4.3); cascade family is its own block below.
 // ---------------------------------------------------------------------------
 
-describe("case 10 — the combined cases", () => {
+describe("the combined cases", () => {
 	test("a move of a prompt document is refused before it ever reaches the scope-move rule", async ({
 		app,
 		asPerson,
@@ -1541,7 +1540,7 @@ describe("graduation — a task-parented artifact moves into the document tree v
 // Case 11 — every successful edit appends exactly one `changes` row.
 // ---------------------------------------------------------------------------
 
-describe("case 11 — every successful edit appends exactly one changes row; a failed edit appends none", () => {
+describe("every successful edit appends exactly one changes row; a failed edit appends none", () => {
 	test("both doors", async ({ app, db, asPerson, eventBus }) => {
 		await seedTeam(db, "c11", asPerson);
 		await seedAgent(db, "c11-agent");
@@ -1586,7 +1585,7 @@ describe("case 11 — every successful edit appends exactly one changes row; a f
 // an archive.
 // ---------------------------------------------------------------------------
 
-describe("case 12 — version bumps by exactly 1 on every successful edit, including an archive", () => {
+describe("version bumps by exactly 1 on every successful edit, including an archive", () => {
 	test("both doors", async ({ app, db, asPerson, eventBus }) => {
 		await seedTeam(db, "c12", asPerson);
 		await seedAgent(db, "c12-agent");
@@ -1623,7 +1622,7 @@ describe("case 12 — version bumps by exactly 1 on every successful edit, inclu
 // Case 13 — the default-scope derivation, all three arms.
 // ---------------------------------------------------------------------------
 
-describe("case 13 — default-scope derivation: actor's team, else the calling task's team, else factory", () => {
+describe("default-scope derivation: actor's team, else the calling task's team, else factory", () => {
 	test("an agent with a team gets team/teamId", async ({ db, eventBus }) => {
 		await seedTeam(db, "c13-team");
 		await seedAgent(db, "c13-teamed-agent", { teamId: "c13-team" });
@@ -1684,10 +1683,10 @@ describe("case 13 — default-scope derivation: actor's team, else the calling t
 });
 
 // ---------------------------------------------------------------------------
-// Case 14 — the cascade family (§4.3 case 1), six sub-cases.
+// The scope cascade family (§4.3), six sub-cases.
 // ---------------------------------------------------------------------------
 
-describe("case 14 — the scope cascade family", () => {
+describe("the scope cascade family", () => {
 	test("1a narrowing cascades: a factory child and a team grandchild — the child narrows, the grandchild is untouched", async ({
 		app,
 		asPerson,
@@ -1917,7 +1916,7 @@ describe("case 14 — the scope cascade family", () => {
 // Case 15 — open_document raises the read count and nothing else.
 // ---------------------------------------------------------------------------
 
-describe("case 15 — open_document raises the read count and nothing else", () => {
+describe("open_document raises the read count and nothing else", () => {
 	test("both doors: readCount to 2, lastReadAt moves, version/updatedAt/changes untouched; a refused open counts nothing", async ({
 		app,
 		asPerson,
@@ -2006,7 +2005,7 @@ describe("case 15 — open_document raises the read count and nothing else", () 
 // Case 16 — search raises nothing; an edit is never a read.
 // ---------------------------------------------------------------------------
 
-describe("case 16 — search_documents raises nothing; edit_document is never a read", () => {
+describe("search_documents raises nothing; edit_document is never a read", () => {
 	test("both doors", async ({ app, db, asPerson, eventBus }) => {
 		await seedTeam(db, "c16", asPerson);
 		await seedAgent(db, "c16-agent");
@@ -2055,7 +2054,7 @@ async function seedDocumentRow(
 	});
 }
 
-describe('case 17 — unusedSince and sort:"least_used"', () => {
+describe('unusedSince and sort:"least_used"', () => {
 	test("both doors: unusedSince excludes a document created yesterday, includes one older than the cutoff; least_used puts the never-used first", async ({
 		app,
 		asPerson,
@@ -2257,12 +2256,11 @@ describe("HTTP door — 422 problem lists", () => {
 });
 
 // ---------------------------------------------------------------------------
-// case 18 — the blocker: search_documents's `parent` filter must name
-// exactly one of `id`/`ids`, over HTTP with a real 422, not just a
-// problem-list shape.
+// search_documents's `parent` filter must name exactly one of `id`/`ids`,
+// over HTTP with a real 422, not just a problem-list shape.
 // ---------------------------------------------------------------------------
 
-describe("case 18 — search_documents({parent}) must name exactly one of id/ids", () => {
+describe("search_documents({parent}) must name exactly one of id/ids", () => {
 	test("both doors: {as:'artifact', parent:{kind:'task'}} with no id/ids is refused with 422 parent_needs_id and returns no rows — the legitimate {id} and {ids} shapes still find the artifact", async ({
 		app,
 		asPerson,

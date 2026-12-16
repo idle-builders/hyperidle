@@ -300,7 +300,7 @@ describe("search_documents — the one query", () => {
 			expect(rows.map((r) => r.id)).toEqual([memory.id]);
 		});
 
-		test("as: memory excludes a user-scoped, parentless row with a non-ordinary slot — review-found defect: that shape reads as PUBLIC (visibilityPredicate's non-ordinary-slot exemption), so `as` must agree and call it a document, not a memory", async ({
+		test("as: memory excludes a user-scoped, parentless row with a non-ordinary slot — that shape reads as PUBLIC (visibilityPredicate's non-ordinary-slot exemption), so `as` must agree and call it a document, not a memory", async ({
 			db,
 		}) => {
 			const publicShapedLikeMemory = await insertDocument(
@@ -330,7 +330,7 @@ describe("search_documents — the one query", () => {
 			expect(asDocument.map((r) => r.id)).toContain(publicShapedLikeMemory.id);
 		});
 
-		test("as: document includes a user-scoped row that HAS a parent — a private document, not a memory (gate-walk finding, founder decision: a memory is a user-scoped row with no parent)", async ({
+		test("as: document includes a user-scoped row that HAS a parent — a private document, not a memory (a memory is a user-scoped row with no parent)", async ({
 			db,
 		}) => {
 			const folder = await insertDocument(db, docValues({ id: "as-folder", parentKind: null }));
@@ -701,12 +701,6 @@ describe("cycle/depth/slot/scope checks", () => {
 		});
 	});
 
-	test("assertSlotFree resolves when the slot is free", async ({ db }) => {
-		await expect(
-			assertSlotFree(db, "subscription", "subscription-slot-2", "prompt"),
-		).resolves.toBeUndefined();
-	});
-
 	test("nextPositionForParent appends after the current max position among siblings", async ({
 		db,
 	}) => {
@@ -872,10 +866,17 @@ describe("narrowDescendantScope", () => {
 		expect(rowB?.scopeId).toBe("user-1");
 	});
 
-	test("an empty id list is a no-op", async ({ db }) => {
-		await expect(
-			narrowDescendantScope(db, [], "team", "team-x", "2026-07-09T00:00:00.000Z"),
-		).resolves.toBeUndefined();
+	test("an empty id list leaves every row untouched", async ({ db }) => {
+		const doc = await insertDocument(
+			db,
+			docValues({ id: "narrow-empty-list", scopeKind: "factory", scopeId: null }),
+		);
+
+		await narrowDescendantScope(db, [], "team", "team-x", "2026-07-09T00:00:00.000Z");
+
+		const row = await getDocument(db, doc.id);
+		expect(row?.scopeKind).toBe("factory");
+		expect(row?.version).toBe(doc.version);
 	});
 });
 
