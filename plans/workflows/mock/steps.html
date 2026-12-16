@@ -1,0 +1,147 @@
+<!doctype html>
+<html data-skin="paper" data-mode="light">
+<head>
+<meta charset="utf-8">
+<title>Workflow steps — mock</title>
+<link rel="stylesheet" href="../../../layers/core-ui/src/tokens.css">
+<link rel="stylesheet" href="../../../layers/core-ui/src/app.css">
+<style>
+	body { background: var(--canvas); color: var(--ink); font: var(--t-body); margin: 0; }
+	.page { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-7); padding: var(--sp-7); align-items: start; }
+	.label { font: var(--t-label); color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: var(--sp-3); }
+	h1 { font: var(--t-title); margin: 0 0 var(--sp-1); }
+	.when { color: var(--ink-2); margin: 0 0 var(--sp-5); }
+	.when b { color: var(--ink); font-weight: 600; }
+	.wf-who { display: inline-flex; align-items: center; min-height: 24px; padding: 0 var(--sp-2); border: var(--line-w) solid var(--line); border-radius: var(--r-sm); font: var(--t-label); color: var(--ink); background: var(--surface); white-space: nowrap; }
+	.wf-who--person { background: var(--sunk); }
+	.kind { font: var(--t-meta); color: var(--ink-3); }
+
+	/* A — a table: each row says where it goes next */
+	.steps-a { border: var(--line-w) solid var(--line); border-radius: var(--r); background: var(--surface); }
+	.row-a { display: grid; grid-template-columns: 28px 110px 1fr; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-top: var(--line-w) solid var(--line); align-items: start; }
+	.row-a:first-child { border-top: 0; }
+	.n { font: var(--t-data); color: var(--ink-3); padding-top: 3px; }
+	.then { display: block; margin-top: 4px; font: var(--t-meta); color: var(--ink-3); }
+	.then .back { color: var(--need); }
+	.add { margin-top: var(--sp-3); font: var(--t-label); color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+
+	/* B — a stack: a rail on the left draws the loops */
+	.steps-b { position: relative; padding-left: 64px; }
+	.card { position: relative; padding: var(--sp-3) var(--sp-4); margin-bottom: var(--sp-3); border: var(--line-w) solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--sh-1); }
+	.card .top { display: flex; gap: var(--sp-2); align-items: center; margin-bottom: 4px; }
+	.card .n { padding: 0; }
+	.card .wf-note { font: var(--t-meta); color: var(--ink-3); margin-top: 4px; }
+	.card .wf-note .back { color: var(--need); }
+	.rail { position: absolute; left: 0; top: 0; width: 64px; height: 100%; overflow: visible; }
+	.rail path { fill: none; stroke: var(--need); stroke-width: 1.5; }
+	.rail path.skip { stroke: var(--ink-3); stroke-dasharray: 3 3; }
+	.rail text { font: var(--t-meta); fill: var(--ink-3); }
+
+	/* the task page: which step it is on */
+	.strip { margin-top: var(--sp-7); grid-column: 1 / -1; }
+	.taskbox { display: grid; grid-template-columns: 1fr 300px; gap: var(--sp-6); }
+	.track { display: flex; gap: 0; list-style: none; padding: 0; margin: var(--sp-3) 0 0; }
+	.track li { flex: 1; padding: var(--sp-2) var(--sp-3); border: var(--line-w) solid var(--line); border-left-width: 0; font: var(--t-meta); color: var(--ink-3); background: var(--surface); }
+	.track li:first-child { border-left-width: var(--line-w); border-radius: var(--r-sm) 0 0 var(--r-sm); }
+	.track li:last-child { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+	.track li b { display: block; font: var(--t-label); color: var(--ink-2); }
+	.track li.done b { color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+	.track li.now { background: var(--accent-soft); border-color: var(--accent-edge); color: var(--ink-2); }
+	.track li.now b { color: var(--ink); }
+</style>
+</head>
+<body>
+<div class="page">
+
+	<!-- A -->
+	<section>
+		<div class="label">A · Table</div>
+		<h1>Ship a change</h1>
+		<p class="when">Starts when <b>a task in Product is started</b> · Product team</p>
+		<div class="steps-a">
+			<div class="row-a">
+				<span class="n">1</span>
+				<span><span class="wf-who">Claude</span><br><span class="kind">works</span></span>
+				<span>Build it, open a pull request.<span class="then">Then step 2</span></span>
+			</div>
+			<div class="row-a">
+				<span class="n">2</span>
+				<span><span class="wf-who">Codex</span><br><span class="kind">reviews</span></span>
+				<span>Review the pull request against the task's Done when.<span class="then"><span class="back">↺ Not yet → back to 1</span> · at most 5 rounds · Passes → 3</span></span>
+			</div>
+			<div class="row-a">
+				<span class="n">3</span>
+				<span><span class="wf-who who--person">Finn</span><br><span class="kind">reviews</span></span>
+				<span>Look at the result.<span class="then"><span class="back">↺ Changes → back to 1</span> · Approves → 4</span></span>
+			</div>
+			<div class="row-a">
+				<span class="n">4</span>
+				<span><span class="wf-who">Deployer</span><br><span class="kind">works</span></span>
+				<span>Merge and deliver.<span class="then">Skipped when the task has no pull request · Then done</span></span>
+			</div>
+		</div>
+		<button class="add" type="button">Add a step</button>
+	</section>
+
+	<!-- B -->
+	<section>
+		<div class="label">B · Stack with loop lines</div>
+		<h1>Ship a change</h1>
+		<p class="when">Starts when <b>a task in Product is started</b> · Product team</p>
+		<div class="steps-b">
+			<svg class="rail" aria-hidden="true"></svg>
+			<div class="card">
+				<div class="top"><span class="n">1</span><span class="wf-who">Claude</span><span class="kind">works</span></div>
+				Build it, open a pull request.
+			</div>
+			<div class="card">
+				<div class="top"><span class="n">2</span><span class="wf-who">Codex</span><span class="kind">reviews</span></div>
+				Review the pull request against the task's Done when.
+				<div class="wf-note"><span class="back">Not yet → back to 1</span>, at most 5 rounds</div>
+			</div>
+			<div class="card">
+				<div class="top"><span class="n">3</span><span class="wf-who who--person">Finn</span><span class="kind">reviews</span></div>
+				Look at the result.
+				<div class="wf-note"><span class="back">Changes → back to 1</span></div>
+			</div>
+			<div class="card">
+				<div class="top"><span class="n">4</span><span class="wf-who">Deployer</span><span class="kind">works</span></div>
+				Merge and deliver.
+				<div class="wf-note">Skipped when the task has no pull request</div>
+			</div>
+			<button class="add" type="button">Add a step</button>
+		</div>
+	</section>
+
+	<!-- task page strip -->
+	<section class="strip">
+		<div class="label">On the task page</div>
+		<div class="taskbox">
+			<div>
+				<h1>Trial dates normalised to UTC</h1>
+				<p class="when" style="margin:0">Workflow <b>Ship a change</b> · step 2 of 4 · Codex is reviewing, round 2</p>
+				<ol class="track">
+					<li class="done"><b>1 · Claude</b>works</li>
+					<li class="now"><b>2 · Codex</b>reviews · round 2</li>
+					<li><b>3 · Finn</b>reviews</li>
+					<li><b>4 · Deployer</b>works</li>
+				</ol>
+			</div>
+			<aside class="tbox">
+				<div class="tbox-head"><span class="tbox-name">Trial dates normalised to UTC</span><span class="tbox-state">Codex is reviewing</span></div>
+				<ul class="tbox-facts"><li>Workflow · Ship a change</li><li>Step 2 of 4 · round 2 of 5</li></ul>
+			</aside>
+		</div>
+	</section>
+</div>
+<script>
+const stack=document.querySelector('.steps-b'), svg=stack.querySelector('.rail'), cards=[...stack.querySelectorAll('.card')];
+const mid=c=>c.offsetTop+c.offsetHeight/2, ns='http://www.w3.org/2000/svg';
+const loop=(from,to,x,cls,label)=>{const a=mid(cards[from]),b=cards[to]===undefined?stack.querySelector('.add').offsetTop+10:mid(cards[to]);
+ const p=document.createElementNS(ns,'path');p.setAttribute('d',`M62 ${a} C ${x} ${a}, ${x} ${b}, 62 ${b}`);if(cls)p.setAttribute('class',cls);svg.appendChild(p);
+ if(label){const t=document.createElementNS(ns,'text');t.setAttribute('x',x-18);t.setAttribute('y',(a+b)/2);t.textContent=label;svg.appendChild(t);}
+ const h=document.createElementNS(ns,'path');h.setAttribute('d',`M56 ${b-4} L62 ${b} L56 ${b+4}`);if(cls)h.setAttribute('class',cls);svg.appendChild(h);};
+loop(1,0,34,'','≤5'); loop(2,0,14,''); loop(2,4,40,'skip');
+</script>
+</body>
+</html>
