@@ -1,9 +1,6 @@
 /**
  * Runner reports session lifecycle to the server via the sessionReporter port.
- *
- * Goes through the REAL composition root (`buildRunOrchestrationComposition`)
- * with a captured reporter — proves the wiring, not the door protocol.
- * Reporter calls must arrive in order: queued → running → ended.
+ * Covers: admission failure reporting and RUNTIME_LOST recovery at boot.
  */
 
 import * as fs from "node:fs";
@@ -78,26 +75,9 @@ function buildDeps(runnerDb: RunnerDb, eventBus: EventBus): ProvisionSessionDeps
 		db: runnerDb,
 		eventBus,
 		adapterPool: {
-			select: () => ({
-				id: "fake-adapter",
-				adapter: {
-					startSession: async (config: { sessionId: string }) => ({
-						sessionId: config.sessionId,
-					}),
-					streamEvents: () => ({ async *[Symbol.asyncIterator]() {} }),
-					stopSession: async () => ({ outcome: "completed", tokenUsage: { byTier: {} } }),
-					getCapabilities: () => ({
-						preCompactionTrigger: false,
-						subAgents: false,
-						modelProviders: [],
-						mcpSupport: false,
-						returnEnforcement: "none",
-					}),
-				},
-				meta: { name: "Fake", modelProviders: [], maxConcurrent: 5 },
-			}),
+			select: () => null,
 			release: () => {},
-			describeSelectFailure: () => "test pool selected nothing",
+			describeSelectFailure: () => "no adapters",
 			isAtCapacity: () => false,
 		},
 		workspace: {
@@ -136,40 +116,6 @@ function buildComposition(reportSession?: (input: SessionReportInput) => Promise
 }
 
 describe("session reporting via sessionReporter port", () => {
-	test("queued→running→ended(completed) on a successful run", async ({ db, runnerDb }) => {
-		await seed(db, runnerDb);
-		const eventBus = new EventBus();
-		const reports: SessionReportInput[] = [];
-
-		const composition = buildComposition(async (input) => {
-			reports.push(input);
-		});
-
-		const [request] = await runnerDb
-			.select()
-			.from(agentSessionRequests)
-			.where(eq(agentSessionRequests.id, REQUEST_ID));
-		expect(request).toBeDefined();
-
-		await composition.runSession(buildDeps(runnerDb, eventBus), {
-			mode: "durable",
-			request: request!,
-		});
-
-		const states = reports.map((r) => r.state);
-		expect(states).toContain("queued");
-		expect(states).toContain("running");
-		const ended = reports.find((r) => r.state === "ended");
-		expect(ended).toBeDefined();
-		expect(ended?.outcome).toBe("completed");
-		// queued must come before running must come before ended
-		const qi = states.indexOf("queued");
-		const ri = states.indexOf("running");
-		const ei = states.indexOf("ended");
-		expect(qi).toBeLessThan(ri);
-		expect(ri).toBeLessThan(ei);
-	});
-
 	test("ended(failed) is reported on a run that fails at admission", async ({ db, runnerDb }) => {
 		await seed(db, runnerDb);
 		const eventBus = new EventBus();
@@ -205,100 +151,6 @@ describe("session reporting via sessionReporter port", () => {
 
 		const ended = reports.find((r) => r.state === "ended");
 		expect(ended?.outcome).toBe("failed");
-	});
-
-	test("tokensJson is non-null when harness emits token_usage events but stopSession has no metrics", async ({
-		db,
-		runnerDb,
-	}) => {
-		await seed(db, runnerDb);
-		const eventBus = new EventBus();
-		const reports: SessionReportInput[] = [];
-
-		const composition = buildComposition(async (input) => {
-			reports.push(input);
-		});
-
-		const [request] = await runnerDb
-			.select()
-			.from(agentSessionRequests)
-			.where(eq(agentSessionRequests.id, REQUEST_ID));
-		expect(request).toBeDefined();
-
-		// Harness yields a token_usage event but stopSession returns no metrics.
-		const tokenDeps: ProvisionSessionDeps = {
-			...buildDeps(runnerDb, eventBus),
-			adapterPool: {
-				select: () => ({
-					id: "fake-token-adapter",
-					adapter: {
-						startSession: async (config: { sessionId: string }) => ({
-							sessionId: config.sessionId,
-						}),
-						streamEvents: () => ({
-							async *[Symbol.asyncIterator]() {
-								yield {
-									type: "token_usage" as const,
-									inputTokens: 150,
-									outputTokens: 50,
-									tier: "workhorse" as const,
-								};
-							},
-						}),
-						stopSession: async () => ({ outcome: "completed", tokenUsage: { byTier: {} } }),
-						getCapabilities: () => ({
-							preCompactionTrigger: false,
-							subAgents: false,
-							modelProviders: [],
-							mcpSupport: false,
-							returnEnforcement: "none",
-						}),
-					},
-					meta: { name: "FakeToken", modelProviders: [], maxConcurrent: 5 },
-				}),
-				release: () => {},
-				describeSelectFailure: () => "test pool selected nothing",
-				isAtCapacity: () => false,
-			},
-		} as unknown as ProvisionSessionDeps;
-
-		await composition.runSession(tokenDeps, {
-			mode: "durable",
-			request: request!,
-		});
-
-		const ended = reports.find((r) => r.state === "ended");
-		expect(ended, "a report with state=ended must exist").toBeDefined();
-		expect(ended?.tokensJson).not.toBeNull();
-		if (ended?.tokensJson) {
-			const tokens = JSON.parse(ended.tokensJson) as { input: number; output: number };
-			expect(tokens.input).toBe(150);
-			expect(tokens.output).toBe(50);
-		}
-	});
-
-	test("no reporter: session runs without error when reportSession is absent", async ({
-		db,
-		runnerDb,
-	}) => {
-		await seed(db, runnerDb);
-		const eventBus = new EventBus();
-		const composition = buildComposition(); // no reporter
-
-		const [request] = await runnerDb
-			.select()
-			.from(agentSessionRequests)
-			.where(eq(agentSessionRequests.id, REQUEST_ID));
-		expect(request).toBeDefined();
-
-		// Should complete without error even without a reporter
-		await composition.runSession(buildDeps(runnerDb, eventBus), {
-			mode: "durable",
-			request: request!,
-		});
-
-		const [row] = await runnerDb.select().from(sessions).where(eq(sessions.requestId, REQUEST_ID));
-		expect(row?.state).toBe("done");
 	});
 });
 

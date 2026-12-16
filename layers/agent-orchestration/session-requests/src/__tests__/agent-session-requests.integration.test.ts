@@ -1,12 +1,7 @@
 /**
- * This test only needs `{ db }` (no `{ app }`), so it uses
- * `@hyperidle/db/test-fixtures`'s `{ db }`-only fixture.
- *
- * `markRequestRunning` takes a `MarkRequestRunningDeps` param (the
- * `SessionRequestsTriggerHistoryWriter` port, `ports.ts`) — this test
- * supplies a no-op fake (it asserts on `agent_session_requests`'
- * status/session-id transition only, never on `trigger_resolution_history`,
- * which this test never seeds a row for).
+ * Session request repository operations: claim, transition, cancel, registry.
+ * Uses the db-only fixture; markRequestRunning's history-writer port is a no-op
+ * stub (assertions are on agent_session_requests status/session-id only).
  */
 
 import { type HyperIdleDb, tasks, teams, threads, users } from "@hyperidle/db";
@@ -441,7 +436,7 @@ describe("agent session request repository", () => {
 		expect(await sessionRunRegistry.abort("registry-session", "stop")).toBe(false);
 	});
 
-	test("cancelAllPendingForAgent cancels both pending and claimed rows, leaves others untouched (S7)", async ({
+	test("cancelAllPendingForAgent cancels both pending and claimed rows, leaves others untouched", async ({
 		db,
 		runnerDb,
 	}) => {
