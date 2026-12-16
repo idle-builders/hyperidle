@@ -455,7 +455,15 @@ async function fetchAgentSpacePath(
 	}
 }
 
-function registerFolderHandlers(deps: { serverUrl: string; credentialsPath: string }): void {
+function registerFolderHandlers(
+	deps:
+		| { serverUrl: string; credentialsPath: string; personKey?: undefined }
+		| { serverUrl: string; personKey: string; credentialsPath?: undefined },
+): void {
+	// @lore: Local mode has no credentials.json (the apiKey IS the person's key); shared mode reads credentials.json set at sign-in.
+	const resolveKey = (): string =>
+		deps.personKey ?? readPersonKey(deps.credentialsPath ?? "") ?? "";
+
 	ipcMain.handle("folder:pick", async (): Promise<string | null> => {
 		const result = await dialog.showOpenDialog({
 			properties: ["openDirectory"],
@@ -466,8 +474,7 @@ function registerFolderHandlers(deps: { serverUrl: string; credentialsPath: stri
 	});
 
 	ipcMain.handle("folder:list", async (_event: unknown, agentId: string): Promise<FolderInfo[]> => {
-		const personKey = readPersonKey(deps.credentialsPath) ?? "";
-		const spacePath = await fetchAgentSpacePath(deps.serverUrl, personKey, agentId);
+		const spacePath = await fetchAgentSpacePath(deps.serverUrl, resolveKey(), agentId);
 		if (!spacePath) return [];
 		return listFolderEntries(spacePath);
 	});
@@ -480,8 +487,7 @@ function registerFolderHandlers(deps: { serverUrl: string; credentialsPath: stri
 			folderPath: string,
 			name?: string,
 		): Promise<{ ok: boolean; code?: string }> => {
-			const personKey = readPersonKey(deps.credentialsPath) ?? "";
-			const spacePath = await fetchAgentSpacePath(deps.serverUrl, personKey, agentId);
+			const spacePath = await fetchAgentSpacePath(deps.serverUrl, resolveKey(), agentId);
 			if (!spacePath) return { ok: false, code: "AGENT_NOT_FOUND" };
 			return addFolderEntry(spacePath, folderPath, name);
 		},
@@ -494,8 +500,7 @@ function registerFolderHandlers(deps: { serverUrl: string; credentialsPath: stri
 			agentId: string,
 			folderName: string,
 		): Promise<{ ok: boolean; code?: string }> => {
-			const personKey = readPersonKey(deps.credentialsPath) ?? "";
-			const spacePath = await fetchAgentSpacePath(deps.serverUrl, personKey, agentId);
+			const spacePath = await fetchAgentSpacePath(deps.serverUrl, resolveKey(), agentId);
 			if (!spacePath) return { ok: false, code: "AGENT_NOT_FOUND" };
 			return removeFolderEntry(spacePath, folderName);
 		},
@@ -955,7 +960,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	registerCommonIpcHandlers(ctx);
 	registerFolderHandlers({
 		serverUrl: `http://127.0.0.1:${port}`,
-		credentialsPath: ctx.credentialsPath,
+		personKey: apiKey,
 	});
 
 	const menuTemplate = buildAppMenuTemplate({
