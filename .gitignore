@@ -101,3 +101,4 @@ tools/trace/graph.json
 GATES.txt
 hyperidle-pg-runner/
 runner-pg/
+hyperidle-pg-backup-*
