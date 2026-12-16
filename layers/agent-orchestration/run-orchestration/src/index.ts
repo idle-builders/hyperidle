@@ -74,8 +74,10 @@ export { SANDBOX_SCAFFOLDING_PATHS } from "./scaffolding-paths.js";
 // -- `sessions`: this Service owns the table, so these are its only doors --
 export {
 	endSessionByCas,
+	findResumableSessionForThread,
 	findSessionById,
 	listSessions,
+	type ResumableSessionInfo,
 	type SessionSearchFilter,
 	stopSessionRun,
 	writeSessionNotes,

@@ -53,6 +53,12 @@ The runner classifies failures and applies the matching retry policy.
 
 Each scope sends at most one desktop notice per pause episode.
 
+## Thread continuation
+
+When a plain message arrives for an agent in a thread and no live run is accepting it, the runner looks for the most recent `done` session the agent ran in that thread. If that session has a harness session id and a sandbox snapshot, the runner resumes it rather than starting cold: the message text is delivered into the harness session and the sandbox is restored, so the agent continues from where it last stopped. If no resumable session is found, a fresh thread turn starts instead.
+
+The resumed session keeps its original task id and sandbox path. The harness adapter's `resumeSession` method delivers the message; adapters that do not implement `resumeSession` receive it as the opening instruction of a fresh session.
+
 ## Lifecycle source
 
 Source: `layers/agent-orchestration/run-orchestration/src/`. The server session record lives in `layers/core-api/session/src/`.

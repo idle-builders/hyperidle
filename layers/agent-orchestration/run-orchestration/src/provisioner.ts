@@ -30,7 +30,7 @@ import {
 	type ToolResult,
 } from "@hyperidle/harness-protocol";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
-import { and, desc, eq, isNotNull, isNull, like, ne, or } from "drizzle-orm";
+import { and, eq, isNull, ne, or } from "drizzle-orm";
 import { readAgentRunConfig } from "./agent-run-config-store.js";
 import { deriveWorkingFolder, ensureAgentSpace } from "./agent-space.js";
 import {
@@ -931,15 +931,6 @@ interface AdmittedSession {
 	 * Trusted paths from space-folder mounts in Phase 4.5.
 	 */
 	readonly trustedPaths: string[];
-	/**
-	 * When set, the session must resume the cursor-agent chat instead of starting
-	 * fresh. The sandbox was already adopted in Phase 4 for the matching cwd.
-	 */
-	// @lore: cursor-handover — cursor-agent deliver is unsupported; held message queued as thread_turn; next run resumes the same chat via this handover
-	readonly harnessHandover?: {
-		readonly harnessSessionId: string;
-		readonly message: string;
-	};
 }
 
 /**
@@ -1039,50 +1030,6 @@ async function prepareSession(
 		toolName("create_task"),
 	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}`;
 
-	// ── Phase 3.5: resolve cursor-agent handover.
-	// When cursor-agent deliver is unsupported, the held message is queued as a
-	// new thread_turn. On that next run, adopt the original sandbox so md5(cwd)
-	// matches, then resume that chat with the held message as the next turn.
-	let resolvedHandover:
-		| { harnessSessionId: string; sandboxPath: string; message: string }
-		| undefined;
-	if (
-		runConfig.harnessType === "cursor-agent" &&
-		!params.resume &&
-		params.callingThreadId &&
-		params.transcript &&
-		params.transcript.length > 0
-	) {
-		const lastUserMsg = [...params.transcript].reverse().find((m) => m.role === "user");
-		if (lastUserMsg) {
-			const targetThreadId = params.callingThreadId;
-			const [prevSession] = await db
-				.select({
-					harnessSessionId: sessions.harnessSessionId,
-					sandboxSnapshot: sessions.sandboxSnapshot,
-				})
-				.from(sessions)
-				.where(
-					and(
-						eq(sessions.agentId, params.agentId),
-						eq(sessions.state, "done"),
-						isNotNull(sessions.harnessSessionId),
-						isNotNull(sessions.sandboxSnapshot),
-						like(sessions.sourceCorrelationJson, `%"threadId":"${targetThreadId}"%`),
-					),
-				)
-				.orderBy(desc(sessions.startedAt))
-				.limit(1);
-			if (prevSession?.harnessSessionId && prevSession.sandboxSnapshot) {
-				resolvedHandover = {
-					harnessSessionId: prevSession.harnessSessionId,
-					sandboxPath: prevSession.sandboxSnapshot,
-					message: lastUserMsg.content,
-				};
-			}
-		}
-	}
-
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
 	// context assembly → start watcher. If any step throws here, the session
 	// row/harness never fully launched.
@@ -1108,7 +1055,7 @@ async function prepareSession(
 		callingThreadId: params.callingThreadId,
 		...(params.contextBundle?.kind === "thread" ? { conversationRunId: params.agentId } : {}),
 		subscriptionId,
-		resumeSandboxPath: params.resume?.sandboxPath ?? resolvedHandover?.sandboxPath,
+		resumeSandboxPath: params.resume?.sandboxPath,
 	});
 
 	// One live session per agent per working folder: two turns in one place would clash.
@@ -1269,14 +1216,6 @@ async function prepareSession(
 		selectedAdapter,
 		harness,
 		trustedPaths,
-		...(resolvedHandover
-			? {
-					harnessHandover: {
-						harnessSessionId: resolvedHandover.harnessSessionId,
-						message: resolvedHandover.message,
-					},
-				}
-			: {}),
 	};
 }
 
@@ -1768,17 +1707,12 @@ async function runAdmittedSession(
 						...resumeConfig,
 					},
 				);
-			} else if (admitted.harnessHandover?.harnessSessionId && harness.resumeSession) {
-				// @lore: cursor-handover-resume — held user message as next turn in same chat; Phase 4 adopted the original sandbox so md5(cwd) matches; not a verdict
-				harnessHandle = await harness.resumeSession(
-					admitted.harnessHandover.harnessSessionId,
-					admitted.harnessHandover.message,
-					{
-						...resumeConfig,
-					},
-				);
 			} else {
-				harnessHandle = await harness.startSession(sessionStartConfig as SessionConfig);
+				// @lore: resume-fallback — when adapter lacks resumeSession, deliver the message as the opening instruction of a fresh session so the agent still receives it
+				const startConfig = params.resume
+					? { ...sessionStartConfig, instruction: buildVerdictMessage(params.resume) }
+					: sessionStartConfig;
+				harnessHandle = await harness.startSession(startConfig as SessionConfig);
 			}
 			// @lore: immediate harnessSessionId write — verdicts can arrive before a new or resumed process ends
 			const immediateNativeId = harness.getNativeSessionId?.(harnessHandle);

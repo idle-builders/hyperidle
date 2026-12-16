@@ -20,6 +20,7 @@ import {
 	buildVerdictMessage,
 	endRunForHandoff,
 	extractCallingThreadId,
+	findResumableSessionForThread,
 	listSessions,
 	readAgentRunConfig,
 	recordReviewVerdict,
@@ -242,7 +243,7 @@ function messageOf(row: InboxRowView): {
 	};
 }
 
-/** A message for the agent: into its live run in that thread, or a new turn. */
+/** A message for the agent: into its live run in that thread, or resume the last run, or a new turn. */
 async function actOnMessage(
 	deps: InboxWorkDeps,
 	agent: HeldAgent,
@@ -267,6 +268,43 @@ async function actOnMessage(
 	// Wait until the thread's last turn is over before queuing a new one, so the row stays
 	// unread if the agent moves to another runner before the run starts.
 	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
+	// If the last finished session in this thread has a harness id and sandbox, resume it
+	// rather than starting a cold new turn — the agent continues where it left off.
+	if (message.type === "plain" && typeof text === "string") {
+		const resumable = await findResumableSessionForThread(deps.db, me.id, threadId);
+		if (resumable) {
+			const sender = thread.members.find((m) => m.id === senderId)?.name ?? senderId;
+			const agentConfig = await agentConfigOf(deps, agent);
+			const teamId = me.teams[0]?.id;
+			await queue(
+				deps,
+				{
+					defaultAgentId: me.id,
+					sourceKind: "assistant",
+					sourceId: message.id,
+					streamId: `thread:${threadId}`,
+					...(me.run && teamId ? { teamId } : {}),
+					userId: senderId,
+					sourceCorrelation: { threadId, messageId: message.id, userId: senderId, agentId: me.id },
+					callingThreadId: threadId,
+					agentConfig,
+					resume: {
+						sessionId: resumable.id,
+						harnessSessionId: resumable.harnessSessionId,
+						sandboxPath: resumable.sandboxPath,
+						threadId,
+						agentId: me.id,
+						...(resumable.taskId ? { taskId: resumable.taskId } : {}),
+						agentConfig,
+						decision: "answer",
+						answer: { text: `${sender} wrote in the conversation: ${text}` },
+					},
+				},
+				row,
+			);
+			return;
+		}
+	}
 	await queueThreadTurn(deps, agent, row, thread, message.id, senderId);
 }
 

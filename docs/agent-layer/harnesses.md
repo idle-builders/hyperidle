@@ -72,7 +72,20 @@ Auth: `native_cli_login` → `cursor-agent login`. Discovery: `cursor-agent --ve
 
 **MCP delivery:** `writeCliMcpConfig({ dialect: "cursor-json" })`.
 
-**Return enforcement:** `none`. The runner checks the return when the process exits. An answer goes to the Cursor conversation by resuming its saved ID. See [Return gate](./return-gate.md).
+**Return enforcement:** `none`. The runner checks the return when the process exits. See [Return gate](./return-gate.md).
+
+## Session resumption
+
+When a message arrives for an agent in a thread and no live run is accepting it, the provisioner looks for a finished session in that thread with a harness session id and sandbox. If found, it calls `resumeSession` on the adapter, delivering the message into the existing harness session and restoring the sandbox. Adapters that do not implement `resumeSession` receive the message as the opening instruction of a fresh session instead.
+
+All four harnesses implement `resumeSession`:
+
+| Harness | How |
+|---|---|
+| `claude-code` | `claude -p <msg> --resume <session-uuid>` |
+| `codex` | `thread/resume` JSON-RPC in a new app-server instance with the existing thread id |
+| `opencode` | Reconnects to the existing session via the serve API (`openSession`) or `opencode run --session <id>` |
+| `cursor-agent` | `cursor-agent -p <msg> --resume <chat-id> --force` |
 
 ## Bring your own key
 

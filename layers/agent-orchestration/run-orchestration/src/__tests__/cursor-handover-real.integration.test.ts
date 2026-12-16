@@ -1,23 +1,13 @@
 /**
- * cursor-agent hold-and-handover — real-binary proof.
+ * cursor-agent continues via general resume — real-binary proof.
  *
  * LOCAL-ONLY LANE: needs real cursor-agent binary and LLM credentials.
  * Never a GitHub Actions job.
  *
- * Turn 1 starts a fresh cursor session and plants a task ID (codeword) in
- * the conversation. Phase 3.5 finds no prior "done" session, so startSession
- * runs normally.
- *
- * Turn 2 is admitted with the same callingThreadId and a held user message
- * as the last transcript entry. Phase 3.5 queries for the prior "done" session
- * via sourceCorrelationJson LIKE, resolves the handover, and Phase 4 adopts
- * the original sandbox path. Phase 9 calls resumeSession with the held message
- * (not "proceed").
- *
- * Asserts:
- *   admitted2.harnessHandover.harnessSessionId === chatId from turn 1
- *   admitted2.harnessHandover.message === held message text (not "proceed")
- *   sess2.harnessSessionId === chatId from turn 1 (resume keeps same id)
+ * Turn 1 starts a fresh cursor session and plants a task ID in the conversation.
+ * Turn 2 passes params.resume with the same harnessSessionId — the provisioner
+ * calls resumeSession, the cursor chat continues, and the agent can recall the
+ * task ID from turn 1.
  *
  * @lore: codeword framing — "Task ID" framing avoids security-heuristic refusals that block codeword exchanges
  */
@@ -45,32 +35,31 @@ import {
 } from "../__testing__/test-fixtures.js";
 import { createProvisioner } from "../provisioner.js";
 
-// Non-guessable task ID — keeps the probe semantically neutral vs "codeword".
 const TASK_ID = "KESTREL-4829";
 const PHASE1_PROMPT = `The task ID for this session is ${TASK_ID}. Acknowledge with PHASE1_OK.`;
 const PHASE2_PROMPT = `What task ID was assigned at the start of this conversation? Reply with just the task ID.`;
 
-describe("cursor-agent handover — real binary", () => {
+describe("cursor-agent resume — real binary", () => {
 	requireHarness("cursor-agent");
 
 	afterEach(() => {
 		stopAllLiveHarnessSessions();
 	});
 
-	test("turn 2 resumes the same cursor chat with the held message, not 'proceed'", async ({
+	test("turn 2 resumes the same cursor chat via params.resume and recalls prior context", async ({
 		db,
 		runnerDb,
 	}) => {
 		await requireHarnessAuthed("cursor-agent");
 
-		const agentId = "handover-real-1";
-		const threadId = "handover-real-thread-1";
+		const agentId = "resume-real-cursor-1";
+		const threadId = "resume-real-cursor-thread-1";
 		const model = HARNESS_TEST_MODELS["cursor-agent"].model;
 
 		await (db as HyperIdleDb).insert(users).values({
 			id: agentId,
 			kind: "ai",
-			name: "Handover Test Agent",
+			name: "Resume Real Cursor Agent",
 			role: "builder",
 			status: "active",
 			createdAt: new Date().toISOString(),
@@ -82,7 +71,7 @@ describe("cursor-agent handover — real binary", () => {
 		});
 
 		const pool = await createLocalAdapterPool();
-		const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "handover-base-"));
+		const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-resume-base-"));
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", baseDir);
 
 		try {
@@ -112,8 +101,6 @@ describe("cursor-agent handover — real binary", () => {
 				agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null },
 				callingThreadId: threadId,
 				transcript: [{ role: "user", content: PHASE1_PROMPT }],
-				// requestContext needed so the session row gets sourceCorrelationJson populated,
-				// which Phase 3.5 queries via LIKE '%"threadId":"<id>"%'.
 				requestContext: {
 					requestId: "turn1-req",
 					sourceKind: "assistant",
@@ -123,16 +110,14 @@ describe("cursor-agent handover — real binary", () => {
 			};
 
 			const admitted1 = await provisioner.admit(deps, turn1Params);
-			expect(
-				admitted1.harnessHandover,
-				"turn 1 must have no handover — no prior done session exists",
-			).toBeUndefined();
 			await provisioner.run(deps, turn1Params, admitted1);
 
 			// Read session 1 row from DB.
 			const [sess1] = await runnerDb
 				.select({
+					id: sessions.id,
 					harnessSessionId: sessions.harnessSessionId,
+					sandboxSnapshot: sessions.sandboxSnapshot,
 					state: sessions.state,
 				})
 				.from(sessions)
@@ -144,43 +129,34 @@ describe("cursor-agent handover — real binary", () => {
 				sess1?.harnessSessionId,
 				"turn 1 must capture a harnessSessionId for cursor-agent",
 			).toBeTruthy();
+			expect(sess1?.sandboxSnapshot, "turn 1 must have a sandboxSnapshot").toBeTruthy();
 			expect(sess1?.state, "turn 1 session must end in 'done' state").toBe("done");
 			const chatId1 = sess1?.harnessSessionId ?? "";
-			expect(chatId1.length, "cursor chat id must be non-empty").toBeGreaterThan(0);
+			const sandboxPath = sess1?.sandboxSnapshot ?? "";
 
-			// ── Turn 2: held user message via same threadId ────────────────────
-			// Phase 3.5 must find the prior "done" session by threadId LIKE query
-			// and resolve a handover to the same cursor chat.
+			// ── Turn 2: resume the same cursor chat via params.resume ──────────────────────────
 			const turn2Params: ProvisionSessionParams = {
 				taskId: null,
 				agentId,
 				productId: "task-free",
 				agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null },
 				callingThreadId: threadId,
-				// Transcript has the held message as the last user turn.
-				transcript: [
-					{ role: "user", content: PHASE1_PROMPT },
-					{ role: "assistant", content: "PHASE1_OK" },
-					{ role: "user", content: PHASE2_PROMPT },
-				],
+				resume: {
+					sessionId: sess1?.id ?? "unknown",
+					harnessSessionId: chatId1,
+					sandboxPath,
+					threadId,
+					agentId,
+					decision: "answer",
+					answer: { text: `A user wrote in the conversation: ${PHASE2_PROMPT}` },
+				},
 			};
 
 			const admitted2 = await provisioner.admit(deps, turn2Params);
-
-			// Core assertions: handover must point at the same chat with the held message.
-			expect(
-				admitted2.harnessHandover?.harnessSessionId,
-				"Phase 3.5 must resolve the handover to the same cursor chat id as turn 1",
-			).toBe(chatId1);
-			expect(
-				admitted2.harnessHandover?.message,
-				"handover message must be the held user message, not the 'proceed' default",
-			).toBe(PHASE2_PROMPT);
-
 			await provisioner.run(deps, turn2Params, admitted2);
 
 			// After Phase 10 drain, the native id written back is chatId1
-			// (resumeSession carries the same id through; cli-harness-adapter.ts line 1240).
+			// (resumeSession keeps the same id).
 			const [sess2] = await runnerDb
 				.select({ harnessSessionId: sessions.harnessSessionId })
 				.from(sessions)

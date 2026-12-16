@@ -1,10 +1,10 @@
 /**
- * When a user sends a message to a thread where cursor-agent ran before,
- * the provisioner must resume the same cursor chat instead of starting fresh.
+ * Agent resume via params.resume — the general path all harnesses use.
  *
- * cursor-agent keys its chat by md5(cwd). A new directory loses all context
- * and exits 0 silently. The fix: adopt the original sandbox, call resumeSession
- * with the held message as the next turn.
+ * When params.resume is set with a harnessSessionId and the adapter has
+ * resumeSession, the provisioner calls resumeSession (not startSession).
+ * When the adapter lacks resumeSession, the verdict message goes to startSession
+ * as the opening instruction so the agent still receives it (AC#3).
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -23,7 +23,7 @@ import {
 } from "../__testing__/test-fixtures.js";
 import { createProvisioner } from "../provisioner.js";
 
-function makeCursorAdapter(): FakeHarnessAdapter & {
+function makeAdapterWithResume(): FakeHarnessAdapter & {
 	resumeSession: ReturnType<typeof vi.fn>;
 	startSession: ReturnType<typeof vi.fn>;
 } {
@@ -58,18 +58,51 @@ function makeCursorAdapter(): FakeHarnessAdapter & {
 	};
 }
 
-async function seedAgent(db: HyperIdleDb, runnerDb: RunnerDb, agentId: string): Promise<void> {
+function makeAdapterWithoutResume(): FakeHarnessAdapter & {
+	startSession: ReturnType<typeof vi.fn>;
+	resumeSession?: undefined;
+} {
+	const startSession = vi.fn(async (config: { sessionId: string }) => ({
+		sessionId: config.sessionId,
+	}));
+	return {
+		startSession,
+		streamEvents: () => ({
+			async *[Symbol.asyncIterator]() {
+				/* empty — drain completes immediately */
+			},
+		}),
+		stopSession: async () => ({
+			outcome: "completed" as const,
+			tokenUsage: { byTier: {} },
+		}),
+		getCapabilities: () => ({
+			preCompactionTrigger: false,
+			subAgents: false,
+			modelProviders: [],
+			mcpSupport: false,
+			returnEnforcement: "none" as const,
+		}),
+	} as FakeHarnessAdapter & { startSession: ReturnType<typeof vi.fn>; resumeSession?: undefined };
+}
+
+async function seedAgent(
+	db: HyperIdleDb,
+	runnerDb: RunnerDb,
+	agentId: string,
+	harnessType = "cursor-agent",
+): Promise<void> {
 	await db.insert(users).values({
 		id: agentId,
 		kind: "ai",
-		name: "Cursor Agent",
+		name: "Resume Test Agent",
 		role: "builder",
 		status: "active",
 		createdAt: new Date().toISOString(),
 	});
 	await runnerDb.insert(agentRunConfig).values({
 		agentUserId: agentId,
-		harnessType: "cursor-agent",
+		harnessType,
 	});
 }
 
@@ -83,10 +116,10 @@ function makeDeps(
 		eventBus: new EventBus(),
 		adapterPool: {
 			select: () => ({
-				id: "cursor-pool-entry",
+				id: "test-pool-entry",
 				adapter,
 				meta: {
-					name: "cursor-agent",
+					name: adapterType,
 					type: adapterType,
 					modelProviders: [],
 					maxConcurrent: 5,
@@ -99,13 +132,15 @@ function makeDeps(
 	};
 }
 
-describe("cursor-agent hold-and-handover", () => {
+describe("agent resume — general path", () => {
 	const sandboxDirs: string[] = [];
+
 	beforeEach(() => {
-		const spacesDir = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-spaces-"));
+		const spacesDir = fs.mkdtempSync(path.join(os.tmpdir(), "resume-spaces-"));
 		sandboxDirs.push(spacesDir);
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", spacesDir);
 	});
+
 	afterEach(() => {
 		vi.unstubAllEnvs();
 		for (const dir of sandboxDirs.splice(0)) {
@@ -113,36 +148,28 @@ describe("cursor-agent hold-and-handover", () => {
 		}
 	});
 
-	test("adopts the prior sandbox and calls resumeSession with the held user message", async ({
+	test("calls resumeSession when params.resume carries a harnessSessionId and adapter supports it", async ({
 		db,
 		runnerDb,
 	}) => {
-		const agentId = "cursor-handover-agent-1";
-		const threadId = "cursor-handover-thread-1";
-		const prevSandbox = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-prev-"));
-		sandboxDirs.push(prevSandbox);
-
+		const agentId = "resume-agent-1";
 		await seedAgent(db, runnerDb, agentId);
 
+		const prevSandbox = fs.mkdtempSync(path.join(os.tmpdir(), "resume-prev-"));
+		sandboxDirs.push(prevSandbox);
 		await runnerDb.insert(sessions).values({
-			id: "cursor-prev-session-1",
+			id: "resume-prev-session-1",
 			agentId,
 			modelTier: "fast",
 			startedAt: new Date(Date.now() - 60_000).toISOString(),
 			state: "done",
 			sandboxSnapshot: prevSandbox,
-			harnessSessionId: "cursor-chat-uuid-abc",
+			harnessSessionId: "native-session-abc",
 			sourceKind: "assistant",
-			sourceId: "msg-seed-1",
-			sourceCorrelationJson: JSON.stringify({
-				threadId,
-				messageId: "msg-seed-1",
-				userId: "u1",
-				agentId,
-			}),
+			sourceId: "msg-prev-1",
 		});
 
-		const adapter = makeCursorAdapter();
+		const adapter = makeAdapterWithResume();
 		const deps = makeDeps(runnerDb, adapter);
 
 		const params: ProvisionSessionParams = {
@@ -150,37 +177,51 @@ describe("cursor-agent hold-and-handover", () => {
 			agentId,
 			productId: "task-free",
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null },
-			callingThreadId: threadId,
-			transcript: [
-				{ role: "assistant", content: "I did the first task." },
-				{ role: "user", content: "CODEWORD-HANDOVER-TEST" },
-			],
+			resume: {
+				sessionId: "resume-prev-session-1",
+				harnessSessionId: "native-session-abc",
+				sandboxPath: prevSandbox,
+				threadId: "thread-1",
+				agentId,
+				decision: "answer",
+				answer: { text: "Alice wrote in the conversation: hello" },
+			},
 		};
 
 		const provisioner = createProvisioner(buildRunningHarnessPorts());
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);
 
-		// resumeSession must receive the held user message (last user turn in transcript).
 		expect(adapter.resumeSession).toHaveBeenCalledWith(
-			"cursor-chat-uuid-abc",
-			"CODEWORD-HANDOVER-TEST",
+			"native-session-abc",
+			expect.stringContaining("Alice wrote in the conversation: hello"),
 			expect.objectContaining({ sandboxPath: prevSandbox }),
 		);
 		expect(adapter.startSession).not.toHaveBeenCalled();
 	});
 
-	test("spawns a fresh sandbox when no prior cursor session exists for the thread", async ({
+	test("calls startSession with verdict as instruction when adapter lacks resumeSession (AC#3)", async ({
 		db,
 		runnerDb,
 	}) => {
-		const agentId = "cursor-handover-agent-2";
-		const threadId = "cursor-handover-thread-2";
-
+		const agentId = "resume-agent-2";
 		await seedAgent(db, runnerDb, agentId);
-		// No prior session for this thread.
 
-		const adapter = makeCursorAdapter();
+		const prevSandbox = fs.mkdtempSync(path.join(os.tmpdir(), "resume-prev2-"));
+		sandboxDirs.push(prevSandbox);
+		await runnerDb.insert(sessions).values({
+			id: "resume-prev-session-2",
+			agentId,
+			modelTier: "fast",
+			startedAt: new Date(Date.now() - 60_000).toISOString(),
+			state: "done",
+			sandboxSnapshot: prevSandbox,
+			harnessSessionId: "native-session-def",
+			sourceKind: "assistant",
+			sourceId: "msg-prev-2",
+		});
+
+		const adapter = makeAdapterWithoutResume();
 		const deps = makeDeps(runnerDb, adapter);
 
 		const params: ProvisionSessionParams = {
@@ -188,7 +229,42 @@ describe("cursor-agent hold-and-handover", () => {
 			agentId,
 			productId: "task-free",
 			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null },
-			callingThreadId: threadId,
+			resume: {
+				sessionId: "resume-prev-session-2",
+				harnessSessionId: "native-session-def",
+				sandboxPath: prevSandbox,
+				threadId: "thread-2",
+				agentId,
+				decision: "answer",
+				answer: { text: "Bob wrote in the conversation: proceed" },
+			},
+		};
+
+		const provisioner = createProvisioner(buildRunningHarnessPorts());
+		const admitted = await provisioner.admit(deps, params);
+		await provisioner.run(deps, params, admitted);
+
+		// Fresh session but verdict message delivered as instruction.
+		expect(adapter.startSession).toHaveBeenCalledWith(
+			expect.objectContaining({
+				instruction: expect.stringContaining("Bob wrote in the conversation: proceed"),
+			}),
+		);
+	});
+
+	test("calls startSession normally when params.resume is absent", async ({ db, runnerDb }) => {
+		const agentId = "resume-agent-3";
+		await seedAgent(db, runnerDb, agentId);
+
+		const adapter = makeAdapterWithResume();
+		const deps = makeDeps(runnerDb, adapter);
+
+		const params: ProvisionSessionParams = {
+			taskId: null,
+			agentId,
+			productId: "task-free",
+			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null },
+			callingThreadId: "thread-no-resume",
 			transcript: [{ role: "user", content: "first message" }],
 		};
 

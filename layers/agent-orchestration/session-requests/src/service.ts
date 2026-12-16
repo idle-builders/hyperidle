@@ -570,11 +570,12 @@ function queueRunInternal(
 		promptMode: PROMPT_MODE_BY_SOURCE[baked.sourceKind],
 		idempotencyKey,
 		sourceCorrelation: baked.sourceCorrelation,
-		// baked transcript/contextBundle/agentConfig/callingThreadId ride payloadJson onto the created AgentSessionRequest; model override is NOT baked (dispatch reads it live from agent_run_config)
+		// baked transcript/contextBundle/agentConfig/callingThreadId/resume ride payloadJson onto the created AgentSessionRequest; model override is NOT baked (dispatch reads it live from agent_run_config)
 		...(baked.transcript !== undefined ||
 		baked.contextBundle !== undefined ||
 		baked.agentConfig !== undefined ||
-		baked.callingThreadId !== undefined
+		baked.callingThreadId !== undefined ||
+		baked.resume !== undefined
 			? {
 					payloadJson: JSON.stringify({
 						...(baked.transcript !== undefined ? { transcript: baked.transcript } : {}),
@@ -584,6 +585,7 @@ function queueRunInternal(
 						...(baked.callingThreadId !== undefined
 							? { callingThreadId: baked.callingThreadId }
 							: {}),
+						...(baked.resume !== undefined ? { resume: baked.resume } : {}),
 					}),
 				}
 			: {}),
@@ -677,6 +679,8 @@ export type BakedRunRequest = {
 	readonly agentConfig?: BakedAgentRunnableConfig;
 	/** The thread the session answers in. Absent for a subscription run. */
 	readonly callingThreadId?: string;
+	/** When set, the provisioner resumes a finished session instead of starting fresh. */
+	readonly resume?: BakedSessionResumeRequest;
 };
 export type FindQuery =
 	| { readonly by: "id"; readonly requestId: string }

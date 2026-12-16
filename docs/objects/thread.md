@@ -67,6 +67,10 @@ A review is resolved by a verdict; a questionnaire is resolved by an answer. Not
 
 ## The review flow
 
+When a plain message arrives and no live run is accepting it, the runner checks whether the agent has a finished session in that thread with a harness session id and sandbox. If it does, the message resumes that session rather than starting a cold new turn. See [Thread continuation](session.md#thread-continuation).
+
+## Verdicts and answers
+
 An agent asks for a human decision by sending a review or a questionnaire (`send_message({ review: ... })` / `send_message({ questionnaire: ... })`). The run waits for the person’s reply. The agent's runner records which session filed it (`review_sessions`). When the verdict or answer arrives, `send_message` (`thread-actions.ts`) writes a `review_answered` row into the asking agent's inbox. Its runner brings the session that asked back — the answer goes into it while it is still live, or it is resumed; if neither can happen, the agent gets a new turn in the thread ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)). The session reads a message that says what came back — approved (with the note), rejected (with the reason), or the option picked or words written (`verdict-message.ts`).
 
 No interception exists. The agent elects to ask; nothing blocks a tool call pending approval.
