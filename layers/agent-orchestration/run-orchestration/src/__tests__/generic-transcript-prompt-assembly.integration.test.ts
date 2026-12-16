@@ -269,6 +269,46 @@ describe("generic transcript delivery", () => {
 		expect(captured.sessionConfig?.requiredReturnActions).toEqual(["edit_task"]);
 	});
 
+	test("a non-owner collaborator (taskId + callingThreadId + sourceKind=assistant) gets requiredReturnActions:['send_message']", async ({
+		db,
+		runnerDb,
+	}) => {
+		await seedAgent(db, "agent-collab-nonowner-1");
+		await seedTask(db, "task-collab-nonowner-1");
+		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "au27-collab-nonowner-"));
+		sandboxDirs.push(sandboxPath);
+		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
+
+		const ports = buildHarnessPorts({ allowContextAssembly: true });
+		const provisioner = createProvisioner(ports);
+		const captured: { sessionConfig?: SessionConfig } = {};
+		const deps = buildDeps(runnerDb, captured);
+
+		const params: ProvisionSessionParams = {
+			...baseParams("agent-collab-nonowner-1"),
+			taskId: "task-collab-nonowner-1",
+			callingThreadId: "thread-collab-nonowner-1",
+			transcript: [{ role: "user", content: "Can you review this?" }],
+			requestContext: {
+				requestId: "req-collab-nonowner-1",
+				sourceKind: "assistant",
+				sourceId: "msg-collab-nonowner-1",
+				sourceCorrelation: {
+					threadId: "thread-collab-nonowner-1",
+					messageId: "msg-collab-nonowner-1",
+					userId: "user-1",
+					agentId: "agent-collab-nonowner-1",
+				},
+			},
+		} as ProvisionSessionParams;
+
+		const admitted = await provisioner.admit(deps, params);
+		await provisioner.run(deps, params, admitted);
+
+		// A non-owner collaborator in a task thread replies via send_message, not edit_task.
+		expect(captured.sessionConfig?.requiredReturnActions).toEqual(["send_message"]);
+	});
+
 	test("a subscription wake (task-free, no calling thread) gets requiredReturnActions:['return_status'], never send_message", async ({
 		db,
 		runnerDb,

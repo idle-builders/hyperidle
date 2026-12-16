@@ -1140,7 +1140,7 @@ async function prepareSession(
 			const [ownerSession] = await db
 				.select({ sandboxSnapshot: sessions.sandboxSnapshot })
 				.from(sessions)
-				.where(and(eq(sessions.taskId, params.taskId), ne(sessions.agentId, params.agentId)))
+				.where(and(eq(sessions.taskId, params.taskId), eq(sessions.sourceKind, "task")))
 				.orderBy(desc(sessions.startedAt))
 				.limit(1);
 			ownerWorkingFolder = ownerSession?.sandboxSnapshot ?? undefined;
