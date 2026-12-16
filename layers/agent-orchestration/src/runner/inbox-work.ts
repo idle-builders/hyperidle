@@ -1,5 +1,6 @@
 import { createLogger } from "@hyperidle/diagnostics";
 import {
+	type AgentSessionSourceKind,
 	type BakedAgentRunnableConfig,
 	type BakedContextBundle,
 	bakeAgentRunnableConfig,
@@ -172,7 +173,11 @@ async function resolveTaskContextForThread(
 	agent: HeldAgent,
 	threadId: string,
 	agentId: string,
-): Promise<{ taskId: string; contextBundle: BakedContextBundle } | null> {
+): Promise<{
+	taskId: string;
+	ownerAgentId: string | undefined;
+	contextBundle: BakedContextBundle;
+} | null> {
 	const found = await deps.door.call<TaskListItem[]>(agent.key, "search_tasks", { threadId });
 	if (!found.ok || found.data.length === 0) return null;
 	const task = found.data[0];
@@ -187,6 +192,7 @@ async function resolveTaskContextForThread(
 	if (!team) return null;
 	return {
 		taskId: task.id,
+		ownerAgentId: task.ownerAgentId ?? undefined,
 		contextBundle: {
 			kind: "task",
 			task: {
@@ -240,6 +246,7 @@ async function queueThreadTurn(
 			userId: senderId,
 			sourceCorrelation: { threadId, messageId, userId: senderId, agentId: me.id },
 			...(taskCtx ? { taskId: taskCtx.taskId } : {}),
+			...(taskCtx?.ownerAgentId ? { ownerAgentId: taskCtx.ownerAgentId } : {}),
 			transcript: [
 				...[...thread.messages].reverse().map((m) => ({
 					senderId: m.senderId,
@@ -336,7 +343,8 @@ async function actOnMessage(
 				deps,
 				{
 					defaultAgentId: me.id,
-					sourceKind: "assistant",
+					// @lore: preserve original sourceKind so a resumed task-owner session keeps task orientation and return gate
+					sourceKind: (resumable.sourceKind ?? "assistant") as AgentSessionSourceKind,
 					sourceId: message.id,
 					streamId: `thread:${threadId}`,
 					...(me.run && teamId ? { teamId } : {}),

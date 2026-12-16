@@ -124,6 +124,8 @@ export interface ResumableSessionInfo {
 	readonly sandboxPath: string;
 	readonly taskId: string | null;
 	readonly agentId: string;
+	/** The sourceKind the original session ran with — preserved on resume so the agent stays in its original context (task vs thread). */
+	readonly sourceKind: string | null;
 }
 
 /**
@@ -145,6 +147,7 @@ export async function findResumableSessionForThread(
 			sandboxPath: sessions.sandboxSnapshot,
 			taskId: sessions.taskId,
 			agentId: sessions.agentId,
+			sourceKind: sessions.sourceKind,
 		})
 		.from(sessions)
 		.where(
@@ -167,6 +170,7 @@ export async function findResumableSessionForThread(
 		sandboxPath: row.sandboxPath,
 		taskId: row.taskId,
 		agentId: row.agentId,
+		sourceKind: row.sourceKind,
 	};
 }
 

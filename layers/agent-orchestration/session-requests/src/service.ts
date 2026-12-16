@@ -575,7 +575,8 @@ function queueRunInternal(
 		baked.contextBundle !== undefined ||
 		baked.agentConfig !== undefined ||
 		baked.callingThreadId !== undefined ||
-		baked.resume !== undefined
+		baked.resume !== undefined ||
+		baked.ownerAgentId !== undefined
 			? {
 					payloadJson: JSON.stringify({
 						...(baked.transcript !== undefined ? { transcript: baked.transcript } : {}),
@@ -586,6 +587,7 @@ function queueRunInternal(
 							? { callingThreadId: baked.callingThreadId }
 							: {}),
 						...(baked.resume !== undefined ? { resume: baked.resume } : {}),
+						...(baked.ownerAgentId !== undefined ? { ownerAgentId: baked.ownerAgentId } : {}),
 					}),
 				}
 			: {}),
@@ -681,6 +683,8 @@ export type BakedRunRequest = {
 	readonly callingThreadId?: string;
 	/** When set, the provisioner resumes a finished session instead of starting fresh. */
 	readonly resume?: BakedSessionResumeRequest;
+	/** For a collaborator run (sourceKind=assistant with taskId): the agent that owns the task, so Phase 4.5 mounts their working copy, not any other collaborator's. */
+	readonly ownerAgentId?: string;
 };
 export type FindQuery =
 	| { readonly by: "id"; readonly requestId: string }

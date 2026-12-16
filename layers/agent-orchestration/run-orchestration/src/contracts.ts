@@ -60,6 +60,8 @@ export interface RunContextBundle {
 	readonly callingThreadId?: string;
 	readonly transcript?: readonly ConversationMessage[];
 	readonly resume?: BakedSessionResumeRequest;
+	/** For a collaborator run (sourceKind=assistant with taskId): the task owner's agentId, so Phase 4.5 mounts their working copy. */
+	readonly ownerAgentId?: string;
 }
 
 /** Narrow mirror of `@hyperidle/session-lifecycle`'s `AdmittedSession`. */

@@ -843,6 +843,8 @@ interface ProvisionSessionParams {
 	readonly transcript?: readonly ConversationMessage[];
 
 	readonly resume?: BakedSessionResumeRequest;
+	/** For a collaborator run (sourceKind=assistant with taskId): the task owner's agentId, so Phase 4.5 mounts their working copy, not any other collaborator's. */
+	readonly ownerAgentId?: string;
 }
 
 interface ProvisionSessionResult {
@@ -1131,16 +1133,13 @@ async function prepareSession(
 		);
 		// For a non-owner collaborator in a task thread, symlink repos to the owner's working
 		// copy so both agents work in the same worktree on the same branch.
+		// @lore: ownerAgentId drives the mount — not sourceKind=task; a 3rd collaborator would otherwise get a 2nd collaborator's folder
 		let ownerWorkingFolder: string | undefined;
-		if (
-			params.taskId &&
-			params.requestContext?.sourceKind === "assistant" &&
-			params.callingThreadId
-		) {
+		if (params.taskId && params.ownerAgentId && params.requestContext?.sourceKind === "assistant") {
 			const [ownerSession] = await db
 				.select({ sandboxSnapshot: sessions.sandboxSnapshot })
 				.from(sessions)
-				.where(and(eq(sessions.taskId, params.taskId), eq(sessions.sourceKind, "task")))
+				.where(and(eq(sessions.taskId, params.taskId), eq(sessions.agentId, params.ownerAgentId)))
 				.orderBy(desc(sessions.startedAt))
 				.limit(1);
 			ownerWorkingFolder = ownerSession?.sandboxSnapshot ?? undefined;

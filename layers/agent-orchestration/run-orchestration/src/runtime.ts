@@ -209,6 +209,18 @@ export function extractCallingThreadId(payloadJson: string | null | undefined): 
 	}
 }
 
+function extractOwnerAgentId(payloadJson: string | null | undefined): string | undefined {
+	if (!payloadJson) return undefined;
+	try {
+		const payload = JSON.parse(payloadJson) as unknown;
+		if (!payload || typeof payload !== "object" || !("ownerAgentId" in payload)) return undefined;
+		const v = (payload as { ownerAgentId?: unknown }).ownerAgentId;
+		return typeof v === "string" ? v : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** One raw transcript row — matches `@hyperidle/conversation`'s `resolveAssistantTurnRequest`'s `BakedTranscriptRow`. */
 interface BakedTranscriptRow {
 	readonly senderId: string;
@@ -615,6 +627,7 @@ async function consumeAgentSessionRequest(
 	const contextBundle = parseBakedContextBundle(claimedRequest);
 	const agentConfig = parseBakedAgentConfig(claimedRequest);
 	const callingThreadId = extractCallingThreadId(claimedRequest.payloadJson);
+	const ownerAgentId = extractOwnerAgentId(claimedRequest.payloadJson);
 	const rawTranscript = parseBakedTranscript(claimedRequest);
 	const transcript = rawTranscript
 		? mapTranscriptToMessages(rawTranscript, claimedRequest.agentId)
@@ -632,6 +645,7 @@ async function consumeAgentSessionRequest(
 		...(callingThreadId ? { callingThreadId } : {}),
 		...(transcript ? { transcript } : {}),
 		...(resume ? { resume } : {}),
+		...(ownerAgentId ? { ownerAgentId } : {}),
 		requestContext: {
 			requestId: claimedRequest.id,
 			sourceKind: claimedRequest.sourceKind as AgentSessionSourceKind,
