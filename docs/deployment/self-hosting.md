@@ -14,6 +14,7 @@ Profile defaults are in `applications/remote-server/src/profiles.ts`.
 | `PORT` | No | Default `3001`. |
 | `HYPERIDLE_SIGN_IN_ISSUER` | To let people join | Your OpenID Connect provider's issuer, e.g. `https://id.example.com`. |
 | `HYPERIDLE_SIGN_IN_CLIENT_ID` | With the issuer | The desktop app's client id at that provider. |
+| `HYPERIDLE_STATIC_DIR` | When starting the server directly | Path to the built web app (`layers/core-ui/dist` after `npm run build`). The Docker image and the root `npm start` script set it automatically. |
 
 ## Signing in
 
@@ -61,15 +62,18 @@ Use a [free Zitadel Cloud instance](https://zitadel.com/pricing) or a [self-host
 2. Create a **Project** (or use an existing one).
 3. Inside the project, click **New** in the Applications section. Enter a name and choose **Native**. Zitadel skips the authentication method step for Native apps and uses PKCE for user sign-in.
 4. On the **Redirect URIs** step, enable **Development Mode** to allow the desktop app's HTTP loopback callback. Add `http://127.0.0.1:52817/callback` exactly, then click **Continue → Create**.
-5. Copy the **Client ID**. Open the application's **Token Settings**, enable **User Info inside ID Token**, and save.
-6. For each teammate, go to **Users → New → Human User** and send an invitation for authentication setup and email verification. Have them finish the invitation before joining.
-7. Set the two variables on your HyperIdle server. Use your full Zitadel instance domain, including `.zitadel.cloud` for the default cloud domain.
+5. Copy the **Client ID**. Open the application's **Token Settings**, enable **User Info inside ID Token**, and save. This includes the email claims HyperIdle needs in the ID token. [Zitadel token settings](https://zitadel.com/docs/apis/openidoauth/endpoints#required-request-parameters)
+6. For each teammate who needs an account, go to **Users → New → Human User** and enter their details. If you only see **Human User [deprecated]**, enable **Use V2 Api in Management Console for User creation** in **Default Settings**.
+   - With email delivery configured, send an invitation for authentication setup and email verification. Have the teammate finish setup before joining HyperIdle. [Zitadel email setup](https://zitadel.com/docs/guides/manage/customize/notification-providers#smtp-providers)
+   - For an instance without email delivery, confirm the teammate's email address and mark it as verified. Choose **Set an initial password for the user**, require a password change, and share their login name and temporary password privately. They'll change the password when they sign in.
+7. To limit access to specific people on your Zitadel instance, add a project role such as `member` and enable **Check Role Assignment on Authentication** in the project's **General** settings. In **Role Assignments** (called **Authorizations** in older consoles), assign the role to everyone who should be able to join, including yourself. Zitadel requires each person signing in to have at least one role in this project.
+8. Set the two variables on your HyperIdle server. Use your full Zitadel instance domain, including `.zitadel.cloud` for the default cloud domain.
    ```dotenv
    HYPERIDLE_SIGN_IN_ISSUER=https://YOUR_ZITADEL_DOMAIN
    HYPERIDLE_SIGN_IN_CLIENT_ID=YOUR_ZITADEL_CLIENT_ID
    ```
 
-[Zitadel application settings](https://zitadel.com/docs/guides/manage/console/applications-overview) · [Inviting users](https://zitadel.com/docs/guides/integrate/onboarding/end-users)
+[Zitadel application settings](https://zitadel.com/docs/guides/manage/console/applications-overview) · [Inviting users](https://zitadel.com/docs/guides/integrate/onboarding/end-users) · [Console user creation without email](https://github.com/zitadel/zitadel/issues/9430) · [Zitadel project settings](https://zitadel.com/docs/guides/manage/console/projects-overview) · [Role assignments](https://zitadel.com/docs/guides/manage/console/roles)
 
 ### Join from the desktop app
 
@@ -91,6 +95,7 @@ Every commit on `main` is published as `ghcr.io/idle-builders/hyperidle-server:<
 export DATABASE_URL=postgres://user:pass@host:5432/hyperidle
 export HYPERIDLE_PROFILE=cloud
 export HYPERIDLE_API_KEY=$(openssl rand -hex 32)
+npm run build            # builds the web app into layers/core-ui/dist
 npm run db:migrate:pg    # applies migrations (no CREATE SCHEMA — safe for a restricted role)
 npm start                # serve the built frontend + API; factory bootstrap runs at boot
 ```

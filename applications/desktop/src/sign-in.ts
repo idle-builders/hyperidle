@@ -40,16 +40,20 @@ function waitForCode(state: string): Promise<string> {
 		const server = http.createServer((req, res) => {
 			const url = new URL(req.url ?? "/", SIGN_IN_REDIRECT);
 			if (url.pathname !== "/callback") return void res.writeHead(404).end();
+			// @lore: a restored browser tab can replay a stale callback while the current attempt is waiting.
+			if (url.searchParams.get("state") !== state) {
+				res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+				res.end("Sign-in did not finish.");
+				return;
+			}
 			const code = url.searchParams.get("code");
 			const providerError = url.searchParams.get("error");
-			const stateMatches = url.searchParams.get("state") === state;
-			const ok = stateMatches && code !== null && providerError === null;
+			const ok = code !== null && providerError === null;
 			res.writeHead(ok ? 200 : 400, { "Content-Type": "text/plain; charset=utf-8" });
 			res.end(ok ? "Signed in. You can close this tab." : "Sign-in did not finish.");
-			const errorMessage =
-				stateMatches && providerError
-					? url.searchParams.get("error_description")?.trim() || `Sign-in denied: ${providerError}`
-					: "The sign-in did not finish.";
+			const errorMessage = providerError
+				? url.searchParams.get("error_description")?.trim() || `Sign-in denied: ${providerError}`
+				: "The sign-in did not finish.";
 			finish(ok ? null : new Error(errorMessage), code ?? "");
 		});
 		const timer = setTimeout(() => finish(new Error("The sign-in took too long.")), WAIT_MS);
