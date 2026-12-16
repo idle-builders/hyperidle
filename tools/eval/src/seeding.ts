@@ -13,7 +13,6 @@
 import { randomUUID } from "node:crypto";
 import {
 	documents,
-	follows,
 	type HyperIdleDb,
 	messages,
 	tasks,
@@ -23,7 +22,7 @@ import {
 	userTeams,
 } from "@hyperidle/db";
 import type { AgentCategory, ScopeKind, TaskState } from "@hyperidle/domain-model";
-import { agentRunConfig, type RunnerDb, sessions } from "@hyperidle/runner-db";
+import { agentRunConfig, type RunnerDb } from "@hyperidle/runner-db";
 import { evalHarnessModel, evalHarnessType } from "./eval-harness.js";
 import type { ScenarioSeedResult } from "./types.js";
 
@@ -440,58 +439,6 @@ export async function seedMessage(
 // @lore BC4 §6.4: `seedConflict` deleted — `knowledge_conflicts` is a dropped
 // table (migration 0086). Its only callers, the `promote_knowledge` and
 // `create_conflict_review` scenarios, are deleted in the same change.
-
-/** Create a follow row for a person notification rule. */
-export async function seedFollow(
-	db: HyperIdleDb,
-	opts: {
-		followId?: string;
-		userId: string;
-		event: string;
-		objectId?: string;
-		paused?: boolean;
-	},
-): Promise<{ followId: string }> {
-	const followId = opts.followId ?? randomUUID();
-	const now = new Date().toISOString();
-
-	await db.insert(follows).values({
-		id: followId,
-		userId: opts.userId,
-		event: opts.event,
-		objectId: opts.objectId ?? null,
-		paused: opts.paused ?? false,
-		createdAt: now,
-		updatedAt: now,
-	});
-
-	return { followId };
-}
-
-/** Create an active session (for WIP-limit testing in delegation scenarios). */
-export async function seedActiveSession(
-	_db: HyperIdleDb,
-	runnerDb: RunnerDb,
-	opts: {
-		sessionId?: string;
-		taskId: string;
-		agentId: string;
-	},
-): Promise<{ sessionId: string }> {
-	const sessionId = opts.sessionId ?? randomUUID();
-	const now = new Date().toISOString();
-
-	await runnerDb.insert(sessions).values({
-		id: sessionId,
-		taskId: opts.taskId,
-		agentId: opts.agentId,
-		modelTier: "workhorse",
-		startedAt: now,
-		state: "active",
-	});
-
-	return { sessionId };
-}
 
 /**
  * Composite: seed a complete world with two agents on the same team.
