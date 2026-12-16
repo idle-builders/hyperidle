@@ -1,16 +1,22 @@
-import { join } from "node:path";
+import { globSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { defineConfig } from "vitest/config";
 
+const applicationProjects = globSync("applications/*/vitest.config.ts", {
+	cwd: import.meta.dirname,
+})
+	.map((config) => dirname(config))
+	.sort();
+if (applicationProjects.length === 0) throw new Error("No application Vitest projects found");
+
 const PROJECTS = [
+	...applicationProjects,
 	"framework/db",
-	"applications/desktop",
-	"applications/website",
 	"tools/eval",
 	"tools/setup",
 	"tools/repo-gates",
 	"tools/trace",
 	"tools/governance",
-	"applications/remote-server",
 	"framework/domain-model",
 	"framework/diagnostics",
 	"framework/harness-capability",

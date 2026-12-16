@@ -594,11 +594,12 @@ export function Think({ id }: { id: string }) {
 		return true;
 	};
 
-	const save = async (): Promise<boolean> => {
+	const save = async ({ forAnchor = false } = {}): Promise<boolean> => {
 		if (!doc) return false;
 		// An app's page is its own text, never what the document editor holds.
 		if (doc.format === "html") return true;
-		const next = text.markdown();
+		// The editor can normalize Markdown on load. Anchors need the stored text to match it.
+		const next = dirty || forAnchor ? text.markdown() : doc.body;
 		const named = (title ?? doc.title).trim() || doc.title;
 		if (next === doc.body && named === doc.title) {
 			setDirty(false);
@@ -646,7 +647,7 @@ export function Think({ id }: { id: string }) {
 		words: string,
 		to?: string,
 	): Promise<boolean> => {
-		if (!(await save())) return false;
+		if (!(await save({ forAnchor: true }))) return false;
 		const threadId = await ensureThread();
 		if (!threadId) return false;
 		const saved = text.markdown();
@@ -678,7 +679,7 @@ export function Think({ id }: { id: string }) {
 		const threadId = thread.threadId;
 		if (!(change && threadId)) return;
 		if (state === "applied") {
-			if (!(await save())) return;
+			if (!(await save({ forAnchor: true }))) return;
 			const pin = textOf(m)?.anchor;
 			const saved = text.markdown();
 			const at = pin ? locate(saved, { ...c, anchor: pin, messages: [m] }) : null;

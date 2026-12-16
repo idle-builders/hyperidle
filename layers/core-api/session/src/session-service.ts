@@ -10,7 +10,7 @@ import type {
 	ServerSessionOutcome,
 	ServerSessionState,
 } from "@hyperidle/domain-model";
-import { and, desc, eq, isNotNull, ne } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 
 export type SessionRow = typeof agentSessions.$inferSelect;
 
@@ -51,12 +51,9 @@ export async function upsertSession(
 		readonly attempt?: number;
 		readonly failureReason?: string | null;
 		readonly handoverNotes?: string | null;
-		readonly tokensJson?: string | null;
-		readonly queuedAt?: string | null;
-		readonly startedAt?: string | null;
-		readonly endedAt?: string | null;
+		readonly reportId?: string;
 	},
-): Promise<ServerSession> {
+): Promise<{ session: ServerSession; applied: boolean }> {
 	const now = new Date().toISOString();
 	const rows = await exec
 		.insert(agentSessions)
@@ -73,35 +70,52 @@ export async function upsertSession(
 			queuedAt: values.state === "queued" ? now : null,
 			startedAt: values.state === "running" ? now : null,
 			endedAt: values.state === "ended" ? now : null,
+			receivedReportIds: values.reportId ? [values.reportId] : [],
 		})
-		.onConflictDoUpdate({
-			target: agentSessions.id,
-			set: {
-				state: values.state,
-				...(values.outcome !== undefined ? { outcome: values.outcome } : {}),
-				...(values.attempt !== undefined ? { attempt: values.attempt } : {}),
-				...(values.failureReason !== undefined ? { failureReason: values.failureReason } : {}),
-				...(values.handoverNotes !== undefined ? { handoverNotes: values.handoverNotes } : {}),
-				...(values.state === "running" ? { startedAt: now } : {}),
-				...(values.state === "ended" ? { endedAt: now } : {}),
-			},
-			// @lore: guard prevents a late detached queued/running report from reopening a session already ended by the retry give-up path.
-			setWhere: ne(agentSessions.state, "ended"),
-		})
+		.onConflictDoNothing({ target: agentSessions.id })
 		.returning();
-	const row = rows[0];
-	if (!row) {
-		// setWhere guard blocked the update — session is already ended. Return it unchanged.
-		const existing = await exec
-			.select()
-			.from(agentSessions)
-			.where(eq(agentSessions.id, values.id))
-			.limit(1);
-		const existingRow = existing[0];
-		if (!existingRow) throw new Error(`upsertSession: no row for id=${values.id}`);
-		return toServerSession(existingRow);
+	if (rows[0]) return { session: toServerSession(rows[0]), applied: true };
+
+	// The caller holds this lock through the token and attempt updates in the same transaction.
+	const [existing] = await exec
+		.select()
+		.from(agentSessions)
+		.where(eq(agentSessions.id, values.id))
+		.for("update");
+	if (!existing) throw new Error(`upsertSession: no row for id=${values.id}`);
+	if (
+		existing.agentId !== values.agentId ||
+		(existing.state === "ended" && values.state === "ended") ||
+		(values.reportId && existing.receivedReportIds.includes(values.reportId))
+	) {
+		return { session: toServerSession(existing), applied: false };
 	}
-	return toServerSession(row);
+
+	// A late lifecycle report can carry tokens even after the session has ended.
+	const stateUpdate =
+		existing.state === "ended"
+			? {}
+			: {
+					state: values.state,
+					outcome: values.outcome,
+					attempt: values.attempt,
+					failureReason: values.failureReason,
+					handoverNotes: values.handoverNotes,
+					...(values.state === "running" ? { startedAt: now } : {}),
+					...(values.state === "ended" ? { endedAt: now } : {}),
+				};
+	const [updated] = await exec
+		.update(agentSessions)
+		.set({
+			...stateUpdate,
+			receivedReportIds: values.reportId
+				? [...existing.receivedReportIds, values.reportId]
+				: existing.receivedReportIds,
+		})
+		.where(eq(agentSessions.id, values.id))
+		.returning();
+	if (!updated) throw new Error(`upsertSession: no updated row for id=${values.id}`);
+	return { session: toServerSession(updated), applied: true };
 }
 
 export async function searchSessions(

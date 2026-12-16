@@ -59,7 +59,7 @@ if (HARNESS_INCLUDE.length === 0) {
 
 export default defineConfig({
 	test: {
-		// @lore affected-determinism (see vitest.config.ts): absolute literal triggers,
+		// @lore affected-determinism (see vitest.config.ts): absolute triggers,
 		// never `**` globs — picomatch's `**` won't cross dot-directories (`.worktrees`),
 		// so glob triggers fire in CI/dot-free checkouts but not in worktrees, making
 		// `--changed` selection depend on checkout location. The integration setup file
@@ -68,6 +68,9 @@ export default defineConfig({
 			join(import.meta.dirname, "package-lock.json"),
 			join(import.meta.dirname, "vitest.integration.config.ts"),
 			join(import.meta.dirname, "framework/db/src/__testing__/vitest-integration-setup.ts"),
+			// The runtime reads migration files from disk, outside Vitest's import graph.
+			join(import.meta.dirname, "framework/db/drizzle/meta/_journal.json"),
+			join(import.meta.dirname, "framework/db/drizzle/*.sql"),
 		],
 		hookTimeout: 120_000,
 		testTimeout: 120_000,

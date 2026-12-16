@@ -3,15 +3,13 @@ set -euo pipefail
 
 # STAGE step of the release pipeline (local, macOS).
 #
-# Builds + signs + notarizes the DMG and uploads it as an asset on a DRAFT
-# GitHub Release `v<version>` on idle-builders/hyperidle. The draft is hidden —
-# the DMG only becomes public when CD publishes it on merge (which also updates
-# Homebrew).
+# Builds, signs, and notarizes both Mac DMGs, then stages them and the auto-update assets
+# on a draft GitHub release. CD publishes the assets on merge and updates Homebrew.
 #
 # It also bumps the version (root + desktop + chart appVersion) and writes
 # applications/desktop/release-manifest.json (sha256) so the PR *carries proof* the
-# artifact was staged. The PR's Release Guard check fails if the version is
-# bumped without a matching staged DMG.
+# DMGs were staged. The PR's Release Guard check fails if the version is
+# bumped without both matching staged DMGs.
 #
 # This script does NOT commit, tag, push, or publish. Workflow:
 #   1. ./applications/desktop/__scripts__/release.sh <version>
@@ -25,7 +23,7 @@ set -euo pipefail
 #
 # Usage: ./__scripts__/release.sh <version>   (e.g. 0.5.0, or 1.0.0-rc.1 for a pre-release)
 #
-# A pre-release (X.Y.Z-rc.N) is staged and published as a GitHub pre-release: its DMG can be
+# A pre-release (X.Y.Z-rc.N) is staged and published as a GitHub pre-release: its DMGs can be
 # downloaded from that release, but it is never marked Latest, never sent to Homebrew and
 # never deployed to the shared cluster.
 
@@ -45,8 +43,14 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 DESKTOP_DIR="$REPO_ROOT/applications/desktop"
 REPO="idle-builders/hyperidle"
 TAG="v$VERSION"
-DMG_NAME="HyperIdle-${VERSION}-arm64.dmg"
-DMG="$DESKTOP_DIR/release/$DMG_NAME"
+ARM64_DMG_NAME="HyperIdle-${VERSION}-arm64.dmg"
+X64_DMG_NAME="HyperIdle-${VERSION}-x64.dmg"
+ARM64_DMG="$DESKTOP_DIR/release/$ARM64_DMG_NAME"
+X64_DMG="$DESKTOP_DIR/release/$X64_DMG_NAME"
+ARM64_ZIP="$DESKTOP_DIR/release/HyperIdle-${VERSION}-arm64.zip"
+X64_ZIP="$DESKTOP_DIR/release/HyperIdle-${VERSION}-x64.zip"
+UPDATE_METADATA="$DESKTOP_DIR/release/latest-mac.yml"
+ASSETS=("$ARM64_DMG" "$X64_DMG" "$ARM64_ZIP" "$ARM64_ZIP.blockmap" "$X64_ZIP" "$X64_ZIP.blockmap" "$UPDATE_METADATA")
 MANIFEST="$DESKTOP_DIR/release-manifest.json"
 
 # Load .env for Apple credentials
@@ -81,7 +85,7 @@ node -e "
 # deploy/chart/Chart.yaml appVersion (string match — keep chart 'version' untouched)
 perl -0pi -e "s/^appVersion:.*\$/appVersion: \"$VERSION\"/m" "$REPO_ROOT/deploy/chart/Chart.yaml"
 
-# 2. Build web SPA + bundle desktop + build/sign/notarize the DMG.
+# 2. Build web SPA + bundle desktop + build/sign/notarize the app.
 echo "==> Building web SPA"
 npm run -w @hyperidle/core-ui build
 
@@ -109,46 +113,54 @@ echo "==> Bundling desktop (esbuild → dist/main.cjs)"
 npx tsx applications/desktop/__scripts__/bundle.ts
 echo "==> Building the speech helper"
 bash "$DESKTOP_DIR/__scripts__/build-speech-helper.sh"
-echo "==> Building, signing, and notarizing DMG (this takes several minutes)"
+echo "==> Building, signing, and notarizing release artifacts for arm64 and x64 (this takes several minutes)"
+rm -f "${ASSETS[@]}"
 cd "$DESKTOP_DIR"
-npx electron-builder --config electron-builder.yml --mac --arm64 --publish never
+npx electron-builder --config electron-builder.yml --mac dmg zip --arm64 --x64 --publish never -c.forceCodeSigning=true
 cd "$REPO_ROOT"
 
-if [ ! -f "$DMG" ]; then
-  echo "Error: DMG not found at $DMG"
-  ls "$DESKTOP_DIR/release/" 2>/dev/null || echo "(release dir does not exist)"
-  exit 1
-fi
-echo "==> DMG built: $(du -sh "$DMG" | cut -f1)"
+for asset in "${ASSETS[@]}"; do
+  if [ ! -s "$asset" ]; then
+    echo "Error: release artifact missing or empty: $asset"
+    exit 1
+  fi
+done
+for dmg in "$ARM64_DMG" "$X64_DMG"; do
+  codesign --verify "$dmg"
+  xcrun notarytool submit "$dmg" --wait --apple-id "$APPLE_ID" \
+    --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID"
+  xcrun stapler staple "$dmg"
+done
+echo "==> DMGs built: arm64 $(du -sh "$ARM64_DMG" | cut -f1), x64 $(du -sh "$X64_DMG" | cut -f1)"
 
-# 3. sha256 + manifest (the PR carries this as proof of the staged artifact).
-SHA256="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+# 3. sha256 + manifest (the PR carries this as proof of the staged artifacts).
+ARM64_SHA256="$(shasum -a 256 "$ARM64_DMG" | cut -d' ' -f1)"
+X64_SHA256="$(shasum -a 256 "$X64_DMG" | cut -d' ' -f1)"
 node -e "
   const fs = require('fs');
   fs.writeFileSync('$MANIFEST', JSON.stringify({
     version: '$VERSION',
-    arch: 'arm64',
-    dmgName: '$DMG_NAME',
-    sha256: '$SHA256',
+    arm64: { dmgName: '$ARM64_DMG_NAME', sha256: '$ARM64_SHA256' },
+    x64:   { dmgName: '$X64_DMG_NAME',   sha256: '$X64_SHA256'   },
   }, null, '\t') + '\n');
 "
-echo "==> Wrote $MANIFEST (sha256 $SHA256)"
+echo "==> Wrote $MANIFEST (arm64 $ARM64_SHA256, x64 $X64_SHA256)"
 
-# 4. Upload the DMG to a DRAFT release on the private repo (hidden until CD).
+# 4. Upload the installer and auto-update assets to the draft release.
 #    Drafts do not create the git tag — that happens when CD publishes.
-echo "==> Uploading DMG to DRAFT release $TAG on $REPO"
+echo "==> Uploading installer and auto-update assets to DRAFT release $TAG on $REPO"
 if gh release view "$TAG" --repo "$REPO" &>/dev/null; then
-  gh release upload "$TAG" "$DMG" --clobber --repo "$REPO"
+  gh release upload "$TAG" "${ASSETS[@]}" --clobber --repo "$REPO"
 else
-  gh release create "$TAG" "$DMG" \
+  gh release create "$TAG" "${ASSETS[@]}" \
     --repo "$REPO" \
     --draft $PRERELEASE_FLAG \
     --title "HyperIdle $TAG" \
-    --notes "Desktop release $TAG (arm64). Published automatically when the version-bump PR merges to main."
+    --notes "Desktop release $TAG (arm64 + x64). Published automatically when the version-bump PR merges to main."
 fi
 
 echo ""
 echo "Staged $TAG. Next:"
 echo "  1. git add -A && git commit -m \"release: HyperIdle $TAG\""
-echo "  2. open a PR to main (Release Guard will verify the staged DMG)"
+echo "  2. open a PR to main (Release Guard will verify both staged DMGs)"
 echo "  3. merge → CD publishes the release (→ Homebrew) and deploys the backend"

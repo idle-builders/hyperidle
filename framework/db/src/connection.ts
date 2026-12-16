@@ -25,12 +25,17 @@ export function parsePgPoolSize(input: number | string | undefined): number {
 	return n;
 }
 
-export async function createPgliteDb(dataDir: string): Promise<DbHandle> {
+export interface PgliteDbHandle extends DbHandle {
+	runExclusive<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+export async function createPgliteDb(dataDir: string): Promise<PgliteDbHandle> {
 	const client = new PGlite(dataDir);
 	await client.waitReady;
 	const db = drizzlePglite(client, { schema });
 	return {
 		db,
+		runExclusive: (fn) => client.runExclusive(fn),
 		close: async () => {
 			await client.close();
 		},

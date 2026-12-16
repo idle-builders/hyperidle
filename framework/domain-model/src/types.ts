@@ -20,6 +20,7 @@ export type TaskState = (typeof TASK_STATES)[number];
 export interface HealthResponse {
 	status: "ok";
 	timestamp: string;
+	version: string;
 }
 
 export type ModelTier = "reasoning" | "workhorse" | "fast";

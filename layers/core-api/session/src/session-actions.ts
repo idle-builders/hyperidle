@@ -77,17 +77,8 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 		ctx: ActionContext,
 		input: EditSessionInput,
 	): Promise<ActionResult<ServerSession>> {
-		// If the session already exists, only its owner may update it.
-		const existing = await sessionDb.getSession(ctx.db, input.id);
-		if (existing && existing.agentId !== ctx.actor) {
-			return {
-				ok: false,
-				problems: [{ code: "forbidden", message: "You may only manage your own sessions." }],
-			};
-		}
-
-		const session = await ctx.db.transaction(async (tx) => {
-			const row = await sessionDb.upsertSession(tx, {
+		const { session, applied } = await ctx.db.transaction(async (tx) => {
+			const result = await sessionDb.upsertSession(tx, {
 				id: input.id,
 				agentId: ctx.actor,
 				taskId: input.taskId ?? null,
@@ -97,11 +88,14 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 				attempt: input.attempt,
 				failureReason: input.failureReason ?? null,
 				handoverNotes: input.handoverNotes ?? null,
+				reportId: input.reportId,
 			});
+
+			if (!result.applied) return result;
 
 			const taskId = input.taskId ?? null;
 
-			if (input.state === "running" && taskId) {
+			if (input.state === "running" && result.session.state === "running" && taskId) {
 				await deps.task.transitionToInProgress(tx, taskId, ctx.now);
 				await deps.attempt.markRunning(tx, taskId, ctx.actor, ctx.now);
 			}
@@ -120,8 +114,16 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 				await deps.task.mergeTokens(tx, taskId, tokensJson, ctx.now);
 			}
 
-			return row;
+			return result;
 		});
+
+		if (session.agentId !== ctx.actor) {
+			return {
+				ok: false,
+				problems: [{ code: "forbidden", message: "You may only manage your own sessions." }],
+			};
+		}
+		if (!applied) return { ok: true, data: session };
 
 		deps.notify?.push("sessions:running", {
 			type: "update",

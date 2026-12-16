@@ -6,9 +6,10 @@ export type { ServerHandle };
 const LOOPBACK = "127.0.0.1";
 
 /** Port 0 picks a free port; dev passes 3001 because the web dev server proxies the API there. */
-export function startServer(port = 0): Promise<ServerHandle> {
+export function startServer(port = 0, serverVersion?: string): Promise<ServerHandle> {
 	return _createServer(port, {
 		hostname: LOOPBACK,
+		...(serverVersion ? { serverVersion } : {}),
 	});
 }
 

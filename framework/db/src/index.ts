@@ -1,8 +1,10 @@
+export { latestBackupPath, startDatabaseBackups } from "./backup.js";
 export {
 	createPgliteDb,
 	createPostgresDb,
 	type DbHandle,
 	type HyperIdleDb,
+	type PgliteDbHandle,
 } from "./connection.js";
 export { applyMigrations, isDowngrade, type MigrationResult } from "./migrate.js";
 export * as schema from "./schema.js";

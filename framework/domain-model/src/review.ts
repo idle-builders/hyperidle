@@ -119,7 +119,7 @@ export const reviewPartSchema = z.discriminatedUnion("kind", [
 			.min(1)
 			.max(24),
 	}),
-	/** Prose: an email, a piece of copy. */
+	/** Prose: an email, a piece of copy, or a document's body as stored Markdown. */
 	z.object({
 		...partBase,
 		kind: z.literal("text"),

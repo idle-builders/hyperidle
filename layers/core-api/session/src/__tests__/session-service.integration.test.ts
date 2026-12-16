@@ -119,7 +119,7 @@ function makeDeps(_db: HyperIdleDb) {
 describe("session-service", () => {
 	test("upsertSession creates and returns a session row", async ({ db }) => {
 		await seedWorld(db);
-		const session = await sessionDb.upsertSession(db, {
+		const { session } = await sessionDb.upsertSession(db, {
 			id: "sess-1",
 			agentId: AGENT_ID,
 			taskId: TASK_ID,
@@ -134,7 +134,7 @@ describe("session-service", () => {
 	test("upsertSession updates existing row on conflict", async ({ db }) => {
 		await seedWorld(db);
 		await sessionDb.upsertSession(db, { id: "sess-upd", agentId: AGENT_ID, state: "queued" });
-		const updated = await sessionDb.upsertSession(db, {
+		const { session: updated } = await sessionDb.upsertSession(db, {
 			id: "sess-upd",
 			agentId: AGENT_ID,
 			state: "running",
@@ -390,6 +390,41 @@ describe("upsertSession ended-state guard", () => {
 		const [task] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
 		expect(JSON.parse(task?.tokensActualJson ?? "null")).toEqual({ input: 150 });
 	});
+});
+
+describe("edit_session idempotency", () => {
+	for (const state of ["ended", "queued"] as const) {
+		test(`concurrent ${state} report deliveries count tokens once`, async ({ db }) => {
+			await seedWorld(db);
+			await taskDispatchAttemptStore.insertAttempt(db, {
+				taskId: TASK_ID,
+				occasion: "accepted",
+				agentId: AGENT_ID,
+				now: NOW,
+			});
+			await taskDispatchAttemptStore.markRunning(db, TASK_ID, AGENT_ID, NOW);
+			const actions = createSessionActions(makeDeps(db));
+			const editFn = actions.find((a) => a.declaration.name === "edit_session");
+			expect(editFn).toBeDefined();
+
+			const report = {
+				id: "sess-idempotent",
+				reportId: "90fa4515-dbe7-48af-a345-51ea06a15175",
+				taskId: TASK_ID,
+				state,
+				tokensJson: JSON.stringify({ input: 100, output: 50 }),
+			};
+
+			const results = await Promise.all([
+				editFn!.run(makeCtx(db, AGENT_ID), report),
+				editFn!.run(makeCtx(db, AGENT_ID), report),
+			]);
+			expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+
+			const [task] = await db.select().from(tasks).where(eq(tasks.id, TASK_ID)).limit(1);
+			expect(JSON.parse(task?.tokensActualJson ?? "null")).toEqual({ input: 100, output: 50 });
+		});
+	}
 });
 
 describe("addTaskTokens concurrent accumulation", () => {

@@ -80,6 +80,8 @@ interface AppOptions {
 	 * emit their EventBus events unchanged either way).
 	 */
 	wsHub?: WsPushTarget;
+	/** Returns the number of live WS connections for the given agent. Populated by WsConnectionHub at boot. */
+	getRunnerConnectionCount?: (agentId: string) => number;
 	/**
 	 * Override the upgrade-token store used by `/api/auth/ws-token` and the
 	 * WebSocket auth middleware. Tests inject a custom store with a tiny
@@ -105,6 +107,8 @@ interface AppOptions {
 	bundledPluginsDir?: string;
 	/** Apply shared-server plugin install rules. */
 	sharedServer?: boolean;
+	/** Server version reported on /api/health. Falls back to process.env.npm_package_version. */
+	serverVersion?: string;
 }
 
 const APP_DISPOSERS = new WeakMap<Hono, Array<() => void>>();
@@ -129,6 +133,7 @@ export function registerCoreApiPreAuthRoutes(
 		const response = {
 			status: "ok" as const,
 			timestamp: new Date().toISOString(),
+			version: options?.serverVersion ?? process.env.npm_package_version ?? "0.0.0",
 		};
 		return c.json(response);
 	});
@@ -157,6 +162,9 @@ function buildCoreActionsBindings(options: AppOptions): Parameters<typeof buildC
 					wsPush: (topic: string, envelope: unknown) =>
 						options.wsHub?.broadcast(topic, JSON.stringify(envelope)),
 				}
+			: {}),
+		...(options.getRunnerConnectionCount
+			? { getRunnerConnectionCount: options.getRunnerConnectionCount }
 			: {}),
 	};
 }

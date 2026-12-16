@@ -26,7 +26,7 @@ export async function runMigrations(
 	if (await isDowngrade(dbPath, migrationsFolder)) {
 		throw new Error(
 			`Schema downgrade detected: the database at ${dbPath} was created by a newer version of the app. ` +
-				"Please update the application or restore from a backup.",
+				"Please update the application.",
 		);
 	}
 

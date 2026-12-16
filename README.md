@@ -4,11 +4,9 @@ An operating system for AI-first companies. Agents do the work, people check it,
 
 ## Install the desktop app
 
-```bash
-brew tap idle-builders/tap && brew install --cask hyperidle
-```
+Open [GitHub Releases](https://github.com/idle-builders/hyperidle/releases) and choose the newest version, including pre-releases. Under Assets, download the `arm64.dmg` for Apple Silicon or the `x64.dmg` for Intel. Open the DMG and drag HyperIdle to Applications.
 
-Or download the DMG from the [releases page](https://github.com/idle-builders/hyperidle/releases).
+`brew tap idle-builders/tap && brew install --cask hyperidle` installs the latest stable release on Apple Silicon.
 
 ## Run from source
 
@@ -29,6 +27,12 @@ Open <http://localhost:5173>. Do not set `HYPERIDLE_API_KEY`: the dev server and
 ## Docs
 
 Start at [`docs/index.md`](docs/index.md): product, user guide, developer guide, deployment, architecture, agent layer, objects, interface.
+
+## Report a problem
+
+In the desktop app, choose **Help → Report a problem**, or open your person page at the bottom of the sidebar and choose **Report a problem** under **This app**. GitHub opens a draft issue with your version and OS filled in. Use **Help → Open Logs Folder** to find logs to attach.
+
+You can also [open an issue directly](https://github.com/idle-builders/hyperidle/issues/new?title=Bug+report).
 
 ## Contributing
 

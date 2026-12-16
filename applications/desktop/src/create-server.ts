@@ -10,7 +10,7 @@ import {
 } from "@hyperidle/core-api";
 import { disposeApp, registerAppDisposers } from "@hyperidle/core-api/app";
 import { bootCoreApi } from "@hyperidle/core-api/boot";
-import { createPgliteDb, type DbHandle, type HyperIdleDb } from "@hyperidle/db";
+import { createPgliteDb, type HyperIdleDb, startDatabaseBackups } from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
 import { WebSocketServer } from "ws";
 // @lore: ws — ships no type declarations; @types/ws must be in devDependencies alongside ws; stale local dist masks missing @types on a clean npm ci
@@ -25,6 +25,8 @@ export interface CreateServerDeps {
 	 * is bundled into `main.cjs`, so it cannot find the folder from its own path.
 	 */
 	readonly bundledPluginsDir?: string;
+	/** Version reported on /api/health (falls back to npm_package_version). Pass app.getVersion() in Electron. */
+	readonly serverVersion?: string;
 }
 
 export interface ServerHandle {
@@ -97,7 +99,8 @@ async function resolveFreeLoopbackPort(hostname: string | undefined): Promise<nu
 }
 
 export async function createServer(port: number, deps: CreateServerDeps): Promise<ServerHandle> {
-	let dbHandle: DbHandle | null = null;
+	let dbHandle: Awaited<ReturnType<typeof createPgliteDb>> | null = null;
+	let dbPath: string | undefined;
 	let db: HyperIdleDb;
 	let pluginsBaseDir: string | undefined;
 	if (deps.db) {
@@ -107,6 +110,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		const dbUrl = resolvePglitePath(rawDbUrl);
 		dbHandle = await createPgliteDb(dbUrl);
 		db = dbHandle.db;
+		dbPath = dbUrl;
 		pluginsBaseDir = installedPluginsDir(dbUrl);
 	}
 	const bundledPluginsDir = deps.bundledPluginsDir ?? process.env.HYPERIDLE_BUNDLED_PLUGINS_DIR;
@@ -129,6 +133,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		...(pluginsBaseDir ? { pluginsBaseDir } : {}),
 		...(bundledPluginsDir ? { bundledPluginsDir } : {}),
 		serviceBootstrap: (ctx) => registerCoreDomainServices(ctx),
+		...(deps.serverVersion ? { serverVersion: deps.serverVersion } : {}),
 	});
 
 	const app = composeApiApplication({
@@ -184,6 +189,13 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		httpServer.once("error", onFailure);
 	});
 
+	const stopBackups =
+		dbHandle && dbPath
+			? startDatabaseBackups(dbPath, dbHandle.runExclusive, (err) => {
+					process.stderr.write(`[desktop] Database backup failed: ${err}\n`);
+				})
+			: undefined;
+
 	let disposePromise: Promise<void> | null = null;
 	const dispose = (): Promise<void> => {
 		if (disposePromise) return disposePromise;
@@ -197,6 +209,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 				}
 			};
 
+			if (stopBackups) await runPhase("backup", stopBackups);
 			await runPhase("app-domain", () => disposeApp(app));
 			await runPhase("websocket", () => {
 				coreApi.disposeWebSocket();
