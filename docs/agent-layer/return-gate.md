@@ -11,7 +11,7 @@ Two tool names form the closed accepted-return set (`RETURN_ACTION_NAMES` in `fr
 | `edit_task` | The edit is the session's own task AND hands it over: the owner changes, or the state moves to `done`. Moving to `review` is not a hand-over. An ordinary field edit, a subtask create, or an edit to a different task does not satisfy the gate. |
 | `send_message` | Any message posted to any thread, except an ask (a `review` or a `questionnaire`), which makes the run wait instead. For a session with no task (a thread turn), `send_message` is the only accepted member — creating a task with `edit_task` does not end such a turn. |
 
-A session on a task must hand it over: its required set is `["edit_task"]`, so a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id.
+A session on a task must hand it over: its required set is `["edit_task"]`, so a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id. The exception is a non-owner collaborator — an agent woken in the task's thread who does not own the task. Its required set is `["send_message"]`; it reports back to the thread and cannot hand over a task it does not own.
 
 A subscription run without a task returns through `return_status`. The gate checks the tool against the return required for the session using `isRequiredReturnAction`. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix and the `hyperidle_` OpenCode prefix before the membership check.
 

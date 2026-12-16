@@ -55,7 +55,8 @@ export const taskSessionRequestInputSchema = baseInput.extend({
 export const assistantSessionRequestInputSchema = baseInput.extend({
 	sourceKind: z.literal("assistant"),
 	promptMode: z.literal("conversation"),
-	taskId: z.null().optional(),
+	// @lore: taskId on assistant — non-null for non-owner in a task thread; sets working folder to <space>/tasks/<taskId>/ and return gate to send_message
+	taskId: z.string().nullable().optional(),
 	userId: z.string().min(1),
 	sourceCorrelation: z.object({
 		threadId: z.string().min(1),

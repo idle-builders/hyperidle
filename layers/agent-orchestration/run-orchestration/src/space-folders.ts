@@ -171,6 +171,12 @@ export interface SpaceFolderMountDeps {
 	readonly gitRunnerFactory: MountingGitRunnerFactory;
 	/** The work branch name for this session's git worktrees. */
 	readonly workBranch: string;
+	/**
+	 * When set, git repos are symlinked to the owner's already-mounted working copy instead of
+	 * getting their own worktree — both agents then work in the same files on the same branch.
+	 * @lore: ownerWorkingFolder — shared folder for non-owner collaborator; falls back to normal worktree when the owner's copy doesn't exist yet
+	 */
+	readonly ownerWorkingFolder?: string;
 }
 
 /**
@@ -210,23 +216,74 @@ export async function mountSpaceFolders(
 		const mountAt = path.join(workingFolder, folder.name);
 
 		if (folder.isGit) {
-			try {
-				const result = await mountGitWorktree(folder.path, mountAt, deps.workBranch, {
-					gitRunnerFactory: deps.gitRunnerFactory,
-				});
-				if (result.success) {
-					trustedPaths.push(folder.path);
-				} else {
-					const error = result.error ?? "unknown";
+			// When an owner working folder is provided and they already have this repo mounted,
+			// symlink to their copy so both agents work in the same worktree on the same branch.
+			const ownerRepoPath = deps.ownerWorkingFolder
+				? path.join(deps.ownerWorkingFolder, folder.name)
+				: null;
+			if (ownerRepoPath && fs.existsSync(ownerRepoPath)) {
+				try {
+					let linkNeeded = true;
+					try {
+						const stat = fs.lstatSync(mountAt);
+						if (stat.isSymbolicLink()) {
+							fs.unlinkSync(mountAt);
+						} else {
+							// Real directory already here — do not clobber.
+							linkNeeded = false;
+						}
+					} catch {
+						// mountAt doesn't exist — proceed to create.
+					}
+					if (linkNeeded) {
+						fs.symlinkSync(ownerRepoPath, mountAt);
+					}
+					trustedPaths.push(ownerRepoPath);
+				} catch (err) {
+					const error = err instanceof Error ? err.message : String(err);
 					// biome-ignore lint/suspicious/noConsole: observability adapter not yet stood up
-					console.warn(`[space-folders] git worktree mount failed for '${folder.name}': ${error}`);
+					console.warn(
+						`[space-folders] owner repo symlink failed for '${folder.name}', falling back to worktree: ${error}`,
+					);
+					// Fall back to normal worktree mount.
+					try {
+						const result = await mountGitWorktree(folder.path, mountAt, deps.workBranch, {
+							gitRunnerFactory: deps.gitRunnerFactory,
+						});
+						if (result.success) {
+							trustedPaths.push(folder.path);
+						} else {
+							const mountError = result.error ?? "unknown";
+							failedMounts.push({ name: folder.name, error: mountError });
+						}
+					} catch (mountErr) {
+						failedMounts.push({
+							name: folder.name,
+							error: mountErr instanceof Error ? mountErr.message : String(mountErr),
+						});
+					}
+				}
+			} else {
+				try {
+					const result = await mountGitWorktree(folder.path, mountAt, deps.workBranch, {
+						gitRunnerFactory: deps.gitRunnerFactory,
+					});
+					if (result.success) {
+						trustedPaths.push(folder.path);
+					} else {
+						const error = result.error ?? "unknown";
+						// biome-ignore lint/suspicious/noConsole: observability adapter not yet stood up
+						console.warn(
+							`[space-folders] git worktree mount failed for '${folder.name}': ${error}`,
+						);
+						failedMounts.push({ name: folder.name, error });
+					}
+				} catch (err) {
+					const error = err instanceof Error ? err.message : String(err);
+					// biome-ignore lint/suspicious/noConsole: observability adapter not yet stood up
+					console.warn(`[space-folders] git worktree mount threw for '${folder.name}': ${error}`);
 					failedMounts.push({ name: folder.name, error });
 				}
-			} catch (err) {
-				const error = err instanceof Error ? err.message : String(err);
-				// biome-ignore lint/suspicious/noConsole: observability adapter not yet stood up
-				console.warn(`[space-folders] git worktree mount threw for '${folder.name}': ${error}`);
-				failedMounts.push({ name: folder.name, error });
 			}
 		} else {
 			// Plain directory: create a symlink in the working folder.

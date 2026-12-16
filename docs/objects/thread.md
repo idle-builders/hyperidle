@@ -100,7 +100,7 @@ After a message lands, agents are woken if:
 
 The sender is never woken. Huddle messages never wake agents. Code: `agentsToWake`, `actions/thread.ts`.
 
-Waking an agent writes a `message` row into its inbox; its runner hands the message to the agent's live run in that thread or starts a new turn ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
+Waking an agent writes a `message` row into its inbox; its runner hands the message to the agent's live run in that thread or starts a new turn ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)). When the thread belongs to a task and the woken agent is not the task's owner, the new turn gets the full task context bundle and uses the task's working folder with the owner's git worktrees symlinked in — see [Session § Non-owner collaborators](session.md#non-owner-collaborators).
 
 ## Review parts, pins, flags and rounds
 

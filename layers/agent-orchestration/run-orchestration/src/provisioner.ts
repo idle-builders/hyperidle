@@ -30,7 +30,7 @@ import {
 	type ToolResult,
 } from "@hyperidle/harness-protocol";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
-import { and, eq, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import { readAgentRunConfig } from "./agent-run-config-store.js";
 import { deriveWorkingFolder, ensureAgentSpace } from "./agent-space.js";
 import {
@@ -478,7 +478,11 @@ interface SessionLifecyclePorts {
  * the subscription's own instruction never asked it to say anything.
  */
 function requiresSendMessageReturn(params: ProvisionSessionParams): boolean {
-	return params.taskId == null && params.callingThreadId != null;
+	// @lore: taskId on assistant — non-owner collaborator carries taskId for working folder but sourceKind=assistant; send_message is still required, not edit_task
+	return (
+		params.callingThreadId != null &&
+		(params.taskId == null || params.requestContext?.sourceKind === "assistant")
+	);
 }
 
 /**
@@ -1028,7 +1032,7 @@ async function prepareSession(
 	const systemPromptText = `${agentConfig.persona ?? ""}${reviewOrientation(
 		toolName("send_message"),
 		toolName("create_task"),
-	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}`;
+	)}${params.taskId && params.requestContext?.sourceKind === "task" ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}`;
 
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
 	// context assembly → start watcher. If any step throws here, the session
@@ -1125,9 +1129,26 @@ async function prepareSession(
 		const workBranch = sanitizeBranch(
 			`agent/${path.basename(spacePath)}/${path.relative(spacePath, sandboxPath)}`,
 		);
+		// For a non-owner collaborator in a task thread, symlink repos to the owner's working
+		// copy so both agents work in the same worktree on the same branch.
+		let ownerWorkingFolder: string | undefined;
+		if (
+			params.taskId &&
+			params.requestContext?.sourceKind === "assistant" &&
+			params.callingThreadId
+		) {
+			const [ownerSession] = await db
+				.select({ sandboxSnapshot: sessions.sandboxSnapshot })
+				.from(sessions)
+				.where(and(eq(sessions.taskId, params.taskId), ne(sessions.agentId, params.agentId)))
+				.orderBy(desc(sessions.startedAt))
+				.limit(1);
+			ownerWorkingFolder = ownerSession?.sandboxSnapshot ?? undefined;
+		}
 		const mounted = await mountSpaceFolders(spacePath, sandboxPath, {
 			gitRunnerFactory: deps.gitRunnerFactory,
 			workBranch,
+			ownerWorkingFolder,
 		});
 		if (mounted.failedMounts.length > 0) {
 			throw new GitMountError(mounted.failedMounts);
@@ -1442,12 +1463,14 @@ async function runAdmittedSession(
 	// match), so a session with no specific requirement could burn its whole
 	// force budget on an ineffective attempt and end `not_returned`
 	// regardless of harness.
-	const requiredReturnActions: readonly string[] | undefined = params.taskId
-		? ["edit_task"]
-		: requiresReturnStatusReturn(params)
-			? ["return_status"]
-			: requiresSendMessageReturn(params)
-				? ["send_message"]
+	// A task-owner run (taskId set, not a collaborator) hands over or closes with edit_task.
+	// A non-owner collaborator in a task thread (sourceKind=assistant, taskId set) replies with send_message.
+	const requiredReturnActions: readonly string[] | undefined = requiresReturnStatusReturn(params)
+		? ["return_status"]
+		: requiresSendMessageReturn(params)
+			? ["send_message"]
+			: params.taskId
+				? ["edit_task"]
 				: undefined;
 
 	// One gate per session — all events observed by this gate. Declared

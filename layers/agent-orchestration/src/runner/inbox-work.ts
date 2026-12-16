@@ -9,6 +9,7 @@ import {
 	type RunProgram,
 	type ServerSession,
 	type SessionResumeReply,
+	type TaskListItem,
 	type TaskView,
 	type ThreadView,
 	toBakedContextDocuments,
@@ -161,6 +162,55 @@ async function queue(
 	}
 }
 
+/**
+ * When the agent is not the task owner, resolve task context for a thread turn so both agents
+ * work in the same task folder with the same context bundle as a task run.
+ * Returns null when the thread has no task or the agent already owns it.
+ */
+async function resolveTaskContextForThread(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	threadId: string,
+	agentId: string,
+): Promise<{ taskId: string; contextBundle: BakedContextBundle } | null> {
+	const found = await deps.door.call<TaskListItem[]>(agent.key, "search_tasks", { threadId });
+	if (!found.ok || found.data.length === 0) return null;
+	const task = found.data[0];
+	if (!task) return null;
+	// Only build task context when this agent is a collaborator, not the task owner.
+	if (task.ownerAgentId === agentId) return null;
+	const opened = await deps.door.call<TaskView>(agent.key, "open_task", { id: task.id });
+	if (!opened.ok) return null;
+	const { ancestors } = opened.data;
+	const me = selfRow(agent);
+	const team = me.teams.find((t) => t.id === task.teamId);
+	if (!team) return null;
+	return {
+		taskId: task.id,
+		contextBundle: {
+			kind: "task",
+			task: {
+				id: task.id,
+				title: task.title,
+				description: task.description,
+				state: task.state,
+				doneWhen: task.doneWhen,
+				reasons: task.reasons,
+			},
+			ancestors: ancestors.map((a) => ({
+				id: a.id,
+				title: a.title,
+				description: a.description,
+				doneWhen: a.doneWhen,
+			})),
+			agent: { id: me.id, name: me.name, role: me.role },
+			team: { id: team.id, name: team.name },
+			documents: await documentsFor(deps, agent, task.description ?? task.title, task.teamId),
+			handoverNotes: await handoverNotesFor(deps, agent, task.id),
+		},
+	};
+}
+
 /** A turn in a thread: the agent reads the whole conversation and answers in it. */
 async function queueThreadTurn(
 	deps: InboxWorkDeps,
@@ -176,6 +226,9 @@ async function queueThreadTurn(
 	const threadId = thread.thread.id;
 	const teamId = me.teams[0]?.id;
 	const messageText = messageOf(row).payload.text;
+	// When the thread belongs to a task and this agent is not its owner, carry task context so the
+	// agent works in <its space>/tasks/<taskId>/ with the same files as the task owner.
+	const taskCtx = await resolveTaskContextForThread(deps, agent, threadId, me.id);
 	await queue(
 		deps,
 		{
@@ -186,6 +239,7 @@ async function queueThreadTurn(
 			...(me.run && teamId ? { teamId } : {}),
 			userId: senderId,
 			sourceCorrelation: { threadId, messageId, userId: senderId, agentId: me.id },
+			...(taskCtx ? { taskId: taskCtx.taskId } : {}),
 			transcript: [
 				...[...thread.messages].reverse().map((m) => ({
 					senderId: m.senderId,
@@ -195,20 +249,22 @@ async function queueThreadTurn(
 				...(said ? [{ senderId, payload: JSON.stringify({ text: said }), type: "plain" }] : []),
 			],
 			callingThreadId: threadId,
-			...(me.run
-				? {
-						contextBundle: {
-							kind: "thread",
-							documents: await documentsFor(
-								deps,
-								agent,
-								said ?? (typeof messageText === "string" ? messageText : ""),
-								teamId,
-								[senderId],
-							),
-						},
-					}
-				: {}),
+			...(taskCtx
+				? { contextBundle: taskCtx.contextBundle }
+				: me.run
+					? {
+							contextBundle: {
+								kind: "thread",
+								documents: await documentsFor(
+									deps,
+									agent,
+									said ?? (typeof messageText === "string" ? messageText : ""),
+									teamId,
+									[senderId],
+								),
+							},
+						}
+					: {}),
 			agentConfig: await agentConfigOf(deps, agent),
 		},
 		row,
