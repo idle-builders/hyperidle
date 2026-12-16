@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="../../../layers/core-ui/src/app.css">
 <style>
 	body { background: var(--canvas); color: var(--ink); font: var(--t-body); margin: 0; }
-	.page { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-7); padding: var(--sp-7); align-items: start; }
+	.page { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--sp-6); padding: var(--sp-7); align-items: start; }
 	.label { font: var(--t-label); color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: var(--sp-3); }
 	h1 { font: var(--t-title); margin: 0 0 var(--sp-1); }
 	.when { color: var(--ink-2); margin: 0 0 var(--sp-5); }
@@ -18,24 +18,39 @@
 
 	/* A — a table: each row says where it goes next */
 	.steps-a { border: var(--line-w) solid var(--line); border-radius: var(--r); background: var(--surface); }
-	.row-a { display: grid; grid-template-columns: 28px 110px 1fr; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-top: var(--line-w) solid var(--line); align-items: start; }
+	.row-a { display: grid; grid-template-columns: 20px 84px 1fr; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-top: var(--line-w) solid var(--line); align-items: start; }
 	.row-a:first-child { border-top: 0; }
 	.n { font: var(--t-data); color: var(--ink-3); padding-top: 3px; }
 	.then { display: block; margin-top: 4px; font: var(--t-meta); color: var(--ink-3); }
 	.then .back { color: var(--need); }
 	.add { margin-top: var(--sp-3); font: var(--t-label); color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
 
-	/* B — a stack: a rail on the left draws the loops */
-	.steps-b { position: relative; padding-left: 64px; }
-	.card { position: relative; padding: var(--sp-3) var(--sp-4); margin-bottom: var(--sp-3); border: var(--line-w) solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--sh-1); }
+	/* shared card + "only when" step */
+	.card { margin: 0; padding: var(--sp-3) var(--sp-4); border: var(--line-w) solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--sh-1); }
 	.card .top { display: flex; gap: var(--sp-2); align-items: center; margin-bottom: 4px; }
 	.card .n { padding: 0; }
-	.card .wf-note { font: var(--t-meta); color: var(--ink-3); margin-top: 4px; }
-	.card .wf-note .back { color: var(--need); }
-	.rail { position: absolute; left: 0; top: 0; width: 64px; height: 100%; overflow: visible; }
-	.rail path { fill: none; stroke: var(--need); stroke-width: 1.5; }
-	.rail path.skip { stroke: var(--ink-3); stroke-dasharray: 3 3; }
-	.rail text { font: var(--t-meta); fill: var(--ink-3); }
+	.card--if { border-style: dashed; box-shadow: none; }
+	.if { display: inline-block; margin-top: 6px; padding: 1px var(--sp-2); border-radius: var(--r-sm); background: var(--sunk); font: var(--t-meta); color: var(--ink-2); }
+
+	/* C — bands: steps that repeat sit inside a shaded group */
+	.band { padding: var(--sp-2); border-radius: var(--r-lg); display: grid; gap: var(--sp-2); }
+	.band--outer { background: var(--accent-soft); }
+	.band--inner { background: var(--need-wash); }
+	.band-say { font: var(--t-meta); color: var(--ink-2); padding: 0 var(--sp-2); }
+	.band--outer > .band-say b { color: var(--accent); font-weight: 500; }
+	.band--inner > .band-say b { color: var(--need); font-weight: 500; }
+	.stack-c { display: grid; gap: var(--sp-2); }
+
+	/* D — bars: a thin bar in the left margin spans the steps that repeat */
+	.stack-d { display: grid; grid-template-columns: 10px 10px 1fr; column-gap: 6px; row-gap: var(--sp-2); }
+	.stack-d .card { grid-column: 3; }
+	.bar { border-radius: 3px; }
+	.bar--outer { grid-column: 1; grid-row: 1 / 4; background: var(--accent-edge); }
+	.bar--inner { grid-column: 2; grid-row: 1 / 3; background: var(--need-edge); }
+	.tag { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font: var(--t-meta); color: var(--ink-2); }
+	.tag i { width: 4px; height: 14px; border-radius: 2px; }
+	.tag--outer i { background: var(--accent-edge); }
+	.tag--inner i { background: var(--need-edge); }
 
 	/* the task page: which step it is on */
 	.strip { margin-top: var(--sp-7); grid-column: 1 / -1; }
@@ -55,7 +70,7 @@
 
 	<!-- A -->
 	<section>
-		<div class="label">A · Table</div>
+		<div class="label">A · Table, words only</div>
 		<h1>Ship a change</h1>
 		<p class="when">Starts when <b>a task in Product is started</b> · Product team</p>
 		<div class="steps-a">
@@ -67,50 +82,55 @@
 			<div class="row-a">
 				<span class="n">2</span>
 				<span><span class="wf-who">Codex</span><br><span class="kind">reviews</span></span>
-				<span>Review the pull request against the task's Done when.<span class="then"><span class="back">↺ Not yet → back to 1</span> · at most 5 rounds · Passes → 3</span></span>
+				<span>Review the pull request against the task's Done when.<span class="then"><span class="back">Not yet: back to 1</span> · at most 5 rounds · Passes: on to 3</span></span>
 			</div>
 			<div class="row-a">
 				<span class="n">3</span>
-				<span><span class="wf-who who--person">Finn</span><br><span class="kind">reviews</span></span>
-				<span>Look at the result.<span class="then"><span class="back">↺ Changes → back to 1</span> · Approves → 4</span></span>
+				<span><span class="wf-who wf-who--person">Finn</span><br><span class="kind">reviews</span></span>
+				<span>Look at the result.<span class="then"><span class="back">Changes: back to 1</span> · Approves: on to 4</span></span>
 			</div>
 			<div class="row-a">
 				<span class="n">4</span>
 				<span><span class="wf-who">Deployer</span><br><span class="kind">works</span></span>
-				<span>Merge and deliver.<span class="then">Skipped when the task has no pull request · Then done</span></span>
+				<span>Merge and deliver.<span class="then">Only when the task has a pull request</span></span>
 			</div>
 		</div>
 		<button class="add" type="button">Add a step</button>
 	</section>
 
-	<!-- B -->
+	<!-- C -->
 	<section>
-		<div class="label">B · Stack with loop lines</div>
+		<div class="label">B · Repeating steps share a band</div>
 		<h1>Ship a change</h1>
 		<p class="when">Starts when <b>a task in Product is started</b> · Product team</p>
-		<div class="steps-b">
-			<svg class="rail" aria-hidden="true"></svg>
-			<div class="card">
-				<div class="top"><span class="n">1</span><span class="wf-who">Claude</span><span class="kind">works</span></div>
-				Build it, open a pull request.
+		<div class="stack-c">
+			<div class="band band--outer">
+				<div class="band band--inner">
+					<div class="card"><div class="top"><span class="n">1</span><span class="wf-who">Claude</span><span class="kind">works</span></div>Build it, open a pull request.</div>
+					<div class="card"><div class="top"><span class="n">2</span><span class="wf-who">Codex</span><span class="kind">reviews</span></div>Review the pull request against the task's Done when.</div>
+					<div class="band-say"><b>Repeats until Codex passes</b> · at most 5 rounds</div>
+				</div>
+				<div class="card"><div class="top"><span class="n">3</span><span class="wf-who wf-who--person">Finn</span><span class="kind">reviews</span></div>Look at the result.</div>
+				<div class="band-say"><b>Repeats until Finn approves</b></div>
 			</div>
-			<div class="card">
-				<div class="top"><span class="n">2</span><span class="wf-who">Codex</span><span class="kind">reviews</span></div>
-				Review the pull request against the task's Done when.
-				<div class="wf-note"><span class="back">Not yet → back to 1</span>, at most 5 rounds</div>
-			</div>
-			<div class="card">
-				<div class="top"><span class="n">3</span><span class="wf-who who--person">Finn</span><span class="kind">reviews</span></div>
-				Look at the result.
-				<div class="wf-note"><span class="back">Changes → back to 1</span></div>
-			</div>
-			<div class="card">
-				<div class="top"><span class="n">4</span><span class="wf-who">Deployer</span><span class="kind">works</span></div>
-				Merge and deliver.
-				<div class="wf-note">Skipped when the task has no pull request</div>
-			</div>
-			<button class="add" type="button">Add a step</button>
+			<div class="card card--if"><div class="top"><span class="n">4</span><span class="wf-who">Deployer</span><span class="kind">works</span></div>Merge and deliver.<br><span class="if">Only when the task has a pull request</span></div>
 		</div>
+		<button class="add" type="button">Add a step</button>
+	</section>
+
+	<!-- D -->
+	<section>
+		<div class="label">C · A bar marks the steps that repeat</div>
+		<h1>Ship a change</h1>
+		<p class="when">Starts when <b>a task in Product is started</b> · Product team</p>
+		<div class="stack-d">
+			<span class="bar bar--outer"></span><span class="bar bar--inner"></span>
+			<div class="card"><div class="top"><span class="n">1</span><span class="wf-who">Claude</span><span class="kind">works</span></div>Build it, open a pull request.</div>
+			<div class="card"><div class="top"><span class="n">2</span><span class="wf-who">Codex</span><span class="kind">reviews</span></div>Review the pull request against the task's Done when.<br><span class="tag tag--inner"><i></i>Not yet: repeat from 1 · at most 5 rounds</span></div>
+			<div class="card"><div class="top"><span class="n">3</span><span class="wf-who wf-who--person">Finn</span><span class="kind">reviews</span></div>Look at the result.<br><span class="tag tag--outer"><i></i>Changes: repeat from 1</span></div>
+			<div class="card card--if"><div class="top"><span class="n">4</span><span class="wf-who">Deployer</span><span class="kind">works</span></div>Merge and deliver.<br><span class="if">Only when the task has a pull request</span></div>
+		</div>
+		<button class="add" type="button">Add a step</button>
 	</section>
 
 	<!-- task page strip -->
@@ -134,14 +154,5 @@
 		</div>
 	</section>
 </div>
-<script>
-const stack=document.querySelector('.steps-b'), svg=stack.querySelector('.rail'), cards=[...stack.querySelectorAll('.card')];
-const mid=c=>c.offsetTop+c.offsetHeight/2, ns='http://www.w3.org/2000/svg';
-const loop=(from,to,x,cls,label)=>{const a=mid(cards[from]),b=cards[to]===undefined?stack.querySelector('.add').offsetTop+10:mid(cards[to]);
- const p=document.createElementNS(ns,'path');p.setAttribute('d',`M62 ${a} C ${x} ${a}, ${x} ${b}, 62 ${b}`);if(cls)p.setAttribute('class',cls);svg.appendChild(p);
- if(label){const t=document.createElementNS(ns,'text');t.setAttribute('x',x-18);t.setAttribute('y',(a+b)/2);t.textContent=label;svg.appendChild(t);}
- const h=document.createElementNS(ns,'path');h.setAttribute('d',`M56 ${b-4} L62 ${b} L56 ${b+4}`);if(cls)h.setAttribute('class',cls);svg.appendChild(h);};
-loop(1,0,34,'','≤5'); loop(2,0,14,''); loop(2,4,40,'skip');
-</script>
 </body>
 </html>
