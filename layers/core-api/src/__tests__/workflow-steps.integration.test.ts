@@ -355,6 +355,27 @@ describe("workflow steps", () => {
 		},
 	);
 
+	test("an approval leading to a second review is carried on despite an unfinished dependency", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+			{ who: { type: "person", userId: PERSON }, review: true },
+		]);
+		const made = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+		const card = await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(PERSON);
+		await act(app, "edit_task", { id: task.id, dependencies: [(made.task as { id: string }).id] });
+		await verdict(app, asPerson, REVIEWER, task.threadId, card, "approve");
+		const row = await taskRow(db, task.id);
+		expect([row.ownerAgentId, row.state, row.workflowStep]).toEqual([BUILDER, "in_progress", 2]);
+	});
+
 	test("an approval with an unfinished dependency holds the next worker until it finishes", async ({
 		db,
 		app,
