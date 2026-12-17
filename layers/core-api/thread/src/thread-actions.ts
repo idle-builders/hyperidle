@@ -1522,6 +1522,17 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
 		if (body.type === "review" && reviewTaskId !== null) {
+			// A new card for a task closes its older open cards here, so only the newest can take a verdict.
+			const open = await store.listMessages(ctx.db, {
+				threadId: effectiveThreadId,
+				types: ["review"],
+				unresolved: true,
+			});
+			for (const older of open) {
+				if (older.id === messageId) continue;
+				if ((JSON.parse(older.payload) as { taskId?: unknown }).taskId !== reviewTaskId) continue;
+				await store.resolveMessageIfUnresolved(ctx.db, older.id, ctx.now);
+			}
 			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
 		}
 
@@ -1551,19 +1562,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			const { decision } = input.verdict;
 			const taskId =
 				(JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId ?? null;
-			// Only the task's newest card moves it: a verdict on a card a later one replaced is just a reply.
-			const newer = (
-				await store.listMessages(ctx.db, { threadId: effectiveThreadId, types: ["review"] })
-			).some(
-				(m) =>
-					m.createdAt > resolvesMessageRow.createdAt &&
-					(JSON.parse(m.payload) as { taskId?: unknown }).taskId === taskId,
-			);
-			if (
-				typeof taskId === "string" &&
-				!newer &&
-				(decision === "approve" || decision === "reject")
-			) {
+			if (typeof taskId === "string" && (decision === "approve" || decision === "reject")) {
 				await deps.settleTaskAfterVerdict(
 					taskId,
 					decision,
