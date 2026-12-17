@@ -16,6 +16,7 @@ import {
 	ReasonSchema,
 	type SearchDocumentsInput,
 	type SearchTasksInput,
+	type StepWho,
 	SYSTEM_ACTOR_ID,
 	searchTasks as searchTasksDeclaration,
 	type TaskListItem,
@@ -31,6 +32,7 @@ import { handleDependencyKilled } from "./dependency-watcher.js";
 import type { Task } from "./task-service.js";
 import * as taskDb from "./task-service.js";
 import { taskDispatchAttemptStore } from "./task-service.js";
+import { rewriteForWorkflow, type WorkflowStepsFn } from "./workflow-step.js";
 
 /**
  * Parse the JSON text columns `done_when` and `reasons` of a DB row into a domain Task.
@@ -69,6 +71,8 @@ function toTask(row: Task): DomainTask {
 
 /** Task action dependencies — every one is a sibling Service or the seam; this module may not import any directly (service boundary). */
 export interface TaskActionsDeps {
+	/** A workflow's steps, for a task that goes through one. */
+	readonly workflowSteps: WorkflowStepsFn;
 	readonly changes: {
 		appendChange(exec: WriteExecutor, row: NewChange): Promise<Change>;
 	};
@@ -218,6 +222,9 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		reasons: [],
 		paused: null,
 		startedBy: null,
+		workflowId: null,
+		workflowStep: null,
+		workflowRound: 0,
 		need: null,
 	};
 	return {
@@ -239,6 +246,9 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		...(input.sourceDocumentId !== undefined ? { sourceDocumentId: input.sourceDocumentId } : {}),
 		...(input.tokensActualJson !== undefined ? { tokensActualJson: input.tokensActualJson } : {}),
 		...(input.paused !== undefined ? { paused: input.paused } : {}),
+		...(input.workflowId !== undefined ? { workflowId: input.workflowId } : {}),
+		...(input.workflowStep !== undefined ? { workflowStep: input.workflowStep } : {}),
+		...(input.workflowRound !== undefined ? { workflowRound: input.workflowRound } : {}),
 		state: resolvedState as DomainTask["state"],
 	};
 }
@@ -653,18 +663,31 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		}
 	}
 
+	/** A step's who by the name the thread knows it by. */
+	async function whoName(db: HyperIdleDb, who: StepWho): Promise<string> {
+		if (who.type === "program") return who.program.charAt(0).toUpperCase() + who.program.slice(1);
+		const id = who.type === "agent" ? who.agentId : who.userId;
+		return (await deps.users.getUserById(db, id))?.name ?? "its reviewer";
+	}
+
 	async function editTaskRun(
 		ctx: ActionContext,
-		input: EditTaskInput,
+		given: EditTaskInput,
 	): Promise<{ ok: true; data: TaskView } | { ok: false; problems: readonly Problem[] }> {
 		// -- 1. load prev --------------------------------------------------------
-		const prev = input.id ? ((await taskDb.get(ctx.db, "task", input.id)) ?? null) : null;
-		if (input.id && !prev) {
+		const prev = given.id ? ((await taskDb.get(ctx.db, "task", given.id)) ?? null) : null;
+		if (given.id && !prev) {
 			return {
 				ok: false,
-				problems: [{ code: "not_found", message: `Task ${input.id} not found` }],
+				problems: [{ code: "not_found", message: `Task ${given.id} not found` }],
 			};
 		}
+		const stepped = await rewriteForWorkflow(ctx, given, prev, deps.workflowSteps, (who) =>
+			whoName(ctx.db, who),
+		);
+		if (!stepped.ok) return stepped;
+		const input = stepped.input;
+		const workflowMoves = stepped.moves;
 
 		let teamId = input.teamId ?? prev?.teamId;
 		/** A new part of a paused task is paused with it. */
@@ -926,11 +949,11 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		let publishThreadChange: (() => void) | undefined;
 		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
 			const taskId = prev?.id ?? next.id;
-			if (runId) {
-				if (prev) {
-					// The task lock makes concurrent starts inspect the last committed owner.
-					const current = await taskDb.getTaskForUpdate(tx, taskId);
-					if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
+			if (prev && (runId || workflowMoves)) {
+				// Check the last committed task under the lock before dispatching another worker.
+				const current = await taskDb.getTaskForUpdate(tx, taskId);
+				if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
+				if (runId && !workflowMoves) {
 					const owner = current.ownerAgentId
 						? await deps.users.getUserById(tx, current.ownerAgentId)
 						: undefined;
@@ -943,10 +966,18 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 							},
 						];
 					}
-					if (current.updatedAt !== prev.updatedAt || current.ownerAgentId !== prev.ownerAgentId) {
-						return [{ code: "stale", message: "The task changed since you last read it." }];
-					}
 				}
+				if (
+					current.updatedAt !== prev.updatedAt ||
+					current.ownerAgentId !== prev.ownerAgentId ||
+					current.workflowId !== prev.workflowId ||
+					current.workflowStep !== prev.workflowStep ||
+					current.workflowRound !== prev.workflowRound
+				) {
+					return [{ code: "stale", message: "The task changed since you last read it." }];
+				}
+			}
+			if (runId) {
 				if (existingThreadId) {
 					const added = await deps.addRunToThread(tx, ctx, existingThreadId, runId);
 					if (!added.ok) return added.problems;
@@ -987,6 +1018,9 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				sourceDocumentId: next.sourceDocumentId,
 				tokensActualJson: next.tokensActualJson,
 				paused: next.paused,
+				workflowId: next.workflowId,
+				workflowStep: next.workflowStep,
+				workflowRound: next.workflowRound,
 				updatedAt: now,
 			};
 			if (input.outcome) {
@@ -1015,6 +1049,9 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					reasons: JSON.stringify(next.reasons),
 					sourceDocumentId: next.sourceDocumentId,
 					paused: next.paused,
+					workflowId: next.workflowId,
+					workflowStep: next.workflowStep,
+					workflowRound: next.workflowRound,
 					startedBy: ctx.actor,
 					createdAt: now,
 					updatedAt: now,
@@ -1082,9 +1119,11 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				}
 			} else if (
 				ownerAgentId &&
-				ownerAgentId !== prev?.ownerAgentId &&
+				(ownerAgentId !== prev?.ownerAgentId || workflowMoves) &&
 				prev &&
-				(prev.state === "accepted" || prev.state === "in_progress")
+				(prev.state === "accepted" ||
+					prev.state === "in_progress" ||
+					(workflowMoves && resolvedState === "in_progress"))
 			) {
 				const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
 					taskId,

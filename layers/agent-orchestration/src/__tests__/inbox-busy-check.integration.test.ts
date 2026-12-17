@@ -20,7 +20,7 @@ const TASK_ID = "task-busycheck";
 const THREAD_ID = "thread-busycheck";
 const NOW = "2026-10-01T00:00:00.000Z";
 
-function makeDoor(): CoreDoor {
+function makeDoor(approvedTask?: { workflowId: string | null; close: () => void }): CoreDoor {
 	return {
 		call<O>(_key: string, action: string, _input: unknown): Promise<DoorResult<O>> {
 			if (action === "open_task") {
@@ -36,7 +36,8 @@ function makeDoor(): CoreDoor {
 							description: null,
 							descriptionFormat: "plain",
 							doneWhen: [],
-							state: "ready",
+							state: approvedTask ? "in_progress" : "ready",
+							workflowId: approvedTask?.workflowId ?? null,
 							dependencies: null,
 							threadId: THREAD_ID,
 							notes: null,
@@ -91,8 +92,10 @@ function makeDoor(): CoreDoor {
 								id: "review-msg-busycheck",
 								threadId: THREAD_ID,
 								senderId: "person-busycheck",
-								type: "verdict",
-								payload: { decision: "approve" },
+								type: approvedTask ? "review" : "verdict",
+								payload: approvedTask
+									? { taskId: TASK_ID, title: "Ready", reasoning: ["Built it"] }
+									: { decision: "approve" },
 								createdAt: NOW,
 								editedAt: null,
 								deletedAt: null,
@@ -107,6 +110,10 @@ function makeDoor(): CoreDoor {
 			}
 			if (action === "search_documents" || action === "search_sessions") {
 				return Promise.resolve({ ok: true, data: [] as unknown as O });
+			}
+			if (action === "edit_task" && approvedTask) {
+				approvedTask.close();
+				return Promise.resolve({ ok: true, data: {} as O });
 			}
 			return Promise.resolve({
 				ok: false,
@@ -233,6 +240,19 @@ const taskStopRow: InboxRowView = {
 };
 
 describe("inbox busy check", () => {
+	test.for([
+		["ordinary", null, 1],
+		["workflow", "ship", 0],
+	] as const)(
+		"leaves workflow progression to core and still closes ordinary tasks after approval (%s)",
+		async ([, workflowId, closes], { runnerDb, eventBus }) => {
+			const close = vi.fn();
+			const door = makeDoor({ workflowId, close });
+			await actOnInboxRow({ db: runnerDb, eventBus, door }, makeAgent(), reviewAnsweredRow);
+			expect(close).toHaveBeenCalledTimes(closes);
+		},
+	);
+
 	test("a new owner waits for the old owner's local run to finish handing off the task", async ({
 		runnerDb,
 		eventBus,

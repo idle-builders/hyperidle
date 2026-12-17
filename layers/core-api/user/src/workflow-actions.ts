@@ -9,6 +9,7 @@ import {
 	type Problem,
 	RUN_PROGRAMS,
 	type SearchWorkflowsInput,
+	type Step,
 	searchWorkflows as searchWorkflowsDeclaration,
 	type WorkflowView,
 } from "@hyperidle/domain-model";
@@ -207,6 +208,47 @@ async function updatePromptDoc(
 	return updateResult.ok ? updateResult.data.document.id : null;
 }
 
+/** Every step's who exists: a known program, a runnable agent, a person. */
+async function stepsProblem(
+	ctx: ActionContext,
+	steps: readonly Step[],
+): Promise<Result<never> | undefined> {
+	for (const step of steps) {
+		const who = step.who;
+		if (who.type === "program") {
+			const known = Object.keys(RUN_PROGRAMS) as string[];
+			if (!known.includes(who.program)) {
+				return problem(
+					"unknown_program",
+					`Unknown program '${who.program}'. Valid: ${known.join(", ")}.`,
+					"steps",
+				);
+			}
+			continue;
+		}
+		const id = who.type === "agent" ? who.agentId : who.userId;
+		const user = await findUser(ctx.db, { id });
+		if (!user) return problem("who_not_found", `No one with id '${id}'.`, "steps");
+		if (who.type === "person" && user.kind !== "human") {
+			return problem("not_a_person", `'${user.name}' is not a person.`, "steps");
+		}
+		if (who.type === "agent" && !isRunnableAgent(user)) {
+			return problem("agent_not_runnable", `Agent '${user.name}' is not runnable.`, "steps");
+		}
+	}
+	// A review needs someone other than the work it reviews: no one may decide their own card.
+	for (const [i, step] of steps.entries()) {
+		if (!step.review || step.who.type !== "agent") continue;
+		let work = i;
+		while (work > 0 && steps[work]?.review) work -= 1;
+		const worker = steps[work]?.who;
+		if (worker?.type === "agent" && worker.agentId === step.who.agentId) {
+			return problem("review_own_work", "An agent cannot review its own step.", "steps");
+		}
+	}
+	return undefined;
+}
+
 async function editWorkflowRun(
 	ctx: ActionContext,
 	deps: WorkflowActionsDeps,
@@ -216,9 +258,6 @@ async function editWorkflowRun(
 	const results: WorkflowView[] = [];
 
 	for (const add of input.add ?? []) {
-		if (add.event === undefined && add.schedule === undefined) {
-			return problem("trigger_required", "A workflow needs either an event or a schedule.", "add");
-		}
 		if (add.event !== undefined && add.schedule !== undefined) {
 			return problem(
 				"trigger_exclusive",
@@ -238,29 +277,8 @@ async function editWorkflowRun(
 		// Filter validation: state only with task events
 		const filterErr = validateFilter(add.filter, add.event);
 		if (filterErr) return problem("invalid_filter", filterErr, "filter");
-		// Step validation: program known, agent exists and runnable
-		const step = add.steps[0];
-		if (!step) return problem("steps_required", "A workflow needs exactly one step.", "steps");
-		if (step.who.type === "program") {
-			const known = Object.keys(RUN_PROGRAMS) as string[];
-			if (!known.includes(step.who.program)) {
-				return problem(
-					"unknown_program",
-					`Unknown program '${step.who.program}'. Valid: ${known.join(", ")}.`,
-					"steps",
-				);
-			}
-		} else {
-			const agent = await findUser(ctx.db, { id: step.who.agentId });
-			if (!agent)
-				return problem("agent_not_found", `Agent '${step.who.agentId}' not found.`, "steps");
-			if (!isRunnableAgent(agent))
-				return problem(
-					"agent_not_runnable",
-					`Agent '${step.who.agentId}' is not runnable.`,
-					"steps",
-				);
-		}
+		const stepErr = await stepsProblem(ctx, add.steps);
+		if (stepErr) return stepErr;
 
 		const id = crypto.randomUUID();
 		const nextRunAt = add.schedule ? nextRunAtFor(add.schedule, now) : null;
@@ -328,28 +346,8 @@ async function editWorkflowRun(
 			if (filterErr) return problem("invalid_filter", filterErr, "filter");
 		}
 		if (change.steps !== undefined) {
-			const step = change.steps[0];
-			if (!step) return problem("steps_required", "A workflow needs exactly one step.", "steps");
-			if (step.who.type === "program") {
-				const known = Object.keys(RUN_PROGRAMS) as string[];
-				if (!known.includes(step.who.program)) {
-					return problem(
-						"unknown_program",
-						`Unknown program '${step.who.program}'. Valid: ${known.join(", ")}.`,
-						"steps",
-					);
-				}
-			} else {
-				const agent = await findUser(ctx.db, { id: step.who.agentId });
-				if (!agent)
-					return problem("agent_not_found", `Agent '${step.who.agentId}' not found.`, "steps");
-				if (!isRunnableAgent(agent))
-					return problem(
-						"agent_not_runnable",
-						`Agent '${step.who.agentId}' is not runnable.`,
-						"steps",
-					);
-			}
+			const stepErr = await stepsProblem(ctx, change.steps);
+			if (stepErr) return stepErr;
 		}
 		const patch: Parameters<typeof updateWorkflow>[2] = { updatedAt: now };
 		if (change.name !== undefined) patch.name = change.name;

@@ -38,7 +38,7 @@ Host is immutable after creation.
 - **plain** — text, optional `format` (`html` makes the whole message an app: its text is one whole page, up to 256 KB, shown as a card that opens it beside the conversation; it cannot carry an anchor or a change, and its page mentions nobody; a text message is at most 16 KB), optional inline refs (entity refs, mention refs), optional `anchor`: where a comment points — a pin on a part of a review, or on a stretch of the text of the thread's document (see [Comments on a document](#comments-on-a-document)), and optional `change`: a change to that text it proposes.
 - **review** — something produced, put to a person to judge; has a `title`, `reasoning`, and optionally `stage`, `parts`, `flags`, `previousReviewId` and `changed` (see below).
 - **questionnaire** — agent asks a constrained question; has a `title`, `question`, `options` (up to 16).
-- **verdict** — a human approves or rejects a review; carries `decision`, `resolvesMessageId` and an optional `note`.
+- **verdict** — a human (or a workflow's agent reviewer) approves or rejects a review; carries `decision`, `resolvesMessageId` and an optional `note`.
 - **answer** — answers a questionnaire; carries `resolvesMessageId` and exactly one of `option` (one of the questionnaire's options, word for word) or `text` (the sender's own words).
 - **huddle** — a voice call between the human members of a thread. Payload: `{ startedAt, endedAt: null | string, people: [{ id, joinedAt, leftAt: null | string }] }`. Only a human can start one (`huddle_not_human`); the thread must have at least one other human member (`huddle_no_other_human`); at most one live huddle per thread (`huddle_already_live`). The starter is the first entry in `people`. Agents never appear in `people`. The huddle ends when the last person leaves (`endedAt` set). Joining an ended huddle is refused (`huddle_ended`). Plain messages posted while a huddle is live carry `payload.huddle = <huddleId>` (set by the server). Huddle messages never wake agents.
 
@@ -62,7 +62,7 @@ A plain message may carry `refs: InlineRef[]`. `InlineRef` is a discriminated un
 
 A review is resolved by a verdict; a questionnaire is resolved by an answer. Nothing else resolves either. Resolving sets `resolvedAt` on the resolved message.
 
-- **Verdict** — two decisions, `approve` and `reject` (`VERDICT_DECISIONS`, `thread.ts`). A `reject` must carry a non-empty `note` saying why; `send_message` refuses one without (`reject_needs_reason`). There is no "request changes" verdict — to ask for a change, comment. Only a human gives a verdict, and never on their own review. A verdict also updates the review's task: `approve` marks its open person-review lines met; if the asking agent is brought back the task returns to `in_progress` and the agent hands it over with `edit_task`, and if no agent comes back it moves to `done` once no line is left open; `reject` moves it to `in_progress`.
+- **Verdict** — two decisions, `approve` and `reject` (`VERDICT_DECISIONS`, `thread.ts`). A `reject` must carry a non-empty `note` saying why; `send_message` refuses one without (`reject_needs_reason`). There is no "request changes" verdict — to ask for a change, comment. Only a human gives a verdict, and never on their own review — except that on a task at a workflow's review step done by an agent or program, an agent may give it ([Workflows](user.md#workflows)). A verdict also updates the review's task (a workflow task's steps settle it instead): `approve` marks its open person-review lines met; if the asking agent is brought back the task returns to `in_progress` and the agent hands it over with `edit_task`, and if no agent comes back it moves to `done` once no line is left open; `reject` moves it to `in_progress`.
 - **Answer** — names one of the questionnaire's options (`answer_unknown_option` if it is not one of them) or gives non-empty text of its own. Humans and agents answer the same way.
 
 ## The review flow
@@ -87,7 +87,7 @@ The server auto-leaves any live huddles for a person when their last WebSocket c
 
 ## Wake rule
 
-A program mention such as `@claude` or `@codex` creates a run and adds it to the thread. It retires an earlier active run of the same program and owner in that thread. Use `@claude/<discipline>` to pick a discipline or `@<name>` to reach a named agent. The same rules apply to document comments.
+A program mention such as `@claude` or `@codex` creates a run and adds it to the thread. It retires an earlier active run of the same program and owner in that thread; HyperIdle's own review ask (`@<program>/review`) retires only an earlier reviewer. Use `@claude/<discipline>` to pick a discipline or `@<name>` to reach a named agent. The same rules apply to document comments.
 
 After a message lands, agents are woken if:
 
