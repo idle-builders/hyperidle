@@ -56,6 +56,7 @@ const task = (t: Partial<Task>): Task => ({
 	workflowId: null,
 	workflowStep: null,
 	workflowRound: 0,
+	reviewMessageId: null,
 	...t,
 });
 const who = (id: string) => (id === "me" ? "You" : id === "maya" ? "Maya" : "Builder");

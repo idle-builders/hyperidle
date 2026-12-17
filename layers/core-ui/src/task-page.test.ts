@@ -55,6 +55,7 @@ function node(id: string, t: Partial<Task> = {}, children: TaskNode[] = []): Tas
 		workflowId: null,
 		workflowStep: null,
 		workflowRound: 0,
+		reviewMessageId: null,
 		...t,
 		children,
 		openBelow: { input, review },

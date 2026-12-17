@@ -732,6 +732,42 @@ describe("migration 0125 subscription to follows+workflows", () => {
 	});
 });
 
+describe("migration 0128 task review card", () => {
+	test("a task already in review waits on its newest open card", { timeout: 180_000 }, async () => {
+		const folder = makeMigrationsFolderUpTo(tmpDir, "0127_retire_cursor_opencode_programs");
+		const dataDir = path.join(tmpDir, "pgdata-0128-brownfield");
+		await applyMigrations(dataDir, folder);
+		await withDatabase(dataDir, async (client) => {
+			await client.exec(`
+				INSERT INTO teams (id, name, created_at) VALUES ('t1', 'Team', '2024-01-01');
+				INSERT INTO users (id, kind, name, role, status, created_at)
+				VALUES ('u1', 'human', 'Ann', 'member', 'active', '2024-01-01'),
+				       ('a1', 'ai', 'Bot', 'agent', 'active', '2024-01-01');
+				INSERT INTO threads (id, host_kind, host_id, initiator_id, participants, last_active_at, created_at)
+				VALUES ('th1', 'team', 't1', 'u1', '["u1","a1"]', '2024-01-02', '2024-01-01');
+				INSERT INTO tasks (id, team_id, owner_agent_id, title, state, thread_id, created_at, updated_at)
+				VALUES ('k-review', 't1', 'a1', 'In review', 'review', 'th1', '2024-01-01', '2024-01-02'),
+				       ('k-working', 't1', 'a1', 'Working', 'in_progress', 'th1', '2024-01-01', '2024-01-02');
+				INSERT INTO messages (id, sender_id, thread_id, type, payload, client_key, created_at, resolved_at)
+				VALUES ('r-old', 'a1', 'th1', 'review', '{"title":"a","reasoning":[],"taskId":"k-review"}', 'c1', '2024-01-02', NULL),
+				       ('r-new', 'a1', 'th1', 'review', '{"title":"b","reasoning":[],"taskId":"k-review"}', 'c2', '2024-01-03', NULL),
+				       ('r-done', 'a1', 'th1', 'review', '{"title":"c","reasoning":[],"taskId":"k-review"}', 'c3', '2024-01-04', '2024-01-04'),
+				       ('r-other', 'a1', 'th1', 'review', '{"title":"d","reasoning":[],"taskId":"k-working"}', 'c4', '2024-01-05', NULL);
+			`);
+		});
+		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
+		await withDatabase(dataDir, async (client) => {
+			const rows = await client.query<{ id: string; review_message_id: string | null }>(
+				"SELECT id, review_message_id FROM tasks ORDER BY id",
+			);
+			expect(rows.rows.map((r) => [r.id, r.review_message_id])).toEqual([
+				["k-review", "r-new"],
+				["k-working", null],
+			]);
+		});
+	});
+});
+
 describe("migration 0118 schema", () => {
 	it("teams.is_global column exists with default false", { timeout: 30_000 }, async () => {
 		const dataDir = path.join(tmpDir, "pgdata");

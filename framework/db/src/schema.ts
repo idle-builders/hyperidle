@@ -162,6 +162,8 @@ export const tasks = pgTable(
 		workflowStep: integer("workflow_step"),
 		/** How often the current review sent it back. */
 		workflowRound: integer("workflow_round").notNull().default(0),
+		/** The review card the task waits on: only a verdict on it moves the task. */
+		reviewMessageId: text("review_message_id"),
 	},
 	(table) => [
 		check("tasks_paused_ck", sql`${table.paused} IS NULL OR ${table.paused} IN ('hold','stopped')`),

@@ -236,6 +236,7 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		workflowId: null,
 		workflowStep: null,
 		workflowRound: 0,
+		reviewMessageId: null,
 		need: null,
 	};
 	return {
@@ -260,6 +261,7 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		...(input.workflowId !== undefined ? { workflowId: input.workflowId } : {}),
 		...(input.workflowStep !== undefined ? { workflowStep: input.workflowStep } : {}),
 		...(input.workflowRound !== undefined ? { workflowRound: input.workflowRound } : {}),
+		...(input.reviewMessageId !== undefined ? { reviewMessageId: input.reviewMessageId } : {}),
 		state: resolvedState as DomainTask["state"],
 	};
 }
@@ -917,17 +919,14 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		// that state is not a pickup — only an actual transition INTO it is
 		// gated. Otherwise an unrelated edit (e.g. adding a dependency) to an
 		// already-running task would wrongly trip the unfinished-dependency guard.
-		// A workflow's own verdict move (back to work, or on to the next review) keeps work already under way: it never waits on a dependency.
-		const workflowVerdictMove =
-			ctx.internal === true &&
-			prev?.state === "review" &&
-			resolvedState === "in_progress" &&
-			given.workflowStep !== undefined;
+		// The system moving a task out of review (a verdict, a withdrawn card) resumes work already under way: it never waits on a dependency.
+		const systemReviewMove =
+			ctx.internal === true && prev?.state === "review" && resolvedState === "in_progress";
 		const wasPickup =
 			prev !== null &&
 			prev.state !== resolvedState &&
 			isPickup(resolvedState, prev.state) &&
-			!workflowVerdictMove &&
+			!systemReviewMove &&
 			!reviewHandoff;
 		if (
 			wasPickup &&
@@ -1106,6 +1105,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				workflowId: next.workflowId,
 				workflowStep: next.workflowStep,
 				workflowRound: next.workflowRound,
+				// Leaving review forgets the card; entering it names the new one.
+				reviewMessageId: resolvedState === "review" ? next.reviewMessageId : null,
 				updatedAt: now,
 			};
 			if (input.outcome) {

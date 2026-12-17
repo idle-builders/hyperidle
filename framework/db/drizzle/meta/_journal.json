@@ -890,6 +890,13 @@
 			"when": 1797264000000,
 			"tag": "0127_retire_cursor_opencode_programs",
 			"breakpoints": true
+		},
+		{
+			"idx": 128,
+			"version": "7",
+			"when": 1797350400000,
+			"tag": "0128_task_review_card",
+			"breakpoints": true
 		}
 	]
 }

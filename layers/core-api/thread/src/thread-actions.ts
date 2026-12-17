@@ -126,6 +126,8 @@ export interface ThreadActionsDeps {
 		threadId: string,
 		ctx: ActionContext,
 	) => Promise<void>;
+	/** A card turned back into a plain message: its task, if it waited on it, goes back to work. */
+	readonly withdrawReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>;
 	/** Settle the task a review belongs to once a person has decided it: approve closes it, reject sends it back to work. */
 	readonly settleTaskAfterVerdict: (
 		taskId: string,
@@ -134,6 +136,8 @@ export interface ThreadActionsDeps {
 		agentResumes: boolean,
 		ctx: ActionContext,
 		reviewSenderId: string,
+		/** The card decided: only the one the task waits on moves it. */
+		reviewId: string,
 	) => Promise<void>;
 	/** Whether an agent may give this task's verdict: a workflow put an agent or program on its review. */
 	readonly agentMayDecide: (taskId: string, ctx: ActionContext) => Promise<boolean>;
@@ -1073,6 +1077,15 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					problems: [{ code: "not_your_message", message: "Only the author can edit a message." }],
 				};
 			}
+			// An edited card keeps the task it was filed for.
+			const keptTaskId =
+				existingMessageRow.type === "review"
+					? (JSON.parse(existingMessageRow.payload) as { taskId?: unknown }).taskId
+					: undefined;
+			if (body.type === "review" && reviewTaskId === null && typeof keptTaskId === "string") {
+				reviewTaskId = keptTaskId;
+				body.payload = { ...body.payload, taskId: keptTaskId };
+			}
 		}
 
 		if (input.review?.producedItemId !== undefined && ctx.caller?.taskId) {
@@ -1521,8 +1534,21 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		// the create (if any) and the resolve/reopen (if any).
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
-		if (body.type === "review" && reviewTaskId !== null) {
+		// A new card (or a message turned into one) is what its task waits on; editing a card leaves that as it is.
+		if (
+			body.type === "review" &&
+			reviewTaskId !== null &&
+			existingMessageRow?.type !== "review" &&
+			existingMessageRow?.resolvedAt == null
+		) {
 			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
+		}
+		if (existingMessageRow?.type === "review" && body.type !== "review") {
+			const withdrawnTaskId = (JSON.parse(existingMessageRow.payload) as { taskId?: unknown })
+				.taskId;
+			if (typeof withdrawnTaskId === "string") {
+				await deps.withdrawReview(withdrawnTaskId, existingMessageRow.id, ctx);
+			}
 		}
 
 		// Every agent this message is for gets it in its inbox; its runner hands it to a live run in
@@ -1558,6 +1584,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					resumed !== null,
 					ctx,
 					resolvesMessageRow.senderId,
+					resolvesMessageRow.id,
 				);
 			}
 		}

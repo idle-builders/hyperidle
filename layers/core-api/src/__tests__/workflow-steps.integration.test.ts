@@ -613,6 +613,87 @@ describe("workflow steps", () => {
 		},
 	);
 
+	test("a verdict on a card the task no longer waits on is only a reply", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+			{ who: { type: "agent", agentId: DEPLOYER } },
+		]);
+		const older = await sendReview(app, asPerson, BUILDER, task);
+		const first = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, first, "reject");
+		await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(REVIEWER);
+		const late = await call(app, "send_message", {
+			threadId: task.threadId,
+			verdict: { decision: "approve", resolvesMessageId: older },
+		});
+		expect(late.ok).toBe(true);
+		const row = await taskRow(db, task.id);
+		expect([row.ownerAgentId, row.state, row.workflowStep]).toEqual([BUILDER, "review", 1]);
+	});
+
+	test.for([
+		["fixing a typo in an older card keeps the newer one current", "review", 1],
+		["turning the current card into plain text puts the task back to work", "in_progress", 1],
+	] as const)("%s", async ([, state, step], { db, app, asPerson }) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+		]);
+		const older = await sendReview(app, asPerson, BUILDER, task);
+		const current = await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(BUILDER);
+		await act(
+			app,
+			"send_message",
+			state === "review"
+				? {
+						threadId: task.threadId,
+						messageId: older,
+						review: { title: "Ready (typo fixed)", reasoning: ["Built it"], taskId: task.id },
+					}
+				: { threadId: task.threadId, messageId: current, text: "Never mind" },
+		);
+		const row = await taskRow(db, task.id);
+		expect([row.state, row.workflowStep, row.reviewMessageId]).toEqual([
+			state,
+			step,
+			state === "review" ? current : null,
+		]);
+	});
+
+	test("an edited card keeps its task and still takes the verdict", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+		]);
+		const card = await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(BUILDER);
+		await act(app, "send_message", {
+			threadId: task.threadId,
+			messageId: card,
+			review: { title: "Ready (typo fixed)", reasoning: ["Built it"] },
+		});
+		await verdict(app, asPerson, REVIEWER, task.threadId, card, "reject");
+		const row = await taskRow(db, task.id);
+		expect([row.state, row.workflowStep, row.workflowRound]).toEqual(["in_progress", 0, 1]);
+	});
+
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
 		app,
