@@ -303,10 +303,17 @@ async function actOnReviewAnswered(
 	const thread = await openThread(deps, agent, threadId);
 	const asked = thread.messages.find((m) => m.id === reviewMessageId);
 	const askedTaskId = (asked?.payload as { readonly taskId?: unknown } | undefined)?.taskId;
+	const verdict = replyOf(reply);
+	const opened =
+		verdict.decision === "approve" && typeof askedTaskId === "string"
+			? await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId })
+			: undefined;
+	const task = opened?.ok ? opened.data.task : undefined;
+	const verdictWithContext = await withNextStep(deps, agent, verdict, task);
 	const outcome = await recordReviewVerdict(
 		deps.db,
 		{
-			...replyOf(reply),
+			...verdictWithContext,
 			reviewMessageId,
 			threadId,
 			...(typeof askedTaskId === "string" ? { taskId: askedTaskId } : {}),
@@ -323,22 +330,15 @@ async function actOnReviewAnswered(
 	logger.info("answer starts a new turn", { reviewMessageId, outcome: outcome.status });
 	// Core advances workflow tasks on approval. For an ordinary task without a session to resume,
 	// close it here once every line is met.
-	if (typeof askedTaskId === "string" && replyOf(reply).decision === "approve") {
-		const asked = await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId });
-		const allMet = asked.ok && asked.data.task.doneWhen.every((l) => l.state === "met");
-		if (
-			asked.ok &&
-			!asked.data.task.workflowId &&
-			asked.data.task.state === "in_progress" &&
-			allMet
-		) {
-			const closed = await deps.door.call(agent.key, "edit_task", {
-				id: askedTaskId,
-				state: "done",
-			});
-			if (!closed.ok) {
-				logger.info("approved task left open", { taskId: askedTaskId, problems: closed.problems });
-			}
+	if (
+		task &&
+		!task.workflowId &&
+		task.state === "in_progress" &&
+		task.doneWhen.every((l) => l.state === "met")
+	) {
+		const closed = await deps.door.call(agent.key, "edit_task", { id: task.id, state: "done" });
+		if (!closed.ok) {
+			logger.info("approved task left open", { taskId: task.id, problems: closed.problems });
 		}
 	}
 	await queueThreadTurn(
@@ -348,7 +348,7 @@ async function actOnReviewAnswered(
 		thread,
 		reply.id,
 		decidedBy,
-		buildVerdictMessage(replyOf(reply)),
+		buildVerdictMessage(verdictWithContext),
 	);
 }
 
@@ -437,27 +437,59 @@ async function withWorkflowStep(
 	agent: HeldAgent,
 	task: TaskView["task"],
 ): Promise<string | null> {
-	if (!task.workflowId || task.workflowStep === null) return task.description;
+	const line = await workflowStepLine(deps, agent, task);
+	if (!line) return task.description;
+	return task.description ? `${task.description}\n\n${line}` : line;
+}
+
+/**
+ * An approval on a workflow task that is still this agent's: the note also says what its workflow
+ * asks next, so it sends the next review rather than stopping.
+ */
+async function withNextStep(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	reply: SessionResumeReply,
+	task: TaskView["task"] | undefined,
+): Promise<SessionResumeReply> {
+	if (!task || task.ownerAgentId !== selfRow(agent).id || task.state === "done") return reply;
+	// Read before core moved the task on: the approved review is passed, so it stands at the next step.
+	const at =
+		task.state === "review" && task.workflowStep !== null
+			? { ...task, workflowStep: task.workflowStep + 1 }
+			: task;
+	const line = await workflowStepLine(deps, agent, at);
+	if (!line) return reply;
+	return { ...reply, note: reply.note ? `${reply.note} ${line}` : line };
+}
+
+/** Where a workflow task stands for its worker: the step, what it asks, and what comes after. */
+async function workflowStepLine(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	task: TaskView["task"],
+): Promise<string | null> {
+	if (!task.workflowId || task.workflowStep === null) return null;
 	const found = await deps.door.call<WorkflowView[]>(agent.key, "search_workflows", {
 		ids: [task.workflowId],
 	});
 	const workflow = found.ok ? found.data[0] : undefined;
 	const step = workflow?.steps[task.workflowStep];
-	if (!(workflow && step)) return task.description;
+	if (!(workflow && step)) return null;
 	const nameOf = async (who: WorkflowView["steps"][number]["who"]): Promise<string> => {
 		if (who.type === "program") return who.program.charAt(0).toUpperCase() + who.program.slice(1);
 		const id = who.type === "agent" ? who.agentId : who.userId;
 		const users = await deps.door.call<UserRow[]>(agent.key, "search_users", { ids: [id] });
 		return (users.ok ? users.data[0]?.name : undefined) ?? "the next step";
 	};
-	const next = workflow.steps[task.workflowStep + 1];
+	// At a review step its own reviewer has the task next; otherwise the step after it does.
+	const next = step.review ? step : workflow.steps[task.workflowStep + 1];
 	const after = !next
 		? "Finishing this step finishes the task."
 		: next.review
 			? `When the work is ready, send a review with send_message and wait: ${await nameOf(next.who)} reviews it next. Do not hand the task over.`
 			: `Finishing this step hands the task to ${await nameOf(next.who)}.`;
-	const line = `**Workflow step:** "${workflow.name}", step ${task.workflowStep + 1} of ${workflow.steps.length}${step.does ? ` — ${step.does}.` : "."} ${after}`;
-	return task.description ? `${task.description}\n\n${line}` : line;
+	return `**Workflow step:** "${workflow.name}", step ${task.workflowStep + 1} of ${workflow.steps.length}${step.does && !step.review ? ` — ${step.does}.` : "."} ${after}`;
 }
 
 /** The notes the newest ended run on the task left, wherever it ran. */

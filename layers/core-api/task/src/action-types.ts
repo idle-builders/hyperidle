@@ -17,6 +17,8 @@ export interface ActionContext {
 	readonly now: string;
 	// @lore: true only for system-initiated calls; gates the state:review transition that must go via a review card
 	readonly internal?: boolean;
+	/** A participant authorizing the new run's thread membership during workflow approval. */
+	readonly workflowRunAuthorizer?: string;
 }
 
 export interface Action<I = unknown, O = unknown> {

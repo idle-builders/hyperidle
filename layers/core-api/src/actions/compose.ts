@@ -282,8 +282,11 @@ function lazyWorkflowStepsDeps(
 			)(ctx, { id });
 			return opened.ok ? opened.data.task : undefined;
 		},
-		editTask: (ctx, input) =>
-			runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task")(ctx, input),
+		editTask: (ctx, input, workflowRunAuthorizer) =>
+			runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task")(
+				workflowRunAuthorizer === undefined ? ctx : { ...ctx, workflowRunAuthorizer },
+				input,
+			),
 		sendMessage: (ctx, input) =>
 			runnerFor<SendMessageInput, SendMessageOutput>(getThreadActions(), "send_message")(
 				ctx,
@@ -297,6 +300,7 @@ type SettleTaskAfterVerdict = (
 	decision: "approve" | "reject",
 	agentResumes: boolean,
 	ctx: ActionContext,
+	reviewSenderId: string,
 ) => Promise<void>;
 
 /**
@@ -308,9 +312,9 @@ function lazySettleTaskAfterVerdict(
 	getTaskActions: () => readonly Action[],
 	stepDeps: WorkflowStepsDeps,
 ): SettleTaskAfterVerdict {
-	return async (taskId, decision, agentResumes, ctx) => {
+	return async (taskId, decision, agentResumes, ctx, reviewSenderId) => {
 		// A workflow task's review settles through its steps.
-		if (await afterVerdict(ctx.db, ctx.eventBus, taskId, decision, stepDeps)) return;
+		if (await afterVerdict(ctx, taskId, decision, reviewSenderId, stepDeps)) return;
 		const taskActions = getTaskActions();
 		const openTask = runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task");
 		const editTask = runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task");

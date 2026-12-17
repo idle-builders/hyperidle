@@ -5,6 +5,7 @@
  */
 import type { HyperIdleDb } from "@hyperidle/db";
 import {
+	type ActionResult,
 	DEFAULT_REVIEW_ROUNDS,
 	type DoneWhenLine,
 	type Step,
@@ -25,6 +26,7 @@ export interface StepTask {
 	readonly state: string;
 	readonly doneWhen: readonly DoneWhenLine[];
 	readonly startedBy: string | null;
+	readonly ownerAgentId: string | null;
 	readonly workflowId: string | null;
 	readonly workflowStep: number | null;
 	readonly workflowRound: number;
@@ -42,7 +44,8 @@ export interface WorkflowStepsDeps {
 			readonly workflowStep?: number;
 			readonly workflowRound?: number;
 		},
-	) => Promise<unknown>;
+		workflowRunAuthorizer?: string,
+	) => Promise<ActionResult<unknown>>;
 	readonly sendMessage: (
 		ctx: ActionContext,
 		input: { readonly threadId: string; readonly text: string },
@@ -136,13 +139,13 @@ export async function askReviewer(
  * (its worker sends a new card), or to the next work step's who, or done.
  */
 export async function afterVerdict(
-	db: HyperIdleDb,
-	eventBus: EventBus,
+	verdictCtx: ActionContext,
 	taskId: string,
 	decision: "approve" | "reject",
+	reviewSenderId: string,
 	deps: WorkflowStepsDeps,
 ): Promise<boolean> {
-	const ctx = systemCtx(db, eventBus);
+	const ctx = systemCtx(verdictCtx.db, verdictCtx.eventBus);
 	const found = await placed(ctx, taskId, deps);
 	if (!found?.steps[found.at]?.review || found.task.state !== "review") return false;
 	const { task, steps, at } = found;
@@ -163,7 +166,21 @@ export async function afterVerdict(
 		const doneWhen = task.doneWhen.map((line) =>
 			line.by === "review" && line.state === "open" ? { ...line, state: "met" as const } : line,
 		);
-		await deps.editTask(ctx, { id: task.id, state: "done", doneWhen });
+		const input = { id: task.id, state: "done" as const, doneWhen };
+		if (steps[at + 1]?.who.type === "program") {
+			const moved = await deps.editTask(ctx, input, verdictCtx.actor);
+			// A worker can request review elsewhere while authorizing the new run to join its task thread.
+			if (
+				!moved.ok &&
+				moved.problems.some((problem) => problem.code === "not_found") &&
+				reviewSenderId === task.ownerAgentId &&
+				reviewSenderId !== verdictCtx.actor
+			) {
+				await deps.editTask(ctx, input, reviewSenderId);
+			}
+		} else {
+			await deps.editTask(ctx, input);
+		}
 	}
 	return true;
 }

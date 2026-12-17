@@ -27,13 +27,13 @@ Full transition map in `TASK_STATE_TRANSITIONS` (`actions/task.ts`). Key edges:
 
 - `proposed → hold` — entering the dependency-wait chain.
 - `hold → accepted` — dependency watcher fires when all deps are `done`.
-- `hold → proposed` — a dependency was killed; the task returns for re-planning.
+- `hold → proposed` — a dependency of a task outside a workflow was killed; the task returns for re-planning.
 - `in_progress → review` when the run requests a review. The run waits for the verdict. It can mark the task `done` with `edit_task`.
 - `done → killed` — only terminal edge; killing is always a subtree operation.
 
 ## Dependencies
 
-`tasks.dependencies` is a JSON array of task ids. A task is born `proposed`; if it has unmet dependencies it is moved to `hold`. The dependency watcher (`checkAndUnblockDependents`, `layers/core-api/task/src/dependency-watcher.ts`) runs on every `task.changed` event: when all deps of a `hold` task are `done`, it calls `edit_task({ id, state: "accepted" })`. No notification is sent — the transition is the event. A killed dependency is dropped from dependents that carried it; those still in `hold` return to `proposed`.
+`tasks.dependencies` is a JSON array of task ids. A task is born `proposed`; if it has unmet dependencies it is moved to `hold`. The dependency watcher (`checkAndUnblockDependents`, `layers/core-api/task/src/dependency-watcher.ts`) runs on every `task.changed` event: when all deps of a `hold` task are `done`, it calls `edit_task({ id, state: "accepted" })`. No notification is sent — the transition is the event. A killed dependency is dropped from dependents that carried it. A held workflow keeps its assigned worker and starts when its remaining dependencies are done. Other held tasks return to `proposed` for re-planning.
 
 A cycle, a self-dependency, or a dependency on a non-existent task is refused at the time it is set.
 

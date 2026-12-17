@@ -133,6 +133,7 @@ export interface ThreadActionsDeps {
 		/** True when the verdict resumes the agent that asked: it then carries the task on and closes it itself. */
 		agentResumes: boolean,
 		ctx: ActionContext,
+		reviewSenderId: string,
 	) => Promise<void>;
 	/** Whether an agent may give this task's verdict: a workflow put an agent or program on its review. */
 	readonly agentMayDecide: (taskId: string, ctx: ActionContext) => Promise<boolean>;
@@ -1551,7 +1552,13 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			const taskId =
 				(JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId ?? null;
 			if (typeof taskId === "string" && (decision === "approve" || decision === "reject")) {
-				await deps.settleTaskAfterVerdict(taskId, decision, resumed !== null, ctx);
+				await deps.settleTaskAfterVerdict(
+					taskId,
+					decision,
+					resumed !== null,
+					ctx,
+					resolvesMessageRow.senderId,
+				);
 			}
 		}
 

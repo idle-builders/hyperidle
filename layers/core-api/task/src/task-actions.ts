@@ -178,6 +178,17 @@ async function hasUnfinishedDependency(
 	return false;
 }
 
+async function lockUnfinishedDependency(
+	tx: WriteExecutor,
+	dependencyIds: readonly string[],
+): Promise<boolean> {
+	for (const depId of [...dependencyIds].sort()) {
+		const dep = await taskDb.getTaskForUpdate(tx, depId);
+		if (dep?.state !== "done") return true;
+	}
+	return false;
+}
+
 async function dependsOnTransitively(
 	exec: WriteExecutor,
 	fromId: string,
@@ -595,9 +606,15 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const freed = new Set<string>();
 		for (const t of waiting) {
 			const waitsFor = parseDependencyIds(t.dependencies);
-			if (waitsFor.length > 0 && !(await hasUnfinishedDependency(ctx.db, waitsFor))) {
-				await editTaskRun(ctx, { id: t.id, state: "accepted" });
-				freed.add(t.id);
+			const waitsOnDependencies =
+				waitsFor.length > 0 || (t.workflowId !== null && t.dependencies === "[]");
+			if (waitsOnDependencies && !(await hasUnfinishedDependency(ctx.db, waitsFor))) {
+				const pickedUp = await editTaskRun(ctx, {
+					id: t.id,
+					state: "accepted",
+					...(waitsFor.length === 0 ? { dependencies: null } : {}),
+				});
+				if (pickedUp.ok) freed.add(t.id);
 			}
 		}
 		function isRestartable(n: {
@@ -759,6 +776,26 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			resolvedState = "hold";
 		}
 
+		const workflowStartWaiting =
+			input.workflowId !== undefined &&
+			(input.state ?? prev?.state) === "accepted" &&
+			(!prev || prev.state === "hold" || prev.state === "proposed" || prev.state === "accepted") &&
+			dependencyIds.length > 0;
+		if (workflowStartWaiting) resolvedState = "hold";
+		const workflowHoldEdit =
+			prev?.workflowId != null &&
+			prev.state === "hold" &&
+			resolvedState === "hold" &&
+			input.dependencies !== undefined &&
+			(prev.dependencies !== null || dependencyIds.length > 0);
+		const workflowAutoPark =
+			prev?.workflowId != null &&
+			prev.state !== "hold" &&
+			resolvedState === "hold" &&
+			input.state !== "hold";
+		const workflowHoldPickup =
+			prev?.workflowId != null && prev.state === "hold" && resolvedState === "accepted";
+
 		const reviewHandoff =
 			ctx.internal === true &&
 			workflowMoves &&
@@ -792,6 +829,10 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const runId = input.startRun ? randomUUID() : undefined;
 		const ownerAgentId = runId ?? input.ownerAgentId;
 		const next = candidateTask(prev, { ...input, ownerAgentId }, resolvedState);
+		// An empty list remembers a dependency hold cleared during a pause until resumeSubtree can wake it.
+		if (workflowHoldEdit && next.paused !== null && dependencyIds.length === 0) {
+			next.dependencies = "[]";
+		}
 		if (teamId) next.teamId = teamId;
 		if (!prev && input.paused === undefined) next.paused = parentPaused;
 
@@ -876,17 +917,17 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		// that state is not a pickup — only an actual transition INTO it is
 		// gated. Otherwise an unrelated edit (e.g. adding a dependency) to an
 		// already-running task would wrongly trip the unfinished-dependency guard.
-		// A workflow's own send-back returns work already under way: it never waits on a dependency.
-		const workflowSendBack =
+		// A workflow's own verdict move (back to work, or on to the next review) keeps work already under way: it never waits on a dependency.
+		const workflowVerdictMove =
 			ctx.internal === true &&
 			prev?.state === "review" &&
 			resolvedState === "in_progress" &&
-			given.workflowRound !== undefined;
+			given.workflowStep !== undefined;
 		const wasPickup =
 			prev !== null &&
 			prev.state !== resolvedState &&
 			isPickup(resolvedState, prev.state) &&
-			!workflowSendBack &&
+			!workflowVerdictMove &&
 			!reviewHandoff;
 		if (
 			wasPickup &&
@@ -975,7 +1016,10 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		let publishThreadChange: (() => void) | undefined;
 		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
 			const taskId = prev?.id ?? next.id;
-			if (prev && (runId || workflowMoves)) {
+			if (
+				prev &&
+				(runId || workflowMoves || workflowHoldEdit || workflowAutoPark || workflowHoldPickup)
+			) {
 				// Check the last committed task under the lock before dispatching another worker.
 				const current = await taskDb.getTaskForUpdate(tx, taskId);
 				if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
@@ -995,6 +1039,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				}
 				if (
 					current.updatedAt !== prev.updatedAt ||
+					current.state !== prev.state ||
+					current.dependencies !== prev.dependencies ||
 					current.ownerAgentId !== prev.ownerAgentId ||
 					current.workflowId !== prev.workflowId ||
 					current.workflowStep !== prev.workflowStep ||
@@ -1003,20 +1049,22 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					return [{ code: "stale", message: "The task changed since you last read it." }];
 				}
 			}
-			if (reviewHandoff) {
-				// Keep the unfinished dependency locked until hold commits so its completion
-				// watcher can see the held task.
-				for (const depId of [...dependencyIds].sort()) {
-					const dep = await taskDb.getTaskForUpdate(tx, depId);
-					if (dep?.state !== "done") {
-						resolvedState = "hold";
-						break;
-					}
+			if (reviewHandoff || workflowStartWaiting || workflowHoldEdit || workflowAutoPark) {
+				// Serialize parking with dependency completion so the watcher sees the committed hold.
+				const waiting = await lockUnfinishedDependency(tx, dependencyIds);
+				if (reviewHandoff && waiting) resolvedState = "hold";
+				if ((workflowStartWaiting || workflowHoldEdit) && !waiting && next.paused === null) {
+					resolvedState = "accepted";
 				}
+				if (workflowAutoPark && !waiting) resolvedState = prev.state;
 			}
 			if (runId) {
 				if (existingThreadId) {
-					const added = await deps.addRunToThread(tx, ctx, existingThreadId, runId);
+					const joinCtx =
+						reviewHandoff && ctx.workflowRunAuthorizer
+							? { ...ctx, actor: ctx.workflowRunAuthorizer }
+							: ctx;
+					const added = await deps.addRunToThread(tx, joinCtx, existingThreadId, runId);
 					if (!added.ok) return added.problems;
 					publishThreadChange = added.data;
 				}
@@ -1155,6 +1203,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					dispatch = { attemptId: inserted.id, ownerAgentId: next.ownerAgentId, occasion };
 				}
 			} else if (
+				resolvedState !== "hold" &&
 				ownerAgentId &&
 				(ownerAgentId !== prev?.ownerAgentId || workflowMoves) &&
 				prev &&
@@ -1192,7 +1241,9 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			prev?.ownerAgentId &&
 			(retiredOwner ||
 				dispatch?.occasion === "owner_handoff" ||
-				(reviewHandoff && resolvedState === "hold" && next.ownerAgentId !== prev.ownerAgentId))
+				((reviewHandoff || workflowStartWaiting) &&
+					resolvedState === "hold" &&
+					next.ownerAgentId !== prev.ownerAgentId))
 		) {
 			await deps.inbox.tellAgentAlways(ctx.db, {
 				userId: prev.ownerAgentId,

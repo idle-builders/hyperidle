@@ -131,11 +131,19 @@ async function verdict(
 	});
 }
 
-async function startOnTask(app: Hono, steps: Body[]): Promise<{ id: string; threadId: string }> {
+async function startOnTask(
+	app: Hono,
+	steps: Body[],
+	dependencies?: string[],
+): Promise<{ id: string; threadId: string }> {
 	const [wf] = (await act(app, "edit_workflow", {
 		add: [{ teamId: TEAM, name: "Ship a change", steps }],
 	})) as unknown as { id: string }[];
-	const made = await act(app, "edit_task", { teamId: TEAM, title: "Trial dates in UTC" });
+	const made = await act(app, "edit_task", {
+		teamId: TEAM,
+		title: "Trial dates in UTC",
+		dependencies,
+	});
 	const task = made.task as { id: string; threadId: string };
 	await act(app, "edit_task", { id: task.id, workflowId: wf?.id });
 	return task;
@@ -355,6 +363,27 @@ describe("workflow steps", () => {
 		},
 	);
 
+	test("an approval leading to a second review is carried on despite an unfinished dependency", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+			{ who: { type: "person", userId: PERSON }, review: true },
+		]);
+		const made = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+		const card = await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(PERSON);
+		await act(app, "edit_task", { id: task.id, dependencies: [(made.task as { id: string }).id] });
+		await verdict(app, asPerson, REVIEWER, task.threadId, card, "approve");
+		const row = await taskRow(db, task.id);
+		expect([row.ownerAgentId, row.state, row.workflowStep]).toEqual([BUILDER, "in_progress", 2]);
+	});
+
 	test("an approval with an unfinished dependency holds the next worker until it finishes", async ({
 		db,
 		app,
@@ -393,6 +422,197 @@ describe("workflow steps", () => {
 			.toContainEqual(["task_run", task.id]);
 	});
 
+	test("starting a workflow by hand with a dependency waits and wakes its first worker", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const made = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+		const blocker = (made.task as { id: string }).id;
+		const task = await startOnTask(app, [{ who: { type: "agent", agentId: BUILDER } }], [blocker]);
+		const held = await taskRow(db, task.id);
+		expect([held.ownerAgentId, held.state, held.workflowStep]).toEqual([BUILDER, "hold", 0]);
+		const deliveries = () => db.select().from(inbox).where(eq(inbox.userId, BUILDER));
+		expect(await deliveries()).not.toContainEqual(expect.objectContaining({ reason: "task_run" }));
+		await act(app, "edit_task", { id: blocker, state: "done" });
+		await expect
+			.poll(deliveries)
+			.toContainEqual(expect.objectContaining({ reason: "task_run", objectId: task.id }));
+		expect((await taskRow(db, task.id)).state).toBe("accepted");
+	});
+
+	test.for([
+		{ clearsBy: "finishing", program: true, paused: false },
+		{ clearsBy: "killing", program: false, paused: false },
+		{ clearsBy: "killing while paused", program: false, paused: true },
+		{ clearsBy: "removing", program: false, paused: false },
+	] as const)(
+		"a held workflow wakes its next worker after $clearsBy the dependency",
+		async ({ clearsBy, program, paused }, { db, app, asPerson }) => {
+			await seed(db);
+			await asPerson(PERSON);
+			const made = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+			const blocker = (made.task as { id: string }).id;
+			const task = await startOnTask(app, [
+				{ who: { type: "agent", agentId: BUILDER } },
+				{ who: { type: "agent", agentId: REVIEWER }, review: true },
+				{
+					who: program
+						? { type: "program", program: "codex" }
+						: { type: "agent", agentId: DEPLOYER },
+				},
+				{ who: { type: "person", userId: PERSON }, review: true },
+			]);
+			const card = await sendReview(app, asPerson, BUILDER, task);
+			await asPerson(PERSON);
+			await act(app, "edit_task", { id: task.id, dependencies: [blocker] });
+			await verdict(app, asPerson, REVIEWER, task.threadId, card, "approve");
+			const held = await taskRow(db, task.id);
+			expect([held.state, held.workflowStep]).toEqual(["hold", 2]);
+			const ownerId = held.ownerAgentId ?? "";
+			const [owner] = await db.select().from(users).where(eq(users.id, ownerId));
+			expect([owner?.run, owner?.program]).toEqual(program ? [true, "codex"] : [false, null]);
+			const deliveries = () => db.select().from(inbox).where(eq(inbox.userId, ownerId));
+			expect(await deliveries()).not.toContainEqual(
+				expect.objectContaining({ reason: "task_run" }),
+			);
+
+			await asPerson(PERSON);
+			if (paused) await act(app, "edit_task", { id: task.id, paused: "hold" });
+			if (clearsBy === "removing") {
+				await act(app, "edit_task", { id: task.id, dependencies: null });
+			} else {
+				await act(app, "edit_task", {
+					id: blocker,
+					state: clearsBy === "finishing" ? "done" : "killed",
+				});
+			}
+			const beforeResume = await taskRow(db, task.id);
+			expect([beforeResume.paused, beforeResume.state]).toEqual(
+				paused ? ["hold", "hold"] : [null, expect.stringMatching(/^(hold|accepted)$/)],
+			);
+			if (paused) await act(app, "edit_task", { id: task.id, paused: null });
+			await expect
+				.poll(deliveries)
+				.toContainEqual(expect.objectContaining({ reason: "task_run", objectId: task.id }));
+			expect((await taskRow(db, task.id)).state).toBe("accepted");
+
+			const nextCard = await sendReview(app, asPerson, ownerId, task);
+			expect(await lastAsk(db, task.threadId)).toMatch(/^@Finn Step 4 of 4/);
+			await verdict(app, asPerson, PERSON, task.threadId, nextCard, "approve");
+			expect((await taskRow(db, task.id)).state).toBe("done");
+		},
+	);
+
+	test.for(["in a subtree", "at the same time"] as const)(
+		"a workflow waits for surviving dependencies after blockers are killed %s",
+		async (kill, { db, app, asPerson }) => {
+			await seed(db);
+			await asPerson(PERSON);
+			const root = await act(app, "edit_task", { teamId: TEAM, title: "Obsolete blocker" });
+			const rootId = (root.task as { id: string }).id;
+			const child = await act(app, "edit_task", {
+				teamId: TEAM,
+				parentTaskId: kill === "in a subtree" ? rootId : undefined,
+				title: "Obsolete part",
+			});
+			const childId = (child.task as { id: string }).id;
+			const other = await act(app, "edit_task", { teamId: TEAM, title: "Still needed" });
+			const otherId = (other.task as { id: string }).id;
+			const task = await startOnTask(app, [
+				{ who: { type: "agent", agentId: BUILDER } },
+				{ who: { type: "agent", agentId: REVIEWER }, review: true },
+				{ who: { type: "agent", agentId: DEPLOYER } },
+			]);
+			const card = await sendReview(app, asPerson, BUILDER, task);
+			await asPerson(PERSON);
+			await act(app, "edit_task", {
+				id: task.id,
+				dependencies: [rootId, childId, otherId],
+			});
+			await verdict(app, asPerson, REVIEWER, task.threadId, card, "approve");
+			await asPerson(PERSON);
+			const killTask = (id: string) => act(app, "edit_task", { id, state: "killed" });
+			await Promise.all(
+				kill === "in a subtree" ? [killTask(rootId)] : [killTask(rootId), killTask(childId)],
+			);
+			const held = await taskRow(db, task.id);
+			expect([held.state, held.dependencies]).toEqual(["hold", JSON.stringify([otherId])]);
+			await act(app, "edit_task", { id: otherId, state: "done" });
+			await expect.poll(async () => (await taskRow(db, task.id)).state).toBe("accepted");
+		},
+	);
+
+	test.for(["the task thread", "another thread"] as const)(
+		"an approval in %s hands a private task to a fresh run once its dependency finishes",
+		async (reviewIn, { db, app, asPerson }) => {
+			await seed(db);
+			await asPerson(PERSON);
+			const { thread } = await act(app, "adjust_thread", {
+				host: { kind: "user", id: PERSON },
+				members: [PERSON, BUILDER],
+			});
+			const threadId = (thread as { id: string }).id;
+			const elsewhere = reviewIn === "another thread";
+			const who = elsewhere
+				? { type: "agent", agentId: REVIEWER }
+				: { type: "person", userId: PERSON };
+			const [workflow] = (await act(app, "edit_workflow", {
+				add: [
+					{
+						teamId: TEAM,
+						name: "Ship privately",
+						steps: [
+							{ who: { type: "agent", agentId: BUILDER } },
+							{ who, review: true },
+							{ who: { type: "program", program: "codex" } },
+						],
+					},
+				],
+			})) as unknown as { id: string }[];
+			const made = await act(app, "edit_task", {
+				threadId,
+				teamId: TEAM,
+				title: "Private workflow",
+				workflowId: workflow?.id,
+			});
+			const task = { id: (made.task as { id: string }).id, threadId };
+			const reviewThread = elsewhere
+				? ((
+						await act(app, "adjust_thread", {
+							host: { kind: "team", id: TEAM },
+							members: [PERSON, BUILDER, REVIEWER],
+						})
+					).thread as { id: string })
+				: { id: threadId };
+			const card = await sendReview(app, asPerson, BUILDER, { ...task, threadId: reviewThread.id });
+			await asPerson(PERSON);
+			const blocker = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+			const blockerId = (blocker.task as { id: string }).id;
+			await act(app, "edit_task", { id: task.id, dependencies: [blockerId] });
+			await verdict(app, asPerson, elsewhere ? REVIEWER : PERSON, reviewThread.id, card, "approve");
+			const held = await taskRow(db, task.id);
+			expect([held.state, held.workflowStep]).toEqual(["hold", 2]);
+			const [run] = await db
+				.select()
+				.from(users)
+				.where(eq(users.id, held.ownerAgentId ?? ""));
+			expect([run?.program, run?.ownerUserId]).toEqual(["codex", null]);
+			await asPerson(PERSON);
+			await act(app, "edit_task", { id: blockerId, state: "done" });
+			await expect
+				.poll(async () =>
+					db
+						.select()
+						.from(inbox)
+						.where(eq(inbox.userId, held.ownerAgentId ?? "")),
+				)
+				.toContainEqual(expect.objectContaining({ reason: "task_run", objectId: task.id }));
+		},
+	);
+
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
 		app,
@@ -429,6 +649,13 @@ describe("workflow steps", () => {
 			verdict: { decision: "approve", resolvesMessageId: second },
 		});
 		expect(agentTried.problems?.[0]?.code).toBe("verdict_not_human");
+
+		await asPerson(PERSON);
+		const blocker = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+		await act(app, "edit_task", {
+			id: task.id,
+			dependencies: [(blocker.task as { id: string }).id],
+		});
 
 		await verdict(app, asPerson, PERSON, task.threadId, second, "approve");
 		const closed = await taskRow(db, task.id);
