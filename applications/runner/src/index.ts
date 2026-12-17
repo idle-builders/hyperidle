@@ -44,6 +44,7 @@ import { type AgentRunAdmissionFailureCode, EventBus } from "@hyperidle/event-bu
 import { applyRunnerMigrations, createPgliteRunnerDb, type RunnerDb } from "@hyperidle/runner-db";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
+import { deliverPendingReports } from "./deliver-pending-reports.js";
 
 export interface StartRunnerDeps {
 	/** The server this runner talks to. */
@@ -512,40 +513,21 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	let started = false;
 	let stopping = false;
 
-	async function deliverPendingReports(): Promise<void> {
-		const reports = await loadPendingReports(runnerDb);
-		const blockedSessions = new Set<string>();
-		const now = new Date().toISOString();
-		for (const row of reports) {
-			if (stopping) break;
-			if (blockedSessions.has(row.sessionId)) continue;
-			const key = runner?.keyFor(row.agentId);
-			if (!key || row.nextRetryAt > now) {
-				blockedSessions.add(row.sessionId);
-				continue;
-			}
-			const payload = JSON.parse(row.payloadJson) as Omit<
-				SessionReportInput,
-				"agentId" | "sessionId"
-			>;
-			const delivered = await trySendReport(
-				{ agentId: row.agentId, sessionId: row.sessionId, ...payload },
-				key,
-				row.reportId,
-			);
-			if (delivered) {
-				await deletePendingReport(runnerDb, row.sequence);
-			} else {
-				await recordPendingReportFailure(runnerDb, row.sequence, row.attemptCount);
-				blockedSessions.add(row.sessionId);
-			}
-		}
-	}
-
 	function retryPendingReports(): Promise<void> {
 		if (stopping) return Promise.resolve();
 		// A sweep can outlast the interval. Join it so only one writer acknowledges reports.
-		activeRetry ??= deliverPendingReports()
+		activeRetry ??= deliverPendingReports(
+			{
+				load: () => loadPendingReports(runnerDb),
+				keyFor: (agentId) => runner?.keyFor(agentId),
+				send: trySendReport,
+				remove: (sequence) => deletePendingReport(runnerDb, sequence),
+				recordFailure: (sequence, attemptCount) =>
+					recordPendingReportFailure(runnerDb, sequence, attemptCount),
+				stopping: () => stopping,
+			},
+			new Date().toISOString(),
+		)
 			.catch((err: unknown) => {
 				logger.error("could not retry session reports", {
 					error: err instanceof Error ? err.message : String(err),

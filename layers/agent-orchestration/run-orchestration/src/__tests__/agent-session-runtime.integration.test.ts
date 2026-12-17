@@ -213,4 +213,111 @@ describe("agent session runtime consumer", () => {
 			.where(eq(agentSessionRequests.id, request.id));
 		expect(stored?.status).toBe("pending");
 	});
+
+	test.for([
+		{ carried: "server-session-first-attempt", reportedAs: "server-session-first-attempt" },
+		{ carried: null, reportedAs: "the runner's own session" },
+	])(
+		"a run reports under the server session its retries carry: $reportedAs",
+		async ({ carried }, { runnerDb, eventBus }) => {
+			const request = await createRequestForTest(
+				runnerDb,
+				conversationRequest(`shared-${carried}`),
+			);
+			if (carried) {
+				await runnerDb
+					.update(agentSessionRequests)
+					.set({ serverSessionId: carried })
+					.where(eq(agentSessionRequests.id, request.id));
+			}
+			const ports = buildTestPorts();
+			const reported: string[] = [];
+			vi.mocked(ports.sessionProvisioner!.admitSession).mockRejectedValue(new Error("refused"));
+
+			await expect(
+				runSession(
+					{
+						db: runnerDb,
+						eventBus,
+						ports: {
+							...ports,
+							sessionReporter: {
+								report: async (r: { sessionId: string }) => void reported.push(r.sessionId),
+							},
+						},
+					} as unknown as import("../contracts.js").RuntimeDeps,
+					{ mode: "durable", request: { ...request, serverSessionId: carried } },
+				),
+			).rejects.toThrow("refused");
+
+			const [own] = await runnerDb
+				.select()
+				.from(sessions)
+				.where(eq(sessions.requestId, request.id));
+			expect(reported.length).toBeGreaterThan(0);
+			expect(new Set(reported)).toEqual(new Set([carried ?? own?.id]));
+		},
+	);
+
+	test("a failed running report frees the pool slot and ends the reserved session before any agent starts", async ({
+		runnerDb,
+		eventBus,
+	}) => {
+		const request = await createRequestForTest(
+			runnerDb,
+			conversationRequest("running-report-fails"),
+		);
+		const ports = buildTestPorts();
+		const releaseSlot = vi.fn();
+		vi.mocked(ports.sessionProvisioner!.admitSession).mockImplementation(async () => {
+			const [reserved] = await runnerDb
+				.select()
+				.from(sessions)
+				.where(eq(sessions.requestId, request.id));
+			if (!reserved) throw new Error("no reserved session");
+			return { sessionId: reserved.id, sessionContext: { taskId: null }, releaseSlot };
+		});
+		const reporter = {
+			report: async (r: { state: string }) => {
+				if (r.state === "running") throw new Error("server unreachable");
+			},
+		};
+
+		await expect(
+			runSession(
+				{
+					db: runnerDb,
+					eventBus,
+					ports: { ...ports, sessionReporter: reporter },
+				} as unknown as import("../contracts.js").RuntimeDeps,
+				{ mode: "durable", request },
+			),
+		).rejects.toThrow("server unreachable");
+
+		expect(releaseSlot).toHaveBeenCalledOnce();
+		expect(ports.sessionProvisioner!.runSession).not.toHaveBeenCalled();
+		const reserved = await runnerDb
+			.select()
+			.from(sessions)
+			.where(eq(sessions.requestId, request.id));
+		expect(reserved.map((s) => s.state)).not.toContain("active");
+	});
 });
+
+function conversationRequest(key: string): AgentSessionRequestInput {
+	return {
+		sourceKind: "assistant",
+		sourceId: `msg-${key}`,
+		streamId: `thread:thread-${key}`,
+		agentId: "agent-runtime",
+		userId: "user-runtime",
+		promptMode: "conversation",
+		idempotencyKey: `assistant:${key}`,
+		sourceCorrelation: {
+			threadId: `thread-${key}`,
+			messageId: `msg-${key}`,
+			userId: "user-runtime",
+			agentId: "agent-runtime",
+		},
+	};
+}
