@@ -613,7 +613,7 @@ describe("workflow steps", () => {
 		},
 	);
 
-	test("a newer review card closes the older one, so a late verdict on it is refused", async ({
+	test("a verdict on a card the task no longer waits on is only a reply", async ({
 		db,
 		app,
 		asPerson,
@@ -634,7 +634,7 @@ describe("workflow steps", () => {
 			threadId: task.threadId,
 			verdict: { decision: "approve", resolvesMessageId: older },
 		});
-		expect(late.ok).toBe(false);
+		expect(late.ok).toBe(true);
 		const row = await taskRow(db, task.id);
 		expect([row.ownerAgentId, row.state, row.workflowStep]).toEqual([BUILDER, "review", 1]);
 	});

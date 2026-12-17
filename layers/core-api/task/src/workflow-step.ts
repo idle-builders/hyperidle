@@ -43,7 +43,12 @@ export async function rewriteForWorkflow(
 	stepsOf: WorkflowStepsFn,
 	nameOf: WhoNameFn,
 ): Promise<StepRewrite> {
-	if ((input.workflowStep !== undefined || input.workflowRound !== undefined) && !ctx.internal) {
+	if (
+		(input.workflowStep !== undefined ||
+			input.workflowRound !== undefined ||
+			input.reviewMessageId !== undefined) &&
+		!ctx.internal
+	) {
 		return refuse(
 			"workflow_internal",
 			"Only the workflow moves a task between its steps.",

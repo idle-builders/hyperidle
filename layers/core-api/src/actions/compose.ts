@@ -263,7 +263,10 @@ function lazyMoveTaskToReview(
 ): ThreadActionsDeps["moveTaskToReview"] {
 	return async (taskId, reviewId, threadId, ctx) => {
 		const editTask = runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task");
-		await editTask({ ...ctx, internal: true }, { id: taskId, state: "review" });
+		await editTask(
+			{ ...ctx, internal: true },
+			{ id: taskId, state: "review", reviewMessageId: reviewId },
+		);
 		// non-ok silently ignored: task may already be in a terminal state
 		await askReviewer(ctx.db, ctx.eventBus, taskId, { id: reviewId, threadId }, stepDeps);
 	};
@@ -301,6 +304,7 @@ type SettleTaskAfterVerdict = (
 	agentResumes: boolean,
 	ctx: ActionContext,
 	reviewSenderId: string,
+	reviewId: string,
 ) => Promise<void>;
 
 /**
@@ -312,11 +316,14 @@ function lazySettleTaskAfterVerdict(
 	getTaskActions: () => readonly Action[],
 	stepDeps: WorkflowStepsDeps,
 ): SettleTaskAfterVerdict {
-	return async (taskId, decision, agentResumes, ctx, reviewSenderId) => {
-		// A workflow task's review settles through its steps.
-		if (await afterVerdict(ctx, taskId, decision, reviewSenderId, stepDeps)) return;
+	return async (taskId, decision, agentResumes, ctx, reviewSenderId, reviewId) => {
 		const taskActions = getTaskActions();
 		const openTask = runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task");
+		const waiting = await openTask(ctx, { id: taskId });
+		// Only a verdict on the card the task waits on moves it; any other is just a reply.
+		if (!waiting.ok || waiting.data.task.reviewMessageId !== reviewId) return;
+		// A workflow task's review settles through its steps.
+		if (await afterVerdict(ctx, taskId, decision, reviewSenderId, stepDeps)) return;
 		const editTask = runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task");
 		const opened = await openTask(ctx, { id: taskId });
 		// non-ok or not in review: the task is gone or already moved on

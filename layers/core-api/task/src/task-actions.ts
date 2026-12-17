@@ -236,6 +236,7 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		workflowId: null,
 		workflowStep: null,
 		workflowRound: 0,
+		reviewMessageId: null,
 		need: null,
 	};
 	return {
@@ -260,6 +261,7 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		...(input.workflowId !== undefined ? { workflowId: input.workflowId } : {}),
 		...(input.workflowStep !== undefined ? { workflowStep: input.workflowStep } : {}),
 		...(input.workflowRound !== undefined ? { workflowRound: input.workflowRound } : {}),
+		...(input.reviewMessageId !== undefined ? { reviewMessageId: input.reviewMessageId } : {}),
 		state: resolvedState as DomainTask["state"],
 	};
 }
@@ -1106,6 +1108,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				workflowId: next.workflowId,
 				workflowStep: next.workflowStep,
 				workflowRound: next.workflowRound,
+				// Leaving review forgets the card; entering it names the new one.
+				reviewMessageId: resolvedState === "review" ? next.reviewMessageId : null,
 				updatedAt: now,
 			};
 			if (input.outcome) {

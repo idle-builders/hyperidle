@@ -100,6 +100,8 @@ export const TaskSchema = z.object({
 	workflowId: z.string().nullable(),
 	workflowStep: z.number().int().nullable(),
 	workflowRound: z.number().int(),
+	/** The review card the task waits on, while in review. */
+	reviewMessageId: z.string().nullable(),
 	/** Derived UI status — computed from state, thread messages and reasons; never stored. Defaults to null so DB rows parse without it. */
 	need: z.enum(["stuck", "input", "review"]).nullable().default(null),
 });
@@ -240,6 +242,8 @@ export const EditTaskInputSchema = z
 		/** Internal only — the workflow's own moves between steps and review rounds. */
 		workflowStep: z.number().int().min(0).optional(),
 		workflowRound: z.number().int().min(0).optional(),
+		/** Internal only — the card a review move waits on. */
+		reviewMessageId: z.string().optional(),
 	})
 	.strict();
 

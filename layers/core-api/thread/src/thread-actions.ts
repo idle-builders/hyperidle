@@ -134,6 +134,8 @@ export interface ThreadActionsDeps {
 		agentResumes: boolean,
 		ctx: ActionContext,
 		reviewSenderId: string,
+		/** The card decided: only the one the task waits on moves it. */
+		reviewId: string,
 	) => Promise<void>;
 	/** Whether an agent may give this task's verdict: a workflow put an agent or program on its review. */
 	readonly agentMayDecide: (taskId: string, ctx: ActionContext) => Promise<boolean>;
@@ -1521,18 +1523,12 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		// the create (if any) and the resolve/reopen (if any).
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
-		if (body.type === "review" && reviewTaskId !== null) {
-			// A new card for a task closes its older open cards here, so only the newest can take a verdict.
-			const open = await store.listMessages(ctx.db, {
-				threadId: effectiveThreadId,
-				types: ["review"],
-				unresolved: true,
-			});
-			for (const older of open) {
-				if (older.id === messageId) continue;
-				if ((JSON.parse(older.payload) as { taskId?: unknown }).taskId !== reviewTaskId) continue;
-				await store.resolveMessageIfUnresolved(ctx.db, older.id, ctx.now);
-			}
+		// Only an open card can be waited on: editing a decided card leaves its task as it is.
+		if (
+			body.type === "review" &&
+			reviewTaskId !== null &&
+			(await store.findMessage(ctx.db, { id: messageId }))?.resolvedAt == null
+		) {
 			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
 		}
 
@@ -1569,6 +1565,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					resumed !== null,
 					ctx,
 					resolvesMessageRow.senderId,
+					resolvesMessageRow.id,
 				);
 			}
 		}
