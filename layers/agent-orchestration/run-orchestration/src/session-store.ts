@@ -6,6 +6,8 @@
  * layer above already asked.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { SessionOutcome } from "@hyperidle/domain-model";
 import type { EventBus, SessionEndedEvent } from "@hyperidle/event-bus";
 import { type RunnerDb, type Session, sessions } from "@hyperidle/runner-db";
@@ -124,6 +126,24 @@ export async function writeSessionNotes(
 	notes: string,
 ): Promise<void> {
 	await db.update(sessions).set({ notes }).where(eq(sessions.id, sessionId));
+}
+
+export async function saveSessionNotesFile(
+	db: RunnerDb,
+	sessionId: string,
+	sandboxPath: string,
+): Promise<void> {
+	for (const relPath of ["work/session-notes.md", "work/task-notes.md"]) {
+		const fullPath = path.join(sandboxPath, relPath);
+		if (!fs.existsSync(fullPath)) continue;
+		try {
+			const body = fs.readFileSync(fullPath, "utf-8");
+			if (body.trim().length > 0) await writeSessionNotes(db, sessionId, body);
+		} catch {
+			// The async writeback also saves notes.
+		}
+		return;
+	}
 }
 
 export async function stopSessionRun(

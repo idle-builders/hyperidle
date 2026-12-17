@@ -48,7 +48,7 @@ import {
 } from "./errors.js";
 import { ensureSandboxGitRepo, sanitizeBranch } from "./mounter.js";
 import type { MountingGitRunnerFactory } from "./mounter-ports.js";
-import { writeSessionNotes } from "./session-store.js";
+import { saveSessionNotesFile } from "./session-store.js";
 import { mountSpaceFolders } from "./space-folders.js";
 import { transitionRun } from "./transition-run.js";
 import { buildVerdictMessage } from "./verdict-message.js";
@@ -1753,20 +1753,7 @@ async function runAdmittedSession(
 	}
 
 	// @lore: flush session notes before teardown — writeback runs async after dispose(); sync read ensures DB row is set before runtime.ts calls readSessionNotes
-	for (const relPath of ["work/session-notes.md", "work/task-notes.md"]) {
-		const fullPath = path.join(sandboxPath, relPath);
-		if (fs.existsSync(fullPath)) {
-			try {
-				const body = fs.readFileSync(fullPath, "utf-8");
-				if (body.trim().length > 0) {
-					await writeSessionNotes(db, sessionId, body);
-				}
-			} catch {
-				// Not fatal — the async writeback is still the canonical path
-			}
-			break;
-		}
-	}
+	await saveSessionNotesFile(db, sessionId, sandboxPath);
 
 	if (crashed) {
 		logger.error("Harness session crashed", {
