@@ -322,6 +322,42 @@ describe("workflow steps", () => {
 		expect(deliveries.map((d) => d.reason)).toContain("task_run");
 	});
 
+	test.for([
+		{ decision: "reject", state: "in_progress", step: 0, round: 1 },
+		{ decision: "approve", state: "review", step: 1, round: 0 },
+	] as const)(
+		"handles $decision after the task gained an unfinished dependency",
+		async ({ decision, state, step, round }, { db, app, asPerson }) => {
+			await seed(db);
+			await asPerson(PERSON);
+			const task = await startOnTask(app, [
+				{ who: { type: "agent", agentId: BUILDER } },
+				{ who: { type: "agent", agentId: REVIEWER }, review: true },
+				{ who: { type: "agent", agentId: DEPLOYER } },
+			]);
+			const blocker = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+			await asPerson(BUILDER);
+			await act(app, "edit_task", { id: task.id, state: "in_progress" });
+			await act(app, "edit_task", {
+				id: task.id,
+				dependencies: [(blocker.task as { id: string }).id],
+			});
+			const card = await sendReview(app, asPerson, BUILDER, task);
+			await verdict(app, asPerson, REVIEWER, task.threadId, card, decision);
+			const row = await taskRow(db, task.id);
+			expect([row.ownerAgentId, row.state, row.workflowStep, row.workflowRound]).toEqual([
+				BUILDER,
+				state,
+				step,
+				round,
+			]);
+			const deliveries = await db.select().from(inbox).where(eq(inbox.userId, BUILDER));
+			expect(deliveries).toContainEqual(
+				expect.objectContaining({ reason: "review_answered", objectId: card }),
+			);
+		},
+	);
+
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
 		app,
