@@ -7,6 +7,7 @@ import type { ActionDeclaration, Problem } from "./action.js";
  * `review` and `done` are legal from every non-terminal state — required for the parent auto-completion cascade; a container task never worked must reach both.
  * `proposed -> hold`: entrance to the dependency-wait chain; no direct `hold -> in_progress` edge — the existing watcher chain is reused.
  * `hold -> proposed`: exit when a dependency is killed (premise gone, return for re-planning); distinct from `hold -> accepted` (wait ended because work finished).
+ * `review -> hold`: a workflow's next worker waits on a dependency the task gained in review.
  * Do not remove these edges as "over-permissive" — used only via controlled lifecycle propagation paths.
  */
 export const TASK_STATE_TRANSITIONS: Record<TaskState, readonly TaskState[]> = {
@@ -15,7 +16,7 @@ export const TASK_STATE_TRANSITIONS: Record<TaskState, readonly TaskState[]> = {
 	hold: ["accepted", "proposed", "review", "done", "killed"],
 	in_progress: ["review", "blocked", "done", "killed"],
 	blocked: ["in_progress", "review", "done", "killed"],
-	review: ["done", "in_progress", "killed"],
+	review: ["done", "in_progress", "hold", "killed"],
 	done: ["killed"],
 	killed: [],
 } as const;

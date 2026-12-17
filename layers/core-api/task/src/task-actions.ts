@@ -746,6 +746,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			// Auto-park only when the task CAN still reach hold — a task already
 			// in_progress keeps its state; adding a dependency to it is not rewound.
 			canTransitionTaskState(prev.state as DomainTask["state"], "hold") &&
+			// A task in review keeps waiting on its verdict; only a workflow's hand-over parks it.
+			prev.state !== "review" &&
 			(await hasUnfinishedDependency(ctx.db, input.dependencies))
 		) {
 			resolvedState = "hold";
@@ -756,6 +758,13 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		) {
 			resolvedState = "hold";
 		}
+
+		const reviewHandoff =
+			ctx.internal === true &&
+			workflowMoves &&
+			prev?.state === "review" &&
+			given.state === "done" &&
+			resolvedState === "in_progress";
 
 		if (input.startRun) {
 			if (input.ownerAgentId !== undefined) {
@@ -788,6 +797,13 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 
 		// -- 2. pure invariants ---------------------------------------------------
 		const problems: Problem[] = [...taskInvariants(next, prev ? toTask(prev) : null)];
+		if (prev?.state === "review" && next.state === "hold") {
+			problems.push({
+				code: "invalid_transition",
+				message: "A task in review can only enter hold when approval hands it to a worker.",
+				path: "state",
+			});
+		}
 
 		// @lore: only a review card moves a task to review (internal path); edit_task refuses it for every outside caller
 		if (
@@ -870,7 +886,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			prev !== null &&
 			prev.state !== resolvedState &&
 			isPickup(resolvedState, prev.state) &&
-			!workflowSendBack;
+			!workflowSendBack &&
+			!reviewHandoff;
 		if (
 			wasPickup &&
 			dependencyIds.length > 0 &&
@@ -984,6 +1001,17 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					current.workflowRound !== prev.workflowRound
 				) {
 					return [{ code: "stale", message: "The task changed since you last read it." }];
+				}
+			}
+			if (reviewHandoff) {
+				// Keep the unfinished dependency locked until hold commits so its completion
+				// watcher can see the held task.
+				for (const depId of [...dependencyIds].sort()) {
+					const dep = await taskDb.getTaskForUpdate(tx, depId);
+					if (dep?.state !== "done") {
+						resolvedState = "hold";
+						break;
+					}
 				}
 			}
 			if (runId) {
@@ -1160,7 +1188,12 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			"killed",
 		);
 		// Wake the old owner to release its process, including when no new run is dispatched.
-		if (prev?.ownerAgentId && (retiredOwner || dispatch?.occasion === "owner_handoff")) {
+		if (
+			prev?.ownerAgentId &&
+			(retiredOwner ||
+				dispatch?.occasion === "owner_handoff" ||
+				(reviewHandoff && resolvedState === "hold" && next.ownerAgentId !== prev.ownerAgentId))
+		) {
 			await deps.inbox.tellAgentAlways(ctx.db, {
 				userId: prev.ownerAgentId,
 				reason: "task_stop",

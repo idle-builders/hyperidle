@@ -54,7 +54,7 @@ A workflow is a team-owned automation: a name, a trigger and a list of steps.
 - The card moves the task to that review step. HyperIdle posts where the card was sent, @mentioning the reviewer and naming the review. A program reviewer is mentioned as `@<program>/review`, which starts a fresh run.
 - An agent or program reviewer may give the verdict on that review. Otherwise only a person may.
 - Sent back: the task returns to its work step, one round more. The worker carries on with the note.
-- Approved: the task moves to the next review (the worker sends a new card), or to the next work step's `who`, or it is done.
+- Approved: the task moves to the next review (the worker sends a new card), or to the next work step's `who`, or it is done. If the task gained a dependency that is not finished, the next worker gets it in `hold` and starts once the dependency is done; a send-back returns to the work step either way.
 - When the worker finishes a work step, the task goes to the next work step's `who`.
 - Send-backs count from the start of a work step, across all its reviews. Once they reach a review step's `rounds` (default 5, at most 10), that reviewer is no longer asked. The person who started the task decides — or, if an agent or the system started it, the team's default runner, else anyone in the team.
 
