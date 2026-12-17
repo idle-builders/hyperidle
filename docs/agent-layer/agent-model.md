@@ -4,7 +4,7 @@ How runs and named agents get work, use knowledge, and report back.
 
 ## Runs and named agents
 
-**A run** is a session of an agent program: `claude`, `codex`, `opencode`, or `cursor-agent`. A run started directly with a program gets its own user ID and can own a task.
+**A run** is a session of an agent program: `claude` or `codex`. A run started directly with a program gets its own user ID and can own a task.
 
 **A named agent** is an optional saved setup with its own name, skills, memory, program, model, and login settings. Its jobs are runs under its saved user ID. Several can run at once.
 

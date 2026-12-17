@@ -11,7 +11,6 @@
  *
  *   claude-code: .mcp.json with Bearer header → real claude CLI connects + calls tool
  *   codex: .codex-home/config.toml with bearer_token_env_var → codex connects + calls tool
- *   opencode: opencode.json with inline Authorization header → opencode connects + calls tool
  *   CLI-key: GH_TOKEN env injection → real gh CLI op succeeds
  *   builtin: SCOPED OUT — no carrier exists (C1 — in-process loop, no child, no mcpTokenEnv)
  *
@@ -462,113 +461,6 @@ describe("codex: real CLI connects to the provisioned MCP server via config.toml
 			process.stdout.write(
 				"[real-harness codex] LIVE PROOF: CONN_PROBE_OK found in codex output — " +
 					"-c flag bearer MCP connection succeeded.\n",
-			);
-		} finally {
-			await mcpServer?.close();
-			await sandbox.cleanup();
-		}
-	}, 120_000);
-});
-
-// ── OPENCODE: real opencode.json inline header ────────────────────────────────
-
-describe("opencode: real CLI connects to the provisioned MCP server via opencode.json inline header", () => {
-	requireHarness("opencode");
-	test("provision opencode.json inline Authorization → opencode calls ping_test → CONN_PROBE_OK", async () => {
-		await requireHarnessAuthed("opencode");
-
-		const sandbox = createHarnessSandbox("conn-rh-opencode");
-		const sandboxPath = sandbox.path;
-		let mcpServer: McpTestServer | null = null;
-
-		try {
-			mcpServer = await startMcpTestServer();
-
-			// Provision opencode.json with the inline bearer header.
-			const plan = {
-				mcpServers: [
-					{
-						name: "conn-test",
-						url: mcpServer.url,
-						bearerToken: mcpServer.bearerToken,
-					},
-				],
-				envInjections: {},
-			};
-
-			await applyProvisioningPlan({
-				plan,
-				sandboxPath,
-				cliMcpDialect: "opencode-json",
-				claudeNative: false,
-			});
-
-			// Verify opencode.json was written with inline Authorization.
-			const opencodeJson = JSON.parse(
-				fs.readFileSync(path.join(sandboxPath, "opencode.json"), "utf-8"),
-			) as {
-				mcp: Record<
-					string,
-					{ type: string; url: string; headers?: Record<string, string>; enabled: boolean }
-				>;
-			};
-			expect(opencodeJson.mcp["conn-test"]).toBeDefined();
-			expect(opencodeJson.mcp["conn-test"]?.url).toBe(mcpServer.url);
-			expect(opencodeJson.mcp["conn-test"]?.headers?.Authorization).toBe(
-				`Bearer ${mcpServer.bearerToken}`,
-			);
-
-			const cleanEnv = buildCleanEnv();
-
-			process.stdout.write(
-				"[real-harness opencode] Starting real opencode session with provisioned MCP server...\n",
-			);
-
-			const prompt =
-				"Call the ping_test tool from the conn-test MCP server with echo='LIVE_PROOF'. " +
-				"Return the exact text you receive from the tool.";
-
-			const result = await spawnDetached(
-				"opencode",
-				[
-					"run",
-					prompt,
-					"--format",
-					"json",
-					"--pure",
-					"--dir",
-					sandboxPath,
-					"--model",
-					"openrouter/~anthropic/claude-haiku-latest",
-				],
-				{
-					cwd: sandboxPath,
-					env: cleanEnv,
-					timeoutMs: 90_000,
-				},
-			);
-
-			const allOutput = result.stdout + result.stderr;
-
-			// HARD ASSERTION: CONN_PROBE_OK must appear in opencode output.
-			if (!allOutput.includes("CONN_PROBE_OK")) {
-				throw new Error(
-					`[opencode FULL BINARY PROOF FAILED]: CONN_PROBE_OK not found. ` +
-						`The provisioned opencode.json inline Authorization header did NOT authenticate. ` +
-						`stdout: "${result.stdout.slice(0, 400)}" ` +
-						`stderr: "${result.stderr.slice(0, 200)}" ` +
-						`exitCode: ${result.exitCode}. ` +
-						`MCP URL: ${mcpServer?.url}. ` +
-						`Check: opencode.json has conn-test with headers.Authorization:Bearer, ` +
-						`stateful MCP server instance is live.`,
-				);
-			}
-			expect(allOutput).toContain("CONN_PROBE_OK");
-			expect(result.exitCode).not.toBeNull();
-
-			process.stdout.write(
-				"[real-harness opencode] LIVE PROOF: CONN_PROBE_OK found in opencode output — " +
-					"opencode.json inline Authorization MCP connection succeeded.\n",
 			);
 		} finally {
 			await mcpServer?.close();

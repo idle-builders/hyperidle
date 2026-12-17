@@ -419,9 +419,9 @@ describe("CliHarnessAdapter resumeSession — env construction", () => {
 
 		const adapter = new CliHarnessAdapter(
 			{
-				binary: "opencode",
+				binary: "claude",
 				// Minimal args — no templates that need a sandbox on disk.
-				args: ["run", "{{prompt}}", "--format", "json", "--pure"],
+				args: ["-p", "{{prompt}}"],
 				envMap: { MY_MODEL: "{{model}}" },
 				eventFormat: "ndjson",
 				envAllowlist: [],
@@ -454,8 +454,8 @@ describe("CliHarnessAdapter resumeSession — env construction", () => {
 
 		const adapter = new CliHarnessAdapter(
 			{
-				binary: "opencode",
-				args: ["run", "{{prompt}}", "--format", "json", "--pure"],
+				binary: "claude",
+				args: ["-p", "{{prompt}}"],
 				envMap: { MY_TOKEN: "{{model}}" },
 				eventFormat: "ndjson",
 				envAllowlist: [],

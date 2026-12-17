@@ -88,9 +88,8 @@ describe("skill items materialise to harness skill dirs", () => {
 		expect(fs.readFileSync(skillPath, "utf-8")).toBe("# Write Tests\nDo TDD.");
 	});
 
-	it("writes SKILL.md to .agents/skills/ (for codex and cursor-agent)", async () => {
-		// .agents/skills covers codex (only dir it reads) and cursor-agent.
-		// .opencode/skills is omitted — opencode also reads .claude/skills.
+	it("writes SKILL.md to .agents/skills/ (for codex)", async () => {
+		// .agents/skills covers codex (only dir it reads).
 		// .codex-home/skills is dead — nothing reads it.
 		const bundle = makeBundle("agent-1", [
 			{ id: "skill-2", title: "my-skill", body: "Body.", slot: "skill" },
@@ -110,8 +109,7 @@ describe("skill items materialise to harness skill dirs", () => {
 		});
 
 		expect(fs.existsSync(path.join(sandboxPath, ".agents/skills/my-skill/SKILL.md"))).toBe(true);
-		// .opencode/skills and .codex-home/skills must NOT be written (dead paths).
-		expect(fs.existsSync(path.join(sandboxPath, ".opencode/skills/my-skill/SKILL.md"))).toBe(false);
+		// .codex-home/skills must NOT be written (dead path).
 		expect(fs.existsSync(path.join(sandboxPath, ".codex-home/skills/my-skill/SKILL.md"))).toBe(
 			false,
 		);

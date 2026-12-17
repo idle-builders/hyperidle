@@ -16,7 +16,6 @@ import {
 	type HarnessProbeDeps,
 	probeLoginForHarness,
 	provisionHarnessEnvironment,
-	writePluginStdioMcpEntries,
 } from "@hyperidle/harness-registry";
 import { createMcpToolBridge, returnStatusTool } from "@hyperidle/harness-registry/mcp";
 import type { Hono } from "hono";
@@ -59,7 +58,7 @@ export interface AgentExecutionHarnessRuntime {
 		readonly forceBudget: number;
 	}): Promise<void>;
 	writeCliMcpConfig(options: {
-		readonly dialect: "codex-toml" | "opencode-json" | "cursor-json";
+		readonly dialect: "codex-toml";
 		readonly sandboxPath: string;
 		readonly mcpUrl: string;
 		readonly token: string;
@@ -67,7 +66,7 @@ export interface AgentExecutionHarnessRuntime {
 		readonly trustedPaths?: readonly string[];
 	}): Promise<{ readonly tokenEnv?: Record<string, string> }>;
 	writePluginStdioMcpEntries(params: {
-		readonly dialect: "codex-toml" | "opencode-json" | "cursor-json";
+		readonly dialect: "codex-toml";
 		readonly sandboxPath: string;
 		readonly servers: ReadonlyArray<{
 			readonly key: string;
@@ -122,7 +121,6 @@ export async function bootAgentExecution(
 ): Promise<AgentExecutionBoot> {
 	const enforcementRegistry = createReturnEnforcement();
 	const pool = await createLocalAdapterPool({
-		enforcement: enforcementRegistry,
 		discoveryDeps: options.discoveryDeps,
 		availabilityDeps: options.availabilityDeps,
 	});
@@ -140,14 +138,7 @@ export async function bootAgentExecution(
 			await provisionHarnessEnvironment({ ...hookOptions, token: hookOptions.bridgeToken });
 		},
 		writeCliMcpConfig: (configOptions) => provisionHarnessEnvironment(configOptions),
-		writePluginStdioMcpEntries: (params) => {
-			if (params.dialect === "codex-toml") {
-				// @lore: codex-toml no-file — plugin MCP entries passed as -c flags; writePluginStdioMcpEntries is a no-op for codex; use buildCodexPluginConfigArgs instead
-				return buildCodexPluginConfigArgs(params.servers);
-			}
-			writePluginStdioMcpEntries(params);
-			return [];
-		},
+		writePluginStdioMcpEntries: (params) => buildCodexPluginConfigArgs(params.servers),
 		openMcpBridge: (session) =>
 			bridge.open({
 				sessionId: session.sessionId,

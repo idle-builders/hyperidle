@@ -66,44 +66,4 @@ describe("real harness discovery", () => {
 			expect(Object.keys(parsed.modelUsage ?? {})).toEqual([]);
 		});
 	});
-
-	describe("opencode", () => {
-		requireHarness("opencode");
-		test("opencode CLI discovery reflects installed/authenticated state", async () => {
-			const result = await discoverLocalHarnesses();
-
-			expect(result.opencode.state).not.toBe("missing");
-			expect(result.opencode.version?.length).toBeGreaterThan(0);
-			expect(["ready", "unauthenticated", "installed"]).toContain(result.opencode.state);
-		});
-	});
-
-	describe("cursor-agent", () => {
-		requireHarness("cursor-agent");
-		test("cursor-agent discovery reports ready when binary is installed and logged in", async () => {
-			const result = await discoverLocalHarnesses();
-
-			expect(["ready", "unauthenticated", "installed"]).toContain(result["cursor-agent"].state);
-			// The real installed binary's auth state depends on the machine running
-			// this test — "ready" only applies when the account is actually logged in.
-			if (result["cursor-agent"].state === "ready") {
-				// eslint-disable-next-line vitest/no-conditional-expect
-				expect(result["cursor-agent"].authAction?.kind).toBe("native_cli_login");
-				// eslint-disable-next-line vitest/no-conditional-expect
-				expect(result["cursor-agent"].version).toBeTruthy();
-			}
-		});
-
-		test("a logged-in cursor-agent offers the models it lists for the account", async () => {
-			const result = await discoverLocalHarnesses();
-			if (result["cursor-agent"].state !== "ready") return;
-
-			const models = result["cursor-agent"].models ?? [];
-			expect(models.length).toBeGreaterThan(0);
-			expect(models.map((model) => model.id)).not.toContain("auto");
-			for (const model of models) {
-				expect(model.label).not.toMatch(/\((current|default)\)/);
-			}
-		});
-	});
 });

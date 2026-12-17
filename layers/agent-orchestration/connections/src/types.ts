@@ -24,7 +24,7 @@ export interface InheritedConnectionFact {
 	/** Server/CLI identity, e.g. "github", "linear", "gh". */
 	readonly name: string;
 	readonly kind: "mcp-server" | "cli";
-	/** Provenance: "claude-code" | "codex" | "opencode" | "environment". */
+	/** Provenance: "claude-code" | "codex" | "environment". */
 	readonly source: string;
 	/** evidence-first; "unknown" when not provable from probe output. */
 	readonly health: ConnectionHealth | "unknown";

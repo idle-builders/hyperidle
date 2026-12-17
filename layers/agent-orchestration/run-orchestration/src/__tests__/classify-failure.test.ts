@@ -14,11 +14,6 @@ import {
 	CODEX_AUTH_REJECTED,
 	CODEX_WS_CONNECT_FAIL,
 } from "../__testing__/harness-errors/codex.js";
-import {
-	CURSOR_INVALID_API_KEY,
-	CURSOR_UNREACHABLE,
-} from "../__testing__/harness-errors/cursor-agent.js";
-import { OPENCODE_USER_NOT_FOUND } from "../__testing__/harness-errors/opencode.js";
 import { classifyRunFailure, isRunNoRetry } from "../classify-failure.js";
 
 describe("classifyRunFailure", () => {
@@ -80,20 +75,6 @@ describe("classifyRunFailure", () => {
 			).toBe("account");
 		});
 
-		// cursor-agent: "Warning: The provided API key is invalid."
-		test("cursor-agent invalid-api-key stderr → account", () => {
-			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: CURSOR_INVALID_API_KEY }).kind,
-			).toBe("account");
-		});
-
-		// opencode: "User not found." via session.error
-		test("opencode user-not-found session.error → account", () => {
-			expect(
-				classifyRunFailure({ outcome: "crashed", errorMessage: OPENCODE_USER_NOT_FOUND }).kind,
-			).toBe("account");
-		});
-
 		// codex: "401 Unauthorized"
 		test("codex 401-unauthorized stderr → account", () => {
 			expect(
@@ -146,13 +127,6 @@ describe("classifyRunFailure", () => {
 		test("codex signed-out sequence (ws-fail \\n 401) → account", () => {
 			const joined = `${CODEX_WS_CONNECT_FAIL}\n${CODEX_AUTH_REJECTED}`;
 			expect(classifyRunFailure({ outcome: "crashed", errorMessage: joined }).kind).toBe("account");
-		});
-
-		// cursor-agent: "Failed to reach the Cursor API..." → provider scope
-		test("cursor-agent unreachable stderr → network/provider", () => {
-			const r = classifyRunFailure({ outcome: "crashed", errorMessage: CURSOR_UNREACHABLE });
-			expect(r.kind).toBe("network");
-			expect(r.networkSubkind).toBe("provider");
 		});
 
 		test("ECONNREFUSED → network/runner", () => {

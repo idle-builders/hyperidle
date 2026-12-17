@@ -2,11 +2,10 @@
  * `createInheritedReach` probes each harness family's own config/binary for
  * an inherited connection and returns identity-only views (service/via/
  * authSource/health/removable/withheldFrom — never a secret, token, env, or
- * command value). The opencode probe only parses a config file so it needs no binary
- * gate; claude/codex exec the real binary and gate on it via `requireBinary`.
+ * command value). claude/codex exec the real binary and gate on it via `requireBinary`.
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServiceConnectionView } from "@hyperidle/domain-model";
@@ -104,52 +103,6 @@ describe("real-harness inherited reach", () => {
 				}),
 			);
 			assertIdentityOnly(facts);
-		});
-	});
-
-	describe("opencode", () => {
-		// No binary gate: this probe parses $XDG_CONFIG_HOME/opencode/opencode.jsonc
-		// and execs nothing.
-
-		test("reads isolated JSONC MCP identity", async () => {
-			const configHome = await temporaryDirectory("isolated-opencode-");
-			const configDirectory = join(configHome, "opencode");
-			await mkdir(configDirectory);
-			await writeFile(
-				join(configDirectory, "opencode.jsonc"),
-				JSON.stringify({
-					$schema: "https://opencode.ai/config.json",
-					mcp: { "isolated-opencode": { type: "remote", url: "http://localhost:19998/mcp" } },
-				}),
-			);
-			const reach = createInheritedReach();
-			await reach.refresh({ env: { ...process.env, XDG_CONFIG_HOME: configHome } });
-			const facts = reach.list();
-			expect(facts).toContainEqual(
-				expect.objectContaining({
-					service: "isolated-opencode",
-					authSource: "inherited",
-					health: "working",
-				}),
-			);
-			assertIdentityOnly(facts);
-		});
-
-		test("reports honest none when config exists without MCP entries", async () => {
-			const configHome = await temporaryDirectory("isolated-opencode-empty-config-");
-			const configDirectory = join(configHome, "opencode");
-			await mkdir(configDirectory);
-			await writeFile(join(configDirectory, "opencode.jsonc"), JSON.stringify({ theme: "system" }));
-			const reach = createInheritedReach();
-			await reach.refresh({ env: { ...process.env, XDG_CONFIG_HOME: configHome } });
-			expect(reach.list().filter((fact) => fact.id.startsWith("inherited:opencode:"))).toEqual([]);
-		});
-
-		test("reports honest none when config is absent", async () => {
-			const configHome = await temporaryDirectory("isolated-opencode-no-config-");
-			const reach = createInheritedReach();
-			await reach.refresh({ env: { ...process.env, XDG_CONFIG_HOME: configHome } });
-			expect(reach.list().filter((fact) => fact.id.startsWith("inherited:opencode:"))).toEqual([]);
 		});
 	});
 

@@ -366,20 +366,20 @@ describe("AdapterPool.refresh", () => {
 
 	it("re-runs discovery and replaces the stale snapshot, not just the internal call", async () => {
 		const fresh: Record<string, HarnessDiscoveryInput> = {
-			opencode: { state: "ready", version: "fresh" },
+			codex: { state: "ready", version: "fresh" },
 		};
 		vi.spyOn(harnessDiscovery, "discoverLocalHarnesses")
 			// biome-ignore lint/suspicious/noExplicitAny: test mock requires partial shape
 			.mockResolvedValue(fresh as any);
-		const pool = new AdapterPool({ opencode: { state: "ready", version: "stale" } });
+		const pool = new AdapterPool({ codex: { state: "ready", version: "stale" } });
 
 		await pool.refresh();
 
 		// The proof is in what a caller can observe afterward, not that the spy
 		// fired — a version still reading "stale" here would mean refresh() never
 		// replaced the pool's own snapshot, whatever discoverLocalHarnesses returned.
-		const opencode = pool.describe().find((d) => d.type === "opencode");
-		expect(opencode?.discovery.version).toBe("fresh");
+		const codex = pool.describe().find((d) => d.type === "codex");
+		expect(codex?.discovery.version).toBe("fresh");
 	});
 });
 
@@ -435,7 +435,7 @@ describe("createLocalAdapterPool — hermetic behavior", () => {
 		const pool = new AdapterPool();
 		const cliAdapter = new CliHarnessAdapter(
 			{
-				binary: "opencode",
+				binary: "legacy-cli",
 				args: ["--dir", "{{sandbox}}"],
 				envMap: { ANTHROPIC_API_KEY: "{{apiKey}}" },
 				eventFormat: "text",
@@ -443,14 +443,14 @@ describe("createLocalAdapterPool — hermetic behavior", () => {
 			},
 			{ spawnFn: vi.fn() },
 		);
-		pool.register("local-cli-opencode", cliAdapter, {
-			name: "CLI: opencode",
-			type: "opencode",
+		pool.register("local-cli-legacy", cliAdapter, {
+			name: "CLI: legacy-cli",
+			type: "legacy-cli",
 			modelProviders: [],
 			maxConcurrent: 2,
 		});
-		const entry = pool.select({ harnessType: "opencode" });
-		expect(entry?.id).toBe("local-cli-opencode");
-		expect(entry?.meta.type).toBe("opencode");
+		const entry = pool.select({ harnessType: "legacy-cli" });
+		expect(entry?.id).toBe("local-cli-legacy");
+		expect(entry?.meta.type).toBe("legacy-cli");
 	});
 });

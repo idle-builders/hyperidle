@@ -27,7 +27,7 @@ describe("createGate(requiredReturnActions) narrows the return predicate", () =>
 		expect(enforcement.evaluate(gate, "completed")).toBe("returned");
 	});
 
-	it("required=['send_message'] — namespaced send_message (MCP/opencode) DOES flip the gate", () => {
+	it("required=['send_message'] — namespaced send_message (MCP) DOES flip the gate", () => {
 		const enforcement = createReturnEnforcement();
 		const gate = enforcement.createGate(["send_message"]);
 		gate.observe(toolCallEvent("mcp__hyperidle__send_message"));

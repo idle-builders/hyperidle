@@ -2,12 +2,7 @@
  * AR1 — requireHarness: hard-fail (never skip) gate for harness-facing
  * integration tests. Replaces every `skipIf`-on-absent availability gate.
  *
- * STRICT harness model:
- *   - claude | codex | opencode | cursor-agent → real binary on PATH (keychain /
- *     inherited login — NO API key of any kind).
- *   - builtin                          → OPENROUTER_API_KEY present in the env.
- *     This is the ONLY key that gates any harness. NEVER ANTHROPIC_API_KEY,
- *     NEVER OPENAI_API_KEY — those tokens do not gate anything in this system.
+ * Claude and Codex use real binaries on PATH with inherited logins.
  *
  * A missing harness means the work is NOT done. requireHarness THROWS, naming the
  * absent harness, so the suite fails loudly rather than minting a false green by
@@ -18,7 +13,7 @@
 
 import { isBinaryOnPath } from "./require-binary.js";
 
-export type HarnessName = "claude" | "codex" | "opencode" | "cursor-agent";
+export type HarnessName = "claude" | "codex";
 
 /**
  * The supported-harness matrix. This file is now the SINGLE source of truth.
@@ -27,8 +22,6 @@ export type HarnessName = "claude" | "codex" | "opencode" | "cursor-agent";
 const SUPPORTED_HARNESSES_MIRROR = [
 	"claude",
 	"codex",
-	"opencode",
-	"cursor-agent",
 ] as const;
 type SupportedHarness = (typeof SUPPORTED_HARNESSES_MIRROR)[number];
 /** Public alias for the supported-harness key. */
@@ -44,8 +37,6 @@ declare const _lockstepCheck: [AssertSupportedInHarness, AssertHarnessCoversSupp
 const BINARY: Record<HarnessName, string> = {
 	claude: "claude",
 	codex: "codex",
-	opencode: "opencode",
-	"cursor-agent": "cursor-agent",
 };
 
 /**
@@ -66,8 +57,7 @@ export function requireHarness(...names: HarnessName[]): void {
 	throw new Error(
 		`requireHarness: ${missing.join(", ")} not installed/configured — harness ` +
 			`integration test cannot complete. Install the binary ` +
-			`(claude/codex/opencode/cursor-agent); or demote ` +
-			`to a *.test.ts unit. (never skipIf to green.)`,
+			`(claude/codex); or demote to a *.test.ts unit. (never skipIf to green.)`,
 	);
 }
 
@@ -82,8 +72,8 @@ export function requireHarness(...names: HarnessName[]): void {
  * TINY-MODEL BASELINE — READ THIS BEFORE TOUCHING ANY VALUE.
  * Every entry is DELIBERATELY the SMALLEST/cheapest model its harness's actual
  * auth allows (claude → `haiku`, codex → `gpt-5.6-luna` — the floor under a
- * ChatGPT-account codex login, since nano is API-key-only and rejected there;
- * builtin → deepseek `…-flash`, opencode → glm `…-flash`). A harness integration test MUST pass on these tiny
+ * ChatGPT-account codex login, since nano is API-key-only and rejected there).
+ * A harness integration test MUST pass on these tiny
  * models. That is the whole point: if the feature only works on a bigger model,
  * the feature — not the model — is wrong. NEVER bump an entry to a larger model
  * to make a flaky test go green (that is "tests must not drive behavior"). A
@@ -98,9 +88,8 @@ export function requireHarness(...names: HarnessName[]): void {
  *
  * Enforcement (NOT model-id string-matching — that is brittle): the
  * `honest-harness-guard` lint check forbids a harness-facing integration test
- * from importing the raw model-callers (`cli-harness-adapter`,
- * `builtin-harness-adapter`, `llm-client`) or constructing
- * `new (Cli|Builtin)HarnessAdapter`. The sanctioned way to drive a real model is
+ * from importing the raw model-callers or constructing adapters directly.
+ * The sanctioned way to drive a real model is
  * the seam (`provision-real-session.ts`), whose factories read this map. That
  * removes the idiomatic override paths (import a CLI, build an adapter, pick a
  * model). It does NOT statically prevent a test from hand-writing a raw
@@ -136,14 +125,7 @@ export const HARNESS_TEST_MODELS = {
 		// CLI_TOOL_CONFIGS.codex.args `--model {{model}}` on codex exec. See header.
 		model: "gpt-5.6-luna",
 	},
-	opencode: {
-		model: "openrouter/z-ai/glm-4.7-flash",
-	},
-	"cursor-agent": {
-		// TINY-BASELINE: `auto` is Cursor's default/cheapest routing tier.
-		model: "auto",
-	},
-	// `satisfies Record<…>` proves all four supported harnesses are present with
+	// `satisfies Record<…>` proves all supported harnesses are present with
 	// the exact key set — adding/removing a harness without updating this map is a
 	// `npm run check` error.
 } as const satisfies Record<SupportedHarnessName, HarnessTestModelSpec>;

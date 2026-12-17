@@ -58,7 +58,7 @@ describe("[harness:claude] createLocalAdapterPool — real PATH discovery", () =
 		const pool = await createLocalAdapterPool();
 		expect(pool.has("local-builtin")).toBe(false);
 		for (const d of pool.describe({ includeKnownMissing: false })) {
-			expect(["claude-code", "codex", "opencode", "cursor-agent"]).toContain(d.type);
+			expect(["claude-code", "codex"]).toContain(d.type);
 		}
 	});
 });

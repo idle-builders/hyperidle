@@ -55,8 +55,7 @@ export interface SessionConfig {
 	readonly tools: readonly string[];
 	/**
 	 * The model this agent was configured to run on, in the harness's own
-	 * vocabulary — `haiku`, `gpt-5.6-sol`, `composer-2.5`,
-	 * `openrouter/z-ai/glm-4.7-flash`. Set from the agent's own configuration,
+	 * vocabulary, such as `haiku` or `gpt-5.6-sol`. Set from the agent's own configuration,
 	 * with no credential resolved to produce it.
 	 *
 	 * Absent means the person chose nothing, and the harness runs on its own
@@ -95,7 +94,6 @@ export interface SessionConfig {
 	 *
 	 * codex: { HYPERIDLE_MCP_TOKEN: "<token>" } — injected OUTSIDE the envAllowlist
 	 * (per-session-generated, not forwarded from process.env).
-	 * opencode: undefined (token is inline in opencode.json headers.Authorization).
 	 *
 	 * @lore: must inject outside envAllowlist — MCP token is per-session-generated and NOT in process.env; forwarding from process.env silently misses it
 	 */
@@ -189,10 +187,9 @@ export interface HarnessCapabilities {
 	 * config file written into the sandbox for the binary to discover the bridge.
 	 * Absent for a harness that discovers the bridge some other way.
 	 *
-	 * "codex-toml"    — bridge + trust passed as -c flags at spawn; tokenEnv carries HYPERIDLE_MCP_TOKEN.
-	 * "opencode-json" — writes opencode.json to sandbox cwd.
+	 * "codex-toml" — bridge + trust passed as -c flags at spawn; tokenEnv carries HYPERIDLE_MCP_TOKEN.
 	 */
-	readonly cliMcpDialect?: "codex-toml" | "opencode-json" | "cursor-json";
+	readonly cliMcpDialect?: "codex-toml";
 }
 
 /**
@@ -200,7 +197,7 @@ export interface HarnessCapabilities {
  */
 export interface AdapterMeta {
 	readonly name: string;
-	/** Harness type for agent preference matching (e.g. "claude-code", "opencode"). */
+	/** Harness type for agent preference matching (e.g. "claude-code", "codex"). */
 	readonly type?: string;
 	readonly modelProviders: readonly string[];
 	readonly maxConcurrent: number;
@@ -256,7 +253,7 @@ export interface HarnessAdapter {
 	 * Call after streamEvents has started so the id has had a chance to arrive.
 	 * Returns undefined when the harness did not emit a session id.
 	 *
-	 * @lore: claude assigns via --session-id at start; codex/cursor-agent/opencode extract from the first relevant stream event; read AFTER streaming begins
+	 * @lore: claude assigns via --session-id at start; codex extracts from the first relevant stream event; read AFTER streaming begins
 	 */
 	getNativeSessionId?(handle: SessionHandle): string | undefined;
 
@@ -268,9 +265,6 @@ export interface HarnessAdapter {
 	 * Per-harness invocations (measured against real installed binaries):
 	 *   claude:        claude -p <msg> --resume <uuid> [standard flags]
 	 *   codex:         app-server thread/resume <thread-id>, then turn/start <msg>
-	 *   cursor-agent:  cursor-agent -p <msg> --print --output-format stream-json
-	 *                  --model <m> --trust --approve-mcps --force --resume <chat-id>
-	 *   opencode:      serve prompt_async on the existing session id
 	 */
 	resumeSession?(
 		nativeSessionId: string,

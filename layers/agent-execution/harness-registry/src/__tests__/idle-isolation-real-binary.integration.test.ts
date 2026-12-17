@@ -19,8 +19,7 @@ const { track } = trackHarnessSessions();
 
 /**
  * Matches the idle plugin's own tool/namespace vocabulary across harness
- * dialects: cursor-agent exposes it as a `plugin-idle-tasks-idle` namespace;
- * codex exposes it as an `mcp__idle` server with tools prefixed
+ * dialects: codex exposes it as an `mcp__idle` server with tools prefixed
  * `mcp__idle__` (e.g. `mcp__idle__decision`). Sanity-broken 2026-09-26: with
  * CliHarnessAdapter's CODEX_HOME injection locally disabled (`--skip-git-
  * repo-check` swapped in so the real, unredirected `~/.codex` still runs
@@ -111,56 +110,4 @@ describe("codex app-server adapter (real binary) — the owner-login codex home 
 			await baseSandbox.cleanup();
 		}
 	}, 300_000);
-});
-
-describe("opencode serve adapter (real binary) — XDG_CONFIG_HOME isolation hides the user's idle plugin", () => {
-	requireHarness("opencode");
-	test("an opencode session sees no idle-tasks/idle-skills tool", async () => {
-		await requireHarnessAuthed(
-			"opencode",
-			"idle-isolation cannot prove XDG_CONFIG_HOME isolation without a real logged-in session",
-		);
-
-		const sandbox = createHarnessSandbox("idle-isolation-opencode");
-
-		try {
-			const config: SessionConfig = {
-				sessionId: `idle-isolation-opencode-${Math.random().toString(36).slice(2, 10)}`,
-				sandboxPath: sandbox.path,
-				assembledPrompt: TOOL_AUDIT_INSTRUCTION,
-				instruction: TOOL_AUDIT_INSTRUCTION,
-				modelTier: "workhorse" as const,
-				tools: [],
-				selectedModel: HARNESS_TEST_MODELS.opencode.model,
-				mcpConnectionInfo: undefined,
-			};
-
-			// OpenCodeServeAdapter starts opencode serve with a fresh XDG_CONFIG_HOME so
-			// the user's ~/.config/opencode/ plugins (including the idle plugin) cannot
-			// load into this session.
-			const adapter = productionHarnessAdapter("opencode");
-			const handle = await adapter.startSession(config);
-			track(adapter, handle);
-
-			const texts = await drainCompletionTexts(adapter, handle);
-			await adapter.stopSession(handle);
-
-			// Join with "" not "\n": same streaming-token reassembly rationale as codex.
-			const combined = texts.join("");
-			// Proof the audit instruction ran: the model produced non-empty output.
-			// (opencode with an isolated XDG_CONFIG_HOME has no plugins, so the model
-			// may output "NO_PLUGIN_TOOLS" or list built-ins — either is a valid audit.)
-			expect(
-				combined.length,
-				`opencode must produce non-empty output (proves the audit instruction ran). ` +
-					`Got empty string — session may have crashed silently.`,
-			).toBeGreaterThan(0);
-			expect(
-				combined,
-				`opencode must not see the idle plugin via its isolated XDG_CONFIG_HOME. Got: ${combined}`,
-			).not.toMatch(IDLE_LEAK_PATTERN);
-		} finally {
-			await sandbox.cleanup();
-		}
-	}, 120_000);
 });

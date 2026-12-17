@@ -13,13 +13,13 @@ Two tool names form the closed accepted-return set (`RETURN_ACTION_NAMES` in `fr
 
 A session on a task must hand it over: its required set is `["edit_task"]`, so a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id.
 
-The gate checks the tool against the return required for the session using `isRequiredReturnAction`. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix and the `hyperidle_` OpenCode prefix before the membership check.
+The gate checks the tool against the return required for the session using `isRequiredReturnAction`. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix before the membership check.
 
 ## Waiting
 
-Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. The program can finish its current turn and wait for the answer in the same session. Claude keeps stdin open, Codex keeps its app-server thread, and OpenCode keeps its serve session.
+Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. The program can finish its current turn and wait for the answer in the same session. Claude keeps stdin open; Codex keeps its app-server thread.
 
-The runner pushes the answer into the live session through Claude stdin, a Codex turn, or an OpenCode prompt. It resets the wait and the return budget for that turn. If live delivery is unavailable, the runner resumes the program conversation by its saved ID. Cursor uses this resume path. If no session can take the answer, the runner can start a new turn in the thread.
+The runner pushes the answer into the live session through Claude stdin or a Codex turn. It resets the wait and the return budget for that turn. If live delivery is unavailable, the runner resumes the program conversation by its saved ID. If no session can take the answer, the runner can start a new turn in the thread.
 
 Handing over a run's task or marking it `done` retires the run. The runner stops any held process and releases its key and inbox listener.
 
@@ -36,12 +36,10 @@ Handing over a run's task or marking it `done` retires the run. The runner stops
 |---|---|---|
 | `claude-code` | `settings-claude` | `.claude/settings.json` Stop hook calling `.claude/return-check.sh` (curl → `/api/mcp/:token/return-status`); exit-2 + stderr blocks |
 | `codex` | `settings-codex` | No artifact written; `CodexAppServerAdapter` calls the return-status route after each `turn/completed` and starts a follow-up turn when it blocks |
-| `opencode` | `process-reengage` | Adapter checks the return gate when the session goes idle and sends a follow-up prompt when needed |
-| `cursor-agent` | `none` | No artifact written; drain-gate floor only |
 
 ## Adjudication: `POST /api/mcp/:token/return-status`
 
-Claude, Codex, and OpenCode use this route.
+Claude and Codex use this route.
 
 ```
 POST /api/mcp/:token/return-status
@@ -63,7 +61,7 @@ The `return_status` tool (`layers/agent-execution/harness-registry/src/return-st
 
 ## Drain-gate floor
 
-`createReturnGate` provides a `ReturnGate` reference (`{ returned, waiting, resumed() }`) held by the `EnforcementEntry`. The event-stream observer sets `gate.returned` when a return action is recorded and `gate.waiting` when an ask is. Every harness — including `cursor-agent` with channel `none` — goes through `evaluateReturn(gate, endReason)` at session end:
+`createReturnGate` provides a `ReturnGate` reference (`{ returned, waiting, resumed() }`) held by the `EnforcementEntry`. The event-stream observer sets `gate.returned` when a return action is recorded and `gate.waiting` when an ask is. Every harness goes through `evaluateReturn(gate, endReason)` at session end:
 
 - `completed` + `gate.returned = true` → `"returned"` → session outcome `completed`
 - `completed` + `gate.waiting = true` → `"returned"` (the run asked; its answer brings it back)

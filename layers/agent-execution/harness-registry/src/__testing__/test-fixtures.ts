@@ -16,7 +16,6 @@ export {
 	createHarnessSandbox,
 	type HarnessSandbox,
 	isHarnessAuthed,
-	killOrphanedCursorAgentWorkers,
 	provisionClaudeSandbox,
 	requireHarnessAuthed,
 } from "../__tests__/harness-sandbox.js";

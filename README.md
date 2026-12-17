@@ -1,6 +1,6 @@
 # HyperIdle
 
-An operating system for AI-first companies. Agents do the work, people check it, knowledge builds up. HyperIdle handles teams, work, and knowledge around the agent programs you already use (`claude`, `codex`, `opencode`, `cursor-agent`). Those programs keep their own logins; HyperIdle needs no API key.
+An operating system for AI-first companies. Agents do the work, people check it, knowledge builds up. HyperIdle handles teams, work, and knowledge around the agent programs you already use (`claude`, `codex`). Those programs keep their own logins; HyperIdle needs no API key.
 
 ## Install the desktop app
 

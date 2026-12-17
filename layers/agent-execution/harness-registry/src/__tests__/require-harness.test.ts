@@ -9,7 +9,7 @@ import { requireHarness } from "./require-harness.js";
 
 // ── binary-backed harnesses: absent (PATH shadowed so `which` fails) ──────────
 
-describe("requireHarness — binary absent (claude/codex/opencode/cursor-agent)", () => {
+describe("requireHarness — binary absent (claude/codex)", () => {
 	beforeEach(() => {
 		vi.stubEnv("PATH", "/dev/null");
 	});
@@ -35,14 +35,6 @@ describe("requireHarness — binary absent (claude/codex/opencode/cursor-agent)"
 
 	test("throws and names 'codex' when codex missing", () => {
 		expect(() => requireHarness("codex")).toThrowError(/codex/i);
-	});
-
-	test("throws and names 'opencode' when opencode missing", () => {
-		expect(() => requireHarness("opencode")).toThrowError(/opencode/i);
-	});
-
-	test("throws and names 'cursor-agent' when cursor-agent missing", () => {
-		expect(() => requireHarness("cursor-agent")).toThrowError(/cursor-agent/i);
 	});
 
 	test("'gh' is NOT a harness", () => {

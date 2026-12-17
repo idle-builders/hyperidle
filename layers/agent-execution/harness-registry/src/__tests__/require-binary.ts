@@ -2,7 +2,7 @@
  * A hard-fail gate for a plain CLI binary a test needs on PATH.
  *
  * Same shape as `requireHarness`, and deliberately a different function: a harness is the thing
- * that RUNS A MODEL (`builtin`, `claude`, `codex`, `opencode`, `cursor-agent`) and nothing else.
+ * that RUNS A MODEL (`builtin`, `claude`, `codex`) and nothing else.
  * `gh` is the GitHub CLI — a test that shells out to it needs the binary present, but calling that
  * requirement "a harness" put a credential probe inside the vocabulary of model execution.
  */

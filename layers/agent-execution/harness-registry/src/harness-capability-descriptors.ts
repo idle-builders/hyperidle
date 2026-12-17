@@ -5,22 +5,18 @@ import type {
 import type { AdapterMeta, HarnessCapabilities } from "@hyperidle/harness-protocol";
 import type { HarnessDiscoveryInput } from "./harness-discovery.js";
 
-const KNOWN_HARNESS_FAMILIES = ["codex", "claude-code", "cursor-agent", "opencode"] as const;
+const KNOWN_HARNESS_FAMILIES = ["codex", "claude-code"] as const;
 
 type KnownHarnessFamily = (typeof KNOWN_HARNESS_FAMILIES)[number];
 
 const KNOWN_HARNESS_NAMES: Record<KnownHarnessFamily, string> = {
 	codex: "Codex",
 	"claude-code": "Claude Code",
-	"cursor-agent": "Cursor Agent",
-	opencode: "OpenCode",
 };
 
 const KNOWN_HARNESS_LOGIN_COMMANDS: Record<KnownHarnessFamily, readonly string[]> = {
 	codex: ["codex", "login"],
 	"claude-code": ["claude", "auth", "login"],
-	"cursor-agent": ["cursor-agent", "login"],
-	opencode: ["opencode", "providers", "login"],
 };
 
 function isKnownHarnessFamily(type: string): type is KnownHarnessFamily {

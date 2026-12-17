@@ -14,7 +14,7 @@
  * Usage:
  *   npm run eval                                              # all scenarios on codex
  *   npm run eval -- --harness claude                          # same suite, claude-code
- *   npm run eval -- --harness opencode --model openrouter/z-ai/glm-4.7-flash
+ *   npm run eval -- --harness codex --model gpt-5.6-luna
  *   npm run eval -- --quick                                   # quick scenarios only
  *   npm run eval -- --scenario poc-session-notes              # single scenario
  *   npm run eval -- --output results.json                     # custom output path
@@ -89,10 +89,8 @@ Options:
   --help, -h                   Show this help
 
 Harness model examples:
-  --harness codex        --model gpt-5.6-luna
-  --harness claude       --model haiku
-  --harness opencode     --model openrouter/z-ai/glm-4.7-flash
-  --harness cursor-agent --model auto
+  --harness codex  --model gpt-5.6-luna
+  --harness claude --model haiku
 
 Environment variables:
   OPENROUTER_API_KEY  Required for the judge (default provider)

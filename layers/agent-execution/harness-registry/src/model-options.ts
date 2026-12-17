@@ -8,19 +8,10 @@
 
 export type ModelOptionValue = string | number | boolean;
 
-/**
- * The option keys each harness understands.
- *
- * `cursor-agent` declares none, and that is a finding rather than a gap: its
- * effort levels are part of model identity (it lists ~200 flat model ids like
- * `-low` / `-high` / `-fast`), and the bracket-override form its own help text
- * advertises is rejected by the binary.
- */
+/** The option keys each harness understands. */
 export const OPTION_KEYS = {
 	"claude-code": ["effort"],
 	codex: ["model_reasoning_effort"],
-	opencode: ["variant"],
-	"cursor-agent": [],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type OptionCarryingHarness = keyof typeof OPTION_KEYS;
@@ -55,10 +46,6 @@ export const OPTION_CARRIERS: {
 			toArgv: (value) => ["-c", `model_reasoning_effort=${String(value)}`],
 		},
 	},
-	opencode: {
-		variant: { kind: "argv", toArgv: (value) => ["--variant", String(value)] },
-	},
-	"cursor-agent": {},
 };
 
 /**

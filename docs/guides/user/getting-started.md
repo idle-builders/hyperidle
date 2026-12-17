@@ -6,7 +6,7 @@ From nothing to your first conversation with an agent.
 
 ## Before you start
 
-The HyperIdle desktop app starts the runner that gives agents their work. The runner uses an **agent program** on your computer: Claude Code, Codex, OpenCode or Cursor Agent. Install at least one and sign in to it in a terminal. HyperIdle uses that program's own sign-in.
+The HyperIdle desktop app starts the runner that gives agents their work. The runner uses an **agent program** on your computer: Claude Code or Codex. Install at least one and sign in to it in a terminal. HyperIdle uses that program's own sign-in.
 
 ## Install
 

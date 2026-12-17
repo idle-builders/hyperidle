@@ -22,10 +22,8 @@ const RETURN_ACTION_SET: ReadonlySet<string> = new Set(RETURN_ACTION_NAMES);
  *
  * CLI harnesses route HyperIdle tools through the MCP bridge, where they arrive
  * namespaced by client dialect. Claude/Codex use `mcp__<server>__<bare-name>`
- * (e.g. `mcp__hyperidle__send_message`). OpenCode exposes tools as
- * `<server>_<bare-name>` (e.g. `hyperidle_send_message`). The bare name is
- * `send_message`. This helper normalises all forms to the bare name so callers
- * can do a single set lookup.
+ * (e.g. `mcp__hyperidle__send_message`). The bare name is `send_message`. This
+ * helper normalises to the bare name so callers can do a single set lookup.
  *
  * Pattern: `mcp__<server>__<name>` → `<name>`. Any string not matching the
  * pattern is returned unchanged (idempotent for bare names and unknown forms).
@@ -35,9 +33,7 @@ const RETURN_ACTION_SET: ReadonlySet<string> = new Set(RETURN_ACTION_NAMES);
 function stripMcpNamespace(toolName: string): string {
 	// `mcp__<server>__<bare>` — two leading double-underscore-delimited segments.
 	const match = /^mcp__.+?__(.+)$/.exec(toolName);
-	if (match?.[1]) return match[1];
-	const opencodeMatch = /^hyperidle_(.+)$/.exec(toolName);
-	return opencodeMatch?.[1] ?? toolName;
+	return match?.[1] ?? toolName;
 }
 
 /**
@@ -137,7 +133,7 @@ const identityToolName: LiteralToolNamer = (name) => name;
 
 /**
  * `mcp__<server>__<bare>` is the MCP-client
- * namespacing convention Claude Code, codex, and cursor-agent all present to
+ * namespacing convention Claude Code and codex both present to
  * the model for a tool registered on our "hyperidle" MCP server (mirrors the
  * `mcp__` leg `stripMcpNamespace` already parses back to bare form for the
  * GATE). Naming the tool this way UP FRONT — in the orientation instruction
@@ -149,19 +145,10 @@ const identityToolName: LiteralToolNamer = (name) => name;
 export const mcpNamespacedToolName: LiteralToolNamer = (name) => `mcp__hyperidle__${name}`;
 
 /**
- * `hyperidle_<bare>` is opencode's own
- * MCP-client namespacing convention (the `hyperidle_` leg `stripMcpNamespace`
- * already parses back to bare form for the GATE). Unlike Claude/codex,
- * opencode's tested model does not resolve a bare mention to this namespaced
- * form — it fails outright ("Model tried to call unavailable tool 'reply'").
- */
-export const opencodeToolName: LiteralToolNamer = (name) => `hyperidle_${name}`;
-
-/**
  * The harness adapter "type" identifiers `AdapterPool` registration meta uses
  * (`adapter-pool.ts`) — the vocabulary `selectedAdapter.meta.type` carries.
  */
-export type HarnessAdapterType = "claude-code" | "codex" | "opencode" | "cursor-agent";
+export type HarnessAdapterType = "claude-code" | "codex";
 
 /**
  * Resolve the right `LiteralToolNamer` for a given harness adapter type, so
@@ -172,11 +159,8 @@ export function literalToolNamerForAdapterType(
 	adapterType: HarnessAdapterType | string | undefined,
 ): LiteralToolNamer {
 	switch (adapterType) {
-		case "opencode":
-			return opencodeToolName;
 		case "claude-code":
 		case "codex":
-		case "cursor-agent":
 			return mcpNamespacedToolName;
 		default:
 			return identityToolName;
@@ -191,7 +175,7 @@ export function literalToolNamerForAdapterType(
  * `FORCE_RETURN_MESSAGE` (full-set message) when no required subset applies.
  *
  * `literalToolName` — optional, defaults to the bare name — lets a caller substitute
- * the harness-literal tool name (e.g. `mcp__hyperidle__reply` / `hyperidle_reply`).
+ * the harness-literal tool name (e.g. `mcp__hyperidle__reply`).
  */
 export function buildForceReturnMessage(
 	required?: readonly string[],

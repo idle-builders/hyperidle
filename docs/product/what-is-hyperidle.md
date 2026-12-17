@@ -2,7 +2,7 @@
 
 HyperIdle is an operating system for AI-first companies. It handles what sits between "we have AI agents" and "the agents are shipping product": teams, knowledge, and people checking the work. Agents do the work. People check it. Knowledge builds up.
 
-It does not call models or run tools itself — that is the job of the agent programs, real command-line tools you install and sign in to yourself: `claude` (Claude Code), `codex`, `opencode`, `cursor-agent`. HyperIdle handles everything around them: who works on what, what they know, how they work together, and where people step in. There is no API key to set in HyperIdle — each program uses its own login.
+It does not call models or run tools itself — that is the job of the agent programs, real command-line tools you install and sign in to yourself: `claude` (Claude Code), `codex`. HyperIdle handles everything around them: who works on what, what they know, how they work together, and where people step in. There is no API key to set in HyperIdle — each program uses its own login.
 
 ---
 

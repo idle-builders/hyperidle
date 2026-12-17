@@ -77,7 +77,7 @@ A file is **development** if its name declares it (`.test.ts(x)`, `.spec.ts(x)`,
 
 No production-path file is misplaced into the development world today — the shrink-only ledger that used to track exceptions here was deleted along with its lint rule once its last entry was fixed, rather than kept around empty.
 
-Harness-facing integration test rules (real binary, `requireHarness`, all four, no CI job): `.claude/rules/testing.md` § Harness. Non-harness binaries (e.g. `gh`) use `requireBinary(<name>)` instead.
+Harness-facing integration test rules (real binary, `requireHarness`, both harnesses, no CI job): `.claude/rules/testing.md` § Harness. Non-harness binaries (e.g. `gh`) use `requireBinary(<name>)` instead.
 
 `verify` is pure npm script chaining — no custom process orchestrator. The shell owns every child process. Every per-merge gate runs live in GitHub Actions (`.github/workflows/ci.yml`); nothing is trusted from a local machine, and no signed attestation exists.
 

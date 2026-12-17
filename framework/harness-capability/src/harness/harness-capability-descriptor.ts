@@ -8,7 +8,6 @@ import type { ModelProvider } from "@hyperidle/domain-model";
  *   "sdk-inprocess"   — dead; no adapter declares this
  *   "settings-claude" — HyperIdle writes .claude/settings.json Stop hook (BLOCKING)
  *   "settings-codex"  — HyperIdle writes .codex/hooks.json Stop hook (BLOCKING)
- *   "process-reengage"— no native block — HyperIdle re-invokes the CLI in its sandbox (opencode)
  *   "soft-continue"   — native soft re-prompt (inert until spawnable)
  *   "none"            — no enforcement artifact — drain-gate floor only (last-resort remote)
  */
@@ -16,7 +15,6 @@ export type ReturnEnforcementChannel =
 	| "sdk-inprocess"
 	| "settings-claude"
 	| "settings-codex"
-	| "process-reengage"
 	| "soft-continue"
 	| "none";
 

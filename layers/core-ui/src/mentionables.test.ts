@@ -68,15 +68,13 @@ describe("programMentionables", () => {
 			user({ id: "me", name: "Claude", kind: "human" }),
 			user({ id: "old", name: "Codex", status: "retired" }),
 		];
-		expect(mentionables(users, "me", true).map((m) => m.name)).toEqual(["opencode", "cursor"]);
+		expect(mentionables(users, "me", true).map((m) => m.name)).toEqual([]);
 	});
 
 	test("offers each agent program to start a run, unless a named agent already answers to its name", () => {
 		const options = mentionables([user({ id: "a", name: "Claude" })], "me", true);
 		expect(options.filter((m) => m.program).map((m) => [m.name, m.what])).toEqual([
 			["codex", "Starts a new Codex run"],
-			["opencode", "Starts a new Opencode run"],
-			["cursor", "Starts a new Cursor run"],
 		]);
 		expect(matching(mentionables([], "me", true), "cl").map((m) => m.name)).toEqual(["claude"]);
 	});

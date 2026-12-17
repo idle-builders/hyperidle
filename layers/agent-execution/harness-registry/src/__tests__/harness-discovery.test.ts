@@ -7,12 +7,6 @@ import {
 	CLAUDE_MODEL_COMMAND_NO_LIST_CAPTURE,
 } from "./__fixtures__/claude-model-command.js";
 import { CODEX_MODELS_CACHE_CAPTURE } from "./__fixtures__/codex-models-cache.js";
-import { CURSOR_LIST_MODELS_CAPTURE } from "./__fixtures__/cursor-list-models.js";
-
-const OPENCODE_MODELS = `opencode/bad
-{ bad json
-opencode/good
-{"id":"good","providerID":"openrouter","name":"Good","limit":{"context":200000}}`;
 
 const response = (stdout = "", exitCode = 0, stderr = "") => ({ stdout, stderr, exitCode });
 
@@ -23,10 +17,6 @@ function discoveryRunner(overrides: Readonly<Record<string, ReturnType<typeof re
 		"claude --version": response("2.0.0"),
 		"claude auth status": response('{"loggedIn":true}'),
 		"claude -p /model --output-format json": response(CLAUDE_MODEL_COMMAND_CAPTURE),
-		"opencode --version": response("1.0.0"),
-		"opencode providers list": response("1 credentials"),
-		"opencode models --verbose": response(OPENCODE_MODELS),
-		"cursor-agent --version": response("", 1),
 	};
 	return async (args: readonly string[]) => {
 		const key = args.join(" ");
@@ -126,71 +116,7 @@ describe("discoverLocalHarnesses cohesive discovery", () => {
 		}
 	});
 
-	it("offers the models cursor-agent lists for the signed-in account", async () => {
-		const result = await discoverLocalHarnesses({
-			run: discoveryRunner({
-				"cursor-agent --version": response("2025.1.1"),
-				"cursor-agent status": response("Logged in as someone@example.com"),
-				"cursor-agent --list-models": response(CURSOR_LIST_MODELS_CAPTURE),
-			}),
-			env: {},
-			readCodexModelCache: noCodexCache,
-		});
-		const cursor = result["cursor-agent"];
-
-		expect(cursor.state).toBe("ready");
-		expect(cursor.models?.map((model) => model.id)).toContain("composer-2.5");
-		expect(cursor.models?.map((model) => model.id)).toContain("gemini-3-flash");
-		expect(cursor.models?.length).toBe(18);
-	});
-
-	it("strips cursor's moving `(current)` and `(default)` markers from labels", async () => {
-		const result = await discoverLocalHarnesses({
-			run: discoveryRunner({
-				"cursor-agent --version": response("2025.1.1"),
-				"cursor-agent status": response("Logged in as someone@example.com"),
-				"cursor-agent --list-models": response(CURSOR_LIST_MODELS_CAPTURE),
-			}),
-			env: {},
-			readCodexModelCache: noCodexCache,
-		});
-		// The suffix marks whichever model the last run selected, so it moves
-		// between probes. Keeping it makes a label change under the reader.
-		const marked = result["cursor-agent"].models?.find((model) => model.id === "gpt-5.2");
-		expect(marked?.label).toBe("GPT-5.2");
-		for (const model of result["cursor-agent"].models ?? []) {
-			expect(model.label).not.toMatch(/\((current|default)\)/);
-		}
-	});
-
-	it("does not offer cursor's `auto`, because it hands the choice back to the harness", async () => {
-		const result = await discoverLocalHarnesses({
-			run: discoveryRunner({
-				"cursor-agent --version": response("2025.1.1"),
-				"cursor-agent status": response("Logged in as someone@example.com"),
-				"cursor-agent --list-models": response(CURSOR_LIST_MODELS_CAPTURE),
-			}),
-			env: {},
-			readCodexModelCache: noCodexCache,
-		});
-		expect(result["cursor-agent"].models?.map((model) => model.id)).not.toContain("auto");
-	});
-
-	it("reports no cursor models when its listing fails, without disturbing readiness", async () => {
-		const result = await discoverLocalHarnesses({
-			run: discoveryRunner({
-				"cursor-agent --version": response("2025.1.1"),
-				"cursor-agent status": response("Logged in as someone@example.com"),
-				"cursor-agent --list-models": response("", 1, "boom"),
-			}),
-			env: {},
-			readCodexModelCache: noCodexCache,
-		});
-		expect(result["cursor-agent"]).toMatchObject({ state: "ready" });
-		expect(result["cursor-agent"].models).toEqual([]);
-	});
-
-	it("reports no Codex models when its cache is absent, and skips malformed OpenCode blocks", async () => {
+	it("reports no Codex models when its cache is absent", async () => {
 		const result = await discoverLocalHarnesses({
 			run: discoveryRunner(),
 			env: {},
@@ -200,20 +126,6 @@ describe("discoverLocalHarnesses cohesive discovery", () => {
 		// No cache to read means no models — codex behaves exactly as it did before
 		// it could offer any, rather than falling back to a guessed list.
 		expect(result.codex.models).toEqual([]);
-		expect(result.opencode.models).toEqual([
-			expect.objectContaining({ id: "good", label: "Good", contextWindow: 200_000 }),
-		]);
-	});
-
-	it("returns empty OpenCode models for empty and wholly malformed output", async () => {
-		for (const stdout of ["", "opencode/bad\n{ definitely not json"]) {
-			const result = await discoverLocalHarnesses({
-				run: discoveryRunner({ "opencode models --verbose": response(stdout) }),
-				env: {},
-				readCodexModelCache: noCodexCache,
-			});
-			expect(result.opencode.models).toEqual([]);
-		}
 	});
 
 	it("maps Claude auth failures and unparsable health without inventing readiness", async () => {
@@ -255,12 +167,12 @@ const adapter = { getCapabilities: () => capabilities } as HarnessAdapter;
 describe("AdapterPool capability catalog merge", () => {
 	it("prefers discovered models for a registered harness and retains known missing families", () => {
 		const pool = new AdapterPool({
-			opencode: {
+			codex: {
 				state: "ready",
 				models: [
 					{
-						id: "openrouter/discovered",
-						label: "Discovered",
+						id: "gpt-5.6-luna",
+						label: "Luna",
 						provider: "openrouter",
 						contextWindow: 128_000,
 						selectable: true,
@@ -268,22 +180,20 @@ describe("AdapterPool capability catalog merge", () => {
 					},
 				],
 			},
-			codex: { state: "missing" },
 			"claude-code": { state: "missing" },
-			"cursor-agent": { state: "missing" },
 		});
-		pool.register("opencode", adapter, {
-			type: "opencode",
-			name: "OpenCode",
+		pool.register("codex", adapter, {
+			type: "codex",
+			name: "Codex",
 			modelProviders: ["openrouter"],
 			maxConcurrent: 1,
 		});
 
 		const catalog = pool.describe();
 		expect(
-			catalog.find((entry) => entry.type === "opencode")?.models.map((model) => model.id),
-		).toEqual(["openrouter/discovered"]);
-		expect(catalog.find((entry) => entry.type === "codex")?.discovery.state).toBe("missing");
+			catalog.find((entry) => entry.type === "codex")?.models.map((model) => model.id),
+		).toEqual(["gpt-5.6-luna"]);
+		expect(catalog.find((entry) => entry.type === "claude-code")?.discovery.state).toBe("missing");
 	});
 });
 
@@ -357,46 +267,6 @@ describe("what each harness declares its models can be configured with", () => {
 				"max",
 			]);
 		}
-	});
-
-	it("opencode declares a model's variants, and nothing for a model with none", async () => {
-		const withVariants = JSON.stringify({
-			id: "has-variants",
-			name: "Has Variants",
-			providerID: "anthropic",
-			limit: { context: 200_000 },
-			variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } },
-		});
-		const withoutVariants = JSON.stringify({
-			id: "plain",
-			name: "Plain",
-			providerID: "anthropic",
-			limit: { context: 200_000 },
-			variants: {},
-		});
-
-		const result = await discoverLocalHarnesses({
-			run: discoveryRunner({
-				// Real shape: a "provider/id" header line before each JSON blob.
-				"opencode models --verbose": response(
-					`anthropic/has-variants\n${withVariants}\nanthropic/plain\n${withoutVariants}`,
-				),
-			}),
-			env: {},
-			readCodexModelCache: noCodexCache,
-		});
-
-		const models = result.opencode.models ?? [];
-		const declared = models.find((m) => m.id === "has-variants");
-		const plain = models.find((m) => m.id === "plain");
-		const control = declared?.options[0]?.control;
-		expect(declared?.options[0]?.key).toBe("variant");
-		expect(control?.kind === "select" ? control.choices.map((c) => c.value) : []).toEqual([
-			"low",
-			"high",
-		]);
-		// A model with no variants declares nothing, so the editor shows nothing.
-		expect(plain?.options).toEqual([]);
 	});
 });
 

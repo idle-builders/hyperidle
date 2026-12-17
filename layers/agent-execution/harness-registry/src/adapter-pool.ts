@@ -15,14 +15,12 @@ import {
 	CliHarnessAdapter,
 } from "./cli-harness-adapter.js";
 import { CodexAppServerAdapter } from "./codex-app-server-adapter.js";
-import type { EnforcementRegistry } from "./enforcement-registry.js";
 import {
 	describeHarnessCapability,
 	missingHarnessCapabilities,
 } from "./harness-capability-descriptors.js";
 import type { HarnessDiscoveryInput, HarnessProbeDeps } from "./harness-discovery.js";
 import { discoverLocalHarnesses, type HarnessDiscoveryResult } from "./harness-discovery.js";
-import { OpenCodeServeAdapter } from "./opencode-serve-adapter.js";
 
 /** Internal pool entry. */
 interface PoolEntry {
@@ -244,16 +242,13 @@ export class AdapterPool {
 /**
  * Well-known CLI tool configurations.
  * Each tool registers with its own harnessType (binary name) so agents can
- * express a preference: harnessType: "opencode" routes to the OpenCode adapter.
+ * express a preference: harnessType: "codex" routes to the Codex adapter.
  *
- * Only the binary name is needed: codex uses CodexAppServerAdapter and opencode
- * uses OpenCodeServeAdapter — neither goes through CliHarnessAdapter.
+ * Only the binary name is needed: codex uses CodexAppServerAdapter.
  */
 export const CLI_TOOL_CONFIGS: Partial<Record<HarnessType, { readonly binary: string }>> = {
 	// codex uses CodexAppServerAdapter — only the binary name is needed here for discovery.
 	codex: { binary: "codex" },
-	// opencode uses OpenCodeServeAdapter — only the binary name is needed here for discovery.
-	opencode: { binary: "opencode" },
 };
 
 /**
@@ -307,30 +302,6 @@ export const CLAUDE_CLI_CONFIG: CliAdapterConfig = {
 };
 
 /**
- * CLI adapter config for the `cursor-agent` binary (cursor-agent harness type).
- */
-export const CURSOR_AGENT_CLI_CONFIG: CliAdapterConfig = {
-	binary: "cursor-agent",
-	args: [
-		"-p",
-		"{{prompt}}",
-		"--print",
-		"--output-format",
-		"stream-json",
-		"--model",
-		"{{model}}",
-		"--trust",
-		"--approve-mcps",
-	],
-	envMap: {},
-	eventFormat: "ndjson",
-	envAllowlist: ["PATH", "HOME", "LANG", "USER", "LOGNAME"],
-	returnEnforcementChannel: "none",
-	eventDialect: "claude-stream-json",
-	mcpConfig: { dialect: "cursor-json" },
-};
-
-/**
  * Register CLI adapters for any well-known tools that are available on PATH.
  * Silently skips tools whose binary is not found — no error thrown.
  */
@@ -344,8 +315,7 @@ async function registerCliAdaptersIfAvailable(
 		const available = await CliHarnessAdapter.checkAvailability(config.binary, availabilityDeps);
 		if (available) {
 			// codex uses CodexAppServerAdapter (JSON-RPC app-server protocol, supports mid-turn deliver)
-			// opencode uses OpenCodeServeAdapter (HTTP serve API, supports mid-turn deliver)
-			const adapter = name === "codex" ? new CodexAppServerAdapter() : new OpenCodeServeAdapter();
+			const adapter = new CodexAppServerAdapter();
 			pool.register(`local-cli-${name}`, adapter, {
 				name: `CLI: ${name}`,
 				type: name,
@@ -359,10 +329,9 @@ async function registerCliAdaptersIfAvailable(
 /**
  * Create an AdapterPool pre-loaded with all available local adapters:
  * 1. claude-code (CliHarnessAdapter, binary `claude`) — registered if on PATH
- * 2. codex / opencode / cursor-agent — registered if their binary is on PATH
+ * 2. codex — registered if binary is on PATH
  */
 export async function createLocalAdapterPool(opts?: {
-	enforcement?: EnforcementRegistry;
 	/**
 	 * Injectable command-runner for binary discovery — the same seam
 	 * discoverLocalHarnesses/checkAvailability already expose for tests. A unit
@@ -376,12 +345,11 @@ export async function createLocalAdapterPool(opts?: {
 	const discoveries = await discoverLocalHarnesses(opts?.discoveryDeps);
 	const pool = new AdapterPool(discoveries);
 	const maxConcurrent = Number.parseInt(process.env.HYPERIDLE_LOCAL_MAX_CONCURRENT ?? "4", 10);
-	const enforcement = opts?.enforcement;
 	const availabilityDeps = opts?.availabilityDeps;
 
 	// 1. claude-code adapter (CliHarnessAdapter, registered only if `claude` binary is on PATH)
 	if (await CliHarnessAdapter.checkAvailability(CLAUDE_CLI_CONFIG.binary, availabilityDeps)) {
-		pool.register("local-claude-code", new CliHarnessAdapter(CLAUDE_CLI_CONFIG, { enforcement }), {
+		pool.register("local-claude-code", new CliHarnessAdapter(CLAUDE_CLI_CONFIG), {
 			name: "Claude Code",
 			type: "claude-code",
 			modelProviders: ["anthropic"],
@@ -389,21 +357,7 @@ export async function createLocalAdapterPool(opts?: {
 		});
 	}
 
-	// 1b. cursor-agent adapter (CliHarnessAdapter, registered only if binary is on PATH)
-	if (await CliHarnessAdapter.checkAvailability(CURSOR_AGENT_CLI_CONFIG.binary, availabilityDeps)) {
-		pool.register(
-			"local-cursor-agent",
-			new CliHarnessAdapter(CURSOR_AGENT_CLI_CONFIG, { enforcement }),
-			{
-				name: "Cursor Agent",
-				type: "cursor-agent",
-				modelProviders: [],
-				maxConcurrent,
-			},
-		);
-	}
-
-	// 3. CLI adapters: registered dynamically when available
+	// 2. CLI adapters: registered dynamically when available (codex)
 	await registerCliAdaptersIfAvailable(pool, availabilityDeps);
 
 	return pool;

@@ -15,7 +15,6 @@ describe("an ask is not a return", () => {
 	it.each([
 		["review", "send_message", { review: { title: "Ship it?" } }, true],
 		["question", "mcp__hyperidle__send_message", { questionnaire: { questions: [] } }, true],
-		["opencode-named question", "hyperidle_send_message", { questionnaire: {} }, true],
 		["plain text", "send_message", { text: "Done." }, false],
 		[
 			"a verdict on someone else's review",

@@ -16,7 +16,7 @@ import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
 
 /** The CLI harnesses an eval can run against. */
-export const EVAL_HARNESSES = ["claude", "codex", "opencode", "cursor-agent"] as const;
+export const EVAL_HARNESSES = ["claude", "codex"] as const;
 export type EvalHarnessName = (typeof EVAL_HARNESSES)[number];
 
 /**
@@ -26,16 +26,12 @@ export type EvalHarnessName = (typeof EVAL_HARNESSES)[number];
 const HARNESS_TYPE: Record<EvalHarnessName, string> = {
 	claude: "claude-code",
 	codex: "codex",
-	opencode: "opencode",
-	"cursor-agent": "cursor-agent",
 };
 
 /** The binary each harness is spawned as — what has to be on PATH. */
 const HARNESS_BINARY: Record<EvalHarnessName, string> = {
 	claude: "claude",
 	codex: "codex",
-	opencode: "opencode",
-	"cursor-agent": "cursor-agent",
 };
 
 export function isEvalHarnessName(value: string): value is EvalHarnessName {

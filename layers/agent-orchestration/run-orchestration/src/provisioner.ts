@@ -29,7 +29,7 @@ import {
 	type ToolResult,
 } from "@hyperidle/harness-protocol";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
-import { and, desc, eq, isNotNull, isNull, like, ne, or } from "drizzle-orm";
+import { and, eq, isNull, ne, or } from "drizzle-orm";
 import { readAgentRunConfig } from "./agent-run-config-store.js";
 import { deriveWorkingFolder, ensureAgentSpace } from "./agent-space.js";
 import {
@@ -94,7 +94,7 @@ interface SessionLifecycleHarnessAdapter {
 		readonly modelProviders: readonly string[];
 		readonly mcpSupport: boolean;
 		readonly returnEnforcement: ReturnEnforcementChannel;
-		readonly cliMcpDialect?: "codex-toml" | "opencode-json" | "cursor-json";
+		readonly cliMcpDialect?: "codex-toml";
 	};
 	getForceReturnCount?(sessionId: string): number;
 	/**
@@ -212,7 +212,7 @@ interface SessionLifecycleHarnessRuntime {
 		readonly forceBudget: number;
 	}): Promise<void>;
 	writeCliMcpConfig(params: {
-		readonly dialect: "codex-toml" | "opencode-json" | "cursor-json";
+		readonly dialect: "codex-toml";
 		readonly sandboxPath: string;
 		readonly mcpUrl: string;
 		readonly token: string;
@@ -220,7 +220,7 @@ interface SessionLifecycleHarnessRuntime {
 		readonly trustedPaths?: readonly string[];
 	}): Promise<{ readonly tokenEnv?: Record<string, string> }>;
 	writePluginStdioMcpEntries(params: {
-		readonly dialect: "codex-toml" | "opencode-json" | "cursor-json";
+		readonly dialect: "codex-toml";
 		readonly sandboxPath: string;
 		readonly servers: ReadonlyArray<{
 			readonly key: string;
@@ -458,9 +458,9 @@ function assembleTaskFreePrompt(
 	toolSummaries: readonly SessionLifecycleToolSummary[],
 	_ports: SessionLifecyclePorts,
 	/**
-	 * The selected adapter's registration
-	 * `type` (e.g. "opencode", "claude-code"), used to name the `send_message`
-	 * tool literally in the orientation line below — see `literalToolNamerForAdapterType`.
+	 * The selected adapter's registration `type` (e.g. "claude-code"), used to
+	 * name the `send_message` tool literally in the orientation line below —
+	 * see `literalToolNamerForAdapterType`.
 	 */
 	adapterType: string | undefined,
 ): Promise<string> {
@@ -493,7 +493,7 @@ function assembleTaskFreePrompt(
 	// session's only satisfying return action is `send_message`, not the trio.
 	//
 	// Name the LITERAL tool the harness
-	// exposes (e.g. `mcp__hyperidle__send_message` / `hyperidle_send_message`),
+	// exposes (e.g. `mcp__hyperidle__send_message`),
 	// not the bare name — a model that must resolve a bare mention itself
 	// either burns an extra round trip doing so (Claude's internal tool
 	// search) or, on a smaller model, fails outright trying to call a tool
@@ -561,9 +561,9 @@ export async function mergePluginMcpContributions(
 	port: PluginMcpContributionsPort | undefined,
 	sandboxPath: string,
 	teamId: string | null,
-	dialect?: "codex-toml" | "opencode-json" | "cursor-json",
+	dialect?: "codex-toml",
 	writeStdioEntries?: (params: {
-		readonly dialect: "codex-toml" | "opencode-json" | "cursor-json";
+		readonly dialect: "codex-toml";
 		readonly sandboxPath: string;
 		readonly servers: ReadonlyArray<{
 			readonly key: string;
@@ -844,15 +844,6 @@ interface AdmittedSession {
 	 * Trusted paths from space-folder mounts in Phase 4.5.
 	 */
 	readonly trustedPaths: string[];
-	/**
-	 * When set, the session must resume the cursor-agent chat instead of starting
-	 * fresh. The sandbox was already adopted in Phase 4 for the matching cwd.
-	 */
-	// @lore: cursor-handover — cursor-agent deliver is unsupported; held message queued as thread_turn; next run resumes the same chat via this handover
-	readonly harnessHandover?: {
-		readonly harnessSessionId: string;
-		readonly message: string;
-	};
 }
 
 /**
@@ -952,58 +943,12 @@ async function prepareSession(
 		toolName("create_task"),
 	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}`;
 
-	// ── Phase 3.5: resolve cursor-agent handover.
-	// When cursor-agent deliver is unsupported, the held message is queued as a
-	// new thread_turn. On that next run, adopt the original sandbox so md5(cwd)
-	// matches, then resume that chat with the held message as the next turn.
-	let resolvedHandover:
-		| { harnessSessionId: string; sandboxPath: string; message: string }
-		| undefined;
-	if (
-		runConfig.harnessType === "cursor-agent" &&
-		!params.resume &&
-		params.callingThreadId &&
-		params.transcript &&
-		params.transcript.length > 0
-	) {
-		const lastUserMsg = [...params.transcript].reverse().find((m) => m.role === "user");
-		if (lastUserMsg) {
-			const targetThreadId = params.callingThreadId;
-			const [prevSession] = await db
-				.select({
-					harnessSessionId: sessions.harnessSessionId,
-					sandboxSnapshot: sessions.sandboxSnapshot,
-				})
-				.from(sessions)
-				.where(
-					and(
-						eq(sessions.agentId, params.agentId),
-						eq(sessions.state, "done"),
-						isNotNull(sessions.harnessSessionId),
-						isNotNull(sessions.sandboxSnapshot),
-						like(sessions.sourceCorrelationJson, `%"threadId":"${targetThreadId}"%`),
-					),
-				)
-				.orderBy(desc(sessions.startedAt))
-				.limit(1);
-			if (prevSession?.harnessSessionId && prevSession.sandboxSnapshot) {
-				resolvedHandover = {
-					harnessSessionId: prevSession.harnessSessionId,
-					sandboxPath: prevSession.sandboxSnapshot,
-					message: lastUserMsg.content,
-				};
-			}
-		}
-	}
-
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
 	// context assembly → start watcher. If any step throws here, the session
 	// row/harness never fully launched.
 	let sandboxPath: string;
 	let trustedPaths: string[] = [];
 	// ── Phase 4: ensure agent space and derive working folder.
-	//
-	// @lore: resumed session directory — reuses original working folder; cursor-agent keys chat on md5(cwd); different dir loses all context and exits 0 silently
 	const spacePath = await ensureAgentSpace(
 		db,
 		params.agentId,
@@ -1014,7 +959,7 @@ async function prepareSession(
 		taskId: params.taskId,
 		callingThreadId: params.callingThreadId,
 		...(params.contextBundle?.kind === "thread" ? { conversationRunId: params.agentId } : {}),
-		resumeSandboxPath: params.resume?.sandboxPath ?? resolvedHandover?.sandboxPath,
+		resumeSandboxPath: params.resume?.sandboxPath,
 	});
 
 	// One live session per agent per working folder: two turns in one place would clash.
@@ -1175,14 +1120,6 @@ async function prepareSession(
 		selectedAdapter,
 		harness,
 		trustedPaths,
-		...(resolvedHandover
-			? {
-					harnessHandover: {
-						harnessSessionId: resolvedHandover.harnessSessionId,
-						message: resolvedHandover.message,
-					},
-				}
-			: {}),
 	};
 }
 
@@ -1424,17 +1361,6 @@ async function runAdmittedSession(
 					return;
 
 				returnGate.observe({ type: "tool_call", toolName, args: callArgs });
-				if (selectedAdapter.meta.type === "opencode") {
-					aborted = true;
-					setTimeout(() => {
-						// "return", not "stop": this is opencode's own turn ending, a
-						// defensive kill in case the process is still running after it —
-						// not a user asking the session to stop. See `stopRequested` above.
-						void ports.sessionRequests.abortSessionRun(sessionId, "return").catch(() => {
-							// The harness may already have exited after the return action.
-						});
-					}, 0);
-				}
 			},
 		});
 		mcpBridgeToken = bridge.token;
@@ -1617,30 +1543,12 @@ async function runAdmittedSession(
 	// on errors.
 	try {
 		if (!aborted) {
-			// @lore: resume verdict — real turn in the harness's own session; cursor-agent refused a fabricated approval transcript; a real turn IS the human
-			//
-			// The resume runs in the ORIGINAL session's directory, not this one's.
-			// cursor-agent keys a chat on an md5 of the cwd string
-			// (`~/.cursor/chats/<md5(cwd)>/`), so resuming from anywhere else exits 0,
-			// echoes back the right session id, and runs with no context at all —
-			// silently, with nothing in the stream. The chat itself lives outside the
-			// sandbox, so what has to match is the path, not what is in it. claude
-			// finds a session by id from any directory and is unaffected either way.
 			if (params.resume?.harnessSessionId && harness.resumeSession) {
 				harnessHandle = await harness.resumeSession(
 					params.resume.harnessSessionId,
 					buildVerdictMessage(params.resume),
 					{
 						// Phase 4 adopted the original session's directory, so this IS it.
-						...resumeConfig,
-					},
-				);
-			} else if (admitted.harnessHandover?.harnessSessionId && harness.resumeSession) {
-				// @lore: cursor-handover-resume — held user message as next turn in same chat; Phase 4 adopted the original sandbox so md5(cwd) matches; not a verdict
-				harnessHandle = await harness.resumeSession(
-					admitted.harnessHandover.harnessSessionId,
-					admitted.harnessHandover.message,
-					{
 						...resumeConfig,
 					},
 				);

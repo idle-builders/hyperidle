@@ -9,6 +9,4 @@ export const SANDBOX_SCAFFOLDING_PATHS = [
 	".claude",
 	".agents",
 	".codex",
-	".opencode",
-	"opencode.json",
 ] as const;

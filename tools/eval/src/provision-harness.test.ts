@@ -61,7 +61,7 @@ vi.mock("@hyperidle/harness-registry", () => ({
 	}),
 	createSandboxAdapter: () => ({}),
 	provisionHarnessEnvironment: vi.fn(),
-	writePluginStdioMcpEntries: vi.fn(),
+	buildCodexPluginConfigArgs: vi.fn(),
 }));
 vi.mock("@hyperidle/harness-registry/mcp", () => ({
 	returnStatusTool: { forRegistry: vi.fn() },

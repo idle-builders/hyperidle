@@ -14,22 +14,16 @@
  * argv assertion alone would repeat the mistake: it proves what we sent, not
  * what the model layer honoured.
  *
- * HOW IT PROVES IT. claude and cursor-agent lanes drive the production
- * CliHarnessAdapter through its own `spawnFn` seam, wrapping the real `spawn`
- * so the child's stdout is teed into a buffer while the adapter consumes it
- * exactly as it does in production. The buffer is then read for that harness's
- * own statement of the model it ran. codex and opencode lanes drive their
- * production adapters (CodexAppServerAdapter and OpenCodeServeAdapter
- * respectively) directly, using each adapter's own model-readback mechanism.
+ * HOW IT PROVES IT. The claude lane drives the production CliHarnessAdapter
+ * through its own `spawnFn` seam, wrapping the real `spawn` so the child's
+ * stdout is teed into a buffer while the adapter consumes it. The codex lane
+ * drives CodexAppServerAdapter directly, using its own model-readback mechanism.
  * `selectedModel` is set and `resolvedModel` is absent — the shape a
  * subscription-authenticated machine actually has.
  *
- * THE READBACK IS DIFFERENT PER HARNESS, and that is a fact about the harnesses,
- * not a gap here:
- *   claude        result line `modelUsage`, keyed by the concrete model id
- *   cursor-agent  `system`/`init` line `model` — a display LABEL, not the id
- *   codex         absent from stdout; its own rollout JSONL carries `model`
- *   opencode      no structural readback — session completion proves model was accepted
+ * THE READBACK IS DIFFERENT PER HARNESS:
+ *   claude  result line `modelUsage`, keyed by the concrete model id
+ *   codex   absent from stdout; its own rollout JSONL carries `model`
  *
  * MODELS ARE NOT PINNED TO A CONSTANT. Each lane asks discovery what this
  * machine's login actually offers and picks from that, so a model the vendor
@@ -55,13 +49,12 @@ import {
 	productionCliConfig,
 	productionHarnessAdapter,
 } from "./production-cli-config.js";
-import { HARNESS_TEST_MODELS, requireHarness } from "./require-harness.js";
+import { requireHarness } from "./require-harness.js";
 import { trackHarnessSessions } from "./session-handle-tracker.js";
 
 const { track } = trackHarnessSessions();
 
 const CLAUDE_CLI_CONFIG = productionCliConfig("claude");
-const CURSOR_AGENT_CLI_CONFIG = productionCliConfig("cursor-agent");
 
 const PROMPT = "Reply with exactly the token MODEL_OK and nothing else.";
 
@@ -144,7 +137,7 @@ async function runSessionWithAdapter(
 
 /** The models this machine's login actually offers for a harness, from discovery. */
 async function discoveredModels(
-	harness: "claude-code" | "codex" | "opencode" | "cursor-agent",
+	harness: "claude-code" | "codex",
 ): Promise<readonly { id: string; label: string }[]> {
 	const result = await discoverLocalHarnesses();
 	const models = result[harness].models ?? [];
@@ -215,55 +208,6 @@ describe("[harness:claude] the model asked for is the model claude runs", () => 
 	}, 240_000);
 });
 
-// ── cursor-agent ──────────────────────────────────────────────────────────────
-
-/** cursor states the model on its `system`/`init` line — as a display label. */
-function cursorModelUsed(stdout: string): string | undefined {
-	for (const obj of jsonLines(stdout)) {
-		if (obj.type === "system" && obj.subtype === "init" && typeof obj.model === "string") {
-			return obj.model;
-		}
-	}
-	return undefined;
-}
-
-describe("[harness:cursor-agent] the model asked for is the model cursor runs", () => {
-	requireHarness("cursor-agent");
-
-	test("two different requested models each come back named in cursor's own init report", async () => {
-		const offered = await discoveredModels("cursor-agent");
-		expect(offered.length).toBeGreaterThan(0);
-		const wanted = ["composer-2.5", "gpt-5.2"].filter((id) => offered.some((m) => m.id === id));
-		expect(wanted.length).toBe(2);
-
-		const seen: string[] = [];
-		for (const model of wanted) {
-			const sandbox = createHarnessSandbox("model-sel-cursor");
-			const sandboxPath = sandbox.path;
-			try {
-				const { stdout } = await runWithModel(CURSOR_AGENT_CLI_CONFIG, {
-					sessionId: sessionId("model-sel-cursor"),
-					sandboxPath,
-					assembledPrompt: PROMPT,
-					instruction: PROMPT,
-					selectedModel: model,
-					mcpConnectionInfo: undefined,
-				});
-				const used = cursorModelUsed(stdout);
-				expect(used, `cursor reported no model for --model ${model}`).toBeDefined();
-				seen.push(used as string);
-				// cursor reports the LABEL, so match it against the label discovery
-				// published for that id rather than against the id itself.
-				const label = offered.find((m) => m.id === model)?.label ?? "";
-				expect(used?.startsWith(label)).toBe(true);
-			} finally {
-				await sandbox.cleanup();
-			}
-		}
-		expect(seen[0]).not.toBe(seen[1]);
-	}, 240_000);
-});
-
 // ── codex ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -324,55 +268,6 @@ describe("[harness:codex] the model asked for is the model codex runs", () => {
 			const ctx = codexTurnContext(nativeSessionId, path.join(sandboxPath, ".codex-owner"));
 			expect(ctx, "codex recorded no turn context in session JSONL").toBeDefined();
 			expect(ctx?.model).toBe(model);
-		} finally {
-			await sandbox.cleanup();
-		}
-	}, 240_000);
-});
-
-// ── opencode ──────────────────────────────────────────────────────────────────
-//
-// opencode serve (OpenCodeServeAdapter) sends the model via the HTTP POST body.
-// The SSE event stream does not expose model readback — session completion proves
-// the model flag was accepted (a bad model string causes a startup error).
-
-describe("[harness:opencode] the requested model is accepted and runs to completion", () => {
-	requireHarness("opencode");
-
-	test("requested model sent to opencode serve session and session completes", async () => {
-		await requireHarnessAuthed(
-			"opencode",
-			"model-selection opencode needs a real logged-in session",
-		);
-
-		const sandbox = createHarnessSandbox("model-sel-opencode");
-		const sandboxPath = sandbox.path;
-		try {
-			// OpenCodeServeAdapter — production adapter (opencode serve --port 0).
-			// model is sent in the POST /session/{id}/prompt_async body.
-			const adapter = productionHarnessAdapter("opencode");
-			const { events } = await runSessionWithAdapter(adapter, {
-				sessionId: sessionId("model-sel-opencode"),
-				sandboxPath,
-				assembledPrompt: PROMPT,
-				instruction: PROMPT,
-				selectedModel: HARNESS_TEST_MODELS.opencode.model,
-				mcpConnectionInfo: undefined,
-				modelTier: "workhorse",
-				tools: [],
-			});
-
-			// A completion event with text proves the model accepted the session and ran.
-			// A bad model string causes an HTTP error at session start (startup failure).
-			const completionText = events
-				.filter((e) => e.type === "completion")
-				.map((e) => ("text" in e ? (e.text as string) : ""))
-				.join("");
-			expect(
-				completionText,
-				`opencode session must produce completion text (proves model was accepted). ` +
-					`Got empty — session may have failed at startup with a bad model string.`,
-			).toContain("MODEL_OK");
 		} finally {
 			await sandbox.cleanup();
 		}

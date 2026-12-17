@@ -25,7 +25,7 @@ Open [http://localhost:5173](http://localhost:5173).
 
 A fresh database opens `/start` (`layers/core-ui/src/Start.tsx`). It shows:
 
-1. The agent programs found on this computer (claude-code, codex, opencode, cursor-agent), how to sign in to one, and Look again
+1. The agent programs found on this computer (claude-code, codex), how to sign in to one, and Look again
 2. Your name and your company's name
 
 Start talking (`POST /api/start`, `layers/core-api/src/routes/start.ts`) creates your account and team and opens an empty "Getting started" conversation with `@claude ` in the composer. Sending a message to Claude needs an active runner and signed-in Claude Code. The desktop app can also join a shared workspace.

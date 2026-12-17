@@ -40,19 +40,19 @@ Two archetypes — **service** (real DB + app via `{ db, app, eventBus }` fixtur
 
 ## Harness Integration Tests
 
-Harness tests drive the four supported binaries — `claude`, `codex`, `opencode`, `cursor-agent` — against a real LLM. Rules (from [`.claude/rules/testing.md`](../../../.claude/rules/testing.md) § Harness):
+Harness tests drive the two supported binaries — `claude`, `codex` — against a real LLM. Rules (from [`.claude/rules/testing.md`](../../../.claude/rules/testing.md) § Harness):
 
-- One test per behavior, looping over **all four** supported harnesses with per-harness expected values.
+- One test per behavior, looping over **both** supported harnesses with per-harness expected values.
 - Gate each lane with `requireHarness(<name>)` at describe scope — a missing binary hard-fails the run, never skips to green. Non-harness binaries (e.g. `gh`) use `requireBinary(<name>)` instead.
 - Seed the locked model from `HARNESS_TEST_MODELS[harness].model` (in `require-harness.ts`), never hand-write a model literal.
-- **No CI job.** The harness lane needs four real CLI binaries and real LLM credentials. It runs locally as part of the `verify:release` checklist. If you change harness plumbing or write a harness-facing test, run `npm run test:integration:harness` yourself — nothing downstream catches it.
+- **No CI job.** The harness lane needs two real CLI binaries and real LLM credentials. It runs locally as part of the `verify:release` checklist. If you change harness plumbing or write a harness-facing test, run `npm run test:integration:harness` yourself — nothing downstream catches it.
 
 ```ts
 describe("[harness:claude]", () => {
   requireHarness("claude");
   dbTest("…", async ({ db }) => runProof("claude", db), 180_000);
 });
-// one more each for codex, opencode, cursor-agent
+// one more for codex
 ```
 
 Matrix and locked test models: `SUPPORTED_HARNESSES` and `HARNESS_TEST_MODELS` in `layers/agent-execution/harness-registry/src/__tests__/require-harness.ts`.
@@ -65,7 +65,7 @@ npm run test:e2e
 
 The specs in `layers/core-ui/__e2e__/` drive the real app against the real server — no mocked API. `layers/core-ui/playwright.config.ts` starts everything itself: a server on port 3102 over a freshly seeded demo world in a temp folder (`npm run setup -- --demo`), with Vite on 5182, so a `npm run dev` beside it is never the one under test. No agent runs there: work that would start an agent waits in the queue. Specs that change what others read (reviews, documents, people, plugins, Find) run after the rest on the same world.
 
-First start (`start.spec.ts`) gets its own server on an empty database (3103, Vite on 5183) that looks for agent programs like the desktop app does, so at least one of claude-code, codex, opencode or cursor-agent must be installed and signed in on your machine.
+First start (`start.spec.ts`) gets its own server on an empty database (3103, Vite on 5183) that looks for agent programs like the desktop app does, so at least one of claude-code or codex must be installed and signed in on your machine.
 
 Chromium only; the installed Chrome stands in when Playwright's own browser was never downloaded. Local only — there is no CI job.
 

@@ -6,7 +6,7 @@ export interface ProvisionOptions {
 	readonly sandboxPath: string;
 	readonly mcpUrl: string;
 	readonly token: string;
-	readonly dialect?: "codex-toml" | "opencode-json" | "cursor-json";
+	readonly dialect?: "codex-toml";
 	readonly channel?: ReturnEnforcementChannel;
 	readonly forceBudget?: number;
 	/**

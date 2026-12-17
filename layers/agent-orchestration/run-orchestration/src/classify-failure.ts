@@ -11,7 +11,7 @@
 export type FailureKind = "account" | "rate_limit" | "network" | "agent" | "run" | "not_returned";
 
 /**
- * When kind is "network", whether the failure is at the provider (Cursor API, OpenAI WS, …)
+ * When kind is "network", whether the failure is at the provider (OpenAI WS, …)
  * or at the runner's connection to the HyperIdle server.
  * Absent when kind is not "network".
  */
@@ -73,16 +73,12 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 
 	// (a) account — signed out or authentication rejected
 	// Sources: claude="Not logged in · Please run /login" via stdout result is_error (harness-errors/claude.ts),
-	//   cursor-agent="Warning: The provided API key is invalid." (harness-errors/cursor-agent.ts),
-	//   opencode="User not found." (harness-errors/opencode.ts),
 	//   codex="unexpected status 401 Unauthorized" (harness-errors/codex.ts),
 	//   Anthropic API: insufficient_quota / out_of_credits
 	if (
 		msg.includes("not logged in") ||
 		msg.includes("not signed in") ||
 		msg.includes("invalid api key") ||
-		msg.includes("api key is invalid") ||
-		msg.includes("user not found") ||
 		msg.includes("unauthorized") ||
 		msg.includes("insufficient_quota") ||
 		msg.includes("out of credit")
@@ -107,11 +103,10 @@ export function classifyRunFailure(input: RunFailureInput): RunFailureResult {
 	// (c) network — runner or provider unreachable
 	// Provider-specific patterns → networkSubkind "provider" (pauses that harness's scope):
 	//   codex: "failed to connect to Responses WebSocket" (harness-errors/codex.ts)
-	//   cursor-agent: "Failed to reach the Cursor API" (harness-errors/cursor-agent.ts)
 	// Generic node.js/fetch errors → networkSubkind "runner" (pauses the whole runner):
 	//   ECONNREFUSED, ECONNRESET, ETIMEDOUT, EHOSTUNREACH, fetch failed, socket hang up,
 	//   ENOTFOUND (DNS lookup failure — node.js code, more specific than bare "dns")
-	if (msg.includes("failed to connect") || msg.includes("failed to reach")) {
+	if (msg.includes("failed to connect")) {
 		return { kind: "network", networkSubkind: "provider" };
 	}
 	if (

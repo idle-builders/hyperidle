@@ -1,6 +1,6 @@
 /**
  * Inherited reach: probe + cache for services the machine already holds auth for.
- * Runs four probes concurrently (claude, codex, opencode, environment) and atomically
+ * Runs three probes concurrently (claude, codex, environment) and atomically
  * swaps a frozen snapshot. refresh() never rejects — every probe error degrades to [].
  */
 
@@ -260,56 +260,6 @@ async function inspectCodexTools(
 }
 
 /**
- * Probe OpenCode's configured MCP servers (identity only).
- *
- * Reads `~/.config/opencode/opencode.jsonc` (or `$XDG_CONFIG_HOME/opencode/opencode.jsonc`)
- * and extracts the `mcp` object's top-level keys as server names.
- *
- * We parse the config file directly rather than running `opencode mcp list` because the
- * list command emits box-drawing characters and ANSI sequences that are fragile to parse
- * and require a live connection attempt (which would time out for each server).
- *
- * Names only — never reads url/env/token values. Health always "unknown"
- * (no live connection attempted).
- *
- * @lore: opencode config at $XDG_CONFIG_HOME/opencode/opencode.jsonc; mcp keys only, never values; XDG_CONFIG_HOME used for test isolation
- */
-async function inspectOpenCodeTools(
-	d?: InheritedProbeDeps,
-): Promise<readonly InheritedConnectionFact[]> {
-	try {
-		const { readFile } = await import("node:fs/promises");
-		const { join } = await import("node:path");
-		const os = await import("node:os");
-		const env = d?.env ?? process.env;
-
-		const configBase = env.XDG_CONFIG_HOME ?? join(os.homedir(), ".config");
-		const configPath = join(configBase, "opencode", "opencode.jsonc");
-
-		const raw = await readFile(configPath, "utf-8");
-		// Strip JSONC comment lines only (not `//` inside strings e.g. URLs); zero-dependency approach is safe for opencode.jsonc
-		const stripped = raw
-			.split("\n")
-			.filter((line) => !line.trimStart().startsWith("//"))
-			.join("\n");
-		const parsed = JSON.parse(stripped) as Record<string, unknown>;
-
-		const mcp = parsed.mcp;
-		if (!mcp || typeof mcp !== "object" || Array.isArray(mcp)) return [];
-
-		const tools: InheritedConnectionFact[] = [];
-		for (const name of Object.keys(mcp as Record<string, unknown>)) {
-			if (name) {
-				tools.push({ name, kind: "mcp-server", source: "opencode", health: "unknown" });
-			}
-		}
-		return tools;
-	} catch {
-		return [];
-	}
-}
-
-/**
  * Probe the PATH-level environment for logged-in CLIs.
  *
  * Currently checks `gh auth status --json hosts` (GitHub CLI).
@@ -405,19 +355,13 @@ export function createInheritedReach(): InheritedReach {
 
 	async function refresh(deps?: InheritedProbeDeps): Promise<void> {
 		try {
-			const [claudeFacts, environmentFacts, codexFacts, opencodeFacts] = await Promise.all([
+			const [claudeFacts, environmentFacts, codexFacts] = await Promise.all([
 				inspectClaudeTools(deps),
 				inspectInheritedTools(deps),
 				inspectCodexTools(deps),
-				inspectOpenCodeTools(deps),
 			]);
 
-			snapshot = Object.freeze([
-				...claudeFacts,
-				...environmentFacts,
-				...codexFacts,
-				...opencodeFacts,
-			]);
+			snapshot = Object.freeze([...claudeFacts, ...environmentFacts, ...codexFacts]);
 		} catch {
 			// Belt-and-braces: probes catch their own errors; this branch keeps refresh() never-reject contract
 			snapshot = Object.freeze([] as InheritedConnectionFact[]);

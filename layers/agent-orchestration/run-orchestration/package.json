@@ -23,7 +23,6 @@
 	},
 	"devDependencies": {
 		"@hyperidle/db": "*",
-		"@hyperidle/harness-registry": "*",
 		"@hyperidle/session-requests": "*",
 		"vitest": "^4.1.9"
 	}

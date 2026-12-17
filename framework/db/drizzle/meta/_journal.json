@@ -883,6 +883,13 @@
 			"when": 1797177600000,
 			"tag": "0126_workflow_steps",
 			"breakpoints": true
+		},
+		{
+			"idx": 127,
+			"version": "7",
+			"when": 1797264000000,
+			"tag": "0127_retire_cursor_opencode_programs",
+			"breakpoints": true
 		}
 	]
 }

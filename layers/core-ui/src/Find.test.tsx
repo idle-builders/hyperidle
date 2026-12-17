@@ -41,8 +41,6 @@ describe("Ask picker", () => {
 		expect(picker.match(/<option[^>]*>[^<]*<\/option>/g)).toEqual([
 			'<option value="program:claude" selected="">@claude</option>',
 			'<option value="program:codex">@codex</option>',
-			'<option value="program:opencode">@opencode</option>',
-			'<option value="program:cursor">@cursor</option>',
 		]);
 	});
 
@@ -59,8 +57,6 @@ describe("Ask picker", () => {
 			"shared",
 			"program:claude",
 			"program:codex",
-			"program:opencode",
-			"program:cursor",
 		]);
 	});
 });

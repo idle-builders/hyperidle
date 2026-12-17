@@ -4,27 +4,22 @@
  *
  * Every real-binary harness test needs a session cwd that is not this
  * repository: a directory under it would let a spawned CLI's cwd-walk-up
- * find our AGENTS.md / .mcp.json / .agents / .cursor / .claude and act on
+ * find our AGENTS.md / .mcp.json / .agents / .claude and act on
  * them. `os.tmpdir()` is always outside any repository this process is
  * checked out in, so a `mkdtemp` there is a directory the spawned CLI's own
  * filesystem walk-up can never resolve back to hyperidle.
  *
- * @lore: sandbox cwd gap — HOME-scoped plugins load regardless of cwd (e.g. cursor ~/.cursor/plugins/local); this helper owns sandbox dir only
+ * @lore: sandbox cwd gap — HOME-scoped plugins load regardless of cwd (e.g. ~/.claude/plugins); this helper owns sandbox dir only
  */
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach } from "vitest";
 import type { HarnessName } from "./require-harness.js";
 
 const execFileAsync = promisify(execFile);
-
-afterEach(() => {
-	killOrphanedCursorAgentWorkers();
-});
 
 export interface HarnessSandbox {
 	readonly path: string;
@@ -98,37 +93,14 @@ async function codexAuthed(): Promise<boolean> {
 	}
 }
 
-async function opencodeAuthed(): Promise<boolean> {
-	try {
-		// @lore: opencodeAuthed uses auth list — providers list only detects env-based keys; file-based login (~/.local/share/opencode/auth.json) is invisible to it
-		const { stdout } = await execFileAsync("opencode", ["auth", "list"], { timeout: 10_000 });
-		return /\d+\s+credentials/.test(stdout) || /\d+\s+environment/.test(stdout);
-	} catch {
-		return false;
-	}
-}
-
-async function cursorAgentAuthed(): Promise<boolean> {
-	try {
-		const { stdout } = await execFileAsync("cursor-agent", ["status"], { timeout: 10_000 });
-		return stdout.includes("Logged in");
-	} catch {
-		return false;
-	}
-}
-
 const AUTH_CHECK: Record<HarnessName, () => Promise<boolean>> = {
 	claude: claudeAuthed,
 	codex: codexAuthed,
-	opencode: opencodeAuthed,
-	"cursor-agent": cursorAgentAuthed,
 };
 
 const LOGIN_HINT: Record<HarnessName, string> = {
 	claude: "run `claude auth status` / sign in via the app",
 	codex: "run `codex login`",
-	opencode: "run `opencode auth login` (or export OPENROUTER_API_KEY)",
-	"cursor-agent": "run `cursor-agent login`",
 };
 
 /** True iff the named harness is both on PATH and logged in / credentialed. */
@@ -147,52 +119,6 @@ export async function requireHarnessAuthed(name: HarnessName, context?: string):
 		`${name} is on PATH but not authenticated (${LOGIN_HINT[name]})` +
 			`${context ? ` — ${context}` : ""}. Never skip to green.`,
 	);
-}
-
-/**
- * cursor-agent's own `worker-server`: a detached process the binary spawns on
- * every real `-p` invocation (verified independent of any of our own spawn
- * code — a bare manual `cursor-agent -p ...` outside vitest reproduces it
- * too) and immediately reparents to init (`ppid=1`). It shares no process
- * group with the CLI's own direct child, so a caller's own process-group
- * kill (`killAllLiveSessionGroups`, cli-harness-adapter.ts) never reaches
- * it — this sweeps for it by binary path and start time instead, the same
- * proof shape `killAllLiveSessionGroups` uses (kill what THIS run started,
- * never a person's own earlier cursor-agent process).
- *
- * `sinceMs` defaults to this Node process's own start time — a worker-server
- * that predates the current test worker was never spawned by anything this
- * run did, and is left alone.
- */
-export function killOrphanedCursorAgentWorkers(
-	sinceMs: number = Date.now() - process.uptime() * 1000,
-): void {
-	let output: string;
-	try {
-		output = execFileSync("ps", ["-axo", "pid,lstart,command"], {
-			encoding: "utf8",
-			timeout: 5_000,
-		});
-	} catch {
-		// `ps` itself failing is not this sweep's problem to solve — never throw
-		// out of a cleanup hook over it.
-		return;
-	}
-
-	const ROW = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/;
-	for (const line of output.split("\n")) {
-		const match = ROW.exec(line);
-		if (!match) continue;
-		const [, pidText, lstartText, command] = match;
-		if (!(command?.includes("cursor-agent") && command.includes("worker-server"))) continue;
-		const startedAt = new Date(lstartText ?? "").getTime();
-		if (Number.isNaN(startedAt) || startedAt < sinceMs) continue;
-		try {
-			process.kill(Number(pidText), "SIGKILL");
-		} catch {
-			// Already gone.
-		}
-	}
 }
 
 /**
