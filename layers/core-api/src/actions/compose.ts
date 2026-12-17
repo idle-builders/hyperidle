@@ -174,7 +174,7 @@ async function retireRun(exec: WriteExecutor, id: string): Promise<boolean> {
 function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
-	moveTaskToReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>,
+	moveTaskToReview: ThreadActionsDeps["moveTaskToReview"],
 	settleTaskAfterVerdict: SettleTaskAfterVerdict,
 	stepDeps: WorkflowStepsDeps,
 ): ThreadActionsDeps {
@@ -260,12 +260,12 @@ function lazySearchDocuments(getDocumentActions: () => readonly Action[]): Searc
 function lazyMoveTaskToReview(
 	getTaskActions: () => readonly Action[],
 	stepDeps: WorkflowStepsDeps,
-): (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void> {
-	return async (taskId, reviewId, ctx) => {
+): ThreadActionsDeps["moveTaskToReview"] {
+	return async (taskId, reviewId, threadId, ctx) => {
 		const editTask = runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task");
 		await editTask({ ...ctx, internal: true }, { id: taskId, state: "review" });
 		// non-ok silently ignored: task may already be in a terminal state
-		await askReviewer(ctx.db, ctx.eventBus, taskId, reviewId, stepDeps);
+		await askReviewer(ctx.db, ctx.eventBus, taskId, { id: reviewId, threadId }, stepDeps);
 	};
 }
 

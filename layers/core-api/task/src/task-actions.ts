@@ -949,16 +949,15 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		let publishThreadChange: (() => void) | undefined;
 		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
 			const taskId = prev?.id ?? next.id;
-			if (runId) {
-				if (prev) {
-					// The task lock makes concurrent starts inspect the last committed owner.
-					const current = await taskDb.getTaskForUpdate(tx, taskId);
-					if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
+			if (prev && (runId || workflowMoves)) {
+				// Check the last committed task under the lock before dispatching another worker.
+				const current = await taskDb.getTaskForUpdate(tx, taskId);
+				if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
+				if (runId && !workflowMoves) {
 					const owner = current.ownerAgentId
 						? await deps.users.getUserById(tx, current.ownerAgentId)
 						: undefined;
-					// A workflow moving on hands the task from one step's run to the next.
-					if (owner?.run && owner.status !== "retired" && !workflowMoves) {
+					if (owner?.run && owner.status !== "retired") {
 						return [
 							{
 								code: "run_already_owns",
@@ -967,10 +966,18 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 							},
 						];
 					}
-					if (current.updatedAt !== prev.updatedAt || current.ownerAgentId !== prev.ownerAgentId) {
-						return [{ code: "stale", message: "The task changed since you last read it." }];
-					}
 				}
+				if (
+					current.updatedAt !== prev.updatedAt ||
+					current.ownerAgentId !== prev.ownerAgentId ||
+					current.workflowId !== prev.workflowId ||
+					current.workflowStep !== prev.workflowStep ||
+					current.workflowRound !== prev.workflowRound
+				) {
+					return [{ code: "stale", message: "The task changed since you last read it." }];
+				}
+			}
+			if (runId) {
 				if (existingThreadId) {
 					const added = await deps.addRunToThread(tx, ctx, existingThreadId, runId);
 					if (!added.ok) return added.problems;

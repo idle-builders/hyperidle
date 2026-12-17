@@ -6,6 +6,7 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import {
 	DEFAULT_REVIEW_ROUNDS,
+	type DoneWhenLine,
 	type Step,
 	StepsSchema,
 	type StepWho,
@@ -21,8 +22,8 @@ import { getWorkflow } from "./workflows-store.js";
 export interface StepTask {
 	readonly id: string;
 	readonly teamId: string;
-	readonly threadId: string;
 	readonly state: string;
+	readonly doneWhen: readonly DoneWhenLine[];
 	readonly startedBy: string | null;
 	readonly workflowId: string | null;
 	readonly workflowStep: number | null;
@@ -37,6 +38,7 @@ export interface WorkflowStepsDeps {
 		input: {
 			readonly id: string;
 			readonly state?: "in_progress" | "done";
+			readonly doneWhen?: DoneWhenLine[];
 			readonly workflowStep?: number;
 			readonly workflowRound?: number;
 		},
@@ -96,12 +98,12 @@ export async function askReviewer(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	taskId: string,
-	reviewId: string,
+	review: { readonly id: string; readonly threadId: string },
 	deps: WorkflowStepsDeps,
 ): Promise<void> {
 	const ctx = systemCtx(db, eventBus);
 	const found = await placed(ctx, taskId, deps);
-	if (!found) return;
+	if (found?.task.state !== "review") return;
 	const { task, steps } = found;
 	let at = found.at;
 	if (!steps[at]?.review) {
@@ -113,18 +115,18 @@ export async function askReviewer(
 	const rounds = step.rounds ?? DEFAULT_REVIEW_ROUNDS;
 	const reviewer = await mention(db, step.who);
 	if (task.workflowRound >= rounds) {
+		// With no person to name, the note still stands in the thread for whoever reads it.
 		const person = await decider(db, task);
-		if (!person) return;
 		await deps.sendMessage(ctx, {
-			threadId: task.threadId,
-			text: `@${person} This was sent back ${task.workflowRound} times. Please decide review ${reviewId}: approve it, or send it back with a note.`,
+			threadId: review.threadId,
+			text: `${person ? `@${person} ` : ""}This was sent back ${task.workflowRound} times. A person needs to decide review ${review.id}: approve it, or send it back with a note.`,
 		});
 		return;
 	}
 	if (!reviewer) return;
 	await deps.sendMessage(ctx, {
-		threadId: task.threadId,
-		text: `@${reviewer} Step ${at + 1} of ${steps.length}: ${step.does ?? "review the work above against its Done when"}. Give your verdict on review ${reviewId}: approve it, or send it back with a note.`,
+		threadId: review.threadId,
+		text: `@${reviewer} Step ${at + 1} of ${steps.length}: ${step.does ?? "review the work above against its Done when"}. Give your verdict on review ${review.id}: approve it, or send it back with a note.`,
 	});
 }
 
@@ -158,7 +160,10 @@ export async function afterVerdict(
 		await deps.editTask(ctx, { id: task.id, state: "in_progress", workflowStep: at + 1 });
 	} else {
 		// The next step works, or none is left: finishing this step moves the task on.
-		await deps.editTask(ctx, { id: task.id, state: "done" });
+		const doneWhen = task.doneWhen.map((line) =>
+			line.by === "review" && line.state === "open" ? { ...line, state: "met" as const } : line,
+		);
+		await deps.editTask(ctx, { id: task.id, state: "done", doneWhen });
 	}
 	return true;
 }

@@ -51,7 +51,7 @@ A workflow is a team-owned automation: a name, a trigger and a list of steps.
 **Moving through the steps.** The task carries `workflowId`, `workflowStep` and `workflowRound`. A worker's task run is told which step it is at, what that step asks, and what comes after. While a task goes through a workflow, only its steps change who has it: an outside owner change is refused with `workflow_owner`.
 - Starting the workflow gives the task to the first step's `who`.
 - When the next step reviews, the worker sends a review card. Finishing the task first is refused with `workflow_review_next`.
-- The card moves the task to that review step. HyperIdle posts in the task's thread, @mentioning the reviewer and naming the review. A program reviewer is mentioned as `@<program>/review`, which starts a fresh run.
+- The card moves the task to that review step. HyperIdle posts where the card was sent, @mentioning the reviewer and naming the review. A program reviewer is mentioned as `@<program>/review`, which starts a fresh run.
 - An agent or program reviewer may give the verdict on that review. Otherwise only a person may.
 - Sent back: the task returns to its work step, one round more. The worker carries on with the note.
 - Approved: the task moves to the next review (the worker sends a new card), or to the next work step's `who`, or it is done.

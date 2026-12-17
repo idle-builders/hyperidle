@@ -236,6 +236,16 @@ async function stepsProblem(
 			return problem("agent_not_runnable", `Agent '${user.name}' is not runnable.`, "steps");
 		}
 	}
+	// A review needs someone other than the work it reviews: no one may decide their own card.
+	for (const [i, step] of steps.entries()) {
+		if (!step.review || step.who.type !== "agent") continue;
+		let work = i;
+		while (work > 0 && steps[work]?.review) work -= 1;
+		const worker = steps[work]?.who;
+		if (worker?.type === "agent" && worker.agentId === step.who.agentId) {
+			return problem("review_own_work", "An agent cannot review its own step.", "steps");
+		}
+	}
 	return undefined;
 }
 

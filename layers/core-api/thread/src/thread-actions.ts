@@ -123,6 +123,7 @@ export interface ThreadActionsDeps {
 	readonly moveTaskToReview: (
 		taskId: string,
 		reviewId: string,
+		threadId: string,
 		ctx: ActionContext,
 	) => Promise<void>;
 	/** Settle the task a review belongs to once a person has decided it: approve closes it, reject sends it back to work. */
@@ -1520,7 +1521,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
 		if (body.type === "review" && reviewTaskId !== null) {
-			await deps.moveTaskToReview(reviewTaskId, messageId, ctx);
+			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
 		}
 
 		// Every agent this message is for gets it in its inbox; its runner hands it to a live run in

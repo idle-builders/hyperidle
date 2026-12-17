@@ -142,6 +142,44 @@ async function startOnTask(app: Hono, steps: Body[]): Promise<{ id: string; thre
 }
 
 describe("workflow steps", () => {
+	test("an agent cannot review its own work step", async ({ db, app, asPerson }) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const made = await call(app, "edit_workflow", {
+			add: [
+				{
+					teamId: TEAM,
+					name: "Self review",
+					steps: [
+						{ who: { type: "agent", agentId: BUILDER } },
+						{ who: { type: "agent", agentId: BUILDER }, review: true },
+					],
+				},
+			],
+		});
+		expect(made.problems?.[0]?.code).toBe("review_own_work");
+	});
+
+	test("two completions of the same task version dispatch the next step once", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: DEPLOYER } },
+		]);
+		await asPerson(BUILDER);
+		const version = (await taskRow(db, task.id)).updatedAt;
+		const complete = () => call(app, "edit_task", { id: task.id, state: "done", version });
+		const replies = await Promise.all([complete(), complete()]);
+		expect(replies.map((reply) => reply.ok).sort()).toEqual([false, true]);
+		const deliveries = await db.select().from(inbox).where(eq(inbox.userId, DEPLOYER));
+		expect(deliveries.filter((row) => row.reason === "task_run")).toHaveLength(1);
+	});
+
 	test("finishing a blocked work step wakes the next worker", async ({ db, app, asPerson }) => {
 		await seed(db);
 		await asPerson(PERSON);
@@ -232,7 +270,7 @@ describe("workflow steps", () => {
 		asPerson,
 	}) => {
 		await seed(db);
-		await asPerson(PERSON);
+		await asPerson(BUILDER);
 		const task = await startOnTask(app, [
 			{ who: { type: "agent", agentId: BUILDER } },
 			{ who: { type: "agent", agentId: REVIEWER }, review: true },
@@ -245,7 +283,9 @@ describe("workflow steps", () => {
 		const third = await sendReview(app, asPerson, BUILDER, task);
 		await verdict(app, asPerson, REVIEWER, task.threadId, third, "approve");
 		await sendReview(app, asPerson, BUILDER, task);
-		expect(await lastAsk(db, task.threadId)).toMatch(/^@Finn This was sent back 1 times/);
+		expect(await lastAsk(db, task.threadId)).toMatch(
+			/^@Finn This was sent back 1 times\. A person needs to decide/,
+		);
 	});
 
 	test("starting a workflow on a stuck task puts its first step to work", async ({
@@ -293,11 +333,25 @@ describe("workflow steps", () => {
 			{ who: { type: "agent", agentId: BUILDER } },
 			{ who: { type: "agent", agentId: REVIEWER }, review: true, rounds: 1 },
 		]);
+		await act(app, "edit_task", {
+			id: task.id,
+			doneWhen: [
+				{
+					id: "review-tests",
+					what: "Tests cover the change",
+					by: "review",
+					state: "open",
+					how: null,
+				},
+			],
+		});
 		const first = await sendReview(app, asPerson, BUILDER, task);
 		await verdict(app, asPerson, REVIEWER, task.threadId, first, "reject");
 
 		const second = await sendReview(app, asPerson, BUILDER, task);
-		expect(await lastAsk(db, task.threadId)).toMatch(/^@Finn This was sent back 1 times/);
+		expect(await lastAsk(db, task.threadId)).toMatch(
+			/^@Finn This was sent back 1 times\. A person needs to decide/,
+		);
 		await asPerson(REVIEWER);
 		const agentTried = await call(app, "send_message", {
 			threadId: task.threadId,
@@ -306,6 +360,49 @@ describe("workflow steps", () => {
 		expect(agentTried.problems?.[0]?.code).toBe("verdict_not_human");
 
 		await verdict(app, asPerson, PERSON, task.threadId, second, "approve");
+		const closed = await taskRow(db, task.id);
+		expect(closed.state).toBe("done");
+		expect(JSON.parse(closed.doneWhen)).toMatchObject([{ id: "review-tests", state: "met" }]);
+	});
+
+	test("a review card on a killed task does not start a reviewer", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "program", program: "codex" }, review: true },
+		]);
+		await act(app, "edit_task", { id: task.id, state: "killed" });
+		await sendReview(app, asPerson, BUILDER, task);
+		const row = await taskRow(db, task.id);
+		expect([row.state, row.workflowStep]).toEqual(["killed", 0]);
+		expect(await lastAsk(db, task.threadId)).toBeUndefined();
+	});
+
+	test("a workflow asks the reviewer in the conversation containing the card", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+		]);
+		await asPerson(BUILDER);
+		const { thread } = await act(app, "adjust_thread", {
+			host: { kind: "team", id: TEAM },
+			members: [BUILDER],
+		});
+		const threadId = (thread as { id: string }).id;
+		const reviewId = await sendReview(app, asPerson, BUILDER, { ...task, threadId });
+		expect(await lastAsk(db, threadId)).toMatch(/^@Reviewer Step 2 of 2/);
+		await verdict(app, asPerson, REVIEWER, threadId, reviewId, "approve");
 		expect((await taskRow(db, task.id)).state).toBe("done");
 	});
 

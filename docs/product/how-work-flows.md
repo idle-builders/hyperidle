@@ -78,7 +78,7 @@ one of the nine object events, a cron schedule, or none — then a person starts
 When it fires, a task is created in the team.
 
 Each step works or reviews. Claude or Codex can do a step, and so can a named agent; a person can
-review. A review approves the work, which moves the task on, or sends it back to the step before with
+review. A review approves the work, which moves the task on, or sends it back to the preceding work step with
 a note. After a few send-backs a person decides. For example: Claude builds, Codex reviews until it
 passes, a person approves, then a Deployer agent delivers.
 
