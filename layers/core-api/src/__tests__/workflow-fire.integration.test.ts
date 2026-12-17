@@ -132,6 +132,34 @@ describe("event workflow", () => {
 		expect(await workflowTasks(db)).toHaveLength(0);
 	});
 
+	test("a workflow switched to by hand loses its trigger and no longer fires", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		const [made] = (await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Write the retro",
+					event: "task.changed",
+					filter: { state: "done" },
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		})) as unknown as { id: string }[];
+		const [byHand] = (await act(app, "edit_workflow", {
+			change: [{ id: made?.id, event: null, schedule: null }],
+		})) as unknown as { event: string | null; filter: unknown; schedule: string | null }[];
+		const inA = await makeTask(app, "t-wf-a", "Ship the thing");
+		await act(app, "edit_task", { id: inA, state: "done" });
+		await settle();
+		expect([byHand?.event, byHand?.filter, byHand?.schedule]).toEqual([null, null, null]);
+		expect(await workflowTasks(db)).toHaveLength(0);
+	});
+
 	test("search_workflows and a pause both name the workflow's prompt document", async ({
 		db,
 		app,

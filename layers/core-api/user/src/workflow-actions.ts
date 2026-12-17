@@ -314,18 +314,18 @@ async function editWorkflowRun(
 		if (!(await actorInTeam(ctx, existing.teamId))) {
 			return problem("forbidden", "You are not in this team.", "change");
 		}
-		if (change.event !== undefined && change.schedule !== undefined) {
+		if (change.event && change.schedule) {
 			return problem(
 				"trigger_exclusive",
 				"A workflow fires on exactly one of event or schedule.",
 				"change",
 			);
 		}
-		if (change.schedule !== undefined) {
+		if (change.schedule) {
 			const cronErr = validateCron(change.schedule);
 			if (cronErr) return problem("invalid_schedule", cronErr, "schedule");
 		}
-		if (change.filter !== undefined || change.event !== undefined) {
+		if (change.filter || change.event) {
 			const eventForFilter = change.schedule
 				? undefined
 				: (change.event ?? existing.event ?? undefined);
@@ -357,14 +357,19 @@ async function editWorkflowRun(
 			patch.filter = change.filter ? JSON.stringify(change.filter) : null;
 		if (change.event !== undefined) {
 			patch.event = change.event;
-			patch.schedule = null;
-			patch.nextRunAt = null;
+			if (change.event === null) patch.filter = null;
+			else {
+				patch.schedule = null;
+				patch.nextRunAt = null;
+			}
 		}
 		if (change.schedule !== undefined) {
-			patch.event = null;
-			patch.filter = null;
 			patch.schedule = change.schedule;
-			patch.nextRunAt = nextRunAtFor(change.schedule, now);
+			patch.nextRunAt = change.schedule ? nextRunAtFor(change.schedule, now) : null;
+			if (change.schedule) {
+				patch.event = null;
+				patch.filter = null;
+			}
 		}
 		await updateWorkflow(ctx.db, change.id, patch);
 		await deps.onPluginPartEdited(ctx.db, "workflow", change.id, ctx.actor, now);

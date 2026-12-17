@@ -58,7 +58,7 @@ A workflow is a team-owned automation: a name, a trigger and a list of steps.
 - When the worker finishes a work step, the task goes to the next work step's `who`.
 - Send-backs count from the start of a work step, across all its reviews. Once they reach a review step's `rounds` (default 5, at most 10), that reviewer is no longer asked. The person who started the task decides — or, if an agent or the system started it, the team's default runner, else anyone in the team.
 
-Workflows are managed via `edit_workflow`.
+Workflows are managed via `edit_workflow`. In a change, `event: null` and `schedule: null` take the trigger away, so it starts only by hand.
 
 **First start.** First start creates the person, their team, and an empty conversation. The person starts with no follows.
 
