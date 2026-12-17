@@ -254,7 +254,11 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 									teamId={wf.teamId}
 									onCancel={() => setEditing(null)}
 									onSave={(s) => void saveStep(i, s)}
-									onRemove={wf.steps.length > 1 ? () => void saveStep(i, null) : undefined}
+									onRemove={
+										wf.steps.length > 1 && (i !== 0 || !wf.steps[1]?.review)
+											? () => void saveStep(i, null)
+											: undefined
+									}
 								/>
 							) : (
 								// biome-ignore lint/suspicious/noArrayIndexKey: a step is its place in the stack; steps have no id
@@ -369,17 +373,17 @@ function TriggerEditor({
 	onSave: (patch: Omit<ChangeInput, "id">) => Promise<void>;
 }) {
 	const [starts, setStarts] = useState<Starts>(wf.schedule ? "time" : wf.event ? "event" : "hand");
-	const [often, setOften] = useState<Often>("week");
+	const [often, setOften] = useState<Often | "current">(wf.schedule ? "current" : "week");
 	const [day, setDay] = useState("Monday");
 	const [time, setTime] = useState("09:00");
-	const [eventKey, setEventKey] = useState(
-		EVENTS.find((e) => e.event === wf.event && e.filter?.state === wf.filter?.state)?.key ??
-			EVENTS[0]?.key ??
-			"",
-	);
+	const [eventKey, setEventKey] = useState(wf.event ? "current" : (EVENTS[0]?.key ?? ""));
 	const save = () => {
 		if (starts === "hand") return onSave({ event: null, schedule: null });
-		if (starts === "time") return onSave({ schedule: cronOf(often, day, time) });
+		if (starts === "time") {
+			if (often === "current") return onCancel();
+			return onSave({ schedule: cronOf(often, day, time) });
+		}
+		if (eventKey === "current") return onCancel();
 		const picked = EVENTS.find((e) => e.key === eventKey);
 		if (!picked) return Promise.resolve();
 		return onSave({
@@ -416,15 +420,17 @@ function TriggerEditor({
 			)}
 			{starts === "time" && (
 				<div className="in-row in-row--words">
-					<span>Every</span>
 					<select
 						className="in"
 						aria-label="How often"
 						value={often}
-						onChange={(e) => setOften(e.target.value as Often)}
+						onChange={(e) => setOften(e.target.value as Often | "current")}
 					>
+						{wf.schedule && <option value="current">Keep {lowerFirst(startsWords(wf))}</option>}
 						{OFTEN.map((x) => (
-							<option key={x}>{x}</option>
+							<option key={x} value={x}>
+								Every {x}
+							</option>
 						))}
 					</select>
 					{often === "week" && (
@@ -442,13 +448,19 @@ function TriggerEditor({
 							</select>
 						</>
 					)}
-					<span>at</span>
-					<input
-						className="in in--time"
-						aria-label="Time"
-						value={time}
-						onChange={(e) => setTime(e.target.value)}
-					/>
+					{often !== "current" && (
+						<>
+							<span>at</span>
+							<input
+								className="in in--time"
+								type="time"
+								required
+								aria-label="Time"
+								value={time}
+								onChange={(e) => setTime(e.target.value)}
+							/>
+						</>
+					)}
 				</div>
 			)}
 			{starts === "event" && (
@@ -459,6 +471,7 @@ function TriggerEditor({
 						value={eventKey}
 						onChange={(e) => setEventKey(e.target.value)}
 					>
+						{wf.event && <option value="current">Keep current event · {startsWords(wf)}</option>}
 						{EVENTS.map((e) => (
 							<option key={e.key}>{e.key}</option>
 						))}
@@ -500,7 +513,7 @@ function whoChoices(
 			person: false,
 		})),
 		...here
-			.filter((u) => u.kind === "ai")
+			.filter((u) => u.kind === "ai" && (u.status === "active" || u.status === "idle"))
 			.map((u) => ({
 				key: u.id,
 				name: u.name,
@@ -549,7 +562,7 @@ function StepEditor({
 	const choices = whoChoices(users, teamId);
 	const [key, setKey] = useState(step ? whoKey(step.who) : (choices[0]?.key ?? ""));
 	const [does, setDoes] = useState(step?.does ?? "");
-	const [review, setReview] = useState(step?.review ?? n > 0);
+	const [review, setReview] = useState(step ? Boolean(step.review) : n > 0);
 	const [rounds, setRounds] = useState(step?.rounds ?? DEFAULT_REVIEW_ROUNDS);
 	const picked = choices.find((c) => c.key === key);
 	const first = n === 0;
@@ -559,7 +572,7 @@ function StepEditor({
 				who: picked.who,
 				...(reviews ? { review: true } : {}),
 				...(does.trim() ? { does: does.trim() } : {}),
-				...(reviews && !picked.person && rounds !== DEFAULT_REVIEW_ROUNDS ? { rounds } : {}),
+				...(reviews && rounds !== DEFAULT_REVIEW_ROUNDS ? { rounds } : {}),
 			}
 		: null;
 	const preview = draft ? [...steps.slice(0, n), draft, ...steps.slice(n + 1)] : steps;
@@ -610,7 +623,7 @@ function StepEditor({
 									disabled={Boolean(picked?.person)}
 									onChange={(e) => setReview(e.target.checked)}
 								/>{" "}
-								Reviews the step before
+								Reviews the work above
 							</label>
 							{reviews && picked && !picked.person && (
 								<select
@@ -629,7 +642,7 @@ function StepEditor({
 							{reviews && draft && (
 								<span className="wf-end">
 									<span className="wf-loop">↺</span>
-									{loopWords(preview, n, picked?.name ?? "").replace(/ · up to \d+ times$/, "")}
+									{loopWords(preview, n, picked?.name ?? "").replace(/ · up to \d+ times?$/, "")}
 								</span>
 							)}
 						</span>
@@ -723,7 +736,14 @@ export function TaskWorkflow({
 							<span className="wf-n">{i + 1}</span>
 							<span className="wf-who">{whoName(step.who, names)}</span>
 							<span className="wf-what">{step.does ?? (step.review ? "Review it." : "")}</span>
-							<span className="wf-end">{s?.end}</span>
+							<span className="wf-end">
+								{step.review && (
+									<span className="wf-loop" aria-hidden="true">
+										↺
+									</span>
+								)}
+								{s?.end}
+							</span>
 						</li>
 					);
 				})}

@@ -28,7 +28,8 @@ export function loopWords(steps: readonly Step[], i: number, who: string): strin
 	if (!step?.review) return "";
 	const back = `Back to ${workBefore(steps, i) + 1}`;
 	if (step.who.type === "person") return `${back} if ${who} asks for changes`;
-	return `${back} until it passes · up to ${step.rounds ?? DEFAULT_REVIEW_ROUNDS} times`;
+	const rounds = step.rounds ?? DEFAULT_REVIEW_ROUNDS;
+	return `${back} until it passes · up to ${rounds} ${rounds === 1 ? "time" : "times"}`;
 }
 
 /** The steps in one line, for a list: "Claude → Codex reviews → Finn reviews". */
@@ -48,16 +49,18 @@ export function stepStates(
 	steps: readonly Step[],
 	task: Pick<Task, "workflowStep" | "workflowRound" | "state" | "paused">,
 ): { state: StepState; end: string }[] {
-	const finished = task.state === "done" || task.state === "killed";
 	const at = task.workflowStep ?? 0;
 	return steps.map((step, i) => {
-		if (finished || i < at) return { state: "done", end: task.state === "killed" ? "" : "Done" };
+		if (task.state === "done" || i < at) return { state: "done", end: "Done" };
 		if (i > at) return { state: "later", end: "" };
+		if (task.state === "killed") return { state: "now", end: "Stopped here" };
 		if (task.paused === "hold") return { state: "now", end: "Waiting on what it needs first" };
 		const round = task.workflowRound + 1;
 		const rounds = step.rounds ?? DEFAULT_REVIEW_ROUNDS;
 		// At the cap the reviewer is no longer asked: a person decides (docs/objects/user.md#workflows).
-		if (step.review && step.who.type !== "person" && round > rounds)
+		if (step.review && task.state !== "review")
+			return { state: "now", end: "Waiting for the work to be sent for review" };
+		if (step.review && round > rounds)
 			return { state: "now", end: "Sent back too often · a person decides" };
 		if (step.review && step.who.type === "person") return { state: "now", end: "Reviewing now" };
 		if (step.review) return { state: "now", end: `Reviewing now · round ${round} of ${rounds}` };

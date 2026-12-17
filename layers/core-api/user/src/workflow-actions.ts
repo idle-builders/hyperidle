@@ -33,6 +33,12 @@ import {
 export interface WorkflowActionsDeps {
 	readonly editDocument: EditDocumentRunFn;
 	readonly searchDocuments: SearchDocumentsRunFn;
+	/** How many unfinished tasks are going through this workflow; removing a step would renumber theirs. */
+	readonly unfinishedTasksIn: (
+		ctx: ActionContext,
+		teamId: string,
+		workflowId: string,
+	) => Promise<number>;
 	readonly onPluginPartEdited: (
 		exec: WriteExecutor,
 		kind: "agent" | "workflow",
@@ -328,7 +334,7 @@ async function editWorkflowRun(
 		if (change.filter || change.event) {
 			const eventForFilter = change.schedule
 				? undefined
-				: (change.event ?? existing.event ?? undefined);
+				: ((change.event === undefined ? existing.event : change.event) ?? undefined);
 			// `filter: null` clears it; only a missing filter keeps the old one.
 			const filter = change.filter !== undefined ? change.filter : toView(existing).filter;
 			if (
@@ -348,6 +354,16 @@ async function editWorkflowRun(
 		if (change.steps !== undefined) {
 			const stepErr = await stepsProblem(ctx, change.steps);
 			if (stepErr) return stepErr;
+			const before = toView(existing).steps.length;
+			if (
+				change.steps.length < before &&
+				(await deps.unfinishedTasksIn(ctx, existing.teamId, existing.id)) > 0
+			)
+				return problem(
+					"workflow_in_use",
+					"Tasks are going through this workflow. Finish or stop them before removing a step.",
+					"steps",
+				);
 		}
 		const patch: Parameters<typeof updateWorkflow>[2] = { updatedAt: now };
 		if (change.name !== undefined) patch.name = change.name;

@@ -44,6 +44,16 @@ describe("workflow steps in words", () => {
 			["done:Done", "now:Sent back too often · a person decides", "later:", "later:"],
 		],
 		[
+			"waiting for the next review card",
+			{ workflowStep: 2, workflowRound: 1, state: "in_progress", paused: null },
+			["done:Done", "done:Done", "now:Waiting for the work to be sent for review", "later:"],
+		],
+		[
+			"stopped at the first review",
+			{ workflowStep: 1, workflowRound: 0, state: "killed", paused: null },
+			["done:Done", "now:Stopped here", "later:", "later:"],
+		],
+		[
 			"waiting on a person's review",
 			{ workflowStep: 2, workflowRound: 0, state: "review", paused: null },
 			["done:Done", "done:Done", "now:Reviewing now", "later:"],

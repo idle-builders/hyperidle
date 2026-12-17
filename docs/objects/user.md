@@ -48,7 +48,7 @@ A workflow is a team-owned automation: a name, a trigger and a list of steps.
 
 **Steps.** Up to 10. Each has a `who` and an optional `does` line. A step either works or reviews (`review: true`). The first step works. A work step's `who` is a program (`claude`, `codex`) — a fresh run — or a named agent. A review step's `who` is a program, a named agent or a person.
 
-**Moving through the steps.** The task carries `workflowId`, `workflowStep` and `workflowRound`. A worker's task run is told which step it is at, what that step asks, and what comes after. While a task goes through a workflow, only its steps change who has it: an outside owner change is refused with `workflow_owner`.
+**Moving through the steps.** The task carries `workflowId`, `workflowStep` and `workflowRound`. The first step has index 0. A worker's task run is told which step it is at, what that step asks, and what comes after. While a task goes through a workflow, only its steps change who has it: an outside owner change is refused with `workflow_owner`.
 - Starting the workflow gives the task to the first step's `who`.
 - When the next step reviews, the worker sends a review card. Finishing the task first is refused with `workflow_review_next`.
 - The card moves the task to that review step. HyperIdle posts where the card was sent, @mentioning the reviewer and naming the review. A program reviewer is mentioned as `@<program>/review`, which starts a fresh run.
@@ -58,7 +58,7 @@ A workflow is a team-owned automation: a name, a trigger and a list of steps.
 - When the worker finishes a work step, the task goes to the next work step's `who`.
 - Send-backs count from the start of a work step, across all its reviews. Once they reach a review step's `rounds` (default 5, at most 10), that reviewer is no longer asked. The person who started the task decides — or, if an agent or the system started it, the team's default runner, else anyone in the team.
 
-Workflows are managed via `edit_workflow`. In a change, `event: null` and `schedule: null` take the trigger away, so it starts only by hand.
+Workflows are managed via `edit_workflow`. In a change, `event: null` and `schedule: null` take the trigger away, so it starts only by hand. A change that removes a step is refused with `workflow_in_use` while an unfinished task goes through the workflow, since its step number would then point at a different step.
 
 **First start.** First start creates the person, their team, and an empty conversation. The person starts with no follows.
 

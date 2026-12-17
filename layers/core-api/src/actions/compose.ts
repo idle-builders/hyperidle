@@ -17,8 +17,10 @@ import type {
 	EditTaskInput,
 	OpenThreadInput,
 	SearchDocumentsInput,
+	SearchTasksInput,
 	SendMessageInput,
 	SendMessageOutput,
+	Task,
 	TaskView,
 	ThreadView,
 } from "@hyperidle/domain-model";
@@ -600,6 +602,14 @@ export function buildCoreActions(bindings: {
 	) as readonly Action[];
 	const workflowActions = createWorkflowActions({
 		editDocument: runnerFor<EditDocumentInput, DocumentView>(documentActions, "edit_document"),
+		unfinishedTasksIn: async (ctx, teamId, workflowId) => {
+			const found = await runnerFor<SearchTasksInput, Task[]>(taskActions, "search_tasks")(ctx, {
+				teamId,
+				excludeKilled: true,
+			});
+			if (!found.ok) throw new Error(found.problems[0]?.message ?? "search_tasks failed");
+			return found.data.filter((x) => x.workflowId === workflowId && x.state !== "done").length;
+		},
 		searchDocuments: runnerFor<SearchDocumentsInput, DocumentRow[]>(
 			documentActions,
 			"search_documents",

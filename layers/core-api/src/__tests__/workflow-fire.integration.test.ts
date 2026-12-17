@@ -160,6 +160,30 @@ describe("event workflow", () => {
 		expect(await workflowTasks(db)).toHaveLength(0);
 	});
 
+	test("clearing an event rejects a filter supplied without a trigger", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		const [made] = (await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Write the retro",
+					event: "task.changed",
+					steps: [{ who: { type: "agent", agentId: AGENT } }],
+				},
+			],
+		})) as unknown as { id: string }[];
+		await expect(
+			act(app, "edit_workflow", {
+				change: [{ id: made?.id, event: null, filter: { state: "done" } }],
+			}),
+		).rejects.toThrow("Only an event trigger can have a filter.");
+	});
+
 	test("search_workflows and a pause both name the workflow's prompt document", async ({
 		db,
 		app,
