@@ -919,17 +919,14 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		// that state is not a pickup — only an actual transition INTO it is
 		// gated. Otherwise an unrelated edit (e.g. adding a dependency) to an
 		// already-running task would wrongly trip the unfinished-dependency guard.
-		// A workflow's own verdict move (back to work, or on to the next review) keeps work already under way: it never waits on a dependency.
-		const workflowVerdictMove =
-			ctx.internal === true &&
-			prev?.state === "review" &&
-			resolvedState === "in_progress" &&
-			given.workflowStep !== undefined;
+		// The system moving a task out of review (a verdict, a withdrawn card) resumes work already under way: it never waits on a dependency.
+		const systemReviewMove =
+			ctx.internal === true && prev?.state === "review" && resolvedState === "in_progress";
 		const wasPickup =
 			prev !== null &&
 			prev.state !== resolvedState &&
 			isPickup(resolvedState, prev.state) &&
-			!workflowVerdictMove &&
+			!systemReviewMove &&
 			!reviewHandoff;
 		if (
 			wasPickup &&

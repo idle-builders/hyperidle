@@ -671,6 +671,29 @@ describe("workflow steps", () => {
 		]);
 	});
 
+	test("an edited card keeps its task and still takes the verdict", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+		]);
+		const card = await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(BUILDER);
+		await act(app, "send_message", {
+			threadId: task.threadId,
+			messageId: card,
+			review: { title: "Ready (typo fixed)", reasoning: ["Built it"] },
+		});
+		await verdict(app, asPerson, REVIEWER, task.threadId, card, "reject");
+		const row = await taskRow(db, task.id);
+		expect([row.state, row.workflowStep, row.workflowRound]).toEqual(["in_progress", 0, 1]);
+	});
+
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
 		app,

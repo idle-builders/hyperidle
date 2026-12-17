@@ -1077,6 +1077,15 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					problems: [{ code: "not_your_message", message: "Only the author can edit a message." }],
 				};
 			}
+			// An edited card keeps the task it was filed for.
+			const keptTaskId =
+				existingMessageRow.type === "review"
+					? (JSON.parse(existingMessageRow.payload) as { taskId?: unknown }).taskId
+					: undefined;
+			if (body.type === "review" && reviewTaskId === null && typeof keptTaskId === "string") {
+				reviewTaskId = keptTaskId;
+				body.payload = { ...body.payload, taskId: keptTaskId };
+			}
 		}
 
 		if (input.review?.producedItemId !== undefined && ctx.caller?.taskId) {
@@ -1526,7 +1535,12 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
 		// A new card (or a message turned into one) is what its task waits on; editing a card leaves that as it is.
-		if (body.type === "review" && reviewTaskId !== null && existingMessageRow?.type !== "review") {
+		if (
+			body.type === "review" &&
+			reviewTaskId !== null &&
+			existingMessageRow?.type !== "review" &&
+			existingMessageRow?.resolvedAt == null
+		) {
 			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
 		}
 		if (existingMessageRow?.type === "review" && body.type !== "review") {
