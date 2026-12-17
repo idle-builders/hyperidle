@@ -42,3 +42,15 @@ test("a workflow schedule survives saving it without changes", async ({ page }) 
 	await page.reload();
 	await expect(schedule).toBeVisible();
 });
+
+test("a review step keeps its instructions readable in a narrow pane", async ({ page }) => {
+	await page.setViewportSize({ width: 680, height: 850 });
+	await page.goto("/teams/Product");
+	await page.getByRole("button", { name: "or start from an example" }).click();
+	await page.getByRole("button", { name: "Codex reviews Claude" }).click();
+	const instruction = page.getByText("Review it against Done when.", { exact: true });
+	await expect(instruction).toBeVisible();
+	await expect
+		.poll(() => instruction.evaluate((element) => element.scrollWidth <= element.clientWidth))
+		.toBe(true);
+});

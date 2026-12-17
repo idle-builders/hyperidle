@@ -4368,7 +4368,7 @@ button.item:hover {
 .wf-step,
 .wf-row {
 	display: grid;
-	grid-template-columns: 28px 112px minmax(0, 1fr) auto;
+	grid-template-columns: 28px min(112px, 23%) minmax(0, 1fr) fit-content(38%);
 	align-items: baseline;
 	gap: var(--sp-3);
 	width: 100%;
@@ -4378,7 +4378,7 @@ button.item:hover {
 	font: var(--t-body);
 }
 .wf-row {
-	grid-template-columns: 190px minmax(0, 1fr) auto;
+	grid-template-columns: min(190px, 38%) minmax(0, 1fr) fit-content(38%);
 }
 button.wf-step:hover,
 .wf-row:hover {
@@ -4392,6 +4392,12 @@ button.wf-step:hover,
 .wf-row-name {
 	font: var(--t-strong);
 }
+.wf-who,
+.wf-what,
+.wf-row-name,
+.wf-end {
+	overflow-wrap: anywhere;
+}
 .wf-row-steps {
 	color: var(--ink-2);
 	white-space: nowrap;
@@ -4401,7 +4407,6 @@ button.wf-step:hover,
 .wf-end {
 	font: var(--t-meta);
 	color: var(--ink-3);
-	white-space: nowrap;
 	text-align: right;
 }
 .wf-loop {
