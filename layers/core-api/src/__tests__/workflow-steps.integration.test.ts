@@ -322,6 +322,30 @@ describe("workflow steps", () => {
 		expect(deliveries.map((d) => d.reason)).toContain("task_run");
 	});
 
+	test("a send-back reaches the work step even when the task gained an unfinished dependency", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+		]);
+		const blocker = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+		await asPerson(BUILDER);
+		await act(app, "edit_task", { id: task.id, state: "in_progress" });
+		await act(app, "edit_task", {
+			id: task.id,
+			dependencies: [(blocker.task as { id: string }).id],
+		});
+		const card = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, card, "reject");
+		const row = await taskRow(db, task.id);
+		expect([row.state, row.workflowStep, row.workflowRound]).toEqual(["in_progress", 0, 1]);
+	});
+
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
 		app,
