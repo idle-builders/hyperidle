@@ -169,6 +169,7 @@
 			"!.claude/settings.local.json",
 			"!.worktrees",
 			"!.claude/worktrees",
+			"!*.mts",
 			"!.pipeline",
 			"!viewer",
 			"!tools/repo-gates/mock-inventory",
