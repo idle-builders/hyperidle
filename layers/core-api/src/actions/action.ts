@@ -21,6 +21,8 @@ export interface ActionContext {
 	};
 	// @lore: `true` only for system-initiated calls; gates edit_document's forbidden_parent_kind invariant (agent/workflow parents are system-only)
 	readonly internal?: boolean;
+	/** A participant authorizing the new run's thread membership during workflow approval. */
+	readonly workflowRunAuthorizer?: string;
 }
 
 // Structural, not nominal — nested Services declare local mirrors (may not import the layer's own package).
