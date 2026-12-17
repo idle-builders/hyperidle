@@ -613,6 +613,31 @@ describe("workflow steps", () => {
 		},
 	);
 
+	test("a verdict on an older review card does not move the task", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+			{ who: { type: "agent", agentId: DEPLOYER } },
+		]);
+		const older = await sendReview(app, asPerson, BUILDER, task);
+		const first = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, first, "reject");
+		await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(REVIEWER);
+		await call(app, "send_message", {
+			threadId: task.threadId,
+			verdict: { decision: "approve", resolvesMessageId: older },
+		});
+		const row = await taskRow(db, task.id);
+		expect([row.ownerAgentId, row.state, row.workflowStep]).toEqual([BUILDER, "review", 1]);
+	});
+
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
 		app,

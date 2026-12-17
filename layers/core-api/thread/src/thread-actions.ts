@@ -1551,7 +1551,19 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			const { decision } = input.verdict;
 			const taskId =
 				(JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId ?? null;
-			if (typeof taskId === "string" && (decision === "approve" || decision === "reject")) {
+			// Only the task's newest card moves it: a verdict on a card a later one replaced is just a reply.
+			const newer = (
+				await store.listMessages(ctx.db, { threadId: effectiveThreadId, types: ["review"] })
+			).some(
+				(m) =>
+					m.createdAt > resolvesMessageRow.createdAt &&
+					(JSON.parse(m.payload) as { taskId?: unknown }).taskId === taskId,
+			);
+			if (
+				typeof taskId === "string" &&
+				!newer &&
+				(decision === "approve" || decision === "reject")
+			) {
 				await deps.settleTaskAfterVerdict(
 					taskId,
 					decision,
