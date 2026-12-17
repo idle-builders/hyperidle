@@ -11,6 +11,20 @@ import { and, desc, eq, exists, inArray, isNull, like, lt, ne, or, sql } from "d
 
 export type Task = typeof tasks.$inferSelect;
 
+export async function hasUnfinishedWorkflowTasks(
+	exec: WriteExecutor,
+	workflowId: string,
+): Promise<boolean> {
+	const [task] = await exec
+		.select({ id: tasks.id })
+		.from(tasks)
+		.where(
+			and(eq(tasks.workflowId, workflowId), ne(tasks.state, "done"), ne(tasks.state, "killed")),
+		)
+		.limit(1);
+	return task !== undefined;
+}
+
 /** Queue-facing operations for the work-owned dispatch-attempt table. */
 export const taskDispatchAttemptStore = {
 	/**

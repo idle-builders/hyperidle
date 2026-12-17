@@ -59,8 +59,18 @@ describe("workflow steps in words", () => {
 			["done:Done", "done:Done", "now:Reviewing now", "later:"],
 		],
 		[
-			"next worker waits on a dependency",
+			"on hold by request",
 			{ workflowStep: 3, workflowRound: 0, state: "in_progress", paused: "hold" },
+			["done:Done", "done:Done", "done:Done", "now:On hold"],
+		],
+		[
+			"stopped by request",
+			{ workflowStep: 3, workflowRound: 0, state: "in_progress", paused: "stopped" },
+			["done:Done", "done:Done", "done:Done", "now:Stopped here"],
+		],
+		[
+			"next worker waits on a dependency",
+			{ workflowStep: 3, workflowRound: 0, state: "hold", paused: null },
 			["done:Done", "done:Done", "done:Done", "now:Waiting on what it needs first"],
 		],
 		[

@@ -33,12 +33,10 @@ import {
 export interface WorkflowActionsDeps {
 	readonly editDocument: EditDocumentRunFn;
 	readonly searchDocuments: SearchDocumentsRunFn;
-	/** How many unfinished tasks are going through this workflow; removing a step would renumber theirs. */
-	readonly unfinishedTasksIn: (
-		ctx: ActionContext,
-		teamId: string,
+	readonly hasUnfinishedWorkflowTasks: (
+		exec: WriteExecutor,
 		workflowId: string,
-	) => Promise<number>;
+	) => Promise<boolean>;
 	readonly onPluginPartEdited: (
 		exec: WriteExecutor,
 		kind: "agent" | "workflow",
@@ -354,14 +352,16 @@ async function editWorkflowRun(
 		if (change.steps !== undefined) {
 			const stepErr = await stepsProblem(ctx, change.steps);
 			if (stepErr) return stepErr;
-			const before = toView(existing).steps.length;
-			if (
-				change.steps.length < before &&
-				(await deps.unfinishedTasksIn(ctx, existing.teamId, existing.id)) > 0
-			)
+			// A running task holds a step number: removing a step or flipping work and review under it
+			// would move it to a different step.
+			const before = toView(existing).steps;
+			const reshaped =
+				change.steps.length < before.length ||
+				before.some((s, i) => Boolean(s.review) !== Boolean(change.steps?.[i]?.review));
+			if (reshaped && (await deps.hasUnfinishedWorkflowTasks(ctx.db, existing.id)))
 				return problem(
 					"workflow_in_use",
-					"Tasks are going through this workflow. Finish or stop them before removing a step.",
+					"Tasks are still going through this workflow. Finish them before removing a step or changing whether a step reviews.",
 					"steps",
 				);
 		}
@@ -419,6 +419,12 @@ async function editWorkflowRun(
 		if (!(await actorInTeam(ctx, existing.teamId))) {
 			return problem("forbidden", "You are not in this team.", "remove");
 		}
+		if (await deps.hasUnfinishedWorkflowTasks(ctx.db, removeId))
+			return problem(
+				"workflow_in_use",
+				"Tasks are still going through this workflow. Finish them before removing it.",
+				"remove",
+			);
 		await deleteWorkflow(ctx.db, removeId);
 	}
 

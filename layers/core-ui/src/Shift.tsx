@@ -301,6 +301,11 @@ function TaskScreen({
 								<>
 									<h2 className="tk-part-title">{sel.title}</h2>
 									<Stand tree={tree} n={sel} running={running} owner={owner} />
+									<TaskWorkflow
+										task={sel}
+										users={users.data ?? []}
+										onStart={(workflowId) => void startWorkflow(sel.id, workflowId)}
+									/>
 									<Description task={sel} />
 								</>
 							)}

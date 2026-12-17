@@ -194,6 +194,35 @@ describe("workflow steps", () => {
 		expect([refused.problems?.[0]?.code, allowed.ok]).toEqual(["workflow_in_use", true]);
 	});
 
+	for (const operation of ["remove a step", "make a work step review", "delete the workflow"]) {
+		test(`you can ${operation} after the task is killed`, async ({ db, app, asPerson }) => {
+			await seed(db);
+			await asPerson(PERSON);
+			const first = { who: { type: "agent", agentId: BUILDER } };
+			const task = await startOnTask(app, [first, { who: { type: "agent", agentId: DEPLOYER } }]);
+			const id = (await taskRow(db, task.id)).workflowId;
+			const edit =
+				operation === "remove a step"
+					? { change: [{ id, steps: [first] }] }
+					: operation === "make a work step review"
+						? {
+								change: [
+									{
+										id,
+										steps: [first, { who: { type: "agent", agentId: DEPLOYER }, review: true }],
+									},
+								],
+							}
+						: { remove: [id] };
+
+			const refused = await call(app, "edit_workflow", edit);
+			expect(refused.problems?.[0]?.code).toBe("workflow_in_use");
+			await act(app, "edit_task", { id: task.id, state: "killed" });
+			const allowed = await call(app, "edit_workflow", edit);
+			expect(allowed.ok).toBe(true);
+		});
+	}
+
 	test("two completions of the same task version dispatch the next step once", async ({
 		db,
 		app,

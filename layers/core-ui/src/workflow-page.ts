@@ -53,8 +53,10 @@ export function stepStates(
 	return steps.map((step, i) => {
 		if (task.state === "done" || i < at) return { state: "done", end: "Done" };
 		if (i > at) return { state: "later", end: "" };
-		if (task.state === "killed") return { state: "now", end: "Stopped here" };
-		if (task.paused === "hold") return { state: "now", end: "Waiting on what it needs first" };
+		if (task.state === "killed" || task.paused === "stopped")
+			return { state: "now", end: "Stopped here" };
+		if (task.paused === "hold") return { state: "now", end: "On hold" };
+		if (task.state === "hold") return { state: "now", end: "Waiting on what it needs first" };
 		const round = task.workflowRound + 1;
 		const rounds = step.rounds ?? DEFAULT_REVIEW_ROUNDS;
 		// At the cap the reviewer is no longer asked: a person decides (docs/objects/user.md#workflows).
