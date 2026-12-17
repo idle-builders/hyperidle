@@ -1,19 +1,7 @@
 /**
- * Test-only `RunOrchestrationPorts` builder for this package's own unit
- * tests. `sessionRequests` wires to REAL `@hyperidle/session-requests`
- * exports (same-layer, real target — Mechanism C exempts `__tests__/` from
- * source-import scanning, but these tests want REAL durable-write behavior
- * to assert against, not a stub). `sessionLifecycle.transitionAgentRunLifecycle`
- * calls the package's own real `transitionRun` — never a hand-rewritten
- * duplicate of its logic — so a field this Service's real composition drops
- * (the composition once silently dropped `errorMessage` for months) fails
- * here too, instead of a parallel reimplementation quietly forwarding it
- * while production doesn't.
- * `sessionProvisioner`/`crashSession`/`requestAgentTermination`/
- * `recoverRequestedTerminations` are `vi.fn()` stubs — overridden per test
- * where behavior matters (matching the pre-move tests' own
- * `vi.mock("../session-provisioning.js")` stand-in for the same harness-
- * execution edge).
+ * RuntimePorts builder for run-orchestration unit tests.
+ * sessionRequests and sessionLifecycle wire to real implementations so
+ * durable-write assertions mean something; sessionProvisioner is vi.fn().
  */
 import type { AgentSessionRequest } from "@hyperidle/runner-db";
 import {

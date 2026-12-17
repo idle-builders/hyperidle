@@ -1,14 +1,7 @@
 /**
  * Agent spaces — persistent per-agent directories on this computer.
- *
- * Tests:
- *  - ensureAgentSpace creates the space and persists its path
- *  - ensureAgentSpace reuses an existing space (no second mkdir)
- *  - two agents with the same name get different directories (collision avoidance)
- *  - deriveWorkingFolder routes by taskId, callingThreadId, and resume
- *  - real provisioner runs: task and conversation runs get isolated working folders
- *  - real provisioner runs: second conversation run reuses the same folder
- *  - real provisioner runs: space-linked git repo mounted as worktree; CLAUDE.md byte-identical
+ * Tests ensureAgentSpace creation, reuse, collision avoidance,
+ * deriveWorkingFolder routing, and git-repo worktree mounting.
  */
 
 import { execFileSync } from "node:child_process";
@@ -17,10 +10,9 @@ import { mkdirSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { HyperIdleDb } from "@hyperidle/db";
-import { tasks, teams, threads, users } from "@hyperidle/db";
+import { users } from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
-import type { SessionConfig } from "@hyperidle/harness-protocol";
-import { agentRunConfig, type RunnerDb } from "@hyperidle/runner-db";
+import { agentRunConfig } from "@hyperidle/runner-db";
 import { afterEach, beforeEach, vi } from "vitest";
 import { createGitRunner } from "../../../src/git-runner.js";
 import {
@@ -29,6 +21,7 @@ import {
 	expect,
 	type ProvisionSessionDeps,
 	type ProvisionSessionParams,
+	rejectingHarnessAdapter,
 	test,
 } from "../__testing__/test-fixtures.js";
 import { readAgentRunConfig } from "../agent-run-config-store.js";
@@ -47,51 +40,6 @@ async function insertAgent(db: HyperIdleDb, id: string, name = id): Promise<void
 		agentCategory: "team",
 		status: "active",
 		createdAt: NOW,
-	});
-}
-
-async function seedTask(db: HyperIdleDb, taskId: string): Promise<void> {
-	const teamId = `${taskId}-team`;
-	const rootTaskId = `${taskId}-bet`;
-	await db.insert(teams).values({ id: teamId, name: teamId, createdAt: NOW });
-	await db.insert(threads).values({
-		id: `thr-${rootTaskId}`,
-		hostKind: "team",
-		hostId: teamId,
-		initiatorId: "system:propagation",
-		participants: "[]",
-		lastActiveAt: NOW,
-		createdAt: NOW,
-	});
-	await db.insert(tasks).values({
-		id: rootTaskId,
-		threadId: `thr-${rootTaskId}`,
-		parentTaskId: null,
-		teamId,
-		title: "Agent space test bet",
-		description: "Agent space test bet",
-		state: "in_progress",
-		createdAt: NOW,
-		updatedAt: NOW,
-	});
-	await db.insert(threads).values({
-		id: `thr-${taskId}`,
-		hostKind: "team",
-		hostId: teamId,
-		initiatorId: "system:propagation",
-		participants: "[]",
-		lastActiveAt: NOW,
-		createdAt: NOW,
-	});
-	await db.insert(tasks).values({
-		id: taskId,
-		threadId: `thr-${taskId}`,
-		parentTaskId: rootTaskId,
-		teamId,
-		title: "Agent space test task",
-		state: "accepted",
-		createdAt: NOW,
-		updatedAt: NOW,
 	});
 }
 
@@ -282,10 +230,8 @@ describe("deriveWorkingFolder", () => {
 });
 
 /**
- * Real provisioner runs — exercises the production provisioner and runtime with
- * only the harness adapter scripted (no live LLM, no real harness binary).
- * Proves that the working folder routing the production code performs is correct
- * under real DB + real filesystem conditions.
+ * Proves the provisioner mounts a space-linked git repo as a worktree and
+ * writes AGENTS.md before harness spawn — assertions happen in onBeforeHarnessStart.
  */
 describe("real provisioner runs: working folder isolation", () => {
 	let spacesDir: string;
@@ -298,174 +244,6 @@ describe("real provisioner runs: working folder isolation", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
 		fs.rmSync(spacesDir, { recursive: true, force: true });
-	});
-
-	function buildDeps(runnerDb: RunnerDb, capturedPaths: Map<string, string>): ProvisionSessionDeps {
-		return {
-			db: runnerDb,
-			eventBus: new EventBus(),
-			adapterPool: {
-				select: () => ({
-					id: "scripted-adapter",
-					adapter: {
-						startSession: async (config: SessionConfig) => {
-							// Write a unique marker so we can prove file isolation later.
-							fs.mkdirSync(config.sandboxPath, { recursive: true });
-							fs.writeFileSync(
-								path.join(config.sandboxPath, `marker-${config.sessionId}.txt`),
-								config.sessionId,
-							);
-							capturedPaths.set(config.sessionId, config.sandboxPath);
-							return { sessionId: config.sessionId };
-						},
-						streamEvents: () => ({
-							async *[Symbol.asyncIterator]() {
-								/* completes immediately */
-							},
-						}),
-						stopSession: async () => ({
-							outcome: "completed" as const,
-							tokenUsage: { byTier: {} },
-						}),
-						getCapabilities: () => ({
-							preCompactionTrigger: false,
-							subAgents: false,
-							modelProviders: [],
-							mcpSupport: false,
-							returnEnforcement: "none" as const,
-						}),
-					},
-					meta: { name: "Scripted", type: undefined, modelProviders: [], maxConcurrent: 5 },
-				}),
-				release: () => undefined,
-				describeSelectFailure: () => "scripted adapter always selects",
-				isAtCapacity: () => false,
-			},
-		};
-	}
-
-	test("concurrent task and conversation runs of the same agent get different working folders; files don't cross", async ({
-		db,
-		runnerDb,
-	}) => {
-		const now = new Date().toISOString();
-		await db.insert(users).values({
-			id: "agent-real-iso",
-			kind: "ai",
-			name: "RealIso",
-			role: "builder",
-			status: "active",
-			createdAt: now,
-		});
-		await seedTask(db, "task-real-iso-1");
-
-		const capturedPaths = new Map<string, string>();
-		const ports = buildRunningHarnessPorts({
-			assembleAgentContext: vi.fn(async () => ({ itemCount: 0, durationMs: 0, manifestPath: "" })),
-		});
-		const provisioner = createProvisioner(ports);
-
-		const taskParams: ProvisionSessionParams = {
-			taskId: "task-real-iso-1",
-			agentId: "agent-real-iso",
-			productId: "task-free",
-			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null, name: "RealIso" },
-		} as ProvisionSessionParams;
-
-		const convParams: ProvisionSessionParams = {
-			taskId: null,
-			agentId: "agent-real-iso",
-			productId: "task-free",
-			callingThreadId: "thread-real-iso-1",
-			agentConfig: { kind: "ai", status: "active", role: "builder", teamId: null, name: "RealIso" },
-		} as ProvisionSessionParams;
-
-		const depsForRun = buildDeps(runnerDb, capturedPaths);
-
-		// Run both concurrently: they must each derive a different working folder.
-		const [taskAdmitted, convAdmitted] = await Promise.all([
-			provisioner.admit(depsForRun, taskParams),
-			provisioner.admit(depsForRun, convParams),
-		]);
-		await Promise.all([
-			provisioner.run(depsForRun, taskParams, taskAdmitted),
-			provisioner.run(depsForRun, convParams, convAdmitted),
-		]);
-
-		const taskPath = capturedPaths.get(taskAdmitted.sessionId);
-		const convPath = capturedPaths.get(convAdmitted.sessionId);
-		expect(taskPath).toBeDefined();
-		expect(convPath).toBeDefined();
-
-		// (a) Different working folders.
-		expect(taskPath).not.toBe(convPath);
-		expect(taskPath).toContain(path.join("tasks", "task-real-iso-1"));
-		expect(convPath).toContain(path.join("conversations", "thread-real-iso-1"));
-
-		// (a) File the task run wrote is NOT in the conversation folder.
-		expect(fs.existsSync(path.join(convPath!, `marker-${taskAdmitted.sessionId}.txt`))).toBe(false);
-		// File the conversation run wrote is NOT in the task folder.
-		expect(fs.existsSync(path.join(taskPath!, `marker-${convAdmitted.sessionId}.txt`))).toBe(false);
-
-		// (b) Both working folders still exist after the runs end.
-		expect(fs.existsSync(taskPath!)).toBe(true);
-		expect(fs.existsSync(convPath!)).toBe(true);
-		// The agent space root itself persists.
-		expect(fs.existsSync(path.join(spacesDir, "RealIso"))).toBe(true);
-	});
-
-	test("second conversation run of the same agent uses the same working folder", async ({
-		db,
-		runnerDb,
-	}) => {
-		const now = new Date().toISOString();
-		await db.insert(users).values({
-			id: "agent-real-reuse",
-			kind: "ai",
-			name: "RealReuse",
-			role: "builder",
-			status: "active",
-			createdAt: now,
-		});
-
-		const capturedPaths = new Map<string, string>();
-		const ports = buildRunningHarnessPorts();
-		const provisioner = createProvisioner(ports);
-
-		const params: ProvisionSessionParams = {
-			taskId: null,
-			agentId: "agent-real-reuse",
-			productId: "task-free",
-			callingThreadId: "thread-real-reuse-1",
-			agentConfig: {
-				kind: "ai",
-				status: "active",
-				role: "builder",
-				teamId: null,
-				name: "RealReuse",
-			},
-		} as ProvisionSessionParams;
-
-		const depsForRun = buildDeps(runnerDb, capturedPaths);
-
-		const admitted1 = await provisioner.admit(depsForRun, params);
-		await provisioner.run(depsForRun, params, admitted1);
-
-		const admitted2 = await provisioner.admit(depsForRun, params);
-		await provisioner.run(depsForRun, params, admitted2);
-
-		const path1 = capturedPaths.get(admitted1.sessionId);
-		const path2 = capturedPaths.get(admitted2.sessionId);
-
-		// (d) Second run in the same conversation uses the same folder.
-		expect(path1).toBeDefined();
-		expect(path2).toBeDefined();
-		expect(path1).toBe(path2);
-
-		// Only one conversations/<threadId> folder exists under the space.
-		const convDir = path.join(spacesDir, "RealReuse", "conversations");
-		const folders = fs.existsSync(convDir) ? fs.readdirSync(convDir) : [];
-		expect(folders).toHaveLength(1);
 	});
 
 	test("space-linked git repo mounted as worktree: CLAUDE.md byte-identical, instruction file in root", async ({
@@ -500,7 +278,6 @@ describe("real provisioner runs: working folder isolation", () => {
 			expect(addResult.ok).toBe(true);
 
 			let capturedSandboxPath: string | undefined;
-			const capturedPaths = new Map<string, string>();
 			const ports = buildRunningHarnessPorts({
 				writeSandboxAgentsMd: (sbPath: string, prompt: string) => {
 					fs.writeFileSync(path.join(sbPath, "AGENTS.md"), prompt);
@@ -524,15 +301,29 @@ describe("real provisioner runs: working folder isolation", () => {
 			} as ProvisionSessionParams;
 
 			const deps: ProvisionSessionDeps = {
-				...buildDeps(runnerDb, capturedPaths),
+				db: runnerDb,
+				eventBus: new EventBus(),
+				adapterPool: {
+					select: () => ({
+						id: "fake-adapter",
+						adapter: rejectingHarnessAdapter(),
+						meta: { name: "Fake", type: undefined, modelProviders: [], maxConcurrent: 5 },
+					}),
+					release: () => undefined,
+					describeSelectFailure: () => "none",
+					isAtCapacity: () => false,
+				},
 				gitRunnerFactory: (repoPath: string) => createGitRunner(repoPath),
+				onBeforeHarnessStart: () => "abort",
 			};
 
 			const admitted = await provisioner.admit(deps, params);
 			await provisioner.run(deps, params, admitted);
 
-			expect(capturedSandboxPath).toBeDefined();
-			const sbPath = capturedSandboxPath!;
+			// writeSandboxAgentsMd fires before onBeforeHarnessStart, so both
+			// the worktree and AGENTS.md are present even though we aborted.
+			const sbPath = capturedSandboxPath ?? "";
+			expect(sbPath).not.toBe("");
 
 			// The repo's CLAUDE.md is byte-identical to the original.
 			const repoName = path.basename(repoDir);

@@ -39,3 +39,7 @@ You can also [open an issue directly](https://github.com/idle-builders/hyperidle
 - [`CLAUDE.md`](CLAUDE.md) — rules for working in this repo
 - [`ETHOS.md`](ETHOS.md) — builder philosophy
 - [`docs/guides/developer/`](docs/guides/developer/index.md) — getting started, commands, testing, linting
+
+## License
+
+Apache 2.0 — see [LICENSE](LICENSE).

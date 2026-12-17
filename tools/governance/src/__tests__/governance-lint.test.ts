@@ -96,7 +96,7 @@ describe("classifyFile — the settled production/development rule", () => {
 	});
 });
 
-describe("step 2 — classification by ROLE ROOT", () => {
+describe("classification by ROLE ROOT", () => {
 	it("keeps the production and development roots disjoint and non-empty", () => {
 		expect(PRODUCTION_ROOTS.length).toBeGreaterThan(0);
 		expect(DEVELOPMENT_ROOTS.length).toBeGreaterThan(0);

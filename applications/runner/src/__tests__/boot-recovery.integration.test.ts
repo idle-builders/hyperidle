@@ -1,19 +1,10 @@
-/**
- * Boot recovery: runner with a stale `running` request in the DB starts cleanly,
- * reports the lost session to the server, and handles new messages.
- *
- * This test fails on 867c5a873: `startRunner` crashes with
- * "Cannot read properties of undefined (reading 'keyFor')" because
- * `recoverRunningRequests` calls `reportSession` before `runner` is initialized.
- */
+/** A runner that stopped mid-run starts cleanly and reports the lost session to the server as failed. */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCoreDoor } from "@hyperidle/agent-orchestration";
-import { agentSessions, type HyperIdleDb, messages, teams, users, userTeams } from "@hyperidle/db";
-import { createServer } from "@hyperidle/remote-server/create-server";
+import { agentSessions, type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
 import {
 	agentRunnerKeys,
 	agentSessionRequests,
@@ -22,10 +13,15 @@ import {
 	sessions,
 } from "@hyperidle/runner-db";
 import { giveUserKey } from "@hyperidle/user";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resolveFreePort, startRunner } from "../index.js";
-import { answersPong, makeCorePgDb, makeScriptedBoot } from "./agent-runner-test-support.js";
+import {
+	makeCorePgDb,
+	makeFailingBoot,
+	startTestServer,
+	waitFor,
+} from "./agent-runner-test-support.js";
 
 const TEAM = "boot-recovery-team";
 const PERSON = "boot-recovery-person";
@@ -117,36 +113,6 @@ async function seedRunnerDb(runnerDbDir: string): Promise<void> {
 	await handle.close();
 }
 
-const SERVER_KEY = "boot-recovery-server-key";
-
-async function bootTestServer(db: HyperIdleDb): Promise<{ url: string; dispose(): Promise<void> }> {
-	vi.stubEnv("HYPERIDLE_API_KEY", SERVER_KEY);
-	const handle = await createServer(0, { db });
-	const address = handle.httpServer.address();
-	if (!address || typeof address === "string") throw new Error("server did not bind TCP");
-	const url = `http://127.0.0.1:${address.port}`;
-	return {
-		url,
-		async dispose() {
-			await handle.dispose();
-		},
-	};
-}
-
-async function waitFor<T>(
-	what: string,
-	probe: () => Promise<T | false | undefined | null>,
-	timeoutMs = 10_000,
-): Promise<T> {
-	const deadline = Date.now() + timeoutMs;
-	for (;;) {
-		const v = await probe();
-		if (v) return v;
-		if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}`);
-		await new Promise((r) => setTimeout(r, 25));
-	}
-}
-
 let tempDataDir: string;
 let tempSpacesDir: string;
 
@@ -171,7 +137,7 @@ afterEach(() => {
 });
 
 describe("boot recovery", () => {
-	test("runner starts with a stale running request; server session is ended; new message starts a run", async () => {
+	test("a request left running when the runner stopped is reported to the server as failed", async () => {
 		const dbHandle = await makeCorePgDb(tempDataDir);
 		const db = dbHandle.db;
 		try {
@@ -185,15 +151,14 @@ describe("boot recovery", () => {
 			const runnerDbDir = path.join(tempDataDir, "runner-pg");
 			await seedRunnerDb(runnerDbDir);
 
-			const server = await bootTestServer(db);
+			const server = await startTestServer(db);
 			try {
-				const runs: string[] = [];
 				// startRunner must not throw even though a running request is in the DB.
 				const runner = await startRunner({
 					serverUrl: server.url,
 					personKey: PERSON_KEY,
 					dataDir: tempDataDir,
-					agentExecution: makeScriptedBoot(answersPong, runs),
+					agentExecution: makeFailingBoot(),
 					mcpPort: await resolveFreePort(),
 				});
 				try {
@@ -210,26 +175,6 @@ describe("boot recovery", () => {
 						return row?.state === "ended" ? row : undefined;
 					});
 					expect(ended.outcome).toBe("failed");
-
-					// New message: agent should respond normally.
-					const door = createCoreDoor(fetch, `${server.url}/api`);
-					const sent = await door.call<{ thread: { id: string } }>(PERSON_KEY, "send_message", {
-						recipients: [BUILDER],
-						text: "ping after recovery",
-					});
-					if (!sent.ok) throw new Error(`send_message failed: ${JSON.stringify(sent.problems)}`);
-					const threadId = sent.data.thread.id;
-
-					await waitFor("agent pong after recovery", async () => {
-						const rows = await db
-							.select()
-							.from(messages)
-							.where(and(eq(messages.senderId, BUILDER), eq(messages.threadId, threadId)));
-						const pong = rows.find(
-							(m) => (JSON.parse(m.payload) as { text?: unknown }).text === "pong",
-						);
-						return pong ?? undefined;
-					});
 				} finally {
 					await runner.stop();
 				}

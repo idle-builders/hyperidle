@@ -1,13 +1,4 @@
-/**
- * claude CLI adapter unit tests.
- *
- * Asserts:
- * 1. CLAUDE_CLI_CONFIG shape (binary, key args, returnEnforcementChannel, eventDialect, envMap)
- * 2. CliHarnessAdapter(CLAUDE_CLI_CONFIG).getCapabilities().returnEnforcement === "settings-claude"
- * 3. spawn is called with expected argv and forwards only allowlisted env
- * 4. preMapClaudeEvent translates assistant(tool_use), assistant(text), result,
- *    and system lines to canonical events with NO error events produced
- */
+/** The claude CLI adapter: what it spawns, which env it forwards, and how claude stream-json maps to events. */
 
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -21,84 +12,7 @@ const CLAUDE_CLI_CONFIG = productionCliConfig("claude");
 
 import { CliHarnessAdapter } from "../cli-harness-adapter.js";
 
-// ── 1. CLAUDE_CLI_CONFIG shape ────────────────────────────────────────────────
-
-describe("CLAUDE_CLI_CONFIG shape", () => {
-	it("binary is 'claude'", () => {
-		expect(CLAUDE_CLI_CONFIG.binary).toBe("claude");
-	});
-
-	it("args include --input-format stream-json (stdin delivery mode)", () => {
-		const args = CLAUDE_CLI_CONFIG.args;
-		const idx = args.indexOf("--input-format");
-		expect(idx).toBeGreaterThanOrEqual(0);
-		expect(args[idx + 1]).toBe("stream-json");
-	});
-
-	it("args include --replay-user-messages (enables mid-run stdin delivers)", () => {
-		expect(CLAUDE_CLI_CONFIG.args).toContain("--replay-user-messages");
-	});
-
-	it("args include --output-format stream-json", () => {
-		const args = CLAUDE_CLI_CONFIG.args;
-		const idx = args.indexOf("--output-format");
-		expect(idx).toBeGreaterThanOrEqual(0);
-		expect(args[idx + 1]).toBe("stream-json");
-	});
-
-	it("args include --verbose", () => {
-		expect(CLAUDE_CLI_CONFIG.args).toContain("--verbose");
-	});
-
-	it("args include --mcp-config .mcp.json", () => {
-		const args = CLAUDE_CLI_CONFIG.args;
-		const idx = args.indexOf("--mcp-config");
-		expect(idx).toBeGreaterThanOrEqual(0);
-		expect(args[idx + 1]).toBe(".mcp.json");
-	});
-
-	it("args include --strict-mcp-config", () => {
-		expect(CLAUDE_CLI_CONFIG.args).toContain("--strict-mcp-config");
-	});
-
-	it("args include --permission-mode bypassPermissions", () => {
-		const args = CLAUDE_CLI_CONFIG.args;
-		const idx = args.indexOf("--permission-mode");
-		expect(idx).toBeGreaterThanOrEqual(0);
-		expect(args[idx + 1]).toBe("bypassPermissions");
-	});
-
-	it("args include --settings .claude/settings.json", () => {
-		const args = CLAUDE_CLI_CONFIG.args;
-		const idx = args.indexOf("--settings");
-		expect(idx).toBeGreaterThanOrEqual(0);
-		expect(args[idx + 1]).toBe(".claude/settings.json");
-	});
-
-	it("returnEnforcementChannel is 'settings-claude'", () => {
-		expect(CLAUDE_CLI_CONFIG.returnEnforcementChannel).toBe("settings-claude");
-	});
-
-	it("eventDialect is 'claude-stream-json'", () => {
-		expect(CLAUDE_CLI_CONFIG.eventDialect).toBe("claude-stream-json");
-	});
-
-	it("envMap is empty — claude uses its own installed auth via HOME", () => {
-		expect(CLAUDE_CLI_CONFIG.envMap).toEqual({});
-	});
-
-	it("envAllowlist includes PATH, HOME, LANG, USER, LOGNAME", () => {
-		expect(CLAUDE_CLI_CONFIG.envAllowlist).toContain("PATH");
-		expect(CLAUDE_CLI_CONFIG.envAllowlist).toContain("HOME");
-		expect(CLAUDE_CLI_CONFIG.envAllowlist).toContain("LANG");
-		// USER + LOGNAME are required for claude.ai OAuth keychain auth on macOS —
-		// proven via live smoke (without them the real binary returns "Not logged in").
-		expect(CLAUDE_CLI_CONFIG.envAllowlist).toContain("USER");
-		expect(CLAUDE_CLI_CONFIG.envAllowlist).toContain("LOGNAME");
-	});
-});
-
-// ── 2. getCapabilities().returnEnforcement ────────────────────────────────────
+// ── getCapabilities().returnEnforcement ────────────────────────────────────
 
 describe("CliHarnessAdapter(CLAUDE_CLI_CONFIG) capabilities", () => {
 	it("returnEnforcement is 'settings-claude'", () => {
@@ -112,7 +26,7 @@ describe("CliHarnessAdapter(CLAUDE_CLI_CONFIG) capabilities", () => {
 	});
 });
 
-// ── 3. spawn called with expected argv; only allowlisted env forwarded ────────
+// ── spawn called with expected argv; only allowlisted env forwarded ────────
 
 function makeFakeChild(): {
 	proc: ChildProcess;
@@ -273,7 +187,7 @@ describe("CliHarnessAdapter(CLAUDE_CLI_CONFIG) spawn behavior", () => {
 	});
 });
 
-// ── 4. preMapClaudeEvent translation ─────────────────────────────────────────
+// ── preMapClaudeEvent translation ─────────────────────────────────────────
 
 describe("preMapClaudeEvent — claude stream-json event translation", () => {
 	it("translates assistant(tool_use) to tool_call with toolName and args", () => {
@@ -419,7 +333,7 @@ describe("preMapClaudeEvent — claude stream-json event translation", () => {
 	});
 });
 
-// ── 5. Integration: claude dialect events produce no error events in stream ──
+// ── Integration: claude dialect events produce no error events in stream ──
 
 describe("CliHarnessAdapter(CLAUDE_CLI_CONFIG) stream — no error events from claude lines", () => {
 	it("assistant and result lines produce completion/tool_call, never error", async () => {

@@ -1,6 +1,7 @@
 {
 	"name": "@hyperidle/remote-server",
 	"version": "0.0.1",
+	"license": "Apache-2.0",
 	"private": true,
 	"type": "module",
 	"main": "src/index.ts",
@@ -26,7 +27,6 @@
 	"devDependencies": {
 		"@types/node": "^24",
 		"@types/ws": "^8.18.1",
-		"drizzle-orm": "^0.45.2",
 		"vitest": "^4.1.9"
 	}
 }

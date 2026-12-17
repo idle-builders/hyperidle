@@ -1,23 +1,4 @@
-/**
- * Unit tests for the return_status bridge tool.
- *
- * The tool is a ToolDefinition injected into the per-session registry via
- * buildToolRegistry's extraTools option. It reads ctx.sessionId → enforcement
- * registry → { returned, exempt, forceCount, budgetLeft, forceMessage }.
- *
- * Key semantics:
- *   - returned=true OR exempt=true OR budgetLeft=0 → forceMessage: null (allow end)
- *   - returned=false AND !exempt AND budgetLeft>0 → forceMessage = FORCE_RETURN_MESSAGE
- *   - calling the tool with forceMessage!==null increments forceCount in registry
- *
- * WARN-F1: the tool handler must call shouldForceReturn(gate, forceCount) — the
- * shared adjudication function — so the closed return set stays HyperIdle-owned.
- *
- * Tests FAIL (red) until:
- *   - packages/server/src/tools/return-status-tool.ts is created (green phase Task 3)
- *   - return-enforcement-registry.ts is created (Task 2)
- *   - buildToolRegistry gains extraTools option (Task 3 wiring)
- */
+/** The return_status tool tells a run whether it may end, and counts each time it pushes the run to return. */
 
 import { FORCE_RETURN_MESSAGE, MAX_FORCE_RETURNS } from "@hyperidle/harness-protocol";
 import { createReturnEnforcement } from "@hyperidle/harness-registry";
@@ -46,7 +27,6 @@ describe("return_status tool", () => {
 	// ── Tool definition structure ─────────────────────────────────────────
 
 	it("tool has name 'return_status'", () => {
-		// FAILS red: returnStatusTool does not exist
 		expect(returnStatusTool.name).toBe("return_status");
 	});
 
@@ -69,7 +49,6 @@ describe("return_status tool", () => {
 		registry.register(sessionId, { gate, forceCount: 0, exempt: false });
 
 		// Wire the tool to use this registry instance.
-		// FAILS red: returnStatusTool does not exist / registry not wired yet.
 		const result = await returnStatusTool.handler({}, makeCtx(sessionId), registry);
 
 		if (!result.success) throw new Error("expected a successful return-status result");
@@ -200,7 +179,7 @@ describe("return_status tool", () => {
 	// output merges into the built registry) without a harness-registry
 	// import. This file keeps every assertion about the tool's own behavior.
 
-	// ── AU27 Increment 3 (Decision 3): requiredReturnActions-aware self-check ──
+	// ── requiredReturnActions-aware self-check ──
 
 	describe("requiredReturnActions narrows the self-check", () => {
 		it("forceMessage names 'reply' (not the trio) when the registered entry requires ['reply']", async () => {

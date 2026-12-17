@@ -1,13 +1,6 @@
 /**
- * `HARNESS_TYPES` is only useful if it names the types adapters actually
- * register under. Selection compares the string for exact equality, so a
- * vocabulary that has drifted from the registration side is worse than none:
- * it makes an unrunnable value look sanctioned.
- *
- * The demo world pinned its builder agent to `"claude"` while the adapter
- * registered as `"claude-code"`. That agent could never be selected, every one
- * of its runs failed, and nothing on the path — seed, column, port, or pool —
- * was typed tightly enough to notice. These tests hold the two sides together.
+ * HARNESS_TYPES must name the types adapters actually register under: selection compares the
+ * string exactly, so a drifted vocabulary makes an unrunnable value look valid.
  */
 
 import { HARNESS_TYPES, type HarnessType } from "@hyperidle/domain-model";

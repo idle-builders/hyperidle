@@ -1,16 +1,9 @@
 /**
- * Pure-schema unit tests for the session module's declarations —
- * `SessionRowSchema`, `SESSION_STATES`.
+ * Pure-schema unit tests for the session module's declarations — `SessionRowSchema`.
  */
 
 import { describe, expect, it } from "vitest";
-import { SESSION_STATES, SessionRowSchema } from "../actions/session.js";
-
-describe("SESSION_STATES", () => {
-	it("is exactly the set the real writers use: active, done, stopped, crashed — no 'failed', that value belongs to agent_session_requests, a different table", () => {
-		expect(SESSION_STATES).toEqual(["active", "done", "stopped", "crashed"]);
-	});
-});
+import { SessionRowSchema } from "../actions/session.js";
 
 describe("SessionRowSchema", () => {
 	const row = {

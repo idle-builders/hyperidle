@@ -56,7 +56,7 @@ describe("harness capability descriptor builders", () => {
 	});
 
 	it("uses discovery state for missing families instead of inventing readiness", () => {
-		// AC4: auth-status-only probe (no sessionProbe) — fileEditing/toolUse stay false
+		// auth-status-only probe (no sessionProbe) — fileEditing/toolUse stay false
 		// even when runtime is declared with true values, because sessionProbe.ok is absent.
 		const discoveries: Record<string, HarnessDiscoveryInput> = {
 			codex: {

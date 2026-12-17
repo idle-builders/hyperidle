@@ -26,7 +26,7 @@ There is one organisation, and nothing names it. A team is a group inside it —
 - `search_users({ teamId })` lists people and named agents on the team. Pass `runs: true` to include runs, or look up a run by ID. Runs appear in their threads and on a task’s **Runs** list.
 - Storage: `teams` (`id`, `name`, `createdAt`, never deleted) and `user_teams` (`user_id`, `team_id`).
 
-**Everyone reads every team's knowledge.** Conversations and documents are shown across all teams. A team-scoped document sits in that team's space, and goes into the context of that team's agents; it never limits who can read it.
+**People can read team-scoped documents from any team.** Conversations are also shown across teams. A run loads shared documents from factory scope and from its own team, if it has one. Documents with a discipline load only for runs with that discipline.
 
 Team scope applies to documents (their space) and task assignment.
 
