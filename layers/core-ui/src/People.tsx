@@ -50,6 +50,7 @@ import { StartDialog, UserDialog } from "./Setup";
 import { age, initials, shortName, teamsOf } from "./sidebar-lists";
 import { useNow } from "./Thread";
 import { useAction } from "./useAction";
+import { TeamWorkflows } from "./Workflows";
 
 /**
  * PEOPLE — agents and people are the same kind of user, so they share one page. The page is that
@@ -295,6 +296,7 @@ export function TeamScreen({ name }: { name: string }): React.ReactElement {
 						{team && agents === 0 && (
 							<p className="crew-empty">No agents yet — type @claude in any conversation</p>
 						)}
+						{team && <TeamWorkflows teamId={team.id} you={you} users={everyone} />}
 						<div className="crew-add">
 							<button type="button" className="btn" onClick={() => setAdding(true)}>
 								Add someone to {name}

@@ -18,6 +18,23 @@ The box on the right holds the team's **plugins**.
 
 ---
 
+## Workflows
+
+A workflow is a team's repeatable way of getting work done: a stack of steps, each with who does it and what they do. The team page lists the team's workflows, each with its steps in one line and what starts it.
+
+**Add a workflow** makes one with a single Claude step and opens it. **or start from an example** offers a few ready ones: *Ship a change* (Claude builds, Codex reviews, you look at the result), *Upgrade dependencies every Monday* (Codex), and *Codex reviews Claude*.
+
+On a workflow's page:
+
+- Click the name to rename it.
+- **Change** next to *Starts …* picks what starts it: **By hand** on a task you pick, **At a time** (every day, week or month), or **When something happens** in the team. A time or a happening makes a new task each time and puts it through the steps.
+- Click a step to change it, or **Add a step**. A step's **Who** is Claude, Codex, one of the team's agents, or one of its people. **Does** is what that step does, in a line. **Reviews the work above** makes it a review: it approves the work or sends it back to the work step above it. After five send-backs, the app asks the task starter or another person to decide. For Claude, Codex or an agent reviewer, you can change that limit. A person only reviews, and the first step always works. The end of a review row says where it goes back to. While a task is still going through the workflow, you cannot remove a step, turn a step into a review or back, or remove the workflow.
+- **Pause it** stops it starting on its own; **Remove this workflow** deletes it once no unfinished tasks are going through it.
+
+To put a task through a workflow by hand, open the task and press **Put it through a workflow**. See [the task page](./work.md#the-task-page) for how a task shows its steps. How a workflow moves a task from step to step: [Workflows](../../objects/user.md#workflows).
+
+---
+
 ## Plugins
 
 A plugin is a ready-made pack of agents, skills, reasons to start, and services. What it adds are ordinary agents and documents, yours to change. Plugins live in the team page's box; there is no store.
