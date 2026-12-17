@@ -369,19 +369,28 @@ describe("workflow steps", () => {
 		]);
 		const made = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
 		const blocker = (made.task as { id: string }).id;
-		await asPerson(BUILDER);
-		await act(app, "edit_task", { id: task.id, state: "in_progress" });
-		await act(app, "edit_task", { id: task.id, dependencies: [blocker] });
+		// The dependency arrives while the task waits on its review, as it can in real use.
 		const card = await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(PERSON);
+		await act(app, "edit_task", { id: task.id, dependencies: [blocker] });
+		expect((await taskRow(db, task.id)).state).toBe("review");
 		await verdict(app, asPerson, REVIEWER, task.threadId, card, "approve");
 		const held = await taskRow(db, task.id);
 		expect([held.ownerAgentId, held.state, held.workflowStep]).toEqual([DEPLOYER, "hold", 2]);
+		const stops = await db.select().from(inbox).where(eq(inbox.userId, BUILDER));
+		expect(stops.map((d) => [d.reason, d.objectId])).toContainEqual(["task_stop", task.id]);
+		const before = await db.select().from(inbox).where(eq(inbox.userId, DEPLOYER));
+		expect(before.map((d) => [d.reason, d.objectId])).not.toContainEqual(["task_run", task.id]);
 
 		await asPerson(PERSON);
 		await act(app, "edit_task", { id: blocker, state: "done" });
 		await expect.poll(async () => (await taskRow(db, task.id)).state).toBe("accepted");
-		const deliveries = await db.select().from(inbox).where(eq(inbox.userId, DEPLOYER));
-		expect(deliveries.map((d) => [d.reason, d.objectId])).toContainEqual(["task_run", task.id]);
+		await expect
+			.poll(async () => {
+				const deliveries = await db.select().from(inbox).where(eq(inbox.userId, DEPLOYER));
+				return deliveries.map((d) => [d.reason, d.objectId]);
+			})
+			.toContainEqual(["task_run", task.id]);
 	});
 
 	test("a review that keeps sending back asks a person, who decides", async ({

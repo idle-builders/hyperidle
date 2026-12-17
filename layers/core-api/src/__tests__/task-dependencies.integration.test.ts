@@ -511,6 +511,23 @@ describe("task dependencies — the edit_task door, the guard, cycle rejection",
 	// regardless of how the task reached review state.
 	// ---------------------------------------------------------------------
 	describe("the review -> in_progress door is closed while a dependency is unfinished", () => {
+		test.for([
+			{ edit: { state: "hold" }, status: 422 },
+			{ edit: { state: "review", dependencies: ["review-dependency"] }, status: 200 },
+		] as const)(
+			"keeps a task in review after an outside edit ($edit)",
+			async ({ edit, status }, { db, app, asPerson }) => {
+				await seedTeam(db, "review-team", asPerson);
+				await insertTask(db, "review-dependency", "review-team", "proposed");
+				await insertTask(db, "review-task", "review-team", "review");
+
+				const result = await editTask(app, { id: "review-task", ...edit });
+				expect(result.status).toBe(status);
+				const [row] = await db.select().from(tasks).where(eq(tasks.id, "review-task"));
+				expect(row?.state).toBe("review");
+			},
+		);
+
 		test("review -> in_progress is refused, dependency still unfinished", async ({
 			db,
 			app,
