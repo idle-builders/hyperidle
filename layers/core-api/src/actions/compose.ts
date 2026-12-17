@@ -175,6 +175,7 @@ function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
 	moveTaskToReview: ThreadActionsDeps["moveTaskToReview"],
+	withdrawReview: ThreadActionsDeps["withdrawReview"],
 	settleTaskAfterVerdict: SettleTaskAfterVerdict,
 	stepDeps: WorkflowStepsDeps,
 ): ThreadActionsDeps {
@@ -193,6 +194,7 @@ function buildThreadActionsDeps(
 		taskTitles: taskTitlesByThread,
 		inbox: { tellAgent: agentInbox(bindings.wsPush) },
 		moveTaskToReview,
+		withdrawReview,
 		settleTaskAfterVerdict,
 		agentMayDecide: (taskId, ctx) => agentMayDecide(ctx.db, ctx.eventBus, taskId, stepDeps),
 		...(bindings.wsPush ? { wsPush: bindings.wsPush } : {}),
@@ -269,6 +271,29 @@ function lazyMoveTaskToReview(
 		);
 		// non-ok silently ignored: task may already be in a terminal state
 		await askReviewer(ctx.db, ctx.eventBus, taskId, { id: reviewId, threadId }, stepDeps);
+	};
+}
+
+/** A card its task waited on became a plain message: the task goes back to work. */
+function lazyWithdrawReview(
+	getTaskActions: () => readonly Action[],
+): ThreadActionsDeps["withdrawReview"] {
+	return async (taskId, reviewId, ctx) => {
+		const taskActions = getTaskActions();
+		const opened = await runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task")(
+			ctx,
+			{ id: taskId },
+		);
+		const task = opened.ok ? opened.data.task : undefined;
+		if (task?.state !== "review" || task.reviewMessageId !== reviewId) return;
+		await runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task")(
+			{ ...ctx, internal: true },
+			{
+				id: taskId,
+				state: "in_progress",
+				...(task.workflowStep !== null ? { workflowStep: task.workflowStep } : {}),
+			},
+		);
 	};
 }
 
@@ -552,6 +577,7 @@ export function buildCoreActions(bindings: {
 			bindings,
 			searchDocuments,
 			moveTaskToReview,
+			lazyWithdrawReview(() => taskActionsForThread),
 			settleTaskAfterVerdict,
 			stepDeps,
 		),

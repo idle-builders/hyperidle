@@ -126,6 +126,8 @@ export interface ThreadActionsDeps {
 		threadId: string,
 		ctx: ActionContext,
 	) => Promise<void>;
+	/** A card turned back into a plain message: its task, if it waited on it, goes back to work. */
+	readonly withdrawReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>;
 	/** Settle the task a review belongs to once a person has decided it: approve closes it, reject sends it back to work. */
 	readonly settleTaskAfterVerdict: (
 		taskId: string,
@@ -1523,13 +1525,16 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		// the create (if any) and the resolve/reopen (if any).
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
-		// Only an open card can be waited on: editing a decided card leaves its task as it is.
-		if (
-			body.type === "review" &&
-			reviewTaskId !== null &&
-			(await store.findMessage(ctx.db, { id: messageId }))?.resolvedAt == null
-		) {
+		// A new card (or a message turned into one) is what its task waits on; editing a card leaves that as it is.
+		if (body.type === "review" && reviewTaskId !== null && existingMessageRow?.type !== "review") {
 			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
+		}
+		if (existingMessageRow?.type === "review" && body.type !== "review") {
+			const withdrawnTaskId = (JSON.parse(existingMessageRow.payload) as { taskId?: unknown })
+				.taskId;
+			if (typeof withdrawnTaskId === "string") {
+				await deps.withdrawReview(withdrawnTaskId, existingMessageRow.id, ctx);
+			}
 		}
 
 		// Every agent this message is for gets it in its inbox; its runner hands it to a live run in

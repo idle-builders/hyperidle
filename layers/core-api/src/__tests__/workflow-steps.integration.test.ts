@@ -639,6 +639,38 @@ describe("workflow steps", () => {
 		expect([row.ownerAgentId, row.state, row.workflowStep]).toEqual([BUILDER, "review", 1]);
 	});
 
+	test.for([
+		["fixing a typo in an older card keeps the newer one current", "review", 1],
+		["turning the current card into plain text puts the task back to work", "in_progress", 1],
+	] as const)("%s", async ([, state, step], { db, app, asPerson }) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+		]);
+		const older = await sendReview(app, asPerson, BUILDER, task);
+		const current = await sendReview(app, asPerson, BUILDER, task);
+		await asPerson(BUILDER);
+		await act(
+			app,
+			"send_message",
+			state === "review"
+				? {
+						threadId: task.threadId,
+						messageId: older,
+						review: { title: "Ready (typo fixed)", reasoning: ["Built it"], taskId: task.id },
+					}
+				: { threadId: task.threadId, messageId: current, text: "Never mind" },
+		);
+		const row = await taskRow(db, task.id);
+		expect([row.state, row.workflowStep, row.reviewMessageId]).toEqual([
+			state,
+			step,
+			state === "review" ? current : null,
+		]);
+	});
+
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
 		app,
