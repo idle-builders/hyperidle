@@ -1845,11 +1845,7 @@ async function runAdmittedSession(
 	}
 
 	// @lore: flush session notes before teardown — writeback runs async after dispose(); sync read ensures DB row is set before runtime.ts calls readSessionNotes
-	try {
-		await saveSessionNotesFile(db, sessionId, sandboxPath);
-	} catch {
-		// Not fatal — the async writeback is still the canonical path
-	}
+	await saveSessionNotesFile(db, sessionId, sandboxPath);
 
 	if (crashed) {
 		logger.error("Harness session crashed", {

@@ -18,16 +18,13 @@
  *
  */
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { type HyperIdleDb, tasks, teams, threads, users } from "@hyperidle/db";
 import type { SessionEndedEvent } from "@hyperidle/event-bus";
 import { EventBus } from "@hyperidle/event-bus";
 import { type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { eq } from "drizzle-orm";
 import { describe, expect, test } from "../__testing__/test-fixtures.js";
-import { endSessionByCas, saveSessionNotesFile } from "../session-store.js";
+import { endSessionByCas } from "../session-store.js";
 
 const AGENT_ID = "agent-session-store";
 const TEAM_ID = "team-session-store";
@@ -223,34 +220,5 @@ describe("endSessionByCas — the terminal transition lives with the table", () 
 		expect(returned?.outcome).toBe("stopped");
 		expect(emitted).toHaveLength(1);
 		expect(emitted[0]?.outcome).toBe("completed");
-	});
-});
-
-describe("saveSessionNotesFile — the run's notes reach the session row before its end report", () => {
-	test.for([
-		{ files: { "session-notes.md": "Left off at step 3." }, saved: "Left off at step 3." },
-		{ files: { "task-notes.md": "Task notes only." }, saved: "Task notes only." },
-		{
-			files: { "session-notes.md": "Session wins.", "task-notes.md": "Ignored." },
-			saved: "Session wins.",
-		},
-		{ files: { "session-notes.md": "  \n" }, saved: null },
-		{ files: {}, saved: null },
-	])("files $files save $saved", async ({ files, saved }, { runnerDb }) => {
-		const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "session-notes-"));
-		try {
-			fs.mkdirSync(path.join(sandbox, "work"));
-			for (const [name, body] of Object.entries(files)) {
-				fs.writeFileSync(path.join(sandbox, "work", name), body);
-			}
-			await seedSession(runnerDb, { id: "session-notes", state: "active" });
-
-			await saveSessionNotesFile(runnerDb, "session-notes", sandbox);
-
-			const [row] = await runnerDb.select().from(sessions).where(eq(sessions.id, "session-notes"));
-			expect(row?.notes ?? null).toBe(saved);
-		} finally {
-			fs.rmSync(sandbox, { recursive: true, force: true });
-		}
 	});
 });

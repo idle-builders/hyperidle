@@ -1,9 +1,7 @@
-/** Every retry of a run carries the first attempt's session, so all attempts report to one server session. */
-
 import { agentSessionRequests } from "@hyperidle/runner-db";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { expect, test } from "../__testing__/test-fixtures.js";
-import { requeueRun } from "../index.js";
+import { requeueRun } from "../service.js";
 
 test("each retry carries the first attempt's session id, not its own", async ({ runnerDb }) => {
 	const now = new Date().toISOString();
@@ -27,15 +25,24 @@ test("each retry carries the first attempt's session id, not its own", async ({ 
 	if (!first) throw new Error("seed failed");
 
 	const second = await requeueRun(runnerDb, first, { backoffMs: 0 });
-	await runnerDb
+	const [secondFailed] = await runnerDb
 		.update(agentSessionRequests)
 		.set({ status: "failed", sessionId: "session-attempt-2" })
-		.where(eq(agentSessionRequests.id, second.id));
-	const secondFailed = { ...second, status: "failed" as const, sessionId: "session-attempt-2" };
+		.where(eq(agentSessionRequests.id, second.id))
+		.returning();
+	if (!secondFailed) throw new Error("Second attempt update failed");
 	const third = await requeueRun(runnerDb, secondFailed, { backoffMs: 0 });
 
-	expect([second, third].map((r) => [r.attemptCount, r.serverSessionId])).toEqual([
-		[1, "session-attempt-1"],
-		[2, "session-attempt-1"],
+	const stored = await runnerDb
+		.select({
+			attemptCount: agentSessionRequests.attemptCount,
+			serverSessionId: agentSessionRequests.serverSessionId,
+		})
+		.from(agentSessionRequests)
+		.where(inArray(agentSessionRequests.id, [second.id, third.id]))
+		.orderBy(agentSessionRequests.attemptCount);
+	expect(stored).toEqual([
+		{ attemptCount: 1, serverSessionId: "session-attempt-1" },
+		{ attemptCount: 2, serverSessionId: "session-attempt-1" },
 	]);
 });

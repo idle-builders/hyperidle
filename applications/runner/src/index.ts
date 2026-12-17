@@ -516,18 +516,15 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	function retryPendingReports(): Promise<void> {
 		if (stopping) return Promise.resolve();
 		// A sweep can outlast the interval. Join it so only one writer acknowledges reports.
-		activeRetry ??= deliverPendingReports(
-			{
-				load: () => loadPendingReports(runnerDb),
-				keyFor: (agentId) => runner?.keyFor(agentId),
-				send: trySendReport,
-				remove: (sequence) => deletePendingReport(runnerDb, sequence),
-				recordFailure: (sequence, attemptCount) =>
-					recordPendingReportFailure(runnerDb, sequence, attemptCount),
-				stopping: () => stopping,
-			},
-			new Date().toISOString(),
-		)
+		activeRetry ??= deliverPendingReports({
+			load: () => loadPendingReports(runnerDb),
+			keyFor: (agentId) => runner?.keyFor(agentId),
+			send: trySendReport,
+			remove: (sequence) => deletePendingReport(runnerDb, sequence),
+			recordFailure: (sequence, attemptCount) =>
+				recordPendingReportFailure(runnerDb, sequence, attemptCount),
+			stopping: () => stopping,
+		})
 			.catch((err: unknown) => {
 				logger.error("could not retry session reports", {
 					error: err instanceof Error ? err.message : String(err),

@@ -128,7 +128,6 @@ export async function writeSessionNotes(
 	await db.update(sessions).set({ notes }).where(eq(sessions.id, sessionId));
 }
 
-/** Save the run's notes file from its sandbox (session notes first, else task notes); a blank file saves nothing. */
 export async function saveSessionNotesFile(
 	db: RunnerDb,
 	sessionId: string,
@@ -137,8 +136,12 @@ export async function saveSessionNotesFile(
 	for (const relPath of ["work/session-notes.md", "work/task-notes.md"]) {
 		const fullPath = path.join(sandboxPath, relPath);
 		if (!fs.existsSync(fullPath)) continue;
-		const body = fs.readFileSync(fullPath, "utf-8");
-		if (body.trim().length > 0) await writeSessionNotes(db, sessionId, body);
+		try {
+			const body = fs.readFileSync(fullPath, "utf-8");
+			if (body.trim().length > 0) await writeSessionNotes(db, sessionId, body);
+		} catch {
+			// The async writeback also saves notes.
+		}
 		return;
 	}
 }
