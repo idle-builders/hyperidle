@@ -6,6 +6,7 @@
 
 import type { InboxRowView, UserView } from "@hyperidle/domain-model";
 import type { HarnessAdapter } from "@hyperidle/harness-protocol";
+import { recordReviewSession } from "@hyperidle/run-orchestration";
 import { agentSessionRequests, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { sessionRunRegistry } from "@hyperidle/session-requests";
 import { eq } from "drizzle-orm";
@@ -426,4 +427,54 @@ test("a task handed away stops its run's held process", async ({ runnerDb, event
 	expect(aborts).toEqual(["return"]);
 	const [row] = await runnerDb.select().from(sessions).where(eq(sessions.id, "session-held"));
 	expect(row?.state).toBe("done");
+});
+
+test("an approval on a workflow task tells its worker the review that comes next", async ({
+	runnerDb,
+	eventBus,
+}) => {
+	await seedActiveSession(runnerDb, "session-asked");
+	await recordReviewSession(
+		runnerDb,
+		{ reviewMessageId: "review-msg-busycheck", sessionId: "session-asked" },
+		NOW,
+	);
+	const base = makeDoor({ workflowId: "wf-ship", close: () => undefined });
+	const door: CoreDoor = {
+		async call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+			if (action === "search_workflows") {
+				const steps = [
+					{ who: { type: "agent", agentId: AGENT_ID } },
+					{ who: { type: "program", program: "codex" }, review: true },
+					{ who: { type: "person", userId: "person-busycheck" }, review: true },
+				];
+				return { ok: true, data: [{ id: "wf-ship", name: "Ship a change", steps }] as O };
+			}
+			if (action === "search_users") return { ok: true, data: [{ name: "Tess" }] as O };
+			const answer = await base.call<O>(key, action, input);
+			if (action !== "open_task" || !answer.ok) return answer;
+			const view = answer.data as { task: Record<string, unknown> };
+			return {
+				ok: true,
+				data: {
+					...view,
+					task: { ...view.task, ownerAgentId: AGENT_ID, workflowStep: 2, workflowRound: 0 },
+				} as O,
+			};
+		},
+	};
+	const delivered: string[] = [];
+	const deliver = vi
+		.spyOn(sessionRunRegistry, "deliverToSession")
+		.mockImplementation(async (_sessionId, text) => {
+			delivered.push(text);
+			return "delivered";
+		});
+	try {
+		await actOnInboxRow({ db: runnerDb, eventBus, door }, makeAgent(), reviewAnsweredRow);
+	} finally {
+		deliver.mockRestore();
+	}
+	expect(delivered).toHaveLength(1);
+	expect(delivered[0]).toContain("send a review with send_message and wait: Tess reviews it next");
 });

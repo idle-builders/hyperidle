@@ -306,7 +306,7 @@ async function actOnReviewAnswered(
 	const outcome = await recordReviewVerdict(
 		deps.db,
 		{
-			...replyOf(reply),
+			...(await withNextStep(deps, agent, replyOf(reply), askedTaskId)),
 			reviewMessageId,
 			threadId,
 			...(typeof askedTaskId === "string" ? { taskId: askedTaskId } : {}),
@@ -437,27 +437,57 @@ async function withWorkflowStep(
 	agent: HeldAgent,
 	task: TaskView["task"],
 ): Promise<string | null> {
-	if (!task.workflowId || task.workflowStep === null) return task.description;
+	const line = await workflowStepLine(deps, agent, task);
+	if (!line) return task.description;
+	return task.description ? `${task.description}\n\n${line}` : line;
+}
+
+/**
+ * An approval on a workflow task that is still this agent's: the note also says what its workflow
+ * asks next, so it sends the next review rather than stopping.
+ */
+async function withNextStep(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	reply: SessionResumeReply,
+	taskId: unknown,
+): Promise<SessionResumeReply> {
+	if (reply.decision !== "approve" || typeof taskId !== "string") return reply;
+	const opened = await deps.door.call<TaskView>(agent.key, "open_task", { id: taskId });
+	const task = opened.ok ? opened.data.task : undefined;
+	if (!task || task.ownerAgentId !== selfRow(agent).id || task.state === "done") return reply;
+	const line = await workflowStepLine(deps, agent, task);
+	if (!line) return reply;
+	return { ...reply, note: reply.note ? `${reply.note} ${line}` : line };
+}
+
+/** Where a workflow task stands for its worker: the step, what it asks, and what comes after. */
+async function workflowStepLine(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	task: TaskView["task"],
+): Promise<string | null> {
+	if (!task.workflowId || task.workflowStep === null) return null;
 	const found = await deps.door.call<WorkflowView[]>(agent.key, "search_workflows", {
 		ids: [task.workflowId],
 	});
 	const workflow = found.ok ? found.data[0] : undefined;
 	const step = workflow?.steps[task.workflowStep];
-	if (!(workflow && step)) return task.description;
+	if (!(workflow && step)) return null;
 	const nameOf = async (who: WorkflowView["steps"][number]["who"]): Promise<string> => {
 		if (who.type === "program") return who.program.charAt(0).toUpperCase() + who.program.slice(1);
 		const id = who.type === "agent" ? who.agentId : who.userId;
 		const users = await deps.door.call<UserRow[]>(agent.key, "search_users", { ids: [id] });
 		return (users.ok ? users.data[0]?.name : undefined) ?? "the next step";
 	};
-	const next = workflow.steps[task.workflowStep + 1];
+	// At a review step its own reviewer has the task next; otherwise the step after it does.
+	const next = step.review ? step : workflow.steps[task.workflowStep + 1];
 	const after = !next
 		? "Finishing this step finishes the task."
 		: next.review
 			? `When the work is ready, send a review with send_message and wait: ${await nameOf(next.who)} reviews it next. Do not hand the task over.`
 			: `Finishing this step hands the task to ${await nameOf(next.who)}.`;
-	const line = `**Workflow step:** "${workflow.name}", step ${task.workflowStep + 1} of ${workflow.steps.length}${step.does ? ` — ${step.does}.` : "."} ${after}`;
-	return task.description ? `${task.description}\n\n${line}` : line;
+	return `**Workflow step:** "${workflow.name}", step ${task.workflowStep + 1} of ${workflow.steps.length}${step.does && !step.review ? ` — ${step.does}.` : "."} ${after}`;
 }
 
 /** The notes the newest ended run on the task left, wherever it ran. */
