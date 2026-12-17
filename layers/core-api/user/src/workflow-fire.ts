@@ -1,7 +1,7 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
 import type { Problem, WorkflowFilter } from "@hyperidle/domain-model";
-import { OBJECT_EVENTS, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
+import { OBJECT_EVENTS, StepsSchema, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
 import type { SearchThreadsReachFn } from "./follow-fire.js";
@@ -10,16 +10,13 @@ import { listWorkflows } from "./workflows-store.js";
 
 const logger = createLogger({ pkg: "user.workflow-fire" });
 
-/** Structural mirror of `edit_task` input, narrowed to what fire needs. */
+/** Structural mirror of `edit_task` input, narrowed to starting a workflow on a new task. */
 interface EditTaskFireInput {
 	readonly title: string;
 	readonly teamId: string;
 	readonly description?: string;
 	readonly sourceDocumentId?: string;
-	readonly state?: string;
-	readonly startRun?: boolean;
-	readonly program?: string;
-	readonly ownerAgentId?: string;
+	readonly workflowId: string;
 }
 
 /** `edit_task` as SYSTEM_ACTOR_ID, structurally typed — `@hyperidle/user` may not import `@hyperidle/task`. */
@@ -82,16 +79,11 @@ function parseFilter(filterJson: string | null): WorkflowFilter | null {
 	}
 }
 
-function parseSteps(
-	stepsJson: string,
-): Array<{ who: { type: "program"; program: string } | { type: "agent"; agentId: string } }> {
-	try {
-		return JSON.parse(stepsJson) as Array<{
-			who: { type: "program"; program: string } | { type: "agent"; agentId: string };
-		}>;
-	} catch {
-		return [];
-	}
+/** The named agents a workflow's steps put to work: a change they make never starts it again. */
+function stepAgents(stepsJson: string): ReadonlySet<string> {
+	const parsed = StepsSchema.safeParse(JSON.parse(stepsJson));
+	if (!parsed.success) return new Set();
+	return new Set(parsed.data.flatMap((s) => (s.who.type === "agent" ? [s.who.agentId] : [])));
 }
 
 /** The teams a change belongs to: some, every one (company-wide), or none a team can see. */
@@ -159,49 +151,33 @@ async function changedTaskStartedBy(
 	return null;
 }
 
-async function fireWorkflow(
+/**
+ * A firing: a new task in the workflow's team, its prompt as the description, started on the
+ * workflow — whose first step's who takes it.
+ */
+export async function startWorkflowTask(
 	db: HyperIdleDb,
 	eventBus: EventBus,
-	wf: {
-		readonly id: string;
-		readonly teamId: string;
-		readonly name: string;
-		readonly steps: string;
-		readonly filter: string | null;
-	},
-	deps: WorkflowFireDeps,
+	wf: { readonly id: string; readonly teamId: string; readonly name: string },
+	deps: Pick<WorkflowFireDeps, "editTask" | "searchDocuments">,
 	now: string,
 	firedBy: string,
 ): Promise<void> {
-	const steps = parseSteps(wf.steps);
-	const step = steps[0];
-	if (!step) return;
-
 	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
-
-	// Look up the prompt document for description and sourceDocumentId
 	const docsResult = await deps.searchDocuments(ctx, {
 		parent: { kind: "workflow", id: wf.id },
 		slot: "prompt",
 	});
 	const promptDoc = docsResult.ok ? docsResult.data[0] : undefined;
-	const description = promptDoc
-		? `${promptDoc.body}\n\nFired by: ${firedBy}`
-		: `Fired by: ${firedBy}`;
-
-	const input: EditTaskFireInput = {
+	const result = await deps.editTask(ctx, {
 		title: wf.name,
 		teamId: wf.teamId,
-		description,
-		sourceDocumentId: promptDoc?.id,
-		state: "accepted",
-		...(step.who.type === "program"
-			? { startRun: true, program: step.who.program }
-			: { ownerAgentId: step.who.agentId }),
-	};
-	const result = await deps.editTask(ctx, input);
+		description: promptDoc ? `${promptDoc.body}\n\nFired by: ${firedBy}` : `Fired by: ${firedBy}`,
+		...(promptDoc ? { sourceDocumentId: promptDoc.id } : {}),
+		workflowId: wf.id,
+	});
 	if (!result.ok) {
-		logger.error("workflow fire: edit_task failed", {
+		logger.error("workflow start: edit_task failed", {
 			workflowId: wf.id,
 			problems: result.problems,
 		});
@@ -247,12 +223,10 @@ async function fireForEvent(
 	});
 
 	for (const wf of candidates) {
-		const steps = parseSteps(wf.steps);
-		const step = steps[0];
-		// Loop guard: skip if the change was made by the step's named agent
-		if (step?.who.type === "agent" && step.who.agentId === change.actor) continue;
+		// Loop guard: a change one of its own agents made never starts it again
+		if (stepAgents(wf.steps).has(change.actor)) continue;
 
-		await fireWorkflow(
+		await startWorkflowTask(
 			db,
 			eventBus,
 			wf,

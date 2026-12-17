@@ -41,9 +41,7 @@ export async function listWorkflows(
 			const steps = JSON.parse(row.steps) as Array<{
 				who: { type: string; agentId?: string };
 			}>;
-			return (
-				steps.length === 1 && steps[0]?.who.type === "agent" && steps[0].who.agentId === agentId
-			);
+			return steps.some((step) => step.who.type === "agent" && step.who.agentId === agentId);
 		} catch {
 			return false;
 		}

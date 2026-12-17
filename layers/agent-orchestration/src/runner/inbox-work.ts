@@ -14,6 +14,7 @@ import {
 	toBakedContextDocuments,
 	type UserRow,
 	type UserView,
+	type WorkflowView,
 } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import {
@@ -320,12 +321,17 @@ async function actOnReviewAnswered(
 	const me = selfRow(agent);
 	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
 	logger.info("answer starts a new turn", { reviewMessageId, outcome: outcome.status });
-	// Core left an approved task open for the session that asked; with none coming back, the agent
-	// closes it here — by core's own rule, only when every line of it is met.
+	// Core advances workflow tasks on approval. For an ordinary task without a session to resume,
+	// close it here once every line is met.
 	if (typeof askedTaskId === "string" && replyOf(reply).decision === "approve") {
 		const asked = await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId });
 		const allMet = asked.ok && asked.data.task.doneWhen.every((l) => l.state === "met");
-		if (asked.ok && asked.data.task.state === "in_progress" && allMet) {
+		if (
+			asked.ok &&
+			!asked.data.task.workflowId &&
+			asked.data.task.state === "in_progress" &&
+			allMet
+		) {
 			const closed = await deps.door.call(agent.key, "edit_task", {
 				id: askedTaskId,
 				state: "done",
@@ -385,7 +391,7 @@ async function actOnTaskRun(
 				task: {
 					id: task.id,
 					title: task.title,
-					description: task.description,
+					description: await withWorkflowStep(deps, agent, task),
 					state: task.state,
 					doneWhen: task.doneWhen,
 					reasons: task.reasons,
@@ -420,6 +426,38 @@ async function actOnTaskRun(
 		},
 		row,
 	);
+}
+
+/**
+ * The task's description with the workflow step it is at: what this step asks, and what comes
+ * after — a review to send for, or the next who taking it over.
+ */
+async function withWorkflowStep(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	task: TaskView["task"],
+): Promise<string | null> {
+	if (!task.workflowId || task.workflowStep === null) return task.description;
+	const found = await deps.door.call<WorkflowView[]>(agent.key, "search_workflows", {
+		ids: [task.workflowId],
+	});
+	const workflow = found.ok ? found.data[0] : undefined;
+	const step = workflow?.steps[task.workflowStep];
+	if (!(workflow && step)) return task.description;
+	const nameOf = async (who: WorkflowView["steps"][number]["who"]): Promise<string> => {
+		if (who.type === "program") return who.program.charAt(0).toUpperCase() + who.program.slice(1);
+		const id = who.type === "agent" ? who.agentId : who.userId;
+		const users = await deps.door.call<UserRow[]>(agent.key, "search_users", { ids: [id] });
+		return (users.ok ? users.data[0]?.name : undefined) ?? "the next step";
+	};
+	const next = workflow.steps[task.workflowStep + 1];
+	const after = !next
+		? "Finishing this step finishes the task."
+		: next.review
+			? `When the work is ready, send a review with send_message and wait: ${await nameOf(next.who)} reviews it next. Do not hand the task over.`
+			: `Finishing this step hands the task to ${await nameOf(next.who)}.`;
+	const line = `**Workflow step:** "${workflow.name}", step ${task.workflowStep + 1} of ${workflow.steps.length}${step.does ? ` — ${step.does}.` : "."} ${after}`;
+	return task.description ? `${task.description}\n\n${line}` : line;
 }
 
 /** The notes the newest ended run on the task left, wherever it ran. */

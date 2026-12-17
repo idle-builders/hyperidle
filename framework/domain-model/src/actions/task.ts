@@ -95,6 +95,10 @@ export const TaskSchema = z.object({
 	paused: z.enum(TASK_PAUSES).nullable(),
 	/** Who started it; null for a task from before this was kept. */
 	startedBy: z.string().nullable(),
+	/** The workflow this task goes through, the step it is at, and how often that step's review sent it back. */
+	workflowId: z.string().nullable(),
+	workflowStep: z.number().int().nullable(),
+	workflowRound: z.number().int(),
 	/** Derived UI status — computed from state, thread messages and reasons; never stored. Defaults to null so DB rows parse without it. */
 	need: z.enum(["stuck", "input", "review"]).nullable().default(null),
 });
@@ -230,6 +234,11 @@ export const EditTaskInputSchema = z
 		version: z.string().optional(),
 		/** Absent on create ⇒ edit_task creates one via adjustThread hosted on the task's own team. */
 		threadId: z.string().optional(),
+		/** Start this workflow on the task: its first step's who takes it. */
+		workflowId: z.string().optional(),
+		/** Internal only — the workflow's own moves between steps and review rounds. */
+		workflowStep: z.number().int().min(0).optional(),
+		workflowRound: z.number().int().min(0).optional(),
 	})
 	.strict();
 

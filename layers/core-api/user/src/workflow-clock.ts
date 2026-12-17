@@ -1,10 +1,9 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
-import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
-import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
+import type { SearchDocumentsRunFn } from "./action-types.js";
 import { nextCronMatch, parseCron } from "./cron.js";
-import type { EditTaskFn } from "./workflow-fire.js";
+import { type EditTaskFn, startWorkflowTask } from "./workflow-fire.js";
 import { claimWorkflowRun, listDueWorkflows } from "./workflows-store.js";
 
 const logger = createLogger({ pkg: "user.workflow-clock" });
@@ -21,18 +20,6 @@ export interface WorkflowClockConfig {
 
 export interface WorkflowClock {
 	readonly stop: () => void;
-}
-
-function parseSteps(
-	stepsJson: string,
-): Array<{ who: { type: "program"; program: string } | { type: "agent"; agentId: string } }> {
-	try {
-		return JSON.parse(stepsJson) as Array<{
-			who: { type: "program"; program: string } | { type: "agent"; agentId: string };
-		}>;
-	} catch {
-		return [];
-	}
 }
 
 /**
@@ -53,10 +40,6 @@ async function fireSchedule(
 ): Promise<void> {
 	if (wf.nextRunAt === null || wf.schedule === null) return;
 
-	const steps = parseSteps(wf.steps);
-	const step = steps[0];
-	if (!step) return;
-
 	// @lore: next_run_at moves before firing, and only if still due — a restart or a second clock never fires twice
 	const nowDate = new Date();
 	let nextRunAt: string | null;
@@ -71,35 +54,7 @@ async function fireSchedule(
 	});
 	if (!claimed) return;
 
-	const now = nowDate.toISOString();
-	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
-
-	// Look up prompt doc for description and sourceDocumentId
-	const docsResult = await deps.searchDocuments(ctx, {
-		parent: { kind: "workflow", id: wf.id },
-		slot: "prompt",
-	});
-	const promptDoc = docsResult.ok ? docsResult.data[0] : undefined;
-	const description = promptDoc
-		? `${promptDoc.body}\n\nFired by: schedule ${wf.schedule}`
-		: `Scheduled: ${wf.schedule}`;
-
-	const result = await deps.editTask(ctx, {
-		title: wf.name,
-		teamId: wf.teamId,
-		description,
-		sourceDocumentId: promptDoc?.id,
-		state: "accepted",
-		...(step.who.type === "program"
-			? { startRun: true, program: step.who.program }
-			: { ownerAgentId: step.who.agentId }),
-	});
-	if (!result.ok) {
-		logger.error("workflow clock: edit_task failed", {
-			workflowId: wf.id,
-			problems: result.problems,
-		});
-	}
+	await startWorkflowTask(db, eventBus, wf, deps, nowDate.toISOString(), `schedule ${wf.schedule}`);
 }
 
 export async function tick(
