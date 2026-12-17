@@ -303,10 +303,17 @@ async function actOnReviewAnswered(
 	const thread = await openThread(deps, agent, threadId);
 	const asked = thread.messages.find((m) => m.id === reviewMessageId);
 	const askedTaskId = (asked?.payload as { readonly taskId?: unknown } | undefined)?.taskId;
+	const verdict = replyOf(reply);
+	const opened =
+		verdict.decision === "approve" && typeof askedTaskId === "string"
+			? await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId })
+			: undefined;
+	const task = opened?.ok ? opened.data.task : undefined;
+	const verdictWithContext = await withNextStep(deps, agent, verdict, task);
 	const outcome = await recordReviewVerdict(
 		deps.db,
 		{
-			...(await withNextStep(deps, agent, replyOf(reply), askedTaskId)),
+			...verdictWithContext,
 			reviewMessageId,
 			threadId,
 			...(typeof askedTaskId === "string" ? { taskId: askedTaskId } : {}),
@@ -323,22 +330,15 @@ async function actOnReviewAnswered(
 	logger.info("answer starts a new turn", { reviewMessageId, outcome: outcome.status });
 	// Core advances workflow tasks on approval. For an ordinary task without a session to resume,
 	// close it here once every line is met.
-	if (typeof askedTaskId === "string" && replyOf(reply).decision === "approve") {
-		const asked = await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId });
-		const allMet = asked.ok && asked.data.task.doneWhen.every((l) => l.state === "met");
-		if (
-			asked.ok &&
-			!asked.data.task.workflowId &&
-			asked.data.task.state === "in_progress" &&
-			allMet
-		) {
-			const closed = await deps.door.call(agent.key, "edit_task", {
-				id: askedTaskId,
-				state: "done",
-			});
-			if (!closed.ok) {
-				logger.info("approved task left open", { taskId: askedTaskId, problems: closed.problems });
-			}
+	if (
+		task &&
+		!task.workflowId &&
+		task.state === "in_progress" &&
+		task.doneWhen.every((l) => l.state === "met")
+	) {
+		const closed = await deps.door.call(agent.key, "edit_task", { id: task.id, state: "done" });
+		if (!closed.ok) {
+			logger.info("approved task left open", { taskId: task.id, problems: closed.problems });
 		}
 	}
 	await queueThreadTurn(
@@ -348,7 +348,7 @@ async function actOnReviewAnswered(
 		thread,
 		reply.id,
 		decidedBy,
-		buildVerdictMessage(replyOf(reply)),
+		buildVerdictMessage(verdictWithContext),
 	);
 }
 
@@ -450,13 +450,15 @@ async function withNextStep(
 	deps: InboxWorkDeps,
 	agent: HeldAgent,
 	reply: SessionResumeReply,
-	taskId: unknown,
+	task: TaskView["task"] | undefined,
 ): Promise<SessionResumeReply> {
-	if (reply.decision !== "approve" || typeof taskId !== "string") return reply;
-	const opened = await deps.door.call<TaskView>(agent.key, "open_task", { id: taskId });
-	const task = opened.ok ? opened.data.task : undefined;
 	if (!task || task.ownerAgentId !== selfRow(agent).id || task.state === "done") return reply;
-	const line = await workflowStepLine(deps, agent, task);
+	// Read before core moved the task on: the approved review is passed, so it stands at the next step.
+	const at =
+		task.state === "review" && task.workflowStep !== null
+			? { ...task, workflowStep: task.workflowStep + 1 }
+			: task;
+	const line = await workflowStepLine(deps, agent, at);
 	if (!line) return reply;
 	return { ...reply, note: reply.note ? `${reply.note} ${line}` : line };
 }
