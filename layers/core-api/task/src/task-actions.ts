@@ -757,6 +757,19 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			resolvedState = "hold";
 		}
 
+		// A workflow handing reviewed work to its next worker waits, as `hold`, on a dependency the
+		// task gained in review; the dependency watcher starts that worker once it finishes.
+		if (
+			workflowMoves &&
+			prev?.state === "review" &&
+			resolvedState === "in_progress" &&
+			given.workflowRound === undefined &&
+			dependencyIds.length > 0 &&
+			(await hasUnfinishedDependency(ctx.db, dependencyIds))
+		) {
+			resolvedState = "hold";
+		}
+
 		if (input.startRun) {
 			if (input.ownerAgentId !== undefined) {
 				return {

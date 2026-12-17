@@ -322,10 +322,7 @@ describe("workflow steps", () => {
 		expect(deliveries.map((d) => d.reason)).toContain("task_run");
 	});
 
-	test.for([
-		{ decision: "reject", state: "in_progress", step: 0, round: 1 },
-		{ decision: "approve", state: "review", step: 1, round: 0 },
-	] as const)(
+	test.for([{ decision: "reject", state: "in_progress", step: 0, round: 1 }] as const)(
 		"handles $decision after the task gained an unfinished dependency",
 		async ({ decision, state, step, round }, { db, app, asPerson }) => {
 			await seed(db);
@@ -357,6 +354,35 @@ describe("workflow steps", () => {
 			);
 		},
 	);
+
+	test("an approval with an unfinished dependency holds the next worker until it finishes", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(PERSON);
+		const task = await startOnTask(app, [
+			{ who: { type: "agent", agentId: BUILDER } },
+			{ who: { type: "agent", agentId: REVIEWER }, review: true },
+			{ who: { type: "agent", agentId: DEPLOYER } },
+		]);
+		const made = await act(app, "edit_task", { teamId: TEAM, title: "Unfinished" });
+		const blocker = (made.task as { id: string }).id;
+		await asPerson(BUILDER);
+		await act(app, "edit_task", { id: task.id, state: "in_progress" });
+		await act(app, "edit_task", { id: task.id, dependencies: [blocker] });
+		const card = await sendReview(app, asPerson, BUILDER, task);
+		await verdict(app, asPerson, REVIEWER, task.threadId, card, "approve");
+		const held = await taskRow(db, task.id);
+		expect([held.ownerAgentId, held.state, held.workflowStep]).toEqual([DEPLOYER, "hold", 2]);
+
+		await asPerson(PERSON);
+		await act(app, "edit_task", { id: blocker, state: "done" });
+		await expect.poll(async () => (await taskRow(db, task.id)).state).toBe("accepted");
+		const deliveries = await db.select().from(inbox).where(eq(inbox.userId, DEPLOYER));
+		expect(deliveries.map((d) => [d.reason, d.objectId])).toContainEqual(["task_run", task.id]);
+	});
 
 	test("a review that keeps sending back asks a person, who decides", async ({
 		db,
