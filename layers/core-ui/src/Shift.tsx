@@ -267,7 +267,7 @@ function TaskScreen({
 						<h1 className="page-title">{root.title}</h1>
 						<Stand tree={tree} n={root} running={running} owner={owner} />
 						<TaskWorkflow
-							key={root.id}
+							key={`workflow-${root.id}`}
 							task={root}
 							users={users.data ?? []}
 							onStart={(workflowId) => void startWorkflow(root.id, workflowId)}
@@ -996,6 +996,16 @@ function TaskBox({
 				{following !== null && (
 					<button type="button" className="btn" aria-pressed={following} onClick={onFollow}>
 						{following ? "Following" : "Follow"}
+					</button>
+				)}
+				{n.state === "done" && n.parentTaskId === null && (
+					<button
+						type="button"
+						className="btn"
+						aria-pressed={n.archivedAt !== null}
+						onClick={() => onEdit({ archived: n.archivedAt === null })}
+					>
+						{n.archivedAt !== null ? "Unarchive" : "Archive"}
 					</button>
 				)}
 				{!done && stopped && (

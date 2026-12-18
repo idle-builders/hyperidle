@@ -73,6 +73,7 @@ const task = (id: string, t: Partial<Task> = {}): Task => ({
 	workflowStep: null,
 	workflowRound: 0,
 	reviewMessageId: null,
+	archivedAt: null,
 	need: null,
 	...t,
 });
@@ -163,6 +164,7 @@ describe("a person's lists", () => {
 		title: null,
 		computedTitle: `About ${id}`,
 		pinned: false,
+		position: 0,
 		resolvedAt: null,
 		deletedAt: null,
 		lastActiveAt: at(8),

@@ -64,11 +64,11 @@ test("a new reason to start opens what it should do as a document to write", asy
 	await start.getByLabel("Day", { exact: true }).selectOption("Thursday");
 	await start.getByLabel("Name").fill("Pricing page check");
 	await start.getByRole("button", { name: "Add", exact: true }).click();
-	await expect(page).toHaveURL(/\/knowledge\/doc_sp_[^?]+\?edit$/);
+	await expect(page).toHaveURL(/\/knowledge\/[0-9a-f-]{36}\?edit$/);
 	await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Pricing page check");
 	await page.goto(GROWTH);
 	await expect(box(page, "Growth")).toContainText("Every Thursday at 08:00");
-	await expect(box(page, "Growth")).toContainText("it starts a run of Pricing page check");
+	await expect(box(page, "Growth")).toContainText("it starts “Pricing page check”");
 });
 
 test("adding an agent opens its page, where its instructions are written next", async ({

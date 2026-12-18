@@ -34,6 +34,75 @@ export interface Item {
 	fresh?: boolean;
 	/** The team a task belongs to, so Work can be narrowed to one. */
 	team?: string;
+	/** Archived out of Inbox (threads: resolvedAt != null; tasks: archivedAt != null). */
+	archived?: boolean;
+	/** Pinned to the top of Conversations in My order. */
+	pinned?: boolean;
+	/** Can be archived right from the sidebar row (open threads without an owed ask, or done unarchived tasks). */
+	canArchive?: boolean;
+	/** Custom display order (pinned threads, tasks in My order). */
+	position?: number;
+	/** ISO timestamp for recency sorting in My order. */
+	at?: string;
+}
+
+/** Splits an inbox list into Open (active/relevant) and Archived (collapsed). */
+export function splitInbox(items: readonly Item[]): { open: Item[]; archived: Item[] } {
+	const open: Item[] = [];
+	const archived: Item[] = [];
+	for (const i of items) {
+		if (i.archived) archived.push(i);
+		else open.push(i);
+	}
+	return { open, archived };
+}
+
+/** Conversations in My order: pinned speed-dial on top (by position), then all others by recency. */
+export function conversationsByOrder(items: readonly Item[]): { pinned: Item[]; rest: Item[] } {
+	const byAtDesc = (a: Item, b: Item) => (b.at ?? "").localeCompare(a.at ?? "");
+	const pinned = items
+		.filter((i) => i.pinned)
+		.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || byAtDesc(a, b));
+	const rest = items.filter((i) => !i.pinned).sort(byAtDesc);
+	return { pinned, rest };
+}
+
+/** Work in My order: unarchived tasks in custom position order, archived quietly below by recency. */
+export function workByOrder(items: readonly Item[]): Item[] {
+	const byAtDesc = (a: Item, b: Item) => (b.at ?? "").localeCompare(a.at ?? "");
+	const open = items
+		.filter((i) => !i.archived)
+		.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || byAtDesc(a, b));
+	const archived = items.filter((i) => i.archived).sort(byAtDesc);
+	return [...open, ...archived];
+}
+
+/** Keep the visible slots when filtering by team. Break ties without editing unrelated rows. */
+export function positionChanges(
+	rows: readonly Pick<Item, "id" | "position">[],
+	fromId: string,
+	toId: string,
+) {
+	const positions = new Map(rows.map((row) => [row.id, row.position ?? 0]));
+	const ordered = reorderIds([...positions.keys()], fromId, toId);
+	let previous = -1;
+	return ordered.flatMap((id, index) => {
+		const position = Math.max(previous + 1, rows[index]?.position ?? 0);
+		previous = position;
+		return positions.get(id) === position ? [] : [{ id, position }];
+	});
+}
+
+/** Move `fromId` to the position of `toId`, returning the new ordered id list. */
+export function reorderIds(ids: readonly string[], fromId: string, toId: string): string[] {
+	if (fromId === toId) return [...ids];
+	const from = ids.indexOf(fromId);
+	const to = ids.indexOf(toId);
+	if (from < 0 || to < 0) return [...ids];
+	const next = [...ids];
+	const [moved] = next.splice(from, 1);
+	if (moved !== undefined) next.splice(to, 0, moved);
+	return next;
 }
 
 /** A node of the knowledge tree; a team's space sits at the top of it. */
@@ -159,7 +228,14 @@ export function conversationItems(
 ): Item[] {
 	const unread = unreadAbout(inbox, "thread");
 	const items = threads.map((t): Item => {
-		const base = { id: t.id, title: t.computedTitle, age: age(t.lastActiveAt) };
+		const base = {
+			id: t.id,
+			title: t.computedTitle,
+			age: age(t.lastActiveAt),
+			pinned: t.pinned,
+			position: t.position,
+			at: t.lastActiveAt,
+		};
 		const last = t.lastSenderId === you ? "You" : (names.get(t.lastSenderId ?? "") ?? "");
 		// A mention waits on you until you have read what you were told about it.
 		if (t.mentionsYou && unread.has(t.id))
@@ -176,8 +252,21 @@ export function conversationItems(
 			};
 		const reply = unread.get(t.id);
 		if (reply)
-			return { ...base, state: "New reply", who: names.get(reply.actor) ?? "", fresh: true };
-		return { ...base, state: last ? `${last}:` : "", who: t.lastMessagePreview ?? "" };
+			return {
+				...base,
+				state: "New reply",
+				who: names.get(reply.actor) ?? "",
+				fresh: true,
+				canArchive: true,
+			};
+		const archived = t.resolvedAt !== null && t.resolvedAt !== undefined;
+		return {
+			...base,
+			state: last ? `${last}:` : "",
+			who: t.lastMessagePreview ?? "",
+			archived,
+			canArchive: !archived,
+		};
 	});
 	return ranked(items, (i) => (i.yours ? 0 : i.fresh ? 1 : 2));
 }
@@ -236,6 +325,7 @@ export function workItems(tasks: readonly Task[], names: Names, inbox: Inbox): I
 					: parts.length > 0 && t.state !== "done"
 						? `${done} of ${parts.length} done`
 						: STATE_WORDS[t.state];
+			const archived = t.archivedAt !== null && t.archivedAt !== undefined;
 			return {
 				id: t.id,
 				title: t.title,
@@ -245,6 +335,10 @@ export function workItems(tasks: readonly Task[], names: Names, inbox: Inbox): I
 				age: age(t.updatedAt),
 				fresh: unread.has(t.id),
 				team: t.teamId,
+				archived,
+				canArchive: t.state === "done" && !archived,
+				position: t.position,
+				at: t.updatedAt,
 			};
 		});
 	const needs: ReadonlySet<string> = new Set(Object.values(NEED_WORDS));

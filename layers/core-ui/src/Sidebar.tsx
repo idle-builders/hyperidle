@@ -8,6 +8,7 @@ import { listen } from "./live";
 import { NeedIcon } from "./NeedIcon";
 import {
 	conversationItems,
+	conversationsByOrder,
 	countTasks,
 	type Doc,
 	firstDoc,
@@ -20,8 +21,11 @@ import {
 	newSince,
 	noteWhat,
 	notificationsOf,
+	positionChanges,
 	age as relative,
+	splitInbox,
 	teamsOf,
+	workByOrder,
 	workItems,
 } from "./sidebar-lists";
 import { useAction } from "./useAction";
@@ -36,6 +40,30 @@ import { useAction } from "./useAction";
 type Spine = "conversations" | "work" | "knowledge";
 const SPINES: readonly Spine[] = ["conversations", "work", "knowledge"];
 const isSpine = (s: string | undefined): s is Spine => SPINES.includes(s as Spine);
+
+type SpineViews = {
+	conversations: "inbox" | "order";
+	work: "inbox" | "order";
+	knowledge: "inbox" | "tree";
+};
+const DEFAULT_VIEWS: SpineViews = { conversations: "inbox", work: "inbox", knowledge: "inbox" };
+const VIEWS_KEY = "hyperidle:sidebar-views";
+const ARCHIVED_PAGE = 20;
+
+function readViews(): SpineViews {
+	try {
+		const raw = window.localStorage.getItem(VIEWS_KEY);
+		if (!raw) return DEFAULT_VIEWS;
+		const parsed = JSON.parse(raw) as Partial<SpineViews>;
+		return {
+			conversations: parsed.conversations === "order" ? "order" : "inbox",
+			work: parsed.work === "order" ? "order" : "inbox",
+			knowledge: parsed.knowledge === "tree" ? "tree" : "inbox",
+		};
+	} catch {
+		return DEFAULT_VIEWS;
+	}
+}
 
 /** A team's mark in the tree: two heads, where a document has its page. */
 function TeamIcon() {
@@ -95,25 +123,181 @@ function RowMark({ item }: { item: Item }) {
 	);
 }
 
-function Row({ item, current, onPick }: { item: Item; current?: boolean; onPick: () => void }) {
+function ArchiveIcon() {
 	return (
-		<button type="button" className="nrow" aria-current={current} onClick={onPick}>
-			<span className="nrow-top">
-				<span className={item.yours || item.fresh ? "nrow-title nrow-title--strong" : "nrow-title"}>
-					{item.title}
-				</span>
-				<span className="nrow-age">{item.age}</span>
-			</span>
-			<RowMark item={item} />
-			<span className="nrow-sub">
-				{!item.mark && (
-					<span className={item.fresh ? "nrow-state nrow-state--fresh" : "nrow-state"}>
-						{item.state}
+		<svg className="nrow-act-ic" viewBox="0 0 14 14" aria-hidden="true">
+			<path
+				d="M2 3h10v2.2H2zM3 5.2v6.3h8V5.2M5.5 7.8h3"
+				fill="none"
+				stroke="currentColor"
+				strokeWidth="1.15"
+				strokeLinecap="round"
+				strokeLinejoin="round"
+			/>
+		</svg>
+	);
+}
+
+interface RowAction {
+	readonly label: string;
+	readonly icon: "archive" | "seen";
+	readonly onClick: () => void;
+}
+
+interface RowProps {
+	item: Item;
+	current?: boolean;
+	muted?: boolean;
+	action?: RowAction;
+	draggable?: boolean;
+	dragOver?: boolean;
+	onDragStart?: () => void;
+	onDragOver?: (e: React.DragEvent) => void;
+	onDrop?: () => void;
+	onDragEnd?: () => void;
+	onPick: () => void;
+}
+
+function Row({
+	item,
+	current,
+	muted,
+	action,
+	draggable,
+	dragOver,
+	onDragStart,
+	onDragOver,
+	onDrop,
+	onDragEnd,
+	onPick,
+}: RowProps) {
+	return (
+		<div
+			className={
+				dragOver
+					? "nrow-wrap nrow-wrap--over"
+					: draggable
+						? "nrow-wrap nrow-wrap--drag"
+						: "nrow-wrap"
+			}
+		>
+			<button
+				type="button"
+				className={muted ? "nrow nrow--done" : "nrow"}
+				aria-current={current}
+				draggable={draggable}
+				onDragStart={onDragStart}
+				onDragOver={onDragOver}
+				onDrop={onDrop}
+				onDragEnd={onDragEnd}
+				onClick={onPick}
+			>
+				<span className="nrow-top">
+					<span
+						className={item.yours || item.fresh ? "nrow-title nrow-title--strong" : "nrow-title"}
+					>
+						{item.title}
 					</span>
-				)}
-				<span className="nrow-who">{item.who}</span>
-			</span>
-		</button>
+					<span className="nrow-age">{item.age}</span>
+				</span>
+				<RowMark item={item} />
+				<span className="nrow-sub">
+					{!item.mark && (
+						<span className={item.fresh ? "nrow-state nrow-state--fresh" : "nrow-state"}>
+							{item.state}
+						</span>
+					)}
+					<span className="nrow-who">{item.who}</span>
+				</span>
+			</button>
+			{action && (
+				<button
+					type="button"
+					className="nrow-act"
+					aria-label={action.label}
+					title={action.label}
+					onClick={(e) => {
+						e.stopPropagation();
+						action.onClick();
+					}}
+				>
+					{action.icon === "archive" ? <ArchiveIcon /> : "✓"}
+				</button>
+			)}
+		</div>
+	);
+}
+
+function ModeSwitch<T extends string>({
+	value,
+	options,
+	label,
+	onChange,
+}: {
+	value: T;
+	options: readonly [readonly [T, string], readonly [T, string]];
+	label: string;
+	onChange: (next: T) => void;
+}) {
+	return (
+		<fieldset className="nav-mode" aria-label={label}>
+			{options.map(([v, text]) => (
+				<button
+					key={v}
+					type="button"
+					className="nav-mode-btn"
+					aria-pressed={value === v}
+					onClick={() => onChange(v)}
+				>
+					{text}
+				</button>
+			))}
+		</fieldset>
+	);
+}
+
+function ArchivedFold({
+	items,
+	open,
+	onToggle,
+	limit,
+	onMore,
+	picked,
+	onPick,
+}: {
+	items: readonly Item[];
+	open: boolean;
+	onToggle: () => void;
+	limit: number;
+	onMore: () => void;
+	picked: string | null;
+	onPick: (id: string) => void;
+}) {
+	if (items.length === 0) return null;
+	const shown = items.slice(0, limit);
+	const left = items.length - shown.length;
+	return (
+		<div className="nav-fold-wrap">
+			<button type="button" className="nav-fold" aria-expanded={open} onClick={onToggle}>
+				<span className="chev" aria-hidden="true">
+					›
+				</span>
+				<span>Archived</span>
+				<span className="nav-fold-n">{items.length}</span>
+			</button>
+			{open && (
+				<div className="nav-fold-body">
+					{shown.map((i) => (
+						<Row key={i.id} item={i} muted current={picked === i.id} onPick={() => onPick(i.id)} />
+					))}
+					{left > 0 && (
+						<button type="button" className="nav-more" onClick={onMore}>
+							Show more ({left} left)
+						</button>
+					)}
+				</div>
+			)}
+		</div>
 	);
 }
 
@@ -378,6 +562,30 @@ export function Sidebar() {
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 	const [spine, setSpine] = useState<Spine>(routeSpine ?? "conversations");
+	const [views, setViews] = useState<SpineViews>(readViews);
+	const setView = <K extends Spine>(key: K, next: SpineViews[K]) => {
+		setViews((prev) => {
+			const updated = { ...prev, [key]: next };
+			try {
+				window.localStorage.setItem(VIEWS_KEY, JSON.stringify(updated));
+			} catch {
+				// ignore storage errors
+			}
+			return updated;
+		});
+	};
+	const [archivedOpen, setArchivedOpen] = useState<{ conversations: boolean; work: boolean }>({
+		conversations: false,
+		work: false,
+	});
+	const [archivedLimit, setArchivedLimit] = useState<{ conversations: number; work: number }>({
+		conversations: ARCHIVED_PAGE,
+		work: ARCHIVED_PAGE,
+	});
+	// null = automatic (unfolded when Inbox is empty or the open doc is in the tree).
+	const [libraryOpen, setLibraryOpen] = useState<boolean | null>(null);
+	const [dragId, setDragId] = useState<string | null>(null);
+	const [overId, setOverId] = useState<string | null>(null);
 	const [teamId, setTeamId] = useState<string | null>(null);
 	const [menu, setMenu] = useState(false);
 	const [open, setOpen] = useState<Set<string>>(new Set());
@@ -465,7 +673,9 @@ export function Sidebar() {
 		if (remembered) return remembered;
 		const rows = t === "work" && teamId ? lists.work?.filter((i) => i.team === teamId) : lists[t];
 		const first =
-			rows?.[0]?.id ??
+			(rows && (t === "conversations" || t === "work")
+				? (splitInbox(rows).open[0]?.id ?? rows[0]?.id)
+				: rows?.[0]?.id) ??
 			(t === "knowledge" && docs.data ? firstDoc(knowledgeTree(docs.data, teams)) : undefined);
 		return first && `/${t}/${encodeURIComponent(first)}`;
 	};
@@ -489,6 +699,131 @@ export function Sidebar() {
 			else next.add(id);
 			return next;
 		});
+
+	const convSplit = useMemo(
+		() => (spine === "conversations" && items ? splitInbox(items) : { open: [], archived: [] }),
+		[spine, items],
+	);
+	const convOrdered = useMemo(
+		() =>
+			spine === "conversations" && items ? conversationsByOrder(items) : { pinned: [], rest: [] },
+		[spine, items],
+	);
+	const workSplit = useMemo(
+		() => (spine === "work" && items ? splitInbox(items) : { open: [], archived: [] }),
+		[spine, items],
+	);
+	const workOrdered = useMemo(
+		() => (spine === "work" && items ? workByOrder(items) : []),
+		[spine, items],
+	);
+
+	// Navigating directly to an archived conversation or task unfolds Archived so it is visible.
+	const archivedIndex = (spine === "work" ? workSplit : convSplit).archived.findIndex(
+		(i) => i.id === picked,
+	);
+	useEffect(() => {
+		if (!picked || spine === "knowledge" || archivedIndex < 0) return;
+		setArchivedOpen((prev) => ({ ...prev, [spine]: true }));
+		const limit = (Math.floor(archivedIndex / ARCHIVED_PAGE) + 1) * ARCHIVED_PAGE;
+		setArchivedLimit((prev) => ({ ...prev, [spine]: Math.max(limit, prev[spine]) }));
+	}, [picked, spine, archivedIndex]);
+
+	const archiveThread = async (id: string) => {
+		const res = await call("adjust_thread", { id, resolved: true });
+		if (res.ok) markSeen("thread", id);
+		threads.reload();
+	};
+	const archiveTask = (id: string) => {
+		void call("edit_task", { id, archived: true }).then(() => tasks.reload());
+	};
+	const markSeen = (object: "thread" | "document", objectId: string) => {
+		if (!you) return;
+		const ids = inbox
+			.filter(
+				(r) => r.readAt === null && r.change.object === object && r.change.objectId === objectId,
+			)
+			.map((r) => r.id);
+		if (ids.length > 0) void call("edit_user", { id: you, inbox: { read: ids } }).then(me.reload);
+	};
+
+	const dropPinnedThread = (toId: string) => {
+		if (!dragId || dragId === toId) {
+			setDragId(null);
+			setOverId(null);
+			return;
+		}
+		const changes = positionChanges(convOrdered.pinned, dragId, toId);
+		setDragId(null);
+		setOverId(null);
+		void Promise.all(changes.map((change) => call("adjust_thread", change))).then(() =>
+			threads.reload(),
+		);
+	};
+
+	const dropWorkTask = (toId: string) => {
+		if (!dragId || dragId === toId) {
+			setDragId(null);
+			setOverId(null);
+			return;
+		}
+		const open = workOrdered.filter((i) => !i.archived);
+		const changes = positionChanges(open, dragId, toId);
+		setDragId(null);
+		setOverId(null);
+		void Promise.all(changes.map((change) => call("edit_task", change))).then(() => tasks.reload());
+	};
+
+	const knowledgeInboxItems = spine === "knowledge" ? (items ?? []) : [];
+	const docInInbox = picked !== null && knowledgeInboxItems.some((i) => i.id === picked);
+	const libraryTarget = spine === "knowledge" && !docInInbox ? picked : null;
+	const emptyKnowledge = knowledgeInboxItems.length === 0;
+	useEffect(() => {
+		if (libraryTarget || emptyKnowledge) setLibraryOpen(null);
+	}, [libraryTarget, emptyKnowledge]);
+	const showLibrary =
+		views.knowledge === "tree" ||
+		(libraryOpen !== null
+			? libraryOpen
+			: knowledgeInboxItems.length === 0 || (picked !== null && !docInInbox));
+
+	const knowledgeTreeEl = docs.data && (
+		<section className="tree-wrap" aria-label="All documents">
+			<div className="tree">
+				{/* Each team's space shows even before its first document, so it can be made. */}
+				{teams.length === 0 ? (
+					<p className="nav-empty">{EMPTY.knowledge}</p>
+				) : (
+					<Tree
+						docs={knowledgeTree(docs.data, teams)}
+						open={open}
+						toggle={toggle}
+						picked={picked}
+						onPick={(id) => navigate(`/knowledge/${encodeURIComponent(id)}`)}
+						onIcon={(id, icon) =>
+							void call("edit_document", { id, icon: icon || null }).then(docs.reload)
+						}
+						onAdd={(d) =>
+							void call("edit_document", {
+								title: UNTITLED,
+								body: "",
+								scopeKind: "team",
+								scopeId: d.team,
+								...(d.space ? {} : { parent: { kind: "document", id: d.id } }),
+							}).then((made) => {
+								if (!made.ok) return;
+								setOpen((prev) => new Set([...prev, d.id]));
+								docs.reload();
+								navigate(`/knowledge/${encodeURIComponent(made.data.document.id)}`);
+							})
+						}
+						picking={picking}
+						setPicking={setPicking}
+					/>
+				)}
+			</div>
+		</section>
+	);
 
 	return (
 		<nav className="nav nav--rel" aria-label="Sidebar">
@@ -548,123 +883,308 @@ export function Sidebar() {
 			)}
 			<div className="nav-list">
 				{spine === "conversations" && (
-					<button
-						type="button"
-						className="nav-add"
-						aria-current={section === "conversations" && here === "new"}
-						onClick={() => navigate("/conversations/new")}
-					>
-						<span aria-hidden="true">+</span>New conversation
-					</button>
-				)}
-				{spine === "work" && (
-					<div className="team-pick">
+					<div className="nav-bar">
 						<button
 							type="button"
-							className="team-btn"
-							aria-expanded={menu}
-							onClick={() => setMenu(!menu)}
+							className="nav-add"
+							aria-current={section === "conversations" && here === "new"}
+							onClick={() => navigate("/conversations/new")}
 						>
-							{team?.name ?? "All teams"}
-							<svg viewBox="0 0 12 12" aria-hidden="true">
-								<path
-									d="M3 4.5l3 3 3-3"
-									fill="none"
-									stroke="currentColor"
-									strokeWidth="1.4"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-								/>
-							</svg>
+							<span aria-hidden="true">+</span>New conversation
 						</button>
-						{team && (
+						<ModeSwitch
+							value={views.conversations}
+							options={[
+								["inbox", "Inbox"],
+								["order", "My order"],
+							]}
+							label="Conversations view"
+							onChange={(v) => setView("conversations", v)}
+						/>
+					</div>
+				)}
+				{spine === "work" && (
+					<div className="nav-bar nav-bar--work">
+						<div className="team-pick">
 							<button
 								type="button"
-								className="team-link"
-								aria-current={section === "teams" && here === team.name}
-								onClick={() => navigate(`/teams/${encodeURIComponent(team.name)}`)}
+								className="team-btn"
+								aria-expanded={menu}
+								onClick={() => setMenu(!menu)}
 							>
-								The team ›
+								{team?.name ?? "All teams"}
+								<svg viewBox="0 0 12 12" aria-hidden="true">
+									<path
+										d="M3 4.5l3 3 3-3"
+										fill="none"
+										stroke="currentColor"
+										strokeWidth="1.4"
+										strokeLinecap="round"
+										strokeLinejoin="round"
+									/>
+								</svg>
 							</button>
-						)}
-						{menu && (
-							<div className="team-menu" role="menu" aria-label="Work of one team">
-								{[null, ...teams].map((t) => (
-									<button
-										key={t?.id ?? "all"}
-										type="button"
-										role="menuitem"
-										className="team-row"
-										aria-current={teamId === (t?.id ?? null)}
-										onClick={() => {
-											setTeamId(t?.id ?? null);
-											setMenu(false);
-										}}
-									>
-										<span className="team-mark" aria-hidden="true">
-											{teamId === (t?.id ?? null) && "✓"}
-										</span>
-										<span className="team-name">{t?.name ?? "All teams"}</span>
-										<span className="team-n">
-											{countTasks((all ?? []).filter((i) => t === null || i.team === t.id).length)}
-										</span>
-									</button>
-								))}
-							</div>
-						)}
+							{team && (
+								<button
+									type="button"
+									className="team-link"
+									aria-current={section === "teams" && here === team.name}
+									onClick={() => navigate(`/teams/${encodeURIComponent(team.name)}`)}
+								>
+									The team ›
+								</button>
+							)}
+							{menu && (
+								<div className="team-menu" role="menu" aria-label="Work of one team">
+									{[null, ...teams].map((t) => (
+										<button
+											key={t?.id ?? "all"}
+											type="button"
+											role="menuitem"
+											className="team-row"
+											aria-current={teamId === (t?.id ?? null)}
+											onClick={() => {
+												setTeamId(t?.id ?? null);
+												setMenu(false);
+											}}
+										>
+											<span className="team-mark" aria-hidden="true">
+												{teamId === (t?.id ?? null) && "✓"}
+											</span>
+											<span className="team-name">{t?.name ?? "All teams"}</span>
+											<span className="team-n">
+												{countTasks(
+													(all ?? []).filter((i) => !i.archived && (t === null || i.team === t.id))
+														.length,
+												)}
+											</span>
+										</button>
+									))}
+								</div>
+							)}
+						</div>
+						<ModeSwitch
+							value={views.work}
+							options={[
+								["inbox", "Inbox"],
+								["order", "My order"],
+							]}
+							label="Work view"
+							onChange={(v) => setView("work", v)}
+						/>
+					</div>
+				)}
+				{spine === "knowledge" && (
+					<div className="nav-bar nav-bar--end">
+						<ModeSwitch
+							value={views.knowledge}
+							options={[
+								["inbox", "Inbox"],
+								["tree", "Tree"],
+							]}
+							label="Knowledge view"
+							onChange={(v) => setView("knowledge", v)}
+						/>
 					</div>
 				)}
 				{spine === "conversations" && waitingNew > 0 && (
 					<p className="nav-new">{waitingNew} new since you started · it waits here</p>
 				)}
-				{items?.map((i) => (
-					<Row
-						key={i.id}
-						item={i}
-						current={picked === i.id}
-						onPick={() => navigate(`/${spine}/${encodeURIComponent(i.id)}`)}
-					/>
-				))}
-				{items?.length === 0 && spine !== "knowledge" && (
-					<p className="nav-empty">{EMPTY[spine]}</p>
+
+				{spine === "conversations" && views.conversations === "inbox" && items && (
+					<>
+						{convSplit.open.map((i) => (
+							<Row
+								key={i.id}
+								item={i}
+								current={picked === i.id}
+								action={
+									i.canArchive
+										? {
+												label: "Archive",
+												icon: "archive",
+												onClick: () => void archiveThread(i.id),
+											}
+										: undefined
+								}
+								onPick={() => navigate(`/conversations/${encodeURIComponent(i.id)}`)}
+							/>
+						))}
+						{convSplit.open.length === 0 && (
+							<p className="nav-empty">
+								{convSplit.archived.length > 0 ? "All caught up." : EMPTY.conversations}
+							</p>
+						)}
+						<ArchivedFold
+							items={convSplit.archived}
+							open={archivedOpen.conversations}
+							onToggle={() => setArchivedOpen((p) => ({ ...p, conversations: !p.conversations }))}
+							limit={archivedLimit.conversations}
+							onMore={() =>
+								setArchivedLimit((p) => ({
+									...p,
+									conversations: p.conversations + ARCHIVED_PAGE,
+								}))
+							}
+							picked={picked}
+							onPick={(id) => navigate(`/conversations/${encodeURIComponent(id)}`)}
+						/>
+					</>
 				)}
-				{spine === "knowledge" && docs.data && (
-					<section className="tree-wrap" aria-label="All documents">
-						<div className="tree">
-							{/* Each team's space shows even before its first document, so it can be made. */}
-							{teams.length === 0 ? (
-								<p className="nav-empty">{EMPTY.knowledge}</p>
-							) : (
-								<Tree
-									docs={knowledgeTree(docs.data, teams)}
-									open={open}
-									toggle={toggle}
-									picked={picked}
-									onPick={(id) => navigate(`/knowledge/${encodeURIComponent(id)}`)}
-									onIcon={(id, icon) =>
-										void call("edit_document", { id, icon: icon || null }).then(docs.reload)
-									}
-									onAdd={(d) =>
-										void call("edit_document", {
-											title: UNTITLED,
-											body: "",
-											scopeKind: "team",
-											scopeId: d.team,
-											...(d.space ? {} : { parent: { kind: "document", id: d.id } }),
-										}).then((made) => {
-											if (!made.ok) return;
-											setOpen((prev) => new Set([...prev, d.id]));
-											docs.reload();
-											navigate(`/knowledge/${encodeURIComponent(made.data.document.id)}`);
-										})
-									}
-									picking={picking}
-									setPicking={setPicking}
-								/>
-							)}
-						</div>
-					</section>
+
+				{spine === "conversations" && views.conversations === "order" && items && (
+					<>
+						{convOrdered.pinned.length > 0 && (
+							<>
+								<p className="nav-subhead">Pinned</p>
+								{convOrdered.pinned.map((i) => (
+									<Row
+										key={i.id}
+										item={i}
+										current={picked === i.id}
+										draggable
+										dragOver={overId === i.id && dragId !== i.id}
+										onDragStart={() => setDragId(i.id)}
+										onDragOver={(e) => {
+											e.preventDefault();
+											setOverId(i.id);
+										}}
+										onDrop={() => dropPinnedThread(i.id)}
+										onDragEnd={() => {
+											setDragId(null);
+											setOverId(null);
+										}}
+										onPick={() => navigate(`/conversations/${encodeURIComponent(i.id)}`)}
+									/>
+								))}
+								{convOrdered.rest.length > 0 && <hr className="nav-subsep" />}
+							</>
+						)}
+						{convOrdered.rest.map((i) => (
+							<Row
+								key={i.id}
+								item={i}
+								current={picked === i.id}
+								onPick={() => navigate(`/conversations/${encodeURIComponent(i.id)}`)}
+							/>
+						))}
+						{convOrdered.pinned.length === 0 && convOrdered.rest.length === 0 && (
+							<p className="nav-empty">{EMPTY.conversations}</p>
+						)}
+					</>
 				)}
+
+				{spine === "work" && views.work === "inbox" && items && (
+					<>
+						{workSplit.open.map((i) => (
+							<Row
+								key={i.id}
+								item={i}
+								current={picked === i.id}
+								action={
+									i.canArchive
+										? {
+												label: "Archive",
+												icon: "archive",
+												onClick: () => archiveTask(i.id),
+											}
+										: undefined
+								}
+								onPick={() => navigate(`/work/${encodeURIComponent(i.id)}`)}
+							/>
+						))}
+						{workSplit.open.length === 0 && (
+							<p className="nav-empty">
+								{workSplit.archived.length > 0 ? "All caught up." : EMPTY.work}
+							</p>
+						)}
+						<ArchivedFold
+							items={workSplit.archived}
+							open={archivedOpen.work}
+							onToggle={() => setArchivedOpen((p) => ({ ...p, work: !p.work }))}
+							limit={archivedLimit.work}
+							onMore={() => setArchivedLimit((p) => ({ ...p, work: p.work + ARCHIVED_PAGE }))}
+							picked={picked}
+							onPick={(id) => navigate(`/work/${encodeURIComponent(id)}`)}
+						/>
+					</>
+				)}
+
+				{spine === "work" && views.work === "order" && items && (
+					<>
+						{workOrdered.map((i) => (
+							<Row
+								key={i.id}
+								item={i}
+								muted={i.archived}
+								current={picked === i.id}
+								draggable={!i.archived}
+								dragOver={!i.archived && overId === i.id && dragId !== i.id}
+								onDragStart={!i.archived ? () => setDragId(i.id) : undefined}
+								onDragOver={
+									!i.archived
+										? (e) => {
+												e.preventDefault();
+												setOverId(i.id);
+											}
+										: undefined
+								}
+								onDrop={!i.archived ? () => dropWorkTask(i.id) : undefined}
+								onDragEnd={
+									!i.archived
+										? () => {
+												setDragId(null);
+												setOverId(null);
+											}
+										: undefined
+								}
+								onPick={() => navigate(`/work/${encodeURIComponent(i.id)}`)}
+							/>
+						))}
+						{workOrdered.length === 0 && <p className="nav-empty">{EMPTY.work}</p>}
+					</>
+				)}
+
+				{spine === "knowledge" && views.knowledge === "inbox" && (
+					<>
+						{knowledgeInboxItems.map((i) => (
+							<Row
+								key={i.id}
+								item={i}
+								current={picked === i.id}
+								action={
+									i.fresh
+										? {
+												label: "Mark seen",
+												icon: "seen",
+												onClick: () => markSeen("document", i.id),
+											}
+										: undefined
+								}
+								onPick={() => navigate(`/knowledge/${encodeURIComponent(i.id)}`)}
+							/>
+						))}
+						{docs.data && (
+							<div className="nav-fold-wrap">
+								<button
+									type="button"
+									className="nav-fold"
+									aria-expanded={showLibrary}
+									onClick={() => setLibraryOpen(!showLibrary)}
+								>
+									<span className="chev" aria-hidden="true">
+										›
+									</span>
+									<span>Library</span>
+									<span className="nav-fold-n">{docs.data.length}</span>
+								</button>
+								{showLibrary && knowledgeTreeEl}
+							</div>
+						)}
+					</>
+				)}
+
+				{spine === "knowledge" && views.knowledge === "tree" && knowledgeTreeEl}
 			</div>
 			<button
 				type="button"

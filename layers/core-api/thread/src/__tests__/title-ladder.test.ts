@@ -19,6 +19,7 @@ function threadRow(
 	return {
 		initiatorId: overrides.hostId,
 		pinned: false,
+		position: 0,
 		resolvedAt: null,
 		lastActiveAt: "2026-01-01T00:00:00.000Z",
 		createdAt: "2026-01-01T00:00:00.000Z",

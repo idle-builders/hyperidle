@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
 	HyperIdleDb,
+	Message as MessageRow,
 	NewChange,
 	NewMessage,
 	NewThread,
@@ -165,6 +166,7 @@ function rowToThread(
 		participants: string;
 		title: string | null;
 		pinned: boolean;
+		position: number;
 		resolvedAt: string | null;
 		deletedAt: string | null;
 		lastActiveAt: string;
@@ -181,6 +183,7 @@ function rowToThread(
 		title: row.title,
 		computedTitle,
 		pinned: row.pinned,
+		position: row.position,
 		resolvedAt: row.resolvedAt,
 		deletedAt: row.deletedAt,
 		lastActiveAt: row.lastActiveAt,
@@ -527,12 +530,14 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			tiebreakId: true,
 		});
 		const messages = messageRows.map(rowToMessage);
-		// `messages` is createdAt DESC, so the first unresolved review/
-		// questionnaire IS the most recent by ordering — no need to reverse.
-		const headMessage = messages.find(
-			(m) => (m.type === "review" || m.type === "questionnaire") && m.resolvedAt === null,
+		const asks = messageRows.filter(
+			(m) => m.deletedAt === null && (m.type === "review" || m.type === "questionnaire"),
 		);
-		const headMessageId = headMessage?.id ?? null;
+		const headMessageId =
+			currentAsks(
+				asks.filter((m) => m.resolvedAt === null),
+				asks.filter((m) => m.type === "review"),
+			)[0]?.id ?? null;
 
 		const identityRows = await deps.users.listByIds(ctx.db, members);
 		const identityById = new Map(identityRows.map((u) => [u.id, toIdentity(u)]));
@@ -584,28 +589,28 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 	// -----------------------------------------------------------------------
 	// search_threads
 	// -----------------------------------------------------------------------
-	/** Each thread's need for `viewer`, from its open questions and reviews — one query for all. */
-	async function threadNeeds(
-		ctx: ActionContext,
-		viewer: string,
-		threadIds: readonly string[],
-	): Promise<Map<string, ThreadListRow["need"]>> {
-		const open = await store.listMessages(ctx.db, {
+	async function activeAsks(db: HyperIdleDb, threadIds: readonly string[]) {
+		const open = await store.listMessages(db, {
 			threadIds: [...threadIds],
 			types: ["review", "questionnaire"],
 			unresolved: true,
+			includeDeleted: false,
 		});
-		const openReviewIds = open.filter((m) => m.type === "review").map((m) => m.id);
 
 		// A review is superseded when another review message names it as previousReviewId.
 		// Load all review messages (resolved + unresolved) to find successors.
-		const allReviews =
-			openReviewIds.length > 0
-				? await store.listMessages(ctx.db, {
-						threadIds: [...threadIds],
-						types: ["review"],
-					})
-				: [];
+		const allReviews = open.some((m) => m.type === "review")
+			? await store.listMessages(db, {
+					threadIds: [...threadIds],
+					types: ["review"],
+					includeDeleted: false,
+				})
+			: [];
+		return currentAsks(open, allReviews);
+	}
+
+	function currentAsks(open: MessageRow[], allReviews: MessageRow[]) {
+		const openReviewIds = open.filter((m) => m.type === "review").map((m) => m.id);
 		const successorPreviousIds = new Set(
 			allReviews.flatMap((m) => {
 				try {
@@ -647,10 +652,18 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			if (isReplaced) supersededIds.add(id);
 		}
 
-		const senders = await deps.users.listByIds(ctx.db, [...new Set(open.map((m) => m.senderId))]);
+		return open.filter((m) => m.type !== "review" || !supersededIds.has(m.id));
+	}
+
+	/** Each thread's need for `viewer`, from its open questions and reviews — one query for all. */
+	async function threadNeeds(
+		ctx: ActionContext,
+		viewer: string,
+		threadIds: readonly string[],
+	): Promise<Map<string, ThreadListRow["need"]>> {
+		const active = await activeAsks(ctx.db, threadIds);
+		const senders = await deps.users.listByIds(ctx.db, [...new Set(active.map((m) => m.senderId))]);
 		const agents = new Set(senders.filter((u) => u.kind === "ai").map((u) => u.id));
-		// Filter out superseded reviews; questionnaires are unaffected.
-		const active = open.filter((m) => m.type !== "review" || !supersededIds.has(m.id));
 		const byThread = new Map<string, typeof active>();
 		for (const m of active) byThread.set(m.threadId, [...(byThread.get(m.threadId) ?? []), m]);
 		return new Map(
@@ -1410,24 +1423,17 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						now,
 					);
 					if (updated.length === 0) throw new VerdictRaceConflict();
-					resolvedAtAfter = now;
-					await store.updateThread(tx as HyperIdleDb, effectiveThreadId, {
-						resolvedAt: now,
-						lastActiveAt: now,
-					});
-				} else if (
-					(body.type === "review" || body.type === "questionnaire") &&
-					threadRow?.resolvedAt !== null &&
-					threadRow !== undefined
-				) {
-					resolvedAtAfter = null;
-					await store.updateThread(tx as HyperIdleDb, effectiveThreadId, {
-						resolvedAt: null,
-						lastActiveAt: now,
-					});
+					const isReject = body.type === "verdict" && input.verdict?.decision === "reject";
+					const resolved =
+						!isReject && (await activeAsks(tx as HyperIdleDb, [effectiveThreadId])).length === 0;
+					resolvedAtAfter = resolved ? now : null;
 				} else {
-					await store.updateThread(tx as HyperIdleDb, effectiveThreadId, { lastActiveAt: now });
+					resolvedAtAfter = null;
 				}
+				await store.updateThread(tx as HyperIdleDb, effectiveThreadId, {
+					resolvedAt: resolvedAtAfter,
+					lastActiveAt: now,
+				});
 
 				// An overwrite's `after.clientKey` is the message's OWN stored key
 				// (`updateMessage` never touches that column) — never a fresh one
@@ -1774,6 +1780,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				initiatorId: ctx.actor,
 				participants: JSON.stringify(members),
 				pinned: input.pinned ?? false,
+				position: input.position ?? 0,
 				lastActiveAt: now,
 				createdAt: now,
 			};
@@ -1786,6 +1793,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				members,
 				title: input.title ?? null,
 				pinned: values.pinned,
+				position: values.position,
 				createdAt: now,
 			};
 			await ctx.db.transaction(async (tx) => {
@@ -1871,6 +1879,11 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			before.pinned = row.pinned;
 			after.pinned = input.pinned;
 			patch.pinned = input.pinned;
+		}
+		if (input.position !== undefined && input.position !== row.position) {
+			before.position = row.position;
+			after.position = input.position;
+			patch.position = input.position;
 		}
 		if (input.deleted !== undefined) {
 			const newDeletedAt = input.deleted ? now : null;

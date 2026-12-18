@@ -206,7 +206,12 @@ async function dependsOnTransitively(
 }
 
 /** A task-shaped candidate `taskInvariants` runs over — never written. */
-function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: string): DomainTask {
+function candidateTask(
+	prev: Task | null,
+	input: EditTaskInput,
+	resolvedState: string,
+	now: string,
+): DomainTask {
 	const base: DomainTask = (prev ? toTask(prev) : null) ?? {
 		id: input.id ?? randomUUID(),
 		parentTaskId: null,
@@ -237,8 +242,17 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		workflowStep: null,
 		workflowRound: 0,
 		reviewMessageId: null,
+		archivedAt: null,
 		need: null,
 	};
+	const archivedAt =
+		input.archived !== undefined
+			? input.archived
+				? (base.archivedAt ?? now)
+				: null
+			: resolvedState !== "done"
+				? null
+				: base.archivedAt;
 	return {
 		...base,
 		...(input.parentTaskId !== undefined ? { parentTaskId: input.parentTaskId } : {}),
@@ -262,6 +276,7 @@ function candidateTask(prev: Task | null, input: EditTaskInput, resolvedState: s
 		...(input.workflowStep !== undefined ? { workflowStep: input.workflowStep } : {}),
 		...(input.workflowRound !== undefined ? { workflowRound: input.workflowRound } : {}),
 		...(input.reviewMessageId !== undefined ? { reviewMessageId: input.reviewMessageId } : {}),
+		archivedAt,
 		state: resolvedState as DomainTask["state"],
 	};
 }
@@ -830,7 +845,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 
 		const runId = input.startRun ? randomUUID() : undefined;
 		const ownerAgentId = runId ?? input.ownerAgentId;
-		const next = candidateTask(prev, { ...input, ownerAgentId }, resolvedState);
+		const next = candidateTask(prev, { ...input, ownerAgentId }, resolvedState, ctx.now);
 		// An empty list remembers a dependency hold cleared during a pause until resumeSubtree can wake it.
 		if (workflowHoldEdit && next.paused !== null && dependencyIds.length === 0) {
 			next.dependencies = "[]";
@@ -1107,6 +1122,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				workflowRound: next.workflowRound,
 				// Leaving review forgets the card; entering it names the new one.
 				reviewMessageId: resolvedState === "review" ? next.reviewMessageId : null,
+				archivedAt: next.archivedAt,
 				updatedAt: now,
 			};
 			if (input.outcome) {

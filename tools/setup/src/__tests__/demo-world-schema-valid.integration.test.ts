@@ -44,7 +44,7 @@ describe("demo world schema validation", () => {
 			        description_format, done_when, reasons, state, dependencies, thread_id, notes,
 			        created_at, updated_at, outcome_verdict, outcome_summary,
 			        outcome_recorded_at, outcome_recorded_by, tokens_actual_json,
-			        source_document_id, completed_at, position, paused, started_by,
+			        source_document_id, completed_at, archived_at, position, paused, started_by,
 			        workflow_id, workflow_step, workflow_round, review_message_id
 			   FROM tasks`,
 		);
@@ -89,6 +89,7 @@ describe("demo world schema validation", () => {
 				tokensActualJson: row.tokens_actual_json ?? null,
 				sourceDocumentId: row.source_document_id ?? null,
 				completedAt: row.completed_at ?? null,
+				archivedAt: row.archived_at,
 				position: Number(row.position ?? 0),
 				paused: row.paused ?? null,
 				startedBy: row.started_by ?? null,

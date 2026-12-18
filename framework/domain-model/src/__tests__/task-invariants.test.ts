@@ -26,6 +26,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 		workflowStep: null,
 		workflowRound: 0,
 		reviewMessageId: null,
+		archivedAt: null,
 		state: "in_progress",
 		dependencies: null,
 		threadId: "thr-t1",
@@ -125,5 +126,18 @@ describe("taskInvariants: reason_state_mismatch", () => {
 			null,
 		);
 		expect(problems.filter((p) => p.code === "reason_state_mismatch")).toHaveLength(0);
+	});
+
+	it("reports archive_needs_done when archiving a non-done task", () => {
+		const prev = makeTask({ state: "in_progress" });
+		const next = makeTask({ state: "in_progress", archivedAt: "2026-01-02T00:00:00.000Z" });
+		const problems = taskInvariants(next, prev);
+		expect(problems.map((p) => p.code)).toEqual(["archive_needs_done"]);
+	});
+
+	it("allows archiving a done task", () => {
+		const prev = makeTask({ state: "done" });
+		const next = makeTask({ state: "done", archivedAt: "2026-01-02T00:00:00.000Z" });
+		expect(taskInvariants(next, prev)).toEqual([]);
 	});
 });

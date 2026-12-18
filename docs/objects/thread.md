@@ -27,9 +27,13 @@ From `ThreadSchema` (`actions/thread.ts`):
 - `members` — parsed from the `participants` JSON column.
 - `title` — stored column (null ⇒ use `computedTitle`).
 - `computedTitle` — viewer-relative, never empty.
-- `pinned`, `resolvedAt`, `deletedAt`, `lastActiveAt`, `createdAt`.
+- `pinned`, `position`, `resolvedAt`, `deletedAt`, `lastActiveAt`, `createdAt`.
 
 Host is immutable after creation.
+
+The sidebar archives a thread with `adjust_thread({ id, resolved: true })`. A new message reopens it.
+An approval or answer archives the thread only when no active review or question remains. A rejection
+keeps it open. Deleted and superseded requests no longer count. Pinned threads use `position` in My order.
 
 ## Message types (closed)
 
