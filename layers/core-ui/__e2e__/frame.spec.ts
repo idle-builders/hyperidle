@@ -107,3 +107,30 @@ test("a page whose id does not exist says it did not load, and Try again asks on
 		await expect(failed).toContainText("Tried again just now.");
 	}
 });
+
+test("conversations archive into the collapsed fold, pin into My order, and stay on the thread", async ({
+	page,
+}) => {
+	const sidebar = page.getByRole("navigation", { name: "Sidebar" });
+	const head = page.locator(".thread-head");
+	await page.goto("/conversations/demo-thread-trial-end");
+	await expect(head.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
+
+	// Archive stays on the same thread and moves it into the Archived fold (auto-unfolded while viewing).
+	await head.getByRole("button", { name: "Archive", exact: true }).click();
+	await expect(page).toHaveURL(/\/conversations\/demo-thread-trial-end$/);
+	await expect(head.getByRole("button", { name: "Unarchive", exact: true })).toBeVisible();
+
+	// Pin and switch to My order: Pinned strip appears with no Archived fold.
+	await head.getByRole("button", { name: "Pin", exact: true }).click();
+	await expect(head.getByRole("button", { name: "Pinned", exact: true })).toBeVisible();
+	await sidebar.getByRole("button", { name: "My order", exact: true }).click();
+	await expect(sidebar.getByText("Pinned", { exact: true })).toBeVisible();
+	await expect(sidebar.getByRole("button", { name: /^Archived/ })).toHaveCount(0);
+
+	// Switch back to Inbox and clean up state.
+	await sidebar.getByRole("button", { name: "Inbox", exact: true }).click();
+	await head.getByRole("button", { name: "Pinned", exact: true }).click();
+	await head.getByRole("button", { name: "Unarchive", exact: true }).click();
+	await expect(head.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
+});

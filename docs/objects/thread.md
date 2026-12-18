@@ -27,7 +27,7 @@ From `ThreadSchema` (`actions/thread.ts`):
 - `members` — parsed from the `participants` JSON column.
 - `title` — stored column (null ⇒ use `computedTitle`).
 - `computedTitle` — viewer-relative, never empty.
-- `pinned`, `resolvedAt`, `deletedAt`, `lastActiveAt`, `createdAt`.
+- `pinned`, `position`, `resolvedAt`, `deletedAt`, `lastActiveAt`, `createdAt`.
 
 Host is immutable after creation.
 

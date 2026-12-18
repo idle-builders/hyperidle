@@ -75,6 +75,10 @@ A person pauses a task with `edit_task({ id, paused })`. `paused` is set on the 
 
 A finished task cannot be paused (`paused_closed`). Stop is not kill: `killed` is terminal; a stopped task starts again.
 
+## Archive
+
+A person archives a finished (`done`) task with `edit_task({ id, archived: true })`, setting `archivedAt`. Only `done` tasks may be archived (`archive_needs_done`); `state` stays `done` so dependencies and completion history stay intact. `edit_task({ id, archived: false })` clears `archivedAt`.
+
 ## Kill
 
 Moving a task to `killed` via `edit_task` kills every task beneath it in the same transaction, and stops their running sessions. Kill never travels up. A kill is not a completion — propagation ignores killed subtrees.

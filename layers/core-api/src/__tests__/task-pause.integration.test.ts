@@ -173,3 +173,25 @@ describe("hold", () => {
 		expect(refused.problems?.map((p) => p.code)).toEqual(["paused_closed"]);
 	});
 });
+
+describe("archive", () => {
+	test("only a done task can be archived, and unarchiving clears archivedAt", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seedTree(db, asPerson);
+		const refused = await edit(app, { id: WORKING, archived: true });
+		expect(refused.ok).toBe(false);
+		expect(refused.problems?.map((p) => p.code)).toEqual(["archive_needs_done"]);
+
+		expect((await edit(app, { id: DONE, archived: true })).ok).toBe(true);
+		const [archived] = await db.select().from(tasks).where(eq(tasks.id, DONE));
+		expect(archived?.archivedAt).not.toBeNull();
+		expect(archived?.state).toBe("done");
+
+		expect((await edit(app, { id: DONE, archived: false })).ok).toBe(true);
+		const [restored] = await db.select().from(tasks).where(eq(tasks.id, DONE));
+		expect(restored?.archivedAt).toBeNull();
+	});
+});

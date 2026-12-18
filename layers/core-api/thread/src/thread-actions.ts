@@ -165,6 +165,7 @@ function rowToThread(
 		participants: string;
 		title: string | null;
 		pinned: boolean;
+		position: number;
 		resolvedAt: string | null;
 		deletedAt: string | null;
 		lastActiveAt: string;
@@ -181,6 +182,7 @@ function rowToThread(
 		title: row.title,
 		computedTitle,
 		pinned: row.pinned,
+		position: row.position,
 		resolvedAt: row.resolvedAt,
 		deletedAt: row.deletedAt,
 		lastActiveAt: row.lastActiveAt,
@@ -1410,16 +1412,28 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						now,
 					);
 					if (updated.length === 0) throw new VerdictRaceConflict();
-					resolvedAtAfter = now;
-					await store.updateThread(tx as HyperIdleDb, effectiveThreadId, {
-						resolvedAt: now,
-						lastActiveAt: now,
-					});
-				} else if (
-					(body.type === "review" || body.type === "questionnaire") &&
-					threadRow?.resolvedAt !== null &&
-					threadRow !== undefined
-				) {
+					const isReject = body.type === "verdict" && input.verdict?.decision === "reject";
+					const stillOpen = isReject
+						? [resolvesMessageRow]
+						: await store.listMessages(tx as HyperIdleDb, {
+								threadIds: [effectiveThreadId],
+								types: ["review", "questionnaire"],
+								unresolved: true,
+							});
+					if (stillOpen.length === 0) {
+						resolvedAtAfter = now;
+						await store.updateThread(tx as HyperIdleDb, effectiveThreadId, {
+							resolvedAt: now,
+							lastActiveAt: now,
+						});
+					} else {
+						resolvedAtAfter = null;
+						await store.updateThread(tx as HyperIdleDb, effectiveThreadId, {
+							...(threadRow?.resolvedAt !== null ? { resolvedAt: null } : {}),
+							lastActiveAt: now,
+						});
+					}
+				} else if (threadRow?.resolvedAt !== null && threadRow !== undefined) {
 					resolvedAtAfter = null;
 					await store.updateThread(tx as HyperIdleDb, effectiveThreadId, {
 						resolvedAt: null,
@@ -1871,6 +1885,11 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			before.pinned = row.pinned;
 			after.pinned = input.pinned;
 			patch.pinned = input.pinned;
+		}
+		if (input.position !== undefined && input.position !== row.position) {
+			before.position = row.position;
+			after.position = input.position;
+			patch.position = input.position;
 		}
 		if (input.deleted !== undefined) {
 			const newDeletedAt = input.deleted ? now : null;

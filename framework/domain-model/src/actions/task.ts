@@ -102,6 +102,8 @@ export const TaskSchema = z.object({
 	workflowRound: z.number().int(),
 	/** The review card the task waits on, while in review. */
 	reviewMessageId: z.string().nullable(),
+	/** Set when a person archives a done task out of the open list. */
+	archivedAt: z.string().nullable(),
 	/** Derived UI status — computed from state, thread messages and reasons; never stored. Defaults to null so DB rows parse without it. */
 	need: z.enum(["stuck", "input", "review"]).nullable().default(null),
 });
@@ -244,6 +246,8 @@ export const EditTaskInputSchema = z
 		workflowRound: z.number().int().min(0).optional(),
 		/** Internal only — the card a review move waits on. */
 		reviewMessageId: z.string().optional(),
+		/** Archive a done task out of the open list (`true`), or bring it back (`false`). */
+		archived: z.boolean().optional(),
 	})
 	.strict();
 
@@ -287,6 +291,13 @@ export function taskInvariants(next: Task, prev: Task | null): Problem[] {
 			code: "paused_closed",
 			message: "A finished task cannot be put on hold or stopped.",
 			path: "paused",
+		});
+	}
+	if (next.archivedAt !== null && next.state !== "done") {
+		problems.push({
+			code: "archive_needs_done",
+			message: "Only a done task can be archived.",
+			path: "archived",
 		});
 	}
 	if (next.paused !== null && next.state === "accepted" && prev?.state !== "accepted") {

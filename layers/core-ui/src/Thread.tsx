@@ -571,15 +571,47 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 			</section>
 		);
 
+	const archived =
+		view.data?.thread.resolvedAt !== null && view.data?.thread.resolvedAt !== undefined;
+	const pinned = view.data?.thread.pinned ?? false;
+	const toggleArchive = async (): Promise<void> => {
+		const res = await call("adjust_thread", { id, resolved: !archived });
+		if (res.ok) view.reload();
+	};
+	const togglePin = async (): Promise<void> => {
+		const res = await call("adjust_thread", { id, pinned: !pinned });
+		if (res.ok) view.reload();
+	};
+
 	return (
 		<section className="thread">
 			<header className="thread-head">
 				<span className="chip chip--quiet">Thread</span>
 				<h2 title={view.data?.thread.computedTitle}>{view.data?.thread.computedTitle ?? ""}</h2>
-				{canStartHuddle && (
-					<button type="button" className="btn btn--huddle" onClick={() => void startHuddle()}>
-						Huddle
-					</button>
+				{view.data && (
+					<span className="thread-head-acts">
+						<button
+							type="button"
+							className="btn"
+							aria-pressed={pinned}
+							onClick={() => void togglePin()}
+						>
+							{pinned ? "Pinned" : "Pin"}
+						</button>
+						<button
+							type="button"
+							className="btn"
+							aria-pressed={archived}
+							onClick={() => void toggleArchive()}
+						>
+							{archived ? "Unarchive" : "Archive"}
+						</button>
+						{canStartHuddle && (
+							<button type="button" className="btn btn--huddle" onClick={() => void startHuddle()}>
+								Huddle
+							</button>
+						)}
+					</span>
 				)}
 			</header>
 

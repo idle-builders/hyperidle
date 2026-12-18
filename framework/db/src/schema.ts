@@ -164,6 +164,8 @@ export const tasks = pgTable(
 		workflowRound: integer("workflow_round").notNull().default(0),
 		/** The review card the task waits on: only a verdict on it moves the task. */
 		reviewMessageId: text("review_message_id"),
+		/** Set when a person archives a done task out of the open list. */
+		archivedAt: text("archived_at"),
 	},
 	(table) => [
 		check("tasks_paused_ck", sql`${table.paused} IS NULL OR ${table.paused} IN ('hold','stopped')`),
@@ -244,6 +246,8 @@ export const threads = pgTable(
 		initiatorId: text("initiator_id").notNull(),
 		participants: text("participants").notNull(),
 		pinned: boolean("pinned").notNull().default(false),
+		/** Display order for pinned conversations in My order; ties break on `lastActiveAt`. */
+		position: integer("position").notNull().default(0),
 		resolvedAt: text("resolved_at"),
 		lastActiveAt: text("last_active_at").notNull(),
 		createdAt: text("created_at").notNull(),

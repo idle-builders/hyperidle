@@ -9,6 +9,7 @@ import {
 import { describe, expect, test } from "vitest";
 import {
 	conversationItems,
+	conversationsByOrder,
 	countTasks,
 	firstDoc,
 	type Inbox,
@@ -17,6 +18,9 @@ import {
 	namesOf,
 	newSince,
 	noteWhat,
+	reorderIds,
+	splitInbox,
+	workByOrder,
 	workItems,
 } from "./sidebar-lists";
 
@@ -213,4 +217,89 @@ test.each([
 	const names = new Map([["maya", "Maya"]]);
 	const [item] = conversationItems([thread], "finn", names, inbox);
 	expect([item?.state, item?.mark]).toEqual([words, mark]);
+});
+
+describe("inbox split and My order", () => {
+	const thread = (fields: Partial<ThreadListRow>): ThreadListRow =>
+		({
+			id: "th",
+			computedTitle: "Thread",
+			lastActiveAt: "2026-10-21T09:00:00.000Z",
+			lastSenderId: "maya",
+			lastMessagePreview: "hi",
+			mentionsYou: false,
+			need: null,
+			pinned: false,
+			position: 0,
+			resolvedAt: null,
+			...fields,
+		}) as ThreadListRow;
+
+	test("conversations split resolved threads into archived unless they still need you", () => {
+		const items = conversationItems(
+			[
+				thread({ id: "open", resolvedAt: null }),
+				thread({ id: "done", resolvedAt: "2026-10-21T10:00:00.000Z" }),
+				thread({ id: "needs", resolvedAt: "2026-10-21T10:00:00.000Z", need: "review" }),
+			],
+			"finn",
+			new Map(),
+			[],
+		);
+		const { open, archived } = splitInbox(items);
+		expect(open.map((i) => i.id)).toEqual(["needs", "open"]);
+		expect(archived.map((i) => i.id)).toEqual(["done"]);
+		expect(open.find((i) => i.id === "open")?.canArchive).toBe(true);
+		expect(open.find((i) => i.id === "needs")?.canArchive).toBeUndefined();
+	});
+
+	test("conversationsByOrder puts pinned first by position and rest by lastActiveAt with no archived bucket", () => {
+		const items = conversationItems(
+			[
+				thread({ id: "p2", pinned: true, position: 2, lastActiveAt: "2026-10-21T12:00:00.000Z" }),
+				thread({ id: "p1", pinned: true, position: 1, lastActiveAt: "2026-10-21T08:00:00.000Z" }),
+				thread({
+					id: "old",
+					resolvedAt: "2026-10-21T07:00:00.000Z",
+					lastActiveAt: "2026-10-21T07:00:00.000Z",
+				}),
+				thread({ id: "recent", lastActiveAt: "2026-10-21T11:00:00.000Z" }),
+			],
+			"finn",
+			new Map(),
+			[],
+		);
+		const { pinned, rest } = conversationsByOrder(items);
+		expect(pinned.map((i) => i.id)).toEqual(["p1", "p2"]);
+		expect(rest.map((i) => i.id)).toEqual(["recent", "old"]);
+	});
+
+	test("work keeps done tasks open until archived and marks only done unarchived tasks archivable", () => {
+		const items = workItems(
+			[
+				rootTask({ id: "run", state: "in_progress", archivedAt: null, position: 2 }),
+				rootTask({ id: "done-open", state: "done", archivedAt: null, position: 1 }),
+				rootTask({
+					id: "done-arch",
+					state: "done",
+					archivedAt: "2026-10-21T10:00:00.000Z",
+					position: 0,
+				}),
+			],
+			new Map(),
+			[],
+		);
+		const { open, archived } = splitInbox(items);
+		expect(open.map((i) => i.id)).toEqual(["run", "done-open"]);
+		expect(archived.map((i) => i.id)).toEqual(["done-arch"]);
+		expect(open.find((i) => i.id === "run")?.canArchive).toBe(false);
+		expect(open.find((i) => i.id === "done-open")?.canArchive).toBe(true);
+		expect(workByOrder(items).map((i) => i.id)).toEqual(["done-open", "run", "done-arch"]);
+	});
+
+	test("reorderIds moves an item to the target slot", () => {
+		expect(reorderIds(["a", "b", "c"], "c", "a")).toEqual(["c", "a", "b"]);
+		expect(reorderIds(["a", "b", "c"], "a", "c")).toEqual(["b", "c", "a"]);
+		expect(reorderIds(["a", "b"], "a", "a")).toEqual(["a", "b"]);
+	});
 });

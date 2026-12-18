@@ -201,6 +201,7 @@ export const ThreadSchema = z.object({
 	title: z.string().nullable(), // stored column; null ⇒ use computedTitle
 	computedTitle: z.string(), // viewer-relative, never empty
 	pinned: z.boolean(),
+	position: z.number().int().default(0),
 	resolvedAt: z.string().nullable(),
 	deletedAt: z.string().nullable(),
 	lastActiveAt: z.string(),
@@ -350,6 +351,7 @@ export const AdjustThreadInputSchema = z
 		members: z.array(z.string().min(1)).min(1).optional(), // full replacement list
 		resolved: z.boolean().optional(), // true ⇒ resolvedAt = now; false ⇒ reopen
 		pinned: z.boolean().optional(),
+		position: z.number().int().nonnegative().optional(),
 		deleted: z.boolean().optional(), // true ⇒ deletedAt = now; false ⇒ restore
 		/** One message in it: resolve or reopen the comment it starts, apply or dismiss its change, or join/leave a huddle. */
 		message: z

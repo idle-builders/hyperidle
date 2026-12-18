@@ -998,6 +998,16 @@ function TaskBox({
 						{following ? "Following" : "Follow"}
 					</button>
 				)}
+				{done && n.parentTaskId === null && (
+					<button
+						type="button"
+						className="btn"
+						aria-pressed={n.archivedAt !== null}
+						onClick={() => onEdit({ archived: n.archivedAt === null })}
+					>
+						{n.archivedAt !== null ? "Unarchive" : "Archive"}
+					</button>
+				)}
 				{!done && stopped && (
 					<button
 						type="button"

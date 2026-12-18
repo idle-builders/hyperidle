@@ -2061,4 +2061,132 @@ describe("the review need", () => {
 			expect(result.body.data?.find((r) => r.id === "srt4-thread")?.need).toBe("review");
 		});
 	});
+
+	describe("inbox archive / reopen and pin position", () => {
+		test("plain message reopens a resolved thread and adjust_thread sets position", async ({
+			db,
+		}) => {
+			const eventBus = new EventBus();
+			const actions = createThreadActions(threadDeps());
+			await seedTeam(db, "inb1-team");
+			await seedHuman(db, "inb1-human", "inb1-team");
+			await seedThreadRow(db, "inb1-thread", {
+				hostKind: "team",
+				hostId: "inb1-team",
+				initiatorId: FOUNDER_ID,
+				members: [FOUNDER_ID, "inb1-human"],
+			});
+
+			const archived = await call<{ thread: { resolvedAt: string | null; position: number } }>(
+				actions,
+				db,
+				eventBus,
+				"adjust_thread",
+				{ id: "inb1-thread", resolved: true, pinned: true, position: 3 },
+				FOUNDER_ID,
+			);
+			expect(archived.body.ok).toBe(true);
+			expect(archived.body.data?.thread.resolvedAt).not.toBeNull();
+			expect(archived.body.data?.thread.position).toBe(3);
+
+			const sent = await call<{ thread: { resolvedAt: string | null } }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{ threadId: "inb1-thread", text: "One more thing" },
+				"inb1-human",
+			);
+			expect(sent.body.ok).toBe(true);
+			expect(sent.body.data?.thread.resolvedAt).toBeNull();
+		});
+
+		test("reject verdict and partial approval keep thread open; final approval resolves it", async ({
+			db,
+		}) => {
+			const eventBus = new EventBus();
+			const actions = createThreadActions(threadDeps());
+			await seedTeam(db, "inb2-team");
+			await seedAgent(db, "inb2-agent", "inb2-team");
+			await seedThreadRow(db, "inb2-thread", {
+				hostKind: "team",
+				hostId: "inb2-team",
+				initiatorId: FOUNDER_ID,
+				members: [FOUNDER_ID, "inb2-agent"],
+			});
+
+			const r1 = await call<{ message: { id: string } }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{ threadId: "inb2-thread", review: { title: "Review 1", reasoning: ["a"] } },
+				"inb2-agent",
+			);
+			const q1 = await call<{ message: { id: string } }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{
+					threadId: "inb2-thread",
+					questionnaire: { title: "Question 1", question: "Pick?", options: ["Yes", "No"] },
+				},
+				"inb2-agent",
+			);
+			const r1Id = r1.body.data?.message.id as string;
+			const q1Id = q1.body.data?.message.id as string;
+
+			// Reject does not resolve the thread.
+			const rejected = await call<{ thread: { resolvedAt: string | null } }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{
+					threadId: "inb2-thread",
+					verdict: { decision: "reject", resolvesMessageId: r1Id, note: "Needs rework" },
+				},
+				FOUNDER_ID,
+			);
+			expect(rejected.body.data?.thread.resolvedAt).toBeNull();
+
+			// New review + approve while q1 is still open → stays open.
+			const r2 = await call<{ message: { id: string } }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{ threadId: "inb2-thread", review: { title: "Review 2", reasoning: ["b"] } },
+				"inb2-agent",
+			);
+			const r2Id = r2.body.data?.message.id as string;
+			const approved = await call<{ thread: { resolvedAt: string | null } }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{
+					threadId: "inb2-thread",
+					verdict: { decision: "approve", resolvesMessageId: r2Id },
+				},
+				FOUNDER_ID,
+			);
+			expect(approved.body.data?.thread.resolvedAt).toBeNull();
+
+			// Answering the last open ask resolves the thread.
+			const answered = await call<{ thread: { resolvedAt: string | null } }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{
+					threadId: "inb2-thread",
+					answer: { resolvesMessageId: q1Id, option: "Yes" },
+				},
+				FOUNDER_ID,
+			);
+			expect(answered.body.data?.thread.resolvedAt).not.toBeNull();
+		});
+	});
 });
