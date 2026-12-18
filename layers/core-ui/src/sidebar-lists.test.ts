@@ -18,6 +18,7 @@ import {
 	namesOf,
 	newSince,
 	noteWhat,
+	positionChanges,
 	reorderIds,
 	splitInbox,
 	workByOrder,
@@ -295,6 +296,28 @@ describe("inbox split and My order", () => {
 		expect(open.find((i) => i.id === "run")?.canArchive).toBe(false);
 		expect(open.find((i) => i.id === "done-open")?.canArchive).toBe(true);
 		expect(workByOrder(items).map((i) => i.id)).toEqual(["done-open", "run", "done-arch"]);
+	});
+
+	test("dragging preserves gaps for hidden teams and only writes changed positions", () => {
+		const rows = [
+			{ id: "a", position: 2 },
+			{ id: "b", position: 5 },
+			{ id: "c", position: 7 },
+		];
+		expect(positionChanges(rows, "b", "a")).toEqual([
+			{ id: "b", position: 2 },
+			{ id: "a", position: 5 },
+		]);
+		expect(
+			positionChanges(
+				[
+					{ id: "a", position: 0 },
+					{ id: "b", position: 0 },
+				],
+				"b",
+				"a",
+			),
+		).toEqual([{ id: "a", position: 1 }]);
 	});
 
 	test("reorderIds moves an item to the target slot", () => {

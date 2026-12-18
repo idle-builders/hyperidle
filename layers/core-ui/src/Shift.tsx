@@ -267,7 +267,7 @@ function TaskScreen({
 						<h1 className="page-title">{root.title}</h1>
 						<Stand tree={tree} n={root} running={running} owner={owner} />
 						<TaskWorkflow
-							key={root.id}
+							key={`workflow-${root.id}`}
 							task={root}
 							users={users.data ?? []}
 							onStart={(workflowId) => void startWorkflow(root.id, workflowId)}
@@ -998,7 +998,7 @@ function TaskBox({
 						{following ? "Following" : "Follow"}
 					</button>
 				)}
-				{done && n.parentTaskId === null && (
+				{n.state === "done" && n.parentTaskId === null && (
 					<button
 						type="button"
 						className="btn"

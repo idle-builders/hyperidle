@@ -351,7 +351,7 @@ export const AdjustThreadInputSchema = z
 		members: z.array(z.string().min(1)).min(1).optional(), // full replacement list
 		resolved: z.boolean().optional(), // true ⇒ resolvedAt = now; false ⇒ reopen
 		pinned: z.boolean().optional(),
-		position: z.number().int().nonnegative().optional(),
+		position: z.number().int().nonnegative().max(2147483647).optional(),
 		deleted: z.boolean().optional(), // true ⇒ deletedAt = now; false ⇒ restore
 		/** One message in it: resolve or reopen the comment it starts, apply or dismiss its change, or join/leave a huddle. */
 		message: z
@@ -588,6 +588,7 @@ export function adjustThreadInvariants(input: AdjustThreadInput): Problem[] {
 		input.members !== undefined ||
 		input.resolved !== undefined ||
 		input.pinned !== undefined ||
+		input.position !== undefined ||
 		input.deleted !== undefined ||
 		input.message !== undefined ||
 		input.host !== undefined;

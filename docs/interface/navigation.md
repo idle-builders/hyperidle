@@ -38,7 +38,8 @@ Top to bottom:
    and a time, then who; a row with a status starts with a mark, whose words show when you point at it.
    - **Conversations** — "+ New conversation" and an Inbox / My order switch.
      - *Inbox*: open threads in priority order (what you owe first, then unread, then active) with a
-       hover Archive button on open rows, and archived threads collapsed under `› Archived · N` (20
+       hover Archive button on rows without a request for you. Archiving clears unread replies.
+       Archived threads are collapsed under `› Archived · N` (20
        at a time, `Show more`). A new message reopens an archived thread.
      - *My order*: pinned threads at the top (drag to reorder), then all other threads by last activity.
      A thread that waits on you is marked: a question mark for Stuck or Needs input, an eye for

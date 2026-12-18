@@ -1071,7 +1071,11 @@ describe("adjust_thread", () => {
 		const actions = createThreadActions(threadDeps());
 		await seedTeam(db, "at-3");
 		const before = await db.select().from(messages);
-		const res = await call(actions, db, eventBus, "adjust_thread", {});
+		const res = await call<ThreadView>(actions, db, eventBus, "adjust_thread", {
+			pinned: true,
+			position: 4,
+		});
+		expect(res.body.data?.thread.position).toBe(4);
 		expect(res.status).toBe(200);
 		const after = await db.select().from(messages);
 		expect(after).toHaveLength(before.length);
@@ -1885,15 +1889,11 @@ describe("the review need", () => {
 			);
 
 			// need is null without ever opening anything — the old draft is replaced
-			const result = await call<Array<{ id: string; need: string | null }>>(
-				actions,
-				db,
-				eventBus,
-				"search_threads",
-				{ ids: ["srt-thread"] },
-				"srt-reviewer",
-			);
+			const result = await call<
+				Array<{ id: string; need: string | null; resolvedAt: string | null }>
+			>(actions, db, eventBus, "search_threads", { ids: ["srt-thread"] }, "srt-reviewer");
 			expect(result.body.data?.find((r) => r.id === "srt-thread")?.need).toBeNull();
+			expect(result.body.data?.[0]?.resolvedAt).toEqual(expect.any(String));
 		});
 
 		test("later review with a DIFFERENT task receives a verdict → earlier open review NOT replaced", async ({
@@ -2088,6 +2088,15 @@ describe("the review need", () => {
 			expect(archived.body.ok).toBe(true);
 			expect(archived.body.data?.thread.resolvedAt).not.toBeNull();
 			expect(archived.body.data?.thread.position).toBe(3);
+			const moved = await call<ThreadView>(
+				actions,
+				db,
+				eventBus,
+				"adjust_thread",
+				{ id: "inb1-thread", position: 0 },
+				FOUNDER_ID,
+			);
+			expect(moved.body.data?.thread.position).toBe(0);
 
 			const sent = await call<{ thread: { resolvedAt: string | null } }>(
 				actions,

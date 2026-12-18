@@ -577,10 +577,12 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 	const toggleArchive = async (): Promise<void> => {
 		const res = await call("adjust_thread", { id, resolved: !archived });
 		if (res.ok) view.reload();
+		else setProblem(res.problems[0]?.message ?? "Could not update the thread.");
 	};
 	const togglePin = async (): Promise<void> => {
 		const res = await call("adjust_thread", { id, pinned: !pinned });
 		if (res.ok) view.reload();
+		else setProblem(res.problems[0]?.message ?? "Could not update the thread.");
 	};
 
 	return (
@@ -598,14 +600,16 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 						>
 							{pinned ? "Pinned" : "Pin"}
 						</button>
-						<button
-							type="button"
-							className="btn"
-							aria-pressed={archived}
-							onClick={() => void toggleArchive()}
-						>
-							{archived ? "Unarchive" : "Archive"}
-						</button>
+						{(archived || view.data.headMessageId === null) && (
+							<button
+								type="button"
+								className="btn"
+								aria-pressed={archived}
+								onClick={() => void toggleArchive()}
+							>
+								{archived ? "Unarchive" : "Archive"}
+							</button>
+						)}
 						{canStartHuddle && (
 							<button type="button" className="btn btn--huddle" onClick={() => void startHuddle()}>
 								Huddle

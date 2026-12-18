@@ -21,8 +21,8 @@ import {
 	newSince,
 	noteWhat,
 	notificationsOf,
+	positionChanges,
 	age as relative,
-	reorderIds,
 	splitInbox,
 	teamsOf,
 	workByOrder,
@@ -719,27 +719,29 @@ export function Sidebar() {
 	);
 
 	// Navigating directly to an archived conversation or task unfolds Archived so it is visible.
+	const archivedIndex = (spine === "work" ? workSplit : convSplit).archived.findIndex(
+		(i) => i.id === picked,
+	);
 	useEffect(() => {
-		if (!picked) return;
-		if (spine === "conversations" && convSplit.archived.some((i) => i.id === picked)) {
-			setArchivedOpen((prev) => (prev.conversations ? prev : { ...prev, conversations: true }));
-		}
-		if (spine === "work" && workSplit.archived.some((i) => i.id === picked)) {
-			setArchivedOpen((prev) => (prev.work ? prev : { ...prev, work: true }));
-		}
-	}, [picked, spine, convSplit.archived, workSplit.archived]);
+		if (!picked || spine === "knowledge" || archivedIndex < 0) return;
+		setArchivedOpen((prev) => ({ ...prev, [spine]: true }));
+		const limit = (Math.floor(archivedIndex / ARCHIVED_PAGE) + 1) * ARCHIVED_PAGE;
+		setArchivedLimit((prev) => ({ ...prev, [spine]: Math.max(limit, prev[spine]) }));
+	}, [picked, spine, archivedIndex]);
 
-	const archiveThread = (id: string) => {
-		void call("adjust_thread", { id, resolved: true }).then(() => threads.reload());
+	const archiveThread = async (id: string) => {
+		const res = await call("adjust_thread", { id, resolved: true });
+		if (res.ok) markSeen("thread", id);
+		threads.reload();
 	};
 	const archiveTask = (id: string) => {
 		void call("edit_task", { id, archived: true }).then(() => tasks.reload());
 	};
-	const markDocSeen = (docId: string) => {
+	const markSeen = (object: "thread" | "document", objectId: string) => {
 		if (!you) return;
 		const ids = inbox
 			.filter(
-				(r) => r.readAt === null && r.change.object === "document" && r.change.objectId === docId,
+				(r) => r.readAt === null && r.change.object === object && r.change.objectId === objectId,
 			)
 			.map((r) => r.id);
 		if (ids.length > 0) void call("edit_user", { id: you, inbox: { read: ids } }).then(me.reload);
@@ -751,15 +753,11 @@ export function Sidebar() {
 			setOverId(null);
 			return;
 		}
-		const ordered = reorderIds(
-			convOrdered.pinned.map((i) => i.id),
-			dragId,
-			toId,
-		);
+		const changes = positionChanges(convOrdered.pinned, dragId, toId);
 		setDragId(null);
 		setOverId(null);
-		void Promise.all(ordered.map((id, position) => call("adjust_thread", { id, position }))).then(
-			() => threads.reload(),
+		void Promise.all(changes.map((change) => call("adjust_thread", change))).then(() =>
+			threads.reload(),
 		);
 	};
 
@@ -769,17 +767,20 @@ export function Sidebar() {
 			setOverId(null);
 			return;
 		}
-		const openIds = workOrdered.filter((i) => !i.archived).map((i) => i.id);
-		const ordered = reorderIds(openIds, dragId, toId);
+		const open = workOrdered.filter((i) => !i.archived);
+		const changes = positionChanges(open, dragId, toId);
 		setDragId(null);
 		setOverId(null);
-		void Promise.all(ordered.map((id, position) => call("edit_task", { id, position }))).then(() =>
-			tasks.reload(),
-		);
+		void Promise.all(changes.map((change) => call("edit_task", change))).then(() => tasks.reload());
 	};
 
 	const knowledgeInboxItems = spine === "knowledge" ? (items ?? []) : [];
 	const docInInbox = picked !== null && knowledgeInboxItems.some((i) => i.id === picked);
+	const libraryTarget = spine === "knowledge" && !docInInbox ? picked : null;
+	const emptyKnowledge = knowledgeInboxItems.length === 0;
+	useEffect(() => {
+		if (libraryTarget || emptyKnowledge) setLibraryOpen(null);
+	}, [libraryTarget, emptyKnowledge]);
 	const showLibrary =
 		views.knowledge === "tree" ||
 		(libraryOpen !== null
@@ -1002,7 +1003,7 @@ export function Sidebar() {
 										? {
 												label: "Archive",
 												icon: "archive",
-												onClick: () => archiveThread(i.id),
+												onClick: () => void archiveThread(i.id),
 											}
 										: undefined
 								}
@@ -1156,7 +1157,7 @@ export function Sidebar() {
 										? {
 												label: "Mark seen",
 												icon: "seen",
-												onClick: () => markDocSeen(i.id),
+												onClick: () => markSeen("document", i.id),
 											}
 										: undefined
 								}

@@ -77,6 +77,22 @@ export function workByOrder(items: readonly Item[]): Item[] {
 	return [...open, ...archived];
 }
 
+/** Keep the visible slots when filtering by team. Break ties without editing unrelated rows. */
+export function positionChanges(
+	rows: readonly Pick<Item, "id" | "position">[],
+	fromId: string,
+	toId: string,
+) {
+	const positions = new Map(rows.map((row) => [row.id, row.position ?? 0]));
+	const ordered = reorderIds([...positions.keys()], fromId, toId);
+	let previous = -1;
+	return ordered.flatMap((id, index) => {
+		const position = Math.max(previous + 1, rows[index]?.position ?? 0);
+		previous = position;
+		return positions.get(id) === position ? [] : [{ id, position }];
+	});
+}
+
 /** Move `fromId` to the position of `toId`, returning the new ordered id list. */
 export function reorderIds(ids: readonly string[], fromId: string, toId: string): string[] {
 	if (fromId === toId) return [...ids];
