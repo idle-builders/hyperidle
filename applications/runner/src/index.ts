@@ -247,8 +247,9 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		fs.mkdirSync(runnerDbDir, { recursive: true });
 		const migrationsFolder = resolveMigrationsFolder();
 		await applyRunnerMigrations(runnerDbDir, migrationsFolder);
-		ownedRunnerDbHandle = await createPgliteRunnerDb(runnerDbDir);
-		runnerDb = ownedRunnerDbHandle.db;
+		const created = await createPgliteRunnerDb(runnerDbDir);
+		ownedRunnerDbHandle = created;
+		runnerDb = created.db;
 	}
 
 	// Use the caller-provided MCP bridge port (must match agentExecution's mcpBaseUrl).
