@@ -2,14 +2,20 @@
  * Move agent spaces out of an old root into the current one.
  *
  * Spaces under the old visible `~/HyperIdle` move to the hidden root, keeping their
- * names. Everything that holds the old absolute path follows: the saved space and session paths, git worktrees mounted
- * in session folders, and Claude's per-folder resume history.
+ * names. Everything that holds the old absolute path follows: saved space, session
+ * and queued-resume paths, git worktrees mounted in session folders, and Claude's
+ * per-folder resume history. A move cut short finishes on the next start.
  */
 
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { agentRunConfig, type RunnerDb, sessions } from "@hyperidle/runner-db";
+import {
+	agentRunConfig,
+	type RunnerDb,
+	type RunnerWriteExecutor,
+	sessions,
+} from "@hyperidle/runner-db";
 import { eq, like } from "drizzle-orm";
 
 /**
@@ -36,26 +42,40 @@ function renameIfPresent(from: string, to: string): void {
 	fs.renameSync(from, to);
 }
 
-/** Point the main repo of every git worktree directly inside `folder` at its new place. */
-function repairWorktrees(folder: string): void {
-	let entries: fs.Dirent[];
-	try {
-		entries = fs.readdirSync(folder, { withFileTypes: true });
-	} catch {
-		return;
-	}
-	for (const entry of entries) {
+/**
+ * Reconnect every git worktree directly inside `folder` with its main repo. A repo
+ * kept inside the space moved too, so its pointer is rewritten before git repairs
+ * the link back.
+ */
+function repairWorktrees(folder: string, oldSpace: string, newSpace: string): void {
+	if (!fs.existsSync(folder)) return;
+	for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
 		if (!entry.isDirectory()) continue;
 		const dir = path.join(folder, entry.name);
 		const dotGit = path.join(dir, ".git");
 		if (!(fs.existsSync(dotGit) && fs.statSync(dotGit).isFile())) continue;
+		const gitDir = /^gitdir: (.+)$/.exec(fs.readFileSync(dotGit, "utf8").trim())?.[1];
+		if (gitDir?.startsWith(`${oldSpace}${path.sep}`)) {
+			fs.writeFileSync(dotGit, `gitdir: ${newSpace}${gitDir.slice(oldSpace.length)}\n`);
+		}
 		execFileSync("git", ["worktree", "repair"], { cwd: dir, stdio: "ignore" });
 	}
 }
 
 export async function moveAgentSpaces(
 	db: RunnerDb,
-	opts: { readonly from: string; readonly to: string; readonly claudeHome: string },
+	opts: {
+		readonly from: string;
+		readonly to: string;
+		readonly claudeHome: string;
+		/** Point queued resumes of `sessionId` at its moved folder. */
+		readonly moveResumeSandboxPath: (
+			tx: RunnerWriteExecutor,
+			agentId: string,
+			sessionId: string,
+			sandboxPath: string,
+		) => Promise<void>;
+	},
 ): Promise<void> {
 	const from = path.resolve(opts.from);
 	const to = path.resolve(opts.to);
@@ -83,30 +103,33 @@ export async function moveAgentSpaces(
 				: [],
 		);
 
+		// Agents sharing one space: the first moves it, the rest only follow it.
 		if (fs.existsSync(oldSpace)) {
 			fs.mkdirSync(to, { recursive: true });
 			fs.renameSync(oldSpace, newSpace);
 		}
 
-		for (const { id, oldSandbox, realOld } of moved) {
-			const newSandbox = newSpace + oldSandbox.slice(oldSpace.length);
-			const realNew = realPathOrSelf(newSandbox);
-			for (const projects of [
-				path.join(opts.claudeHome, "projects"),
-				path.join(newSpace, ".claude", "projects"),
-			]) {
-				renameIfPresent(
-					path.join(projects, claudeProjectDirName(realOld)),
-					path.join(projects, claudeProjectDirName(realNew)),
-				);
+		await db.transaction(async (tx) => {
+			for (const { id, oldSandbox, realOld } of moved) {
+				const newSandbox = newSpace + oldSandbox.slice(oldSpace.length);
+				const realNew = realPathOrSelf(newSandbox);
+				for (const projects of [
+					path.join(opts.claudeHome, "projects"),
+					path.join(newSpace, ".claude", "projects"),
+				]) {
+					renameIfPresent(
+						path.join(projects, claudeProjectDirName(realOld)),
+						path.join(projects, claudeProjectDirName(realNew)),
+					);
+				}
+				repairWorktrees(newSandbox, oldSpace, newSpace);
+				await tx.update(sessions).set({ sandboxSnapshot: newSandbox }).where(eq(sessions.id, id));
+				await opts.moveResumeSandboxPath(tx, agentId, id, newSandbox);
 			}
-			repairWorktrees(newSandbox);
-			await db.update(sessions).set({ sandboxSnapshot: newSandbox }).where(eq(sessions.id, id));
-		}
-
-		await db
-			.update(agentRunConfig)
-			.set({ spacePath: newSpace })
-			.where(eq(agentRunConfig.agentUserId, agentId));
+			await tx
+				.update(agentRunConfig)
+				.set({ spacePath: newSpace })
+				.where(eq(agentRunConfig.agentUserId, agentId));
+		});
 	}
 }

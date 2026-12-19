@@ -229,7 +229,12 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	await applyRunnerMigrations(runnerDbDir, migrationsFolder);
 	const ownedRunnerDbHandle = await createPgliteRunnerDb(runnerDbDir);
 	const runnerDb: RunnerDb = ownedRunnerDbHandle.db;
-	await moveOldAgentSpaces(runnerDb);
+	try {
+		await moveOldAgentSpaces(runnerDb);
+	} catch (error) {
+		await ownedRunnerDbHandle.close();
+		throw error;
+	}
 
 	// Use the caller-provided MCP bridge port (must match agentExecution's mcpBaseUrl).
 	const mcpPort = deps.mcpPort;

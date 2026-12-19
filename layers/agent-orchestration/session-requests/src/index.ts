@@ -9,6 +9,7 @@ export {
 	hasLiveRunOnStream,
 	listPendingByStream,
 	listSessionRequests,
+	moveResumeSandboxPath,
 	queueResume,
 	queueRun,
 	releaseClaim,

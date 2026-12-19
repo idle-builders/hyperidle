@@ -8,7 +8,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { agentRunConfig, sessions } from "@hyperidle/runner-db";
+import { agentRunConfig, agentSessionRequests, sessions } from "@hyperidle/runner-db";
+import { moveResumeSandboxPath } from "@hyperidle/session-requests";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "../__testing__/test-fixtures.js";
 import { claudeProjectDirName, moveAgentSpaces } from "../move-agent-spaces.js";
@@ -52,7 +53,7 @@ describe("moveAgentSpaces", () => {
 			sandboxSnapshot: oldSandbox,
 		});
 
-		await moveAgentSpaces(runnerDb, { from, to, claudeHome });
+		await moveAgentSpaces(runnerDb, { from, to, claudeHome, moveResumeSandboxPath });
 
 		const newSpace = path.join(to, "Builder");
 		const newSandbox = path.join(newSpace, "conversations", "thr-1");
@@ -72,7 +73,7 @@ describe("moveAgentSpaces", () => {
 		fs.mkdirSync(elsewhere, { recursive: true });
 		await runnerDb.insert(agentRunConfig).values({ agentUserId: "a2", spacePath: elsewhere });
 
-		await moveAgentSpaces(runnerDb, { from, to, claudeHome });
+		await moveAgentSpaces(runnerDb, { from, to, claudeHome, moveResumeSandboxPath });
 
 		const [config] = await runnerDb
 			.select()
@@ -103,7 +104,7 @@ describe("moveAgentSpaces", () => {
 			fs.writeFileSync(path.join(dir, "native-1.jsonl"), "{}");
 		}
 
-		await moveAgentSpaces(runnerDb, { from, to, claudeHome });
+		await moveAgentSpaces(runnerDb, { from, to, claudeHome, moveResumeSandboxPath });
 
 		const newSandbox = path.join(to, "Growth", "tasks", "t-1");
 		const newName = claudeProjectDirName(newSandbox);
@@ -113,11 +114,52 @@ describe("moveAgentSpaces", () => {
 		).toBe(true);
 	});
 
-	test("a git worktree mounted in a session folder still works after the move", async ({
-		runnerDb,
-	}) => {
-		const repo = path.join(tmp, "repo");
-		fs.mkdirSync(repo);
+	test("a queued review resume follows its session's moved folder", async ({ runnerDb }) => {
+		const oldSpace = path.join(from, "Reviewer");
+		const oldSandbox = path.join(oldSpace, "tasks", "t-5");
+		fs.mkdirSync(oldSandbox, { recursive: true });
+		await runnerDb.insert(agentRunConfig).values({ agentUserId: "a5", spacePath: oldSpace });
+		await runnerDb.insert(sessions).values({
+			id: "s5",
+			agentId: "a5",
+			modelTier: "standard",
+			startedAt: NOW,
+			state: "completed",
+			sandboxSnapshot: oldSandbox,
+		});
+		await runnerDb.insert(agentSessionRequests).values({
+			id: "r5",
+			sourceKind: "review_resume",
+			sourceId: "msg-5",
+			streamId: "review_resume:msg-5",
+			agentId: "a5",
+			promptMode: "resume",
+			sourceCorrelationJson: "{}",
+			idempotencyKey: "k5",
+			status: "pending",
+			createdAt: NOW,
+			updatedAt: NOW,
+			payloadJson: JSON.stringify({ resume: { sessionId: "s5", sandboxPath: oldSandbox } }),
+		});
+
+		await moveAgentSpaces(runnerDb, { from, to, claudeHome, moveResumeSandboxPath });
+
+		const [request] = await runnerDb
+			.select()
+			.from(agentSessionRequests)
+			.where(eq(agentSessionRequests.id, "r5"));
+		expect(JSON.parse(request?.payloadJson ?? "{}").resume.sandboxPath).toBe(
+			path.join(to, "Reviewer", "tasks", "t-5"),
+		);
+	});
+
+	test.for([
+		["a repo outside the space", false],
+		["a repo kept inside the space", true],
+	])("a git worktree of %s still works after the move", async ([, repoInSpace], { runnerDb }) => {
+		const oldSpace = path.join(from, "Coder");
+		const repo = repoInSpace ? path.join(oldSpace, "app") : path.join(tmp, "repo");
+		fs.mkdirSync(repo, { recursive: true });
 		git(repo, "init", "-q", "-b", "main");
 		git(
 			repo,
@@ -131,7 +173,6 @@ describe("moveAgentSpaces", () => {
 			"-m",
 			"init",
 		);
-		const oldSpace = path.join(from, "Coder");
 		const oldSandbox = path.join(oldSpace, "conversations", "thr-9");
 		fs.mkdirSync(oldSandbox, { recursive: true });
 		git(repo, "worktree", "add", "-q", "-b", "work", path.join(oldSandbox, "repo"));
@@ -145,10 +186,11 @@ describe("moveAgentSpaces", () => {
 			sandboxSnapshot: oldSandbox,
 		});
 
-		await moveAgentSpaces(runnerDb, { from, to, claudeHome });
+		await moveAgentSpaces(runnerDb, { from, to, claudeHome, moveResumeSandboxPath });
 
+		const newRepo = repoInSpace ? path.join(to, "Coder", "app") : repo;
 		const newWorktree = path.join(to, "Coder", "conversations", "thr-9", "repo");
 		expect(git(newWorktree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("work");
-		expect(git(repo, "worktree", "list", "--porcelain")).toContain(`worktree ${newWorktree}`);
+		expect(git(newRepo, "worktree", "list", "--porcelain")).toContain(`worktree ${newWorktree}`);
 	});
 });
