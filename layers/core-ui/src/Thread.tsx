@@ -398,6 +398,7 @@ export function peopleOf(
 }
 
 export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean }) {
+	const navigate = useNavigate();
 	const me = useAction("open_user", {});
 	const users = useAction("search_users", { runs: true }, ["users", "tasks", `thread:${id}`]);
 	const view = useAction("open_thread", { id }, [`thread:${id}`, "tasks", "users"]);
@@ -652,8 +653,16 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 								</button>
 								{isOpen &&
 									e.messages.map((m) => {
+										const look = lookOf(m.senderId);
 										return (
-											<Msg key={m.id} {...lookOf(m.senderId)} at={clock(m.createdAt)}>
+											<Msg
+												key={m.id}
+												{...look}
+												at={clock(m.createdAt)}
+												onWhoClick={
+													!look.human ? () => void navigate(`/people/${m.senderId}`) : undefined
+												}
+											>
 												<Body
 													message={m}
 													threadId={id}
@@ -694,11 +703,13 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 							/>
 						);
 					const spot = (e.messages[0]?.payload as PlainReadPayload | undefined)?.anchor?.label;
+					const look = lookOf(e.senderId);
 					const msg = (
 						<Msg
 							key={e.key}
-							{...lookOf(e.senderId)}
+							{...look}
 							at={spot ? `${clock(e.at)} · on ${spot}` : clock(e.at)}
+							onWhoClick={!look.human ? () => void navigate(`/people/${e.senderId}`) : undefined}
 						>
 							{e.messages.map((m) => (
 								<Body
