@@ -70,6 +70,12 @@ export interface StartRunnerDeps {
 	 * the server's version at startup; a mismatch sends a notice and aborts.
 	 */
 	readonly clientVersion?: string;
+	/**
+	 * @lore: test-only injection — avoids per-test PGlite migrations; not stable API.
+	 * When provided, startRunner uses this DB instead of creating its own and does NOT
+	 * close it on stop() — the caller owns the lifecycle.
+	 */
+	readonly _runnerDb?: RunnerDb;
 }
 
 export interface RunnerHandle {
@@ -132,21 +138,27 @@ function createRunnerSocket(serverUrl: string) {
 		let ws: WebSocket | null = null;
 		let disposed = false;
 		let pingTimer: ReturnType<typeof setInterval> | undefined;
+		// @lore: unref reconnect timer — keeps the event loop from hanging after stop(); timer still fires if the process is otherwise live.
+		let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+		let fetchAbort: AbortController | undefined;
 		let retryDelayMs = 1_000;
 
 		function scheduleReconnect(): void {
 			if (disposed) return;
 			const delay = retryDelayMs;
 			retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
-			setTimeout(connect, delay);
+			reconnectTimer = setTimeout(connect, delay);
+			if (reconnectTimer.unref) reconnectTimer.unref();
 		}
 
 		function connect(): void {
 			if (disposed) return;
 			// Get a WS upgrade token for this identity.
+			fetchAbort = new AbortController();
 			fetch(`${serverUrl}/api/auth/ws-token`, {
 				method: "POST",
 				headers: { "X-API-Key": key },
+				signal: fetchAbort.signal,
 			})
 				.then((res) => {
 					if (!res.ok) {
@@ -201,6 +213,7 @@ function createRunnerSocket(serverUrl: string) {
 					});
 				})
 				.catch((err: unknown) => {
+					if (disposed) return; // aborted on dispose — normal shutdown, no retry needed
 					logger.warn("ws-token fetch failed; will retry with backoff", {
 						agentId,
 						error: err instanceof Error ? err.message : String(err),
@@ -213,6 +226,8 @@ function createRunnerSocket(serverUrl: string) {
 
 		return (): void => {
 			disposed = true;
+			fetchAbort?.abort();
+			clearTimeout(reconnectTimer);
 			clearInterval(pingTimer);
 			ws?.terminate();
 			ws = null;
@@ -222,13 +237,19 @@ function createRunnerSocket(serverUrl: string) {
 
 /** Start the runner program. Returns a handle to manage it. */
 export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> {
-	// Boot runner-db — always create our own.
-	const runnerDbDir = path.join(deps.dataDir, "runner-pg");
-	fs.mkdirSync(runnerDbDir, { recursive: true });
-	const migrationsFolder = resolveMigrationsFolder();
-	await applyRunnerMigrations(runnerDbDir, migrationsFolder);
-	const ownedRunnerDbHandle = await createPgliteRunnerDb(runnerDbDir);
-	const runnerDb: RunnerDb = ownedRunnerDbHandle.db;
+	// Boot runner-db — use injected handle (test) or create our own (production).
+	let ownedRunnerDbHandle: { close(): Promise<void> } | undefined;
+	let runnerDb: RunnerDb;
+	if (deps._runnerDb) {
+		runnerDb = deps._runnerDb;
+	} else {
+		const runnerDbDir = path.join(deps.dataDir, "runner-pg");
+		fs.mkdirSync(runnerDbDir, { recursive: true });
+		const migrationsFolder = resolveMigrationsFolder();
+		await applyRunnerMigrations(runnerDbDir, migrationsFolder);
+		ownedRunnerDbHandle = await createPgliteRunnerDb(runnerDbDir);
+		runnerDb = ownedRunnerDbHandle.db;
+	}
 
 	// Use the caller-provided MCP bridge port (must match agentExecution's mcpBaseUrl).
 	const mcpPort = deps.mcpPort;
@@ -593,7 +614,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 			await new Promise<void>((resolve, reject) => {
 				bridgeServer.close((err) => (err ? reject(err) : resolve()));
 			});
-			await ownedRunnerDbHandle.close();
+			await ownedRunnerDbHandle?.close();
 		},
 	};
 }
