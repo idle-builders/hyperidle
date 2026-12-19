@@ -82,7 +82,7 @@ interface AppOptions {
 	 */
 	wsHub?: WsPushTarget;
 	/** Returns the number of live WS connections for the given agent. Populated by WsConnectionHub at boot. */
-	getRunnerConnectionCount?: (agentId: string) => number;
+	getRunnerConnectionCount?: (agentId: string, ownerId?: string | null) => number;
 	/**
 	 * Override the upgrade-token store used by `/api/auth/ws-token` and the
 	 * WebSocket auth middleware. Tests inject a custom store with a tiny

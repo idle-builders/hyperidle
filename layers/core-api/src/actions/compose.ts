@@ -550,7 +550,7 @@ function buildPlatformActionsDeps(
 
 function buildUserActionsDeps(
 	documentActions: readonly Action[],
-	getRunnerConnectionCount?: (agentId: string) => number,
+	getRunnerConnectionCount?: (agentId: string, ownerId?: string | null) => number,
 ): import("@hyperidle/user").UserActionsDeps {
 	return {
 		changes: {
@@ -586,7 +586,7 @@ export function buildCoreActions(bindings: {
 	readonly pluginsBaseDir?: string;
 	readonly bundledPluginsDir?: string;
 	readonly sharedServer?: boolean;
-	readonly getRunnerConnectionCount?: (agentId: string) => number;
+	readonly getRunnerConnectionCount?: (agentId: string, ownerId?: string | null) => number;
 }): readonly Action[] {
 	let documentActions: readonly Action[] = [];
 	let taskActionsForThread: readonly Action[] = [];

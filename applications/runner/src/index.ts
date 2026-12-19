@@ -125,11 +125,9 @@ function buildActionCatalog(): readonly ActionToolDeclaration[] {
 	}));
 }
 
-/** Subscribe to `user:<agentId>` nudges over a real WebSocket connection. */
-function createWsSubscribeInbox(
-	serverUrl: string,
-): (agentId: string, agentKey: string, onNudge: () => void) => () => void {
-	return (agentId: string, agentKey: string, onNudge: () => void): (() => void) => {
+/** Connect as a held agent for inbox nudges, or as the person for runner presence. */
+function createRunnerSocket(serverUrl: string) {
+	return (key: string, agentId?: string, onNudge?: () => void): (() => void) => {
 		const wsBase = serverUrl.replace(/^http/, "ws");
 		let ws: WebSocket | null = null;
 		let disposed = false;
@@ -145,10 +143,10 @@ function createWsSubscribeInbox(
 
 		function connect(): void {
 			if (disposed) return;
-			// Get a WS upgrade token using the agent's key.
+			// Get a WS upgrade token for this identity.
 			fetch(`${serverUrl}/api/auth/ws-token`, {
 				method: "POST",
-				headers: { "X-API-Key": agentKey },
+				headers: { "X-API-Key": key },
 			})
 				.then((res) => {
 					if (!res.ok) {
@@ -163,19 +161,22 @@ function createWsSubscribeInbox(
 				})
 				.then((json) => {
 					if (disposed || !json?.token) return;
-					const sock = new WebSocket(`${wsBase}/api/ws?token=${encodeURIComponent(json.token)}`);
+					const presence = agentId === undefined ? "&runner=1" : "";
+					const sock = new WebSocket(
+						`${wsBase}/api/ws?token=${encodeURIComponent(json.token)}${presence}`,
+					);
 					ws = sock;
 					sock.on("open", () => {
 						// Connected — reset backoff.
 						retryDelayMs = 1_000;
-						sock.send(JSON.stringify({ type: "subscribe", topic: `user:${agentId}` }));
+						if (agentId) sock.send(JSON.stringify({ type: "subscribe", topic: `user:${agentId}` }));
 						// Keep-alive ping every 30 s.
 						pingTimer = setInterval(() => {
 							if (sock.readyState === WebSocket.OPEN) sock.ping();
 						}, 30_000);
 						if (pingTimer.unref) pingTimer.unref();
 						// @lore: catch-up drain — activateAgent polls before the WS is open; any row that arrived while connecting is missed until the 30 s sweep without this nudge.
-						onNudge();
+						onNudge?.();
 					});
 					sock.on("message", (data) => {
 						try {
@@ -184,7 +185,7 @@ function createWsSubscribeInbox(
 								topic?: string;
 							};
 							if (msg.type === "update" && msg.topic === `user:${agentId}`) {
-								onNudge();
+								onNudge?.();
 							}
 						} catch {
 							// ignore non-JSON
@@ -273,8 +274,8 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		apiBase,
 	);
 
-	// WS-based subscribeInbox: one connection per agent, using the agent's key.
-	const wsSubscribe = createWsSubscribeInbox(deps.serverUrl);
+	const connectRunnerSocket = createRunnerSocket(deps.serverUrl);
+	let disconnectPresence: (() => void) | undefined;
 	const unsubscribers = new Map<string, () => void>();
 
 	// Recovery can record reports before the runner loads its persisted agent keys.
@@ -465,7 +466,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				// Key not yet known — no WS listener until next activation.
 				return (): void => undefined;
 			}
-			const off = wsSubscribe(agentId, key, onNudge);
+			const off = connectRunnerSocket(key, agentId, onNudge);
 			unsubscribers.set(agentId, off);
 			return () => {
 				off();
@@ -561,6 +562,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 			}
 		}
 		await runner?.start();
+		if (!stopping) disconnectPresence = connectRunnerSocket(deps.personKey);
 		await retryPendingReports();
 		if (stopping) return;
 		retryTimer = setInterval(() => {
@@ -580,6 +582,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		async stop() {
 			if (stopping) return;
 			stopping = true;
+			disconnectPresence?.();
 			clearInterval(retryTimer);
 			await runner?.stop();
 			await runRuntime.dispose();

@@ -63,7 +63,7 @@ function registerWsRoute(
 				const adapter = new WsContextAdapter(ws);
 				adapters.set(ws, adapter);
 				const identity = identityByRequest.get(c);
-				broadcaster?.addClient(adapter, identity);
+				broadcaster.addClient(adapter, identity, c.req.query("runner") === "1");
 				if (identity) {
 					identityByAdapter.set(adapter, identity);
 					// Nudge `users` so open threads recheck runnerConnected without a reload.
