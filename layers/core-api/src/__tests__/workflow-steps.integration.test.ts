@@ -168,61 +168,6 @@ describe("workflow steps", () => {
 		expect(made.problems?.[0]?.code).toBe("review_own_work");
 	});
 
-	test("a step cannot be removed while a task goes through the workflow; after it is done it can", async ({
-		db,
-		app,
-		asPerson,
-	}) => {
-		await seed(db);
-		await asPerson(PERSON);
-		const steps = [
-			{ who: { type: "agent", agentId: BUILDER } },
-			{ who: { type: "agent", agentId: DEPLOYER } },
-		];
-		const task = await startOnTask(app, steps);
-		const [wf] = (await act(app, "search_workflows", { teamIds: [TEAM] })) as unknown as {
-			id: string;
-		}[];
-		const shorter = { change: [{ id: wf?.id, steps: steps.slice(0, 1) }] };
-		const refused = await call(app, "edit_workflow", shorter);
-		await asPerson(BUILDER);
-		await act(app, "edit_task", { id: task.id, state: "done" });
-		await asPerson(DEPLOYER);
-		await act(app, "edit_task", { id: task.id, state: "done" });
-		await asPerson(PERSON);
-		const allowed = await call(app, "edit_workflow", shorter);
-		expect([refused.problems?.[0]?.code, allowed.ok]).toEqual(["workflow_in_use", true]);
-	});
-
-	for (const operation of ["remove a step", "make a work step review", "delete the workflow"]) {
-		test(`you can ${operation} after the task is killed`, async ({ db, app, asPerson }) => {
-			await seed(db);
-			await asPerson(PERSON);
-			const first = { who: { type: "agent", agentId: BUILDER } };
-			const task = await startOnTask(app, [first, { who: { type: "agent", agentId: DEPLOYER } }]);
-			const id = (await taskRow(db, task.id)).workflowId;
-			const edit =
-				operation === "remove a step"
-					? { change: [{ id, steps: [first] }] }
-					: operation === "make a work step review"
-						? {
-								change: [
-									{
-										id,
-										steps: [first, { who: { type: "agent", agentId: DEPLOYER }, review: true }],
-									},
-								],
-							}
-						: { remove: [id] };
-
-			const refused = await call(app, "edit_workflow", edit);
-			expect(refused.problems?.[0]?.code).toBe("workflow_in_use");
-			await act(app, "edit_task", { id: task.id, state: "killed" });
-			const allowed = await call(app, "edit_workflow", edit);
-			expect(allowed.ok).toBe(true);
-		});
-	}
-
 	test("two completions of the same task version dispatch the next step once", async ({
 		db,
 		app,
@@ -840,7 +785,7 @@ describe("workflow steps", () => {
 		expect((await taskRow(db, task.id)).state).toBe("done");
 	});
 
-	test("Claude builds, Codex reviews, a person approves, and Deployer finishes", async ({
+	test("a program step gets a fresh run; a program reviewer is asked by name", async ({
 		db,
 		app,
 		asPerson,
@@ -850,8 +795,6 @@ describe("workflow steps", () => {
 		const task = await startOnTask(app, [
 			{ who: { type: "program", program: "claude" } },
 			{ who: { type: "program", program: "codex" }, review: true },
-			{ who: { type: "person", userId: PERSON }, review: true },
-			{ who: { type: "agent", agentId: DEPLOYER } },
 		]);
 		const row = await taskRow(db, task.id);
 		const [owner] = await db
@@ -860,20 +803,11 @@ describe("workflow steps", () => {
 			.where(eq(users.id, row.ownerAgentId ?? ""));
 		expect([owner?.run, owner?.program]).toEqual([true, "claude"]);
 
-		const codexCard = await sendReview(app, asPerson, owner?.id ?? "", task);
-		expect(await lastAsk(db, task.threadId)).toMatch(/^@codex\/review Step 2 of 4/);
+		await sendReview(app, asPerson, owner?.id ?? "", task);
+		expect(await lastAsk(db, task.threadId)).toMatch(/^@codex\/review Step 2 of 2/);
 		const reviewers = await db.select().from(users).where(eq(users.program, "codex"));
 		expect(reviewers.map((u) => [u.run, u.discipline, u.status])).toEqual([
 			[true, "review", "active"],
 		]);
-		await verdict(app, asPerson, reviewers[0]?.id ?? "", task.threadId, codexCard, "approve");
-		const personCard = await sendReview(app, asPerson, owner?.id ?? "", task);
-		expect(await lastAsk(db, task.threadId)).toMatch(/^@Finn Step 3 of 4/);
-		await verdict(app, asPerson, PERSON, task.threadId, personCard, "approve");
-		const delivery = await taskRow(db, task.id);
-		expect([delivery.ownerAgentId, delivery.workflowStep]).toEqual([DEPLOYER, 3]);
-		await asPerson(DEPLOYER);
-		await act(app, "edit_task", { id: task.id, state: "done" });
-		expect((await taskRow(db, task.id)).state).toBe("done");
 	});
 });

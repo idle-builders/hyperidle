@@ -108,10 +108,9 @@ const ChangeWorkflowSchema = z
 	.object({
 		id: z.string().min(1),
 		name: z.string().min(1).optional(),
-		/** Null on both event and schedule makes it start only by hand. */
-		event: z.enum(OBJECT_EVENTS).nullable().optional(),
-		filter: WorkflowFilterSchema.nullable().optional(),
-		schedule: z.string().min(1).nullable().optional(),
+		event: z.enum(OBJECT_EVENTS).optional(),
+		filter: WorkflowFilterSchema.optional(),
+		schedule: z.string().min(1).optional(),
 		prompt: z.string().nullable().optional(),
 		paused: z.boolean().optional(),
 		steps: StepsSchema.optional(),

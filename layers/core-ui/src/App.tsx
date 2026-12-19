@@ -12,7 +12,6 @@ import { Start } from "./Start";
 import { NewConversation, ThreadPage } from "./Thread";
 import { useAction } from "./useAction";
 import { WorkLanding } from "./Work";
-import { WorkflowScreen } from "./Workflows";
 
 /** The document page carries the editor, the largest piece of the app; it loads when a document is opened. */
 // The editor is its own download; it starts loading as soon as the app is up, so the first
@@ -79,11 +78,6 @@ function Team() {
 	return <TeamScreen key={id} name={id} />;
 }
 
-function Workflow() {
-	const { id = "" } = useParams();
-	return <WorkflowScreen key={id} id={id} />;
-}
-
 function Plugin() {
 	const { id = "" } = useParams();
 	return <PluginScreen key={id} id={id} />;
@@ -107,7 +101,6 @@ export function App() {
 				<Route path="/knowledge/:id" element={<Document />} />
 				<Route path="/people/:id" element={<Person />} />
 				<Route path="/teams/:id" element={<Team />} />
-				<Route path="/workflows/:id" element={<Workflow />} />
 				<Route path="/plugins/:id" element={<Plugin />} />
 			</Route>
 			<Route path="*" element={<Navigate to="/conversations" replace />} />

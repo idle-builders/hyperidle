@@ -163,7 +163,6 @@ describe("edit_workflow — team boundary", () => {
 				problems: [{ code: "unused", message: "" }],
 			}),
 			searchDocuments: async () => ({ ok: true as const, data: [] }),
-			hasUnfinishedWorkflowTasks: async () => false,
 			onPluginPartEdited: async () => undefined,
 		});
 		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
@@ -203,7 +202,6 @@ describe("edit_workflow — team boundary", () => {
 				problems: [{ code: "unused", message: "" }],
 			}),
 			searchDocuments: async () => ({ ok: true as const, data: [] }),
-			hasUnfinishedWorkflowTasks: async () => false,
 			onPluginPartEdited: async () => undefined,
 		});
 		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
@@ -244,7 +242,6 @@ describe("edit_workflow — filter with objectId and state together", () => {
 				problems: [{ code: "unused", message: "" }],
 			}),
 			searchDocuments: async () => ({ ok: true as const, data: [] }),
-			hasUnfinishedWorkflowTasks: async () => false,
 			onPluginPartEdited: async () => undefined,
 		});
 		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");

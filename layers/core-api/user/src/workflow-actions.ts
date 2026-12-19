@@ -33,10 +33,6 @@ import {
 export interface WorkflowActionsDeps {
 	readonly editDocument: EditDocumentRunFn;
 	readonly searchDocuments: SearchDocumentsRunFn;
-	readonly hasUnfinishedWorkflowTasks: (
-		exec: WriteExecutor,
-		workflowId: string,
-	) => Promise<boolean>;
 	readonly onPluginPartEdited: (
 		exec: WriteExecutor,
 		kind: "agent" | "workflow",
@@ -318,21 +314,21 @@ async function editWorkflowRun(
 		if (!(await actorInTeam(ctx, existing.teamId))) {
 			return problem("forbidden", "You are not in this team.", "change");
 		}
-		if (change.event && change.schedule) {
+		if (change.event !== undefined && change.schedule !== undefined) {
 			return problem(
 				"trigger_exclusive",
 				"A workflow fires on exactly one of event or schedule.",
 				"change",
 			);
 		}
-		if (change.schedule) {
+		if (change.schedule !== undefined) {
 			const cronErr = validateCron(change.schedule);
 			if (cronErr) return problem("invalid_schedule", cronErr, "schedule");
 		}
-		if (change.filter || change.event) {
+		if (change.filter !== undefined || change.event !== undefined) {
 			const eventForFilter = change.schedule
 				? undefined
-				: ((change.event === undefined ? existing.event : change.event) ?? undefined);
+				: (change.event ?? existing.event ?? undefined);
 			// `filter: null` clears it; only a missing filter keeps the old one.
 			const filter = change.filter !== undefined ? change.filter : toView(existing).filter;
 			if (
@@ -352,18 +348,6 @@ async function editWorkflowRun(
 		if (change.steps !== undefined) {
 			const stepErr = await stepsProblem(ctx, change.steps);
 			if (stepErr) return stepErr;
-			// A running task holds a step number: removing a step or flipping work and review under it
-			// would move it to a different step.
-			const before = toView(existing).steps;
-			const reshaped =
-				change.steps.length < before.length ||
-				before.some((s, i) => Boolean(s.review) !== Boolean(change.steps?.[i]?.review));
-			if (reshaped && (await deps.hasUnfinishedWorkflowTasks(ctx.db, existing.id)))
-				return problem(
-					"workflow_in_use",
-					"Tasks are still going through this workflow. Finish them before removing a step or changing whether a step reviews.",
-					"steps",
-				);
 		}
 		const patch: Parameters<typeof updateWorkflow>[2] = { updatedAt: now };
 		if (change.name !== undefined) patch.name = change.name;
@@ -373,19 +357,14 @@ async function editWorkflowRun(
 			patch.filter = change.filter ? JSON.stringify(change.filter) : null;
 		if (change.event !== undefined) {
 			patch.event = change.event;
-			if (change.event === null) patch.filter = null;
-			else {
-				patch.schedule = null;
-				patch.nextRunAt = null;
-			}
+			patch.schedule = null;
+			patch.nextRunAt = null;
 		}
 		if (change.schedule !== undefined) {
+			patch.event = null;
+			patch.filter = null;
 			patch.schedule = change.schedule;
-			patch.nextRunAt = change.schedule ? nextRunAtFor(change.schedule, now) : null;
-			if (change.schedule) {
-				patch.event = null;
-				patch.filter = null;
-			}
+			patch.nextRunAt = nextRunAtFor(change.schedule, now);
 		}
 		await updateWorkflow(ctx.db, change.id, patch);
 		await deps.onPluginPartEdited(ctx.db, "workflow", change.id, ctx.actor, now);
@@ -419,12 +398,6 @@ async function editWorkflowRun(
 		if (!(await actorInTeam(ctx, existing.teamId))) {
 			return problem("forbidden", "You are not in this team.", "remove");
 		}
-		if (await deps.hasUnfinishedWorkflowTasks(ctx.db, removeId))
-			return problem(
-				"workflow_in_use",
-				"Tasks are still going through this workflow. Finish them before removing it.",
-				"remove",
-			);
 		await deleteWorkflow(ctx.db, removeId);
 	}
 

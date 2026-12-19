@@ -32,7 +32,6 @@ export {
 	countTeamTasksInProgress,
 	create,
 	get,
-	hasUnfinishedWorkflowTasks,
 	list,
 	listAncestorIds,
 	listSubtreeIds,
