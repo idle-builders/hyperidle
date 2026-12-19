@@ -20,6 +20,7 @@ export function Msg({
 	name,
 	about,
 	at,
+	onWhoClick,
 	children,
 }: {
 	who: string;
@@ -29,14 +30,35 @@ export function Msg({
 	/** A few words after the name: a run's discipline, or that it ended. */
 	about?: string;
 	at: string;
+	/** Opens the sender's page from their name or avatar. */
+	onWhoClick?: () => void;
 	children: React.ReactNode;
 }) {
+	const avatar = <Avatar who={who} human={human} program={program} />;
 	return (
 		<article className="msg">
-			<Avatar who={who} human={human} program={program} />
+			{onWhoClick ? (
+				<button
+					type="button"
+					className="msg-avatar"
+					aria-label={`Open ${name}`}
+					tabIndex={-1}
+					onClick={onWhoClick}
+				>
+					{avatar}
+				</button>
+			) : (
+				avatar
+			)}
 			<div>
 				<div className="msg-who">
-					<span className="msg-name">{name}</span>
+					{onWhoClick ? (
+						<button type="button" className="msg-name msg-name--link" onClick={onWhoClick}>
+							{name}
+						</button>
+					) : (
+						<span className="msg-name">{name}</span>
+					)}
 					{about && <span className="meta">{about}</span>}
 					<span className="meta">{at}</span>
 				</div>

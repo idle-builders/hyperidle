@@ -36,6 +36,12 @@ Its instructions are a document, written next: the new agent's page offers **Wri
 
 **Edit** opens the form: name, what it does, discipline, and a link to its instructions.
 
+## Pointing an agent at your code
+
+Open the agent's page in the **desktop app**, scroll to the **Folders** section, and press **Add a folder**. The OS file picker opens; choose a directory (a git repository or any folder). The chosen directory is linked into the agent's space and becomes part of its working environment for every session. Press **Remove** next to a folder to unlink it. The real directory is never deleted.
+
+This is a desktop-only feature: a web browser shows an informational message instead.
+
 ## Starts working when
 
 Mention an agent with `@` to call it into a thread, or hand it a task. It can start when its desktop runner is available and a session is free. You can add more reasons with **Add a time or an event**:

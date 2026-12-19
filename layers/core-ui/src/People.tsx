@@ -483,14 +483,19 @@ export function UserScreen({ id }: { id: string }): React.ReactElement {
 			</section>
 		);
 	if (!(view.data?.user && me.data?.user)) return <section className="detail" />;
-	if (view.data.user.run)
+	if (view.data.user.run) {
+		const you = me.data.user.id;
+		const u = view.data.user;
+		const mine = u.ownerUserId === you || u.ownerUserId === null;
 		return (
 			<section className="detail">
 				<div className="detail-scroll">
 					<p>Runs appear on tasks and in conversations.</p>
+					<FolderContainer agentId={u.id} mine={mine} />
 				</div>
 			</section>
 		);
+	}
 	return (
 		<UserPage
 			key={view.data.user.id}
@@ -537,6 +542,102 @@ export function ThisAppSection({
 				</span>
 			</a>
 		</section>
+	);
+}
+
+export type FolderEntry = { name: string; path: string; isGit: boolean; isMissing: boolean };
+
+/** Renders the Folders box on an agent's page. Separated for testability. */
+export function FolderSection({
+	hasFolders,
+	folderEntries,
+	folderProblem,
+	mine,
+	onAdd,
+	onRemove,
+}: {
+	hasFolders: boolean;
+	folderEntries: ReadonlyArray<FolderEntry>;
+	folderProblem: string | null;
+	mine: boolean;
+	onAdd: () => void;
+	onRemove: (name: string) => void;
+}): React.ReactElement {
+	return (
+		<section className="tbox-sec">
+			<h4>Folders</h4>
+			{hasFolders ? (
+				<>
+					{folderEntries.length === 0 && <p className="tbox-none">No folders linked yet.</p>}
+					{folderEntries.map((f) => (
+						<div key={f.name} className="folder-row">
+							<span className="pair-what">{f.name}</span>
+							{mine && (
+								<button type="button" className="tbox-more" onClick={() => onRemove(f.name)}>
+									Remove
+								</button>
+							)}
+						</div>
+					))}
+					{folderProblem && <p className="tbox-none">{folderProblem}</p>}
+					{mine && (
+						<button type="button" className="tbox-more" onClick={onAdd}>
+							Add a folder
+						</button>
+					)}
+				</>
+			) : (
+				<p className="tbox-none">Folder linking requires the HyperIdle desktop app.</p>
+			)}
+		</section>
+	);
+}
+
+/** Owns the state for folder listing and add/remove. Used on both agent pages and run pages. */
+export function FolderContainer({
+	agentId,
+	mine,
+}: {
+	agentId: string;
+	mine: boolean;
+}): React.ReactElement {
+	const hasFolders = window.__HYPERIDLE__?.folders !== undefined;
+	const [folderEntries, setFolderEntries] = useState<ReadonlyArray<FolderEntry>>([]);
+	const [folderProblem, setFolderProblem] = useState<string | null>(null);
+	useEffect(() => {
+		if (!hasFolders) return;
+		void window.__HYPERIDLE__?.folders?.list(agentId).then(setFolderEntries);
+	}, [hasFolders, agentId]);
+	const handleAddFolder = (): void => {
+		void (async () => {
+			const picked = await window.__HYPERIDLE__?.folders?.pick();
+			if (!picked) return;
+			const result = await window.__HYPERIDLE__?.folders?.add(agentId, picked);
+			if (!result?.ok) {
+				setFolderProblem(result?.code ?? "Could not link folder.");
+				return;
+			}
+			setFolderProblem(null);
+			const updated = await window.__HYPERIDLE__?.folders?.list(agentId);
+			if (updated) setFolderEntries(updated);
+		})();
+	};
+	const handleRemoveFolder = (folderName: string): void => {
+		void (async () => {
+			await window.__HYPERIDLE__?.folders?.remove(agentId, folderName);
+			const updated = await window.__HYPERIDLE__?.folders?.list(agentId);
+			if (updated) setFolderEntries(updated);
+		})();
+	};
+	return (
+		<FolderSection
+			hasFolders={hasFolders}
+			folderEntries={folderEntries}
+			folderProblem={folderProblem}
+			mine={mine}
+			onAdd={handleAddFolder}
+			onRemove={handleRemoveFolder}
+		/>
 	);
 }
 
@@ -1018,6 +1119,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 							}
 							onAdd={() => void openFile()}
 						/>
+						{agent && <FolderContainer agentId={u.id} mine={mine} />}
 						{isMe && (
 							<ThisAppSection
 								app={app}

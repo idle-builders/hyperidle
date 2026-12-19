@@ -23,6 +23,26 @@ contextBridge.exposeInMainWorld("__HYPERIDLE__", {
 		moveHere: (agentId: string): Promise<{ held: boolean; movedAway: boolean } | null> =>
 			ipcRenderer.invoke("runner:move-here", agentId),
 	},
+	/** Desktop only: manage linked folders in an agent's space. */
+	folders: {
+		/** Open the native OS folder picker; null if the user cancelled. */
+		pick: (): Promise<string | null> => ipcRenderer.invoke("folder:pick"),
+		/** List all linked folders for this agent. */
+		list: (
+			agentId: string,
+		): Promise<ReadonlyArray<{ name: string; path: string; isGit: boolean; isMissing: boolean }>> =>
+			ipcRenderer.invoke("folder:list", agentId),
+		/** Link a folder into the agent's space. Returns error code on failure. */
+		add: (
+			agentId: string,
+			folderPath: string,
+			name?: string,
+		): Promise<{ ok: boolean; code?: string }> =>
+			ipcRenderer.invoke("folder:add", agentId, folderPath, name),
+		/** Unlink a folder by its name. Never deletes the real folder. */
+		remove: (agentId: string, folderName: string): Promise<{ ok: boolean; code?: string }> =>
+			ipcRenderer.invoke("folder:remove", agentId, folderName),
+	},
 	/** Only when the speech helper shipped with this app; the page never sees the IPC event. */
 	speech: process.argv.includes("--speech")
 		? {

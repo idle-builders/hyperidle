@@ -29,7 +29,11 @@ Git worktrees in a task's working folder are removed when the task is done or ki
 
 ## Add and remove
 
-Folders are linked on the computer that runs the agent, not through the API: put a symlink (or a real directory) in the space. `addSpaceFolder` / `removeSpaceFolder` (`space-folders.ts`) do the same in code (the demo world uses them). Only symlinks may be removed — a directory placed straight in the space refuses with `NOT_A_SYMLINK`; nothing real is ever deleted.
+Open the agent's page in the desktop app and scroll to **Folders**. Press **Add a folder** to open the native OS folder picker, choose a directory, and it links into the agent's space. Press **Remove** next to a folder to unlink it; the real directory is never deleted, only the link.
+
+The desktop app is required: **Folders** shows "Folder linking requires the HyperIdle desktop app." in the web browser.
+
+`addSpaceFolder` / `removeSpaceFolder` (`space-folders.ts`) do the same in code — the demo world uses them to seed folders.
 
 ## Difference from connections and documents
 

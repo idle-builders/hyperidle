@@ -398,6 +398,7 @@ export function peopleOf(
 }
 
 export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean }) {
+	const navigate = useNavigate();
 	const me = useAction("open_user", {});
 	const users = useAction("search_users", { runs: true }, ["users", "tasks", `thread:${id}`]);
 	const view = useAction("open_thread", { id }, [`thread:${id}`, "tasks", "users"]);
@@ -452,6 +453,10 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 		people,
 		you,
 	);
+	const openSender = (senderId: string) =>
+		senderId !== SYSTEM_ACTOR_ID && people.get(senderId)?.human === false
+			? () => void navigate(`/people/${encodeURIComponent(senderId)}`)
+			: undefined;
 	const entries = timeline(messages, tasks, firstName, madeHere.data ?? NO_DOCS);
 	const [openHuddleKeys, setOpenHuddleKeys] = useState<ReadonlySet<string>>(new Set());
 	const [callProblem, setCallProblem] = useState<string | null>(null);
@@ -689,7 +694,12 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 								{isOpen &&
 									e.messages.map((m) => {
 										return (
-											<Msg key={m.id} {...lookOf(m.senderId)} at={clock(m.createdAt)}>
+											<Msg
+												key={m.id}
+												{...lookOf(m.senderId)}
+												at={clock(m.createdAt)}
+												onWhoClick={openSender(m.senderId)}
+											>
 												<Body
 													message={m}
 													threadId={id}
@@ -735,6 +745,7 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 							key={e.key}
 							{...lookOf(e.senderId)}
 							at={spot ? `${clock(e.at)} · on ${spot}` : clock(e.at)}
+							onWhoClick={openSender(e.senderId)}
 						>
 							{e.messages.map((m) => (
 								<Body
