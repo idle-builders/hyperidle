@@ -453,6 +453,10 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 		people,
 		you,
 	);
+	const openSender = (senderId: string) =>
+		senderId !== SYSTEM_ACTOR_ID && people.get(senderId)?.human === false
+			? () => void navigate(`/people/${encodeURIComponent(senderId)}`)
+			: undefined;
 	const entries = timeline(messages, tasks, firstName, madeHere.data ?? NO_DOCS);
 	const [openHuddleKeys, setOpenHuddleKeys] = useState<ReadonlySet<string>>(new Set());
 	const [callProblem, setCallProblem] = useState<string | null>(null);
@@ -653,15 +657,12 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 								</button>
 								{isOpen &&
 									e.messages.map((m) => {
-										const look = lookOf(m.senderId);
 										return (
 											<Msg
 												key={m.id}
-												{...look}
+												{...lookOf(m.senderId)}
 												at={clock(m.createdAt)}
-												onWhoClick={
-													!look.human ? () => void navigate(`/people/${m.senderId}`) : undefined
-												}
+												onWhoClick={openSender(m.senderId)}
 											>
 												<Body
 													message={m}
@@ -703,13 +704,12 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 							/>
 						);
 					const spot = (e.messages[0]?.payload as PlainReadPayload | undefined)?.anchor?.label;
-					const look = lookOf(e.senderId);
 					const msg = (
 						<Msg
 							key={e.key}
-							{...look}
+							{...lookOf(e.senderId)}
 							at={spot ? `${clock(e.at)} · on ${spot}` : clock(e.at)}
-							onWhoClick={!look.human ? () => void navigate(`/people/${e.senderId}`) : undefined}
+							onWhoClick={openSender(e.senderId)}
 						>
 							{e.messages.map((m) => (
 								<Body

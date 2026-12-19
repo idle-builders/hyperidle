@@ -30,13 +30,26 @@ export function Msg({
 	/** A few words after the name: a run's discipline, or that it ended. */
 	about?: string;
 	at: string;
-	/** When set, the sender name becomes a button — used for agents and runs to open their page. */
+	/** Opens the sender's page from their name or avatar. */
 	onWhoClick?: () => void;
 	children: React.ReactNode;
 }) {
+	const avatar = <Avatar who={who} human={human} program={program} />;
 	return (
 		<article className="msg">
-			<Avatar who={who} human={human} program={program} />
+			{onWhoClick ? (
+				<button
+					type="button"
+					className="msg-avatar"
+					aria-label={`Open ${name}`}
+					tabIndex={-1}
+					onClick={onWhoClick}
+				>
+					{avatar}
+				</button>
+			) : (
+				avatar
+			)}
 			<div>
 				<div className="msg-who">
 					{onWhoClick ? (

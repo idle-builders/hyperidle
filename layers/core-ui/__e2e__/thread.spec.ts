@@ -43,6 +43,20 @@ test("picking an option answers Maya's question in place, and the thread stops a
 	await expect(row.getByRole("img", { name: "Needs input" })).toHaveCount(0);
 });
 
+test("the sender name and avatar open the sender's Folders page", async ({ page }) => {
+	await page.goto("/conversations/demo-thread-trial-end");
+	const thread = page.getByRole("log", { name: "Messages" });
+	await expect(thread.getByText("Maya Chen", { exact: true }).first()).toBeVisible();
+	await expect(thread.getByRole("button", { name: /Maya Chen/ })).toHaveCount(0);
+
+	for (const name of ["Open Builder", "Builder"]) {
+		await thread.getByRole("button", { name, exact: true }).first().click();
+		await expect(page).toHaveURL(/\/people\/demo-agent-builder$/);
+		await expect(page.getByRole("heading", { name: "Folders" })).toBeVisible();
+		await page.goBack();
+	}
+});
+
 test("a message is written with the mention picker and appears once sent", async ({ page }) => {
 	await page.goto("/conversations/demo-thread-rollout-rule");
 	const box = page.getByRole("textbox", { name: "Reply" });

@@ -295,6 +295,13 @@ button.chip--quiet:hover {
 	font: var(--t-strong);
 	font-weight: 600;
 }
+.msg-avatar {
+	align-self: start;
+	background: none;
+	border: none;
+	padding: 0;
+	cursor: pointer;
+}
 .msg-name--link {
 	background: none;
 	border: none;
