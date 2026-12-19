@@ -8,11 +8,16 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { AgentExecutionBoot } from "@hyperidle/agent-execution";
 import { type CoreDoor, createCoreDoor } from "@hyperidle/agent-orchestration";
-import { applyMigrations, type HyperIdleDb } from "@hyperidle/db";
+import type { HyperIdleDb } from "@hyperidle/db";
+import { checkin as checkinCoreDb, checkout as checkoutCoreDb } from "@hyperidle/db/test-pool";
 import { createServer } from "@hyperidle/remote-server/create-server";
+import type { RunnerDb } from "@hyperidle/runner-db";
+import {
+	checkin as checkinRunnerDb,
+	checkout as checkoutRunnerDb,
+} from "@hyperidle/runner-db/test-pool";
 import { vi } from "vitest";
 import { type RunnerHandle, resolveFreePort, startRunner } from "../index.js";
 
@@ -65,19 +70,32 @@ export async function waitFor<T>(
 	}
 }
 
-const CORE_MIGRATIONS_FOLDER = path.resolve(
-	path.dirname(fileURLToPath(import.meta.url)),
-	"../../../../framework/db/drizzle",
-);
-
-/** Create a migrated PGlite core DB in `<dataDir>/core-pg`. */
+/**
+ * Check out a pre-warmed, pre-migrated in-memory core DB from the per-worker pool.
+ * Faster than creating a file-based PGlite per test — avoids repeated WASM boots.
+ * The returned `close()` returns the instance to the pool (does not close PGlite).
+ */
 export async function makeCorePgDb(
-	dataDir: string,
+	_dataDir?: string,
 ): Promise<{ db: HyperIdleDb; close(): Promise<void> }> {
-	const corePgDir = path.join(dataDir, "core-pg");
-	await applyMigrations(corePgDir, CORE_MIGRATIONS_FOLDER);
-	const { createPgliteDb } = await import("@hyperidle/db");
-	return createPgliteDb(corePgDir);
+	const instance = await checkoutCoreDb();
+	return {
+		db: instance.db,
+		close: async () => checkinCoreDb(instance),
+	};
+}
+
+/**
+ * Check out a pre-warmed, pre-migrated in-memory runner DB from the per-worker pool.
+ * Pass the returned `db` as `_runnerDb` to `startRunner` to skip per-call migrations.
+ * The returned `release()` returns the instance to the pool (does not close PGlite).
+ */
+export async function makeRunnerDb(): Promise<{ db: RunnerDb; release(): void }> {
+	const instance = await checkoutRunnerDb();
+	return {
+		db: instance.db,
+		release: () => checkinRunnerDb(instance),
+	};
 }
 
 const SERVER_KEY = "runner-test-server-key";
