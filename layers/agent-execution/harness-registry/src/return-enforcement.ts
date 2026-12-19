@@ -1,4 +1,9 @@
-import { type HarnessEvent, isAsk, isRequiredReturnAction } from "@hyperidle/harness-protocol";
+import {
+	type HarnessEvent,
+	isAsk,
+	isRequiredReturnAction,
+	mentionsSomeone,
+} from "@hyperidle/harness-protocol";
 import type { EnforcementEntry, EnforcementRegistry } from "./enforcement-registry.js";
 
 interface ReturnGate {
@@ -62,6 +67,8 @@ export function createReturnEnforcement(): ReturnEnforcement {
 					) {
 						returned = true;
 						waiting = false;
+					} else if (!returned && mentionsSomeone(event.toolName, event.args)) {
+						waiting = true;
 					}
 				},
 				get returned() {

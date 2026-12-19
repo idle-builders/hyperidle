@@ -22,6 +22,7 @@ import {
 	isRequiredReturnAction,
 	literalToolNamerForAdapterType,
 	MAX_FORCE_RETURNS,
+	mentionsSomeone,
 	type SessionConfig,
 	type SessionHandle,
 	type SessionMetrics,
@@ -29,7 +30,7 @@ import {
 	type ToolResult,
 } from "@hyperidle/harness-protocol";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
-import { and, eq, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import { readAgentRunConfig } from "./agent-run-config-store.js";
 import { deriveWorkingFolder, ensureAgentSpace } from "./agent-space.js";
 import {
@@ -486,7 +487,7 @@ function assembleTaskFreePrompt(
 	// conversation it is replying within.
 	const conversationSection =
 		params.transcript && params.transcript.length > 0
-			? `## Conversation\n${params.transcript.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`).join("\n")}`
+			? `## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\n${params.transcript.map((m) => (m.role === "user" ? m.content : `You: ${m.content}`)).join("\n")}`
 			: "";
 
 	// A one-line reminder when this
@@ -769,6 +770,8 @@ interface ProvisionSessionParams {
 	readonly transcript?: readonly ConversationMessage[];
 
 	readonly resume?: BakedSessionResumeRequest;
+	/** A turn in another agent's task thread: mount that agent's repo copies for the task, so both work in the same files. */
+	readonly shareRepoOf?: { readonly taskId: string; readonly agentId: string };
 }
 
 interface ProvisionSessionResult {
@@ -941,7 +944,7 @@ async function prepareSession(
 	const systemPromptText = `${agentConfig.persona ?? ""}${reviewOrientation(
 		toolName("send_message"),
 		toolName("create_task"),
-	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}`;
+	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}\n\nYour handle is @${params.agentId}: anyone who writes it in a message reaches you, and you reach others by writing theirs.`;
 
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
 	// context assembly → start watcher. If any step throws here, the session
@@ -1029,9 +1032,27 @@ async function prepareSession(
 		const workBranch = sanitizeBranch(
 			`agent/${path.basename(spacePath)}/${path.relative(spacePath, sandboxPath)}`,
 		);
+		// A helper in another agent's task thread keeps its own working folder (its own
+		// instructions and settings) but works on the owner's repo copies for that task.
+		let ownerWorkingFolder: string | undefined;
+		if (params.shareRepoOf) {
+			const [ownerSession] = await db
+				.select({ sandboxSnapshot: sessions.sandboxSnapshot })
+				.from(sessions)
+				.where(
+					and(
+						eq(sessions.taskId, params.shareRepoOf.taskId),
+						eq(sessions.agentId, params.shareRepoOf.agentId),
+					),
+				)
+				.orderBy(desc(sessions.startedAt))
+				.limit(1);
+			ownerWorkingFolder = ownerSession?.sandboxSnapshot ?? undefined;
+		}
 		const mounted = await mountSpaceFolders(spacePath, sandboxPath, {
 			gitRunnerFactory: deps.gitRunnerFactory,
 			workBranch,
+			ownerWorkingFolder,
 		});
 		if (mounted.failedMounts.length > 0) {
 			throw new GitMountError(mounted.failedMounts);
@@ -1341,24 +1362,23 @@ async function runAdmittedSession(
 			toolRegistry: registry,
 			onToolCall: ({ toolName, args }) => {
 				const callArgs = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
-				// An ask makes the run wait; it never ends the turn's process.
-				if (isAsk(toolName, callArgs)) {
-					returnGate.observe({ type: "tool_call", toolName, args: callArgs });
-					return;
-				}
 				// The SAME required-aware predicate the gate itself uses (not the unfiltered
 				// `isReturnAction`) — a session with a specific required action must call it;
 				// anything else is not a return and must not trip the early-abort path.
-				if (
-					!isRequiredReturnAction(
-						toolName,
-						requiredReturnActions,
-						callArgs,
-						params.taskId ?? undefined,
-						params.agentId,
-					)
-				)
+				const returns = isRequiredReturnAction(
+					toolName,
+					requiredReturnActions,
+					callArgs,
+					params.taskId ?? undefined,
+					params.agentId,
+				);
+				// An ask makes the run wait; it never ends the turn's process. A message that
+				// @mentions someone asks them, unless posting is how this run returns.
+				if (isAsk(toolName, callArgs) || (!returns && mentionsSomeone(toolName, callArgs))) {
+					returnGate.observe({ type: "tool_call", toolName, args: callArgs });
 					return;
+				}
+				if (!returns) return;
 
 				returnGate.observe({ type: "tool_call", toolName, args: callArgs });
 			},
@@ -1553,7 +1573,11 @@ async function runAdmittedSession(
 					},
 				);
 			} else {
-				harnessHandle = await harness.startSession(sessionStartConfig as SessionConfig);
+				// @lore: resume-fallback — when adapter lacks resumeSession, deliver the message as the opening instruction of a fresh session so the agent still receives it
+				const startConfig = params.resume
+					? { ...sessionStartConfig, instruction: buildVerdictMessage(params.resume) }
+					: sessionStartConfig;
+				harnessHandle = await harness.startSession(startConfig as SessionConfig);
 			}
 			// @lore: immediate harnessSessionId write — verdicts can arrive before a new or resumed process ends
 			const immediateNativeId = harness.getNativeSessionId?.(harnessHandle);

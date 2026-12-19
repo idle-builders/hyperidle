@@ -121,7 +121,8 @@ async function deliverToConversation(
 ): Promise<"delivered" | "unsupported" | "not_found"> {
 	const sessionId = conversationIndex.get(`${agentId}:${threadId}`);
 	if (sessionId === undefined) return "not_found";
-	return await deliverToSession(sessionId, text, false);
+	// A message reaching a run that waits on someone it asked is the reply it waits for.
+	return await deliverToSession(sessionId, text, true);
 }
 
 export const sessionRunRegistry = {

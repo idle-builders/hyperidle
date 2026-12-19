@@ -91,16 +91,17 @@ The server auto-leaves any live huddles for a person when their last WebSocket c
 
 ## Wake rule
 
-A program mention such as `@claude` or `@codex` creates a run and adds it to the thread. It retires an earlier active run of the same program and owner in that thread. Use `@claude/<discipline>` to pick a discipline or `@<name>` to reach a named agent. The same rules apply to document comments.
+A program mention such as `@claude` or `@codex` creates a run and adds it to the thread. It retires an earlier active run of the same program and owner in that thread. Use `@claude/<discipline>` to pick a discipline or `@<name>` to reach a named agent. Anyone, a run included, can be reached by their id: `@<id>`. Runs are reached only that way, because their names repeat. The same rules apply to document comments.
 
 After a message lands, agents are woken if:
 
 - They were mentioned in the message text.
+- Their own latest message in the thread mentioned the sender: they asked, and this is the reply.
 - The thread has exactly two members, the sender is one of them, and the other one is an agent.
 
 The sender is never woken. Huddle messages never wake agents. Code: `agentsToWake`, `actions/thread.ts`.
 
-Waking an agent writes a `message` row into its inbox; its runner hands the message to the agent's live run in that thread or starts a new turn ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
+Waking an agent writes a `message` row into its inbox; its runner hands the message to the agent's live run in that thread or starts a new turn ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)). In a task's thread, an agent that does not own the task works on the owner's repo copies — see [Session § Helpers in a task's thread](session.md#helpers-in-a-tasks-thread).
 
 ## Review parts, pins, flags and rounds
 

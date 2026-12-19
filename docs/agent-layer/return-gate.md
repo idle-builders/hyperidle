@@ -9,7 +9,7 @@ Two tool names form the closed accepted-return set (`RETURN_ACTION_NAMES` in `fr
 | Tool | Satisfied when |
 |---|---|
 | `edit_task` | The edit is the session's own task AND hands it over: the owner changes, or the state moves to `done`. Moving to `review` is not a hand-over. An ordinary field edit, a subtask create, or an edit to a different task does not satisfy the gate. |
-| `send_message` | Any message posted to any thread, except an ask (a `review` or a `questionnaire`), which makes the run wait instead. For a session with no task (a thread turn), `send_message` is the only accepted member — creating a task with `edit_task` does not end such a turn. |
+| `send_message` | Any message posted to any thread, except an ask (a `review` or a `questionnaire`), which makes the run wait instead. For a run that must hand over its task, a message that @mentions someone is an ask too. For a session with no task (a thread turn), `send_message` is the only accepted member — creating a task with `edit_task` does not end such a turn. |
 
 A session on a task must hand it over: its required set is `["edit_task"]`, so a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id.
 
@@ -17,7 +17,7 @@ The gate checks the tool against the return required for the session using `isRe
 
 ## Waiting
 
-Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. The program can finish its current turn and wait for the answer in the same session. Claude keeps stdin open; Codex keeps its app-server thread.
+Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. So does a task run's message that @mentions someone (`mentionsSomeone`): it asked them, and waits for their reply. A message that reaches a waiting run in its thread is that reply. The program can finish its current turn and wait for the answer in the same session. Claude keeps stdin open; Codex keeps its app-server thread.
 
 The runner pushes the answer into the live session through Claude stdin or a Codex turn. It resets the wait and the return budget for that turn. If live delivery is unavailable, the runner resumes the program conversation by its saved ID. If no session can take the answer, the runner can start a new turn in the thread.
 

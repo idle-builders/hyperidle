@@ -183,8 +183,8 @@ export type BakedContextBundle =
  * resume the agent reads.
  */
 export interface SessionResumeReply {
-	/** Approve or decline a review, or answer a question. A decline resumes too, carrying the reason back. */
-	readonly decision: "approve" | "decline" | "answer";
+	/** Approve or decline a review, answer a question, or relay a plain message from a thread. */
+	readonly decision: "approve" | "decline" | "answer" | "message";
 	/** The person's words with a verdict. On a decline, why. */
 	readonly note?: string;
 	/** On an answer: the option the person picked, or their own words. */

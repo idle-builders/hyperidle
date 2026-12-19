@@ -46,12 +46,12 @@ async function buildMentionLookup(
 
 	const map = new Map<string, { identityId: string; displayName: string }>();
 	for (const row of orderedPool) {
-		if (row.run) {
-			// Runs are excluded from the name pool (names like "Claude for X" collide across runs).
-			// They are still @-mentionable by their id: @<runId> resolves to this run.
-			const idKey = row.id.toLowerCase();
-			if (!map.has(idKey)) map.set(idKey, { identityId: row.id, displayName: row.name });
-		} else {
+		// Everyone is @-mentionable by id — the one handle that never collides, and the one
+		// agents see beside each author in a conversation.
+		const idKey = row.id.toLowerCase();
+		if (!map.has(idKey)) map.set(idKey, { identityId: row.id, displayName: row.name });
+		// Runs are excluded from the name pool (names like "Claude for X" collide across runs).
+		if (!row.run) {
 			const key = row.name.toLowerCase();
 			if (!map.has(key)) map.set(key, { identityId: row.id, displayName: row.name });
 		}

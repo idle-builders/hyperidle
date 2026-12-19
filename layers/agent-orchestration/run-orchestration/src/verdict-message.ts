@@ -35,5 +35,8 @@ export function buildVerdictMessage(reply: SessionResumeReply): string {
 				"that answer, and decide when you are done."
 			);
 		}
+		case "message": {
+			return reply.answer && "text" in reply.answer ? reply.answer.text : "";
+		}
 	}
 }

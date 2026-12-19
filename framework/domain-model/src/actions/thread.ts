@@ -667,10 +667,13 @@ export function agentsToWake(input: {
 	readonly members: readonly string[]; // after the send's mention-adds
 	readonly senderId: string;
 	readonly mentionedIds: readonly string[]; // resolved from the message text, this send only
+	/** Whoever's latest message in this thread mentioned the sender: they asked, so this answers them. */
+	readonly askedByIds?: readonly string[];
 	readonly isAgent: (id: string) => boolean;
 }): readonly string[] {
 	const woken = new Set<string>();
 	for (const id of input.mentionedIds) if (input.isAgent(id)) woken.add(id);
+	for (const id of input.askedByIds ?? []) if (input.isAgent(id)) woken.add(id);
 	// The implicit "other member" wake is a reply to a member; a sender outside the thread has none.
 	if (input.members.length === 2 && input.members.includes(input.senderId)) {
 		const other = input.members.find((m) => m !== input.senderId);

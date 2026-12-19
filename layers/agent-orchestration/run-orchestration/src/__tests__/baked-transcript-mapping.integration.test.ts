@@ -43,7 +43,12 @@ describe("consumeAgentSessionRequest — baked transcript mapping", () => {
 		vi.mocked(ports.sessionProvisioner!.admitSession).mockRejectedValueOnce(stopAtAdmission);
 
 		const rawTranscript = [
-			{ senderId: "user-1", payload: JSON.stringify({ text: "hello" }), type: "plain" },
+			{
+				senderId: "user-1",
+				senderName: "Tess",
+				payload: JSON.stringify({ text: "hello" }),
+				type: "plain",
+			},
 			{ senderId: "agent-1", payload: JSON.stringify({ text: "hi there" }), type: "plain" },
 			// A notice-typed row must be filtered out (no `text` reply content).
 			{ senderId: "agent-1", payload: JSON.stringify({ notice: "system" }), type: "plain" },
@@ -71,7 +76,7 @@ describe("consumeAgentSessionRequest — baked transcript mapping", () => {
 			expect.any(Object),
 			expect.objectContaining({
 				transcript: [
-					{ role: "user", content: "hello" },
+					{ role: "user", content: "Tess (@user-1): hello" },
 					{ role: "assistant", content: "hi there" },
 				],
 			}),

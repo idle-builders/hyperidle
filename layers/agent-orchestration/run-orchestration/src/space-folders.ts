@@ -170,6 +170,19 @@ export interface SpaceFolderMountDeps {
 	readonly gitRunnerFactory: MountingGitRunnerFactory;
 	/** The work branch name for this session's git worktrees. */
 	readonly workBranch: string;
+	/**
+	 * A task owner's working folder: a git repo it already holds is linked instead of getting a
+	 * worktree of its own. A repo the owner does not hold yet gets the usual worktree.
+	 */
+	readonly ownerWorkingFolder?: string;
+}
+
+function isRealDirectory(p: string): boolean {
+	try {
+		return fs.lstatSync(p).isDirectory();
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -209,6 +222,16 @@ export async function mountSpaceFolders(
 		const mountAt = path.join(workingFolder, folder.name);
 
 		if (folder.isGit) {
+			// A helper's repo links to the task owner's copy, so both work in the same files.
+			const ownerRepo = deps.ownerWorkingFolder
+				? path.join(deps.ownerWorkingFolder, folder.name)
+				: undefined;
+			if (ownerRepo && fs.existsSync(ownerRepo) && !isRealDirectory(mountAt)) {
+				fs.rmSync(mountAt, { force: true });
+				fs.symlinkSync(ownerRepo, mountAt);
+				trustedPaths.push(ownerRepo);
+				continue;
+			}
 			try {
 				const result = await mountGitWorktree(folder.path, mountAt, deps.workBranch, {
 					gitRunnerFactory: deps.gitRunnerFactory,

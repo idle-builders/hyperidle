@@ -1,5 +1,6 @@
 import { createLogger } from "@hyperidle/diagnostics";
 import {
+	type AgentSessionSourceKind,
 	type BakedAgentRunnableConfig,
 	type BakedContextBundle,
 	bakeAgentRunnableConfig,
@@ -9,6 +10,7 @@ import {
 	type RunProgram,
 	type ServerSession,
 	type SessionResumeReply,
+	type TaskListItem,
 	type TaskView,
 	type ThreadView,
 	toBakedContextDocuments,
@@ -20,6 +22,7 @@ import {
 	buildVerdictMessage,
 	endRunForHandoff,
 	extractCallingThreadId,
+	findResumableSessionForThread,
 	listSessions,
 	readAgentRunConfig,
 	recordReviewVerdict,
@@ -37,6 +40,7 @@ import {
 	listPendingByStream,
 	queueResume,
 	queueRun,
+	type ShareRepoOf,
 	sessionRunRegistry,
 	stopRetryForSession,
 } from "@hyperidle/session-requests";
@@ -160,6 +164,21 @@ async function queue(
 	}
 }
 
+/**
+ * A turn in another agent's task thread shares that agent's repo copies for the task, so a
+ * helper sees and edits the same files. Null when the thread has no task or the turn is the owner's.
+ */
+async function shareRepoOfThread(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	threadId: string,
+): Promise<ShareRepoOf | null> {
+	const found = await deps.door.call<TaskListItem[]>(agent.key, "search_tasks", { threadId });
+	const task = found.ok ? found.data[0] : undefined;
+	if (!task?.ownerAgentId || task.ownerAgentId === selfRow(agent).id) return null;
+	return { taskId: task.id, agentId: task.ownerAgentId };
+}
+
 /** A turn in a thread: the agent reads the whole conversation and answers in it. */
 async function queueThreadTurn(
 	deps: InboxWorkDeps,
@@ -175,6 +194,8 @@ async function queueThreadTurn(
 	const threadId = thread.thread.id;
 	const teamId = me.teams[0]?.id;
 	const messageText = messageOf(row).payload.text;
+	const nameOf = (id: string): string | undefined => thread.members.find((m) => m.id === id)?.name;
+	const shareRepoOf = await shareRepoOfThread(deps, agent, threadId);
 	await queue(
 		deps,
 		{
@@ -185,13 +206,24 @@ async function queueThreadTurn(
 			...(me.run && teamId ? { teamId } : {}),
 			userId: senderId,
 			sourceCorrelation: { threadId, messageId, userId: senderId, agentId: me.id },
+			...(shareRepoOf ? { shareRepoOf } : {}),
 			transcript: [
 				...[...thread.messages].reverse().map((m) => ({
 					senderId: m.senderId,
+					senderName: nameOf(m.senderId),
 					payload: JSON.stringify(m.payload),
 					type: m.type,
 				})),
-				...(said ? [{ senderId, payload: JSON.stringify({ text: said }), type: "plain" }] : []),
+				...(said
+					? [
+							{
+								senderId,
+								senderName: nameOf(senderId),
+								payload: JSON.stringify({ text: said }),
+								type: "plain",
+							},
+						]
+					: []),
 			],
 			callingThreadId: threadId,
 			...(me.run
@@ -242,7 +274,7 @@ function messageOf(row: InboxRowView): {
 	};
 }
 
-/** A message for the agent: into its live run in that thread, or a new turn. */
+/** A message for the agent: into its live run in that thread, or resume the last run, or a new turn. */
 async function actOnMessage(
 	deps: InboxWorkDeps,
 	agent: HeldAgent,
@@ -260,13 +292,52 @@ async function actOnMessage(
 		const delivered = await sessionRunRegistry.deliverToConversation(
 			me.id,
 			threadId,
-			`${sender} wrote in the conversation: ${text}`,
+			`${sender} (@${senderId}) wrote in the conversation: ${text}`,
 		);
 		if (delivered === "delivered") return;
 	}
 	// Wait until the thread's last turn is over before queuing a new one, so the row stays
 	// unread if the agent moves to another runner before the run starts.
 	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
+	// If the last finished session in this thread has a harness id and sandbox, resume it
+	// rather than starting a cold new turn — the agent continues where it left off.
+	if (message.type === "plain" && typeof text === "string") {
+		const resumable = await findResumableSessionForThread(deps.db, me.id, threadId);
+		if (resumable) {
+			const sender = thread.members.find((m) => m.id === senderId)?.name ?? senderId;
+			const agentConfig = await agentConfigOf(deps, agent);
+			const teamId = me.teams[0]?.id;
+			await queue(
+				deps,
+				{
+					defaultAgentId: me.id,
+					// @lore: preserve original sourceKind so a resumed task-owner session keeps task orientation and return gate
+					sourceKind: (resumable.sourceKind ?? "assistant") as AgentSessionSourceKind,
+					sourceId: message.id,
+					streamId: `thread:${threadId}`,
+					...(me.run && teamId ? { teamId } : {}),
+					userId: senderId,
+					sourceCorrelation: { threadId, messageId: message.id, userId: senderId, agentId: me.id },
+					...(resumable.taskId ? { taskId: resumable.taskId } : {}),
+					callingThreadId: threadId,
+					agentConfig,
+					resume: {
+						sessionId: resumable.id,
+						harnessSessionId: resumable.harnessSessionId,
+						sandboxPath: resumable.sandboxPath,
+						threadId,
+						agentId: me.id,
+						...(resumable.taskId ? { taskId: resumable.taskId } : {}),
+						agentConfig,
+						decision: "message",
+						answer: { text: `${sender} (@${senderId}) wrote in the conversation: ${text}` },
+					},
+				},
+				row,
+			);
+			return;
+		}
+	}
 	await queueThreadTurn(deps, agent, row, thread, message.id, senderId);
 }
 
@@ -413,7 +484,11 @@ async function actOnTaskRun(
 			streamId: `task:${task.id}`,
 			taskId: task.id,
 			teamId: task.teamId,
-			sourceCorrelation: { taskId: task.id, teamId: task.teamId },
+			sourceCorrelation: {
+				taskId: task.id,
+				teamId: task.teamId,
+				...(task.threadId ? { threadId: task.threadId } : {}),
+			},
 			agentConfig: await agentConfigOf(deps, agent),
 			callingThreadId: task.threadId,
 			...(contextBundle ? { contextBundle } : {}),
