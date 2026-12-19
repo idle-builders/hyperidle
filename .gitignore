@@ -102,3 +102,14 @@ GATES.txt
 hyperidle-pg-runner/
 runner-pg/
 hyperidle-pg-backup-*
+
+# Agent space folders (<agent>/conversations|tasks|subscriptions/<id>/) land at the repo root when a
+# run's spaces dir resolves to the checkout instead of ~/HyperIdle. Never repo content.
+/*/conversations/
+/*/tasks/
+/*/subscriptions/
+.codex-owner/
+
+# Deep-research outputs written to the cwd; keep them outside the repo.
+/reports/
+/research_notes/
