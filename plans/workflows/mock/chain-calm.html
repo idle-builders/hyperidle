@@ -1,0 +1,94 @@
+<!doctype html>
+<html data-skin="paper" data-mode="light">
+<head>
+<meta charset="utf-8">
+<title>Workflow — chained routines</title>
+<link rel="stylesheet" href="../../../layers/core-ui/src/tokens.css">
+<link rel="stylesheet" href="../../../layers/core-ui/src/app.css">
+<style>
+	html, body { height: 100%; }
+	body { margin: 0; background: var(--canvas); color: var(--ink); font: var(--t-body); }
+	.win { display: grid; grid-template-columns: 272px 1fr; height: 100vh; }
+
+	/* the app's own sidebar, drawn plainly */
+	.side { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3); border-right: var(--line-w) solid var(--line); }
+	.find { display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 var(--sp-3); margin-bottom: var(--sp-3); border: var(--line-w) solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--ink-3); font: var(--t-body); }
+	.find kbd { font: var(--t-meta); color: var(--ink-3); border: var(--line-w) solid var(--line); border-radius: var(--r-sm); padding: 0 5px; }
+	.sb-item { padding: 6px var(--sp-3); border-radius: var(--r); font: var(--t-strong); color: var(--ink-2); }
+	.sb-item--on { background: var(--surface); color: var(--ink); box-shadow: var(--sh-1); }
+	.you { margin-top: auto; display: flex; justify-content: space-between; padding: var(--sp-2) var(--sp-3); font: var(--t-meta); color: var(--ink-3); }
+	.you b { font: var(--t-strong); color: var(--ink); }
+
+	/* the page */
+	.main { overflow: auto; }
+	.top { height: 52px; display: flex; align-items: center; padding: 0 var(--sp-6); border-bottom: var(--line-w) solid var(--line); font: var(--t-label); color: var(--ink-2); }
+	.col { max-width: 760px; margin: 0 auto; padding: var(--sp-7) var(--sp-6); }
+	.crumb { font: var(--t-meta); color: var(--ink-3); margin-bottom: var(--sp-3); }
+	h1 { font: var(--t-title); font-size: 1.75rem; margin: 0 0 var(--sp-2); }
+	.when { color: var(--ink-2); margin: 0 0 var(--sp-7); }
+	.when b { color: var(--ink); font-weight: 550; }
+
+	h2 { font: var(--t-label); color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 var(--sp-2); }
+
+	/* the stack: calm rows, one per step */
+	.steps { list-style: none; margin: 0; padding: 0; border-top: var(--line-w) solid var(--line); }
+	.step { display: grid; grid-template-columns: 28px 112px 1fr auto; align-items: baseline; gap: var(--sp-3); padding: var(--sp-4) var(--sp-1); border-bottom: var(--line-w) solid var(--line); }
+	.n { font: var(--t-data); color: var(--ink-3); }
+	.who { font: var(--t-strong); }
+	.what { color: var(--ink); }
+	.end { font: var(--t-meta); color: var(--ink-3); white-space: nowrap; text-align: right; }
+	.end--loop { color: var(--ink-2); }
+	.end--loop .loop { display: inline-block; margin-right: 6px; color: var(--ink-3); }
+	.add { display: inline-block; margin-top: var(--sp-4); font: var(--t-label); color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+
+	.step { grid-template-columns: 28px 112px 1fr auto; row-gap: 2px; }
+	.on { grid-column: 2 / 5; font: var(--t-meta); color: var(--ink-3); }
+	.on b { color: var(--ink-2); font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="win">
+	<nav class="side">
+		<div class="find">Find or ask… <kbd>⌘K</kbd></div>
+		<div class="sb-item">Conversations</div>
+		<div class="sb-item sb-item--on">Work</div>
+		<div class="sb-item">Knowledge</div>
+		<div class="you"><b>You</b><span>0 waiting for you</span></div>
+	</nav>
+	<main class="main">
+		<div class="top">Workflow</div>
+		<div class="col">
+			<div class="crumb">Product · Workflows</div>
+			<h1>Ship a change</h1>
+			<p class="when">Four routines, one after another</p>
+			<h2>Steps</h2>
+			<ol class="steps">
+				<li class="step">
+					<span class="on">When <b>a task in Product is created</b></span>
+					<span class="n">1</span><span class="who">Claude</span>
+					<span class="what">Build it and open a pull request.</span><span class="end"></span>
+				</li>
+				<li class="step">
+					<span class="on">When <b>step 1 is done</b></span>
+					<span class="n">2</span><span class="who">Codex</span>
+					<span class="what">Review the pull request. If it fails, mark your task stuck.</span>
+					<span class="end end--loop"><span class="loop">↺</span>Back to 1 when stuck</span>
+				</li>
+				<li class="step">
+					<span class="on">When <b>step 2 is done</b></span>
+					<span class="n">3</span><span class="who">Finn</span>
+					<span class="what">Look at the result.</span>
+					<span class="end end--loop"><span class="loop">↺</span>Back to 1 when stuck</span>
+				</li>
+				<li class="step">
+					<span class="on"><b>Every Friday at 16:00</b></span>
+					<span class="n">4</span><span class="who">Deployer</span>
+					<span class="what">Merge and deliver everything step 3 finished this week.</span><span class="end"></span>
+				</li>
+			</ol>
+			<span class="add">Add a step</span>
+		</div>
+	</main>
+</div>
+</body>
+</html>
