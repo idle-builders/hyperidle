@@ -578,11 +578,13 @@ function queueRunInternal(
 		promptMode: PROMPT_MODE_BY_SOURCE[baked.sourceKind],
 		idempotencyKey,
 		sourceCorrelation: baked.sourceCorrelation,
-		// baked transcript/contextBundle/agentConfig/callingThreadId ride payloadJson onto the created AgentSessionRequest; model override is NOT baked (dispatch reads it live from agent_run_config)
+		// baked transcript/contextBundle/agentConfig/callingThreadId/resume ride payloadJson onto the created AgentSessionRequest; model override is NOT baked (dispatch reads it live from agent_run_config)
 		...(baked.transcript !== undefined ||
 		baked.contextBundle !== undefined ||
 		baked.agentConfig !== undefined ||
-		baked.callingThreadId !== undefined
+		baked.callingThreadId !== undefined ||
+		baked.resume !== undefined ||
+		baked.shareRepoOf !== undefined
 			? {
 					payloadJson: JSON.stringify({
 						...(baked.transcript !== undefined ? { transcript: baked.transcript } : {}),
@@ -592,6 +594,8 @@ function queueRunInternal(
 						...(baked.callingThreadId !== undefined
 							? { callingThreadId: baked.callingThreadId }
 							: {}),
+						...(baked.resume !== undefined ? { resume: baked.resume } : {}),
+						...(baked.shareRepoOf !== undefined ? { shareRepoOf: baked.shareRepoOf } : {}),
 					}),
 				}
 			: {}),
@@ -664,6 +668,12 @@ const PROMPT_MODE_BY_SOURCE: Record<string, string> = {
 	knowledge: "knowledge",
 };
 
+/** Whose repo copies a helper's turn mounts: the task's owner, on that task. */
+export interface ShareRepoOf {
+	readonly taskId: string;
+	readonly agentId: string;
+}
+
 /** A run the runner built from an inbox row: who runs, what it is about, and what the session reads. */
 export type BakedRunRequest = {
 	readonly defaultAgentId: string;
@@ -677,6 +687,8 @@ export type BakedRunRequest = {
 	/** A thread turn's transcript, oldest first. Absent for task and knowledge runs, which carry a `contextBundle`. */
 	readonly transcript?: ReadonlyArray<{
 		readonly senderId: string;
+		/** The author's display name, so the agent can tell who said what. */
+		readonly senderName?: string;
 		readonly payload: string;
 		readonly type: string;
 	}>;
@@ -684,6 +696,10 @@ export type BakedRunRequest = {
 	readonly agentConfig?: BakedAgentRunnableConfig;
 	/** The thread the session answers in. Absent for task-free runs. */
 	readonly callingThreadId?: string;
+	/** When set, the provisioner resumes a finished session instead of starting fresh. */
+	readonly resume?: BakedSessionResumeRequest;
+	/** A turn in another agent's task thread: mount that agent's repo copies for the task instead of fresh worktrees, so both work in the same files. */
+	readonly shareRepoOf?: ShareRepoOf;
 };
 export type FindQuery =
 	| { readonly by: "id"; readonly requestId: string }

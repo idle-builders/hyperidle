@@ -32,6 +32,7 @@ export {
 	literalToolNamerForAdapterType,
 	MAX_FORCE_RETURNS,
 	mcpNamespacedToolName,
+	mentionsSomeone,
 	RETURN_ACTION_NAMES,
 	shouldForceReturn,
 } from "./harness/return-actions.js";

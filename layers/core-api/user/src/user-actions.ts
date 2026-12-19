@@ -96,8 +96,8 @@ export interface UserActionsDeps {
 		actor: string,
 		at: string,
 	) => Promise<void>;
-	/** Returns the number of live WS connections the given agent currently holds. Used to populate `runnerConnected`. */
-	readonly getRunnerConnectionCount?: (agentId: string) => number;
+	/** Counts live connections for the agent and runner presence for the run owner. */
+	readonly getRunnerConnectionCount?: (agentId: string, ownerId?: string | null) => number;
 }
 
 type Result<T> = { ok: true; data: T } | { ok: false; problems: Problem[] };
@@ -168,7 +168,7 @@ async function membershipProblemsFor(
 async function toUserRows(
 	db: HyperIdleDb,
 	rows: readonly UserWithTeams[],
-	getRunnerConnectionCount?: (agentId: string) => number,
+	getRunnerConnectionCount?: (agentId: string, ownerId?: string | null) => number,
 ): Promise<UserRow[]> {
 	if (rows.length === 0) return [];
 	const allTeamIds = [...new Set(rows.flatMap((r) => r.teamIds))];
@@ -232,7 +232,9 @@ async function toUserRows(
 			run: r.run ?? false,
 			program: r.program ?? null,
 			hasKey: r.keyHash !== null && r.keyHash !== undefined,
-			runnerConnected: getRunnerConnectionCount ? getRunnerConnectionCount(r.id) > 0 : undefined,
+			runnerConnected: getRunnerConnectionCount
+				? getRunnerConnectionCount(r.id, r.run ? r.ownerUserId : null) > 0
+				: undefined,
 			teams,
 			edges: edgesByUser.get(r.id) ?? [],
 		};

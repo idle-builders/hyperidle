@@ -16,6 +16,7 @@ export {
 	renewClaim,
 	requeueRun,
 	type SessionRequestTransition,
+	type ShareRepoOf,
 	stopRetryForSession,
 	transitionSessionRequest,
 } from "./service.js";

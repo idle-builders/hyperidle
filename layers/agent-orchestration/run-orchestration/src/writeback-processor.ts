@@ -586,8 +586,11 @@ function registerCaptureWriteback(deps: CaptureWritebackSubscriberDeps): () => v
 					// sandbox reaper) — no-op, matches prior file-watcher suppression.
 					return;
 				}
-				// Re-throw non-ENOENT errors as unhandled rejections, matching prior behavior.
-				throw err;
+				// One session's refused batch must not take the runner, and every other agent's run, down.
+				logger.error("writeback: batch failed", {
+					sessionId: event.sessionId,
+					error: err instanceof Error ? err.message : String(err),
+				});
 			});
 	});
 

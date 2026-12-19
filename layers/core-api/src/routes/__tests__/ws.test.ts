@@ -98,6 +98,7 @@ function socketsFor(
 		return c.newResponse("upgraded");
 	});
 	const api = new Hono();
+	const hub = new WsConnectionHub({ canSubscribe: () => Promise.resolve(true) });
 	registerWsRoute(
 		api,
 		createStore(
@@ -108,13 +109,15 @@ function socketsFor(
 			]),
 		),
 		upgrade,
-		new WsConnectionHub({ canSubscribe: () => Promise.resolve(true) }),
+		hub,
 		relaySignal,
 		onIdentityDisconnect,
 	);
 	return {
-		open: async (token: string) => {
-			await api.request(`/ws?token=${token}`);
+		runnerCount: (agentId: string, ownerId: string) =>
+			hub.getRunnerConnectionCount(agentId, ownerId),
+		open: async (token: string, runner = false) => {
+			await api.request(`/ws?token=${token}${runner ? "&runner=1" : ""}`);
 			const socket = opened.at(-1);
 			if (!socket) throw new Error("socket did not open");
 			return {
@@ -126,6 +129,22 @@ function socketsFor(
 		},
 	};
 }
+
+it("counts the owner's runner until it closes, even if their browser stays open", async () => {
+	const sockets = socketsFor(
+		async () => false,
+		() => {},
+	);
+	await sockets.open("alice-1");
+	expect(sockets.runnerCount("run-1", "user-alice")).toBe(0);
+
+	const runner = await sockets.open("alice-2", true);
+	expect(sockets.runnerCount("run-1", "user-alice")).toBe(1);
+	expect(sockets.runnerCount("run-2", "user-bob")).toBe(0);
+
+	runner.close();
+	expect(sockets.runnerCount("run-1", "user-alice")).toBe(0);
+});
 
 describe("core-api socket — huddle call signals", () => {
 	it("relays as the socket's own identity and refuses what the relay denies", async () => {

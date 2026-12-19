@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { HyperIdleDb } from "@hyperidle/db";
 import { teams, users, userTeams } from "@hyperidle/db";
+import type { RunnerDb } from "@hyperidle/runner-db";
 import { giveUserKey } from "@hyperidle/user";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -12,6 +13,7 @@ import { resolveFreePort, startRunner } from "../index.js";
 import {
 	makeCorePgDb,
 	makeFailingBoot,
+	makeRunnerDb,
 	startTestServer,
 	waitFor,
 } from "./agent-runner-test-support.js";
@@ -56,7 +58,8 @@ async function seedBase(db: HyperIdleDb): Promise<void> {
 
 let tempDataDir: string;
 let tempSpacesDir: string;
-beforeEach(() => {
+let runnerDbHandle: { db: RunnerDb; release(): void };
+beforeEach(async () => {
 	tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-integration-"));
 	// Give each test its own spaces root so runner1 and runner2 don't collide
 	// with agent-space dirs created by other provisioner tests in the same
@@ -65,9 +68,11 @@ beforeEach(() => {
 	// tests, causing collisionFreeDir to throw on runner2's admission).
 	tempSpacesDir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-integration-spaces-"));
 	vi.stubEnv("HYPERIDLE_SPACES_DIR", tempSpacesDir);
+	runnerDbHandle = await makeRunnerDb();
 });
 afterEach(() => {
 	vi.unstubAllEnvs();
+	runnerDbHandle?.release();
 	try {
 		fs.rmSync(tempDataDir, { recursive: true, force: true });
 	} catch {
@@ -84,7 +89,7 @@ afterEach(() => {
 
 describe("runner network integration", () => {
 	test("runner takes the person's agents over real HTTP", async () => {
-		const dbHandle = await makeCorePgDb(tempDataDir);
+		const dbHandle = await makeCorePgDb();
 		const db = dbHandle.db;
 		await seedBase(db);
 		const server = await startTestServer(db);
@@ -95,6 +100,7 @@ describe("runner network integration", () => {
 				dataDir: tempDataDir,
 				agentExecution: makeFailingBoot(),
 				mcpPort: await resolveFreePort(),
+				_runnerDb: runnerDbHandle.db,
 			});
 			await runner.start();
 			try {
@@ -112,7 +118,7 @@ describe("runner network integration", () => {
 	}, 15_000);
 
 	test("restart reuses the persisted agent key", async () => {
-		const dbHandle = await makeCorePgDb(tempDataDir);
+		const dbHandle = await makeCorePgDb();
 		const db = dbHandle.db;
 		await seedBase(db);
 		const server = await startTestServer(db);
@@ -124,6 +130,7 @@ describe("runner network integration", () => {
 				dataDir: tempDataDir,
 				agentExecution: makeFailingBoot(),
 				mcpPort: await resolveFreePort(),
+				_runnerDb: runnerDbHandle.db,
 			});
 			await runner1.start();
 			await waitFor("agent taken (run 1)", async () => {
@@ -138,12 +145,14 @@ describe("runner network integration", () => {
 			await runner1.stop();
 
 			// Second run: runner reloads the persisted key — no new edit_user call.
+			// Uses the same runner DB instance so the persisted key survives the restart.
 			const runner2 = await startRunner({
 				serverUrl: server.url,
 				personKey: PERSON_KEY,
 				dataDir: tempDataDir,
 				agentExecution: makeFailingBoot(),
 				mcpPort: await resolveFreePort(),
+				_runnerDb: runnerDbHandle.db,
 			});
 			await runner2.start();
 			try {
@@ -168,7 +177,9 @@ describe("runner network integration", () => {
 
 	test("a second runner taking the agent invalidates the first runner's key, which marks the agent moved away", async () => {
 		const r2DataDir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-integration-r2-"));
-		const dbHandle = await makeCorePgDb(tempDataDir);
+		// R2 needs its own runner DB — independent runner state.
+		const runnerDb2Handle = await makeRunnerDb();
+		const dbHandle = await makeCorePgDb();
 		const db = dbHandle.db;
 		await seedBase(db);
 		const server = await startTestServer(db);
@@ -180,6 +191,7 @@ describe("runner network integration", () => {
 				dataDir: tempDataDir,
 				agentExecution: makeFailingBoot(),
 				mcpPort: await resolveFreePort(),
+				_runnerDb: runnerDbHandle.db,
 			});
 			await runner1.start();
 			try {
@@ -187,7 +199,7 @@ describe("runner network integration", () => {
 					return runner1.heldAgentIds().includes(AGENT_ID) || undefined;
 				});
 
-				// R2 "Move here": explicitly takes the agent with a fresh runner-db.
+				// R2 "Move here": explicitly takes the agent with an independent runner-db.
 				// takeAgent calls edit_user { key: "new" } with the person key — it always
 				// issues a new key regardless of hasKey — so R1's key becomes stale.
 				const runner2 = await startRunner({
@@ -196,6 +208,7 @@ describe("runner network integration", () => {
 					dataDir: r2DataDir,
 					agentExecution: makeFailingBoot(),
 					mcpPort: await resolveFreePort(),
+					_runnerDb: runnerDb2Handle.db,
 				});
 				await runner2.start();
 				try {
@@ -219,6 +232,7 @@ describe("runner network integration", () => {
 					expect(runner1.heldAgentIds()).not.toContain(AGENT_ID);
 				} finally {
 					await runner2.stop();
+					runnerDb2Handle.release();
 					fs.rmSync(r2DataDir, { recursive: true, force: true });
 				}
 			} finally {
@@ -231,7 +245,7 @@ describe("runner network integration", () => {
 	}, 25_000);
 
 	test("an agent that already has a key is held elsewhere and is not taken", async () => {
-		const dbHandle = await makeCorePgDb(tempDataDir);
+		const dbHandle = await makeCorePgDb();
 		const db = dbHandle.db;
 		await seedBase(db);
 
@@ -259,6 +273,7 @@ describe("runner network integration", () => {
 				dataDir: tempDataDir,
 				agentExecution: makeFailingBoot(),
 				mcpPort: await resolveFreePort(),
+				_runnerDb: runnerDbHandle.db,
 			});
 			await runner.start();
 			try {
@@ -281,7 +296,7 @@ describe("runner network integration", () => {
 	}, 15_000);
 
 	test("runner rejects start and shows update message on version mismatch", async () => {
-		const dbHandle = await makeCorePgDb(tempDataDir);
+		const dbHandle = await makeCorePgDb();
 		const db = dbHandle.db;
 		await seedBase(db);
 		const server = await startTestServer(db);
@@ -297,6 +312,7 @@ describe("runner network integration", () => {
 				notifyDesktop: (text) => {
 					notices.push(text);
 				},
+				_runnerDb: runnerDbHandle.db,
 			});
 			try {
 				await expect(runner.start()).rejects.toThrow("Please update HyperIdle");

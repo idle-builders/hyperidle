@@ -7,6 +7,7 @@ import { EventBus } from "@hyperidle/event-bus";
 import { findUserByKey, giveUserKey, newUserKey } from "@hyperidle/user";
 import type { Hono } from "hono";
 import { disposeApp } from "../app.js";
+import type { WsConnectionHub } from "../ws-connection-hub.js";
 import { registerTestRoutes } from "./test-routes.js";
 import { createTestApp } from "./test-utils.js";
 
@@ -46,6 +47,7 @@ export async function createServiceTestApp(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	pluginsBaseDir?: string,
+	wsHub?: WsConnectionHub,
 ): Promise<{ app: Hono; authApiKey: string }> {
 	const authApiKey = `hyperidle-service-test-${++nextFixtureAppId}`;
 	const app = await createTestApp({
@@ -54,6 +56,7 @@ export async function createServiceTestApp(
 		authApiKey,
 		registerExtraRoutes: registerTestRoutes,
 		pluginsBaseDir,
+		wsHub,
 	});
 	const rawFetch = app.fetch.bind(app);
 	app.fetch = (request, env, executionCtx) => {

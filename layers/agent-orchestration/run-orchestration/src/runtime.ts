@@ -210,9 +210,22 @@ export function extractCallingThreadId(payloadJson: string | null | undefined): 
 	}
 }
 
+function extractShareRepoOf(
+	payloadJson: string | null | undefined,
+): { readonly taskId: string; readonly agentId: string } | undefined {
+	if (!payloadJson) return undefined;
+	const v = (
+		JSON.parse(payloadJson) as { shareRepoOf?: { taskId?: unknown; agentId?: unknown } } | null
+	)?.shareRepoOf;
+	return typeof v?.taskId === "string" && typeof v.agentId === "string"
+		? { taskId: v.taskId, agentId: v.agentId }
+		: undefined;
+}
+
 /** One raw transcript row — matches `@hyperidle/conversation`'s `resolveAssistantTurnRequest`'s `BakedTranscriptRow`. */
 interface BakedTranscriptRow {
 	readonly senderId: string;
+	readonly senderName?: string;
 	readonly payload: string;
 	readonly type: string;
 }
@@ -257,9 +270,18 @@ function mapTranscriptToMessages(
 		if (typeof parsed.text !== "string" || parsed.text.trim() === "") continue;
 
 		const role: "user" | "assistant" = row.senderId === agentId ? "assistant" : "user";
-		result.push({ role, content: parsed.text });
+		// In a conversation with several people and agents, each line names its author and the
+		// handle (`@<id>`) that reaches them, so an agent can answer the one who asked.
+		const content =
+			role === "user" ? `${authorLabel(row.senderName, row.senderId)} ${parsed.text}` : parsed.text;
+		result.push({ role, content });
 	}
 	return result;
+}
+
+/** "Name (@id):" — how a conversation line names its author for an agent. */
+function authorLabel(name: string | undefined, id: string): string {
+	return name ? `${name} (@${id}):` : `@${id}:`;
 }
 
 async function ensureClaimedRequest(
@@ -629,6 +651,7 @@ async function consumeAgentSessionRequest(
 	const contextBundle = parseBakedContextBundle(claimedRequest);
 	const agentConfig = parseBakedAgentConfig(claimedRequest);
 	const callingThreadId = extractCallingThreadId(claimedRequest.payloadJson);
+	const shareRepoOf = extractShareRepoOf(claimedRequest.payloadJson);
 	const rawTranscript = parseBakedTranscript(claimedRequest);
 	const transcript = rawTranscript
 		? mapTranscriptToMessages(rawTranscript, claimedRequest.agentId)
@@ -645,6 +668,7 @@ async function consumeAgentSessionRequest(
 		...(callingThreadId ? { callingThreadId } : {}),
 		...(transcript ? { transcript } : {}),
 		...(resume ? { resume } : {}),
+		...(shareRepoOf ? { shareRepoOf } : {}),
 		requestContext: {
 			requestId: claimedRequest.id,
 			sourceKind: claimedRequest.sourceKind as AgentSessionSourceKind,

@@ -54,6 +54,11 @@ function isExistingWorktree(mountAt: string, commonGitDir: string): boolean {
 	}
 }
 
+/** Whether this checkout belongs to the given local repository. */
+export function isWorktreeOf(checkout: string, repoPath: string): boolean {
+	return isExistingWorktree(checkout, resolveCommonGitDir(repoPath));
+}
+
 /**
  * Returns true when a local branch with the given name exists in the repo.
  * Used to decide whether to pass `-b` (create) or not (reattach) to `git worktree add`.

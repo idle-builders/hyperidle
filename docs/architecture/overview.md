@@ -120,7 +120,7 @@ The **runner** (`applications/runner/`) holds the agents' keys and works their i
 
 What each reason does (`inbox-work.ts`):
 
-- **`message`** — a plain message goes into the agent's live run in that thread, if it has one. Otherwise the agent gets a new turn in the thread, reading the whole conversation.
+- **`message`** — a plain message goes into the agent's live run in that thread, if it has one. Otherwise, if the agent's latest finished session in that thread can be continued, the message continues it ([Session continuation](../agent-layer/harnesses.md#session-resumption)). Otherwise the agent gets a new turn in the thread, reading the whole conversation. Messages from other people and agents include their `@<id>`. Every session is told its own handle. In a task's thread, a helper can share the owner's repo checkout ([Helpers in a task's thread](../objects/session.md#helpers-in-a-tasks-thread)).
 - **`review_answered`** — the session that asked comes back: the answer goes into it if it is still live, or it is resumed. If no session can come back, the agent gets a new turn in the thread.
 - **`task_run`** — if the task is still ready, accepted or in progress and still the agent's, a run on the task with the task, its parents and its documents.
 - **`task_stop`** — the agent's run on the task is stopped. When the task was handed to another agent, the run only ends, and the new owner carries the work on.

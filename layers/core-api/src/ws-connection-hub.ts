@@ -14,14 +14,16 @@ export interface SubscribeAuthorizer {
 export class WsConnectionHub {
 	private clients = new Map<WsClient, Set<string>>();
 	private clientIdentities = new Map<WsClient, string>();
+	private runnerClients = new Set<WsClient>();
 
 	constructor(private readonly authorizer?: SubscribeAuthorizer) {}
 
 	/** Register a new client. The `senderId` is the authenticated identity. */
-	addClient(client: WsClient, senderId?: string): void {
+	addClient(client: WsClient, senderId?: string, runner = false): void {
 		this.clients.set(client, new Set());
 		if (senderId) {
 			this.clientIdentities.set(client, senderId);
+			if (runner) this.runnerClients.add(client);
 		}
 	}
 
@@ -29,6 +31,7 @@ export class WsConnectionHub {
 	removeClient(client: WsClient): void {
 		this.clients.delete(client);
 		this.clientIdentities.delete(client);
+		this.runnerClients.delete(client);
 	}
 
 	/**
@@ -66,7 +69,7 @@ export class WsConnectionHub {
 					client.send(data);
 				} catch {
 					// Isolate per-client errors so one broken socket doesn't abort the broadcast loop.
-					this.clients.delete(client);
+					this.removeClient(client);
 				}
 			}
 		}
@@ -86,6 +89,15 @@ export class WsConnectionHub {
 		return count;
 	}
 
+	/** A new run has no agent socket until its owner's runner claims it. */
+	getRunnerConnectionCount(agentId: string, ownerId?: string | null): number {
+		let count = 0;
+		for (const [client, id] of this.clientIdentities) {
+			if (id === agentId || (id === ownerId && this.runnerClients.has(client))) count++;
+		}
+		return count;
+	}
+
 	/** Send data to all connections of a specific identity (for WebRTC signal relay). */
 	sendToIdentity(identity: string, data: string): void {
 		for (const [client, id] of this.clientIdentities) {
@@ -93,8 +105,7 @@ export class WsConnectionHub {
 				try {
 					client.send(data);
 				} catch {
-					this.clients.delete(client);
-					this.clientIdentities.delete(client);
+					this.removeClient(client);
 				}
 			}
 		}

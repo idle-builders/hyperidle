@@ -6,7 +6,8 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
-		"./test-fixtures": "./src/__testing__/test-fixtures.ts"
+		"./test-fixtures": "./src/__testing__/test-fixtures.ts",
+		"./test-pool": "./src/__testing__/test-pool.ts"
 	},
 	"scripts": {
 		"check": "tsc --noEmit"
