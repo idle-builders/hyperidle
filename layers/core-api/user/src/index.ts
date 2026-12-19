@@ -98,7 +98,7 @@ export {
 	insertStep,
 	insertWorkflow,
 	listSteps,
+	replaceSteps,
 	setWorkflowsPaused,
-	updateStep,
 	updateWorkflow,
 } from "./workflows-store.js";

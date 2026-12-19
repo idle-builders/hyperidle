@@ -98,6 +98,8 @@ export const TaskSchema = z.object({
 	/** The workflow and the step that made it; null for a task no workflow made. */
 	workflowId: z.string().nullable(),
 	workflowStepId: z.string().nullable(),
+	/** The review card the task waits on, while in review. */
+	reviewMessageId: z.string().nullable(),
 	/** Set when a person archives a done task out of the open list. */
 	archivedAt: z.string().nullable(),
 	/** Derived UI status — computed from state, thread messages and reasons; never stored. Defaults to null so DB rows parse without it. */
@@ -238,6 +240,8 @@ export const EditTaskInputSchema = z
 		/** Internal only — set when a workflow's step makes the task. */
 		workflowId: z.string().optional(),
 		workflowStepId: z.string().optional(),
+		/** Internal only — the card a review move waits on. */
+		reviewMessageId: z.string().optional(),
 		/** Archive a done task out of the open list (`true`), or bring it back (`false`). */
 		archived: z.boolean().optional(),
 	})

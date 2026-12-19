@@ -114,6 +114,15 @@ describe("event workflow", () => {
 		await act(app, "edit_task", { id: fired[0]?.id, state: "done" });
 		await settle();
 		expect(await workflowTasks(db)).toHaveLength(1);
+
+		const legacyTask = await makeTask(app, "t-wf-a", "Started by hand before the migration");
+		await db
+			.update(tasks)
+			.set({ workflowId: fired[0]?.workflowId })
+			.where(eq(tasks.id, legacyTask));
+		await act(app, "edit_task", { id: legacyTask, state: "done" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(1);
 	});
 
 	test("a paused workflow does not fire", async ({ db, app, asPerson }) => {
@@ -166,6 +175,31 @@ describe("event workflow", () => {
 			["Write down what we learned.", made?.steps[0]?.documentId],
 		]);
 		expect(typeof made?.steps[0]?.documentId).toBe("string");
+	});
+
+	test("a removed step's id cannot pick up its old prompt in another workflow", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		const step = { id: "daily-step", who: { type: "agent", agentId: AGENT } };
+		const [made] = (await act(app, "edit_workflow", {
+			add: [
+				{ teamId: "t-wf-a", name: "Daily", steps: [{ ...step, prompt: "Read Team A's notes." }] },
+			],
+		})) as unknown as { id: string }[];
+		await act(app, "edit_workflow", { remove: [made?.id] });
+		const response = await app.request("/api/actions/edit_workflow", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ add: [{ teamId: "t-wf-b", name: "Daily", steps: [step] }] }),
+		});
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			problems: [{ code: "duplicate_step" }],
+		});
 	});
 
 	test("a thread.created workflow fires once for its team's new thread, never for its own task's", async ({
@@ -320,6 +354,14 @@ describe("event workflow", () => {
 		asPerson,
 	}) => {
 		await seed(db);
+		await db.insert(users).values({
+			id: "a-first-founder",
+			kind: "human",
+			name: "Founder",
+			role: "member",
+			status: "active",
+			createdAt: NOW,
+		});
 		await asPerson(FOUNDER);
 		const [wf] = (await act(app, "edit_workflow", {
 			add: [
@@ -337,7 +379,58 @@ describe("event workflow", () => {
 			.where(eq(messages.threadId, made?.threadId ?? ""));
 		expect([
 			made?.ownerAgentId,
-			said.map((m) => (JSON.parse(m.payload) as { text?: string }).text),
-		]).toEqual([null, ["@Founder this step is yours."]]);
+			said.map((m) => (JSON.parse(m.payload) as { refs?: { identityId: string }[] }).refs),
+		]).toEqual([
+			null,
+			[[{ kind: "mention", identityId: FOUNDER, displayName: "Founder", sourceText: "@Founder" }]],
+		]);
+	});
+
+	test("what a workflow's own worker changes never starts that workflow again; someone else's change does", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		const [wf] = (await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Docs",
+					steps: [
+						{ id: "work", who: { type: "agent", agentId: AGENT } },
+						{ id: "tidy", who: { type: "agent", agentId: AGENT }, event: "document.created" },
+					],
+				},
+			],
+		})) as unknown as { id: string }[];
+		await act(app, "edit_workflow", { run: ["work"] });
+		const write = async () =>
+			act(app, "edit_document", {
+				title: "Notes",
+				body: "x",
+				format: "markdown",
+				scopeKind: "team",
+				scopeId: "t-wf-a",
+			});
+		await asPerson(AGENT);
+		await write();
+		await settle();
+		const afterWorker = await db
+			.select()
+			.from(tasks)
+			.where(eq(tasks.workflowId, wf?.id ?? ""));
+		await asPerson(FOUNDER);
+		await write();
+		await settle();
+		const afterPerson = await db
+			.select()
+			.from(tasks)
+			.where(eq(tasks.workflowId, wf?.id ?? ""));
+		expect([afterWorker.length, afterPerson.map((x) => x.workflowStepId).sort()]).toEqual([
+			1,
+			["tidy", "work"],
+		]);
 	});
 });

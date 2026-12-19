@@ -259,11 +259,12 @@ async function writeSteps(
 	if (new Set(ids).size !== ids.length)
 		return problem("duplicate_step", "Two steps have the same id.", "steps");
 	const known = new Map(before.map((s) => [s.id, s]));
+	const prompts = await promptsOf(ctx, deps, ids);
 	for (const id of ids) {
 		if (known.has(id)) continue;
 		const elsewhere = await getStep(ctx.db, id);
-		if (elsewhere)
-			return problem("duplicate_step", `Step '${id}' belongs to another workflow.`, "steps");
+		if (elsewhere || prompts.has(id))
+			return problem("duplicate_step", `Step id '${id}' is already in use.`, "steps");
 	}
 	const stepIds = new Set(ids);
 	for (const [i, step] of inputs.entries()) {
@@ -291,8 +292,7 @@ async function writeSteps(
 			updatedAt: now,
 		};
 	});
-	await replaceSteps(ctx.db, workflow.id, rows);
-	const prompts = await promptsOf(ctx, deps, ids);
+	await ctx.db.transaction((tx) => replaceSteps(tx, workflow.id, rows));
 	for (const [i, step] of inputs.entries()) {
 		const id = ids[i] ?? "";
 		if (step.prompt === undefined) continue;

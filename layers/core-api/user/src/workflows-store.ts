@@ -8,6 +8,7 @@ import {
 	type NewWorkflowStep,
 	type Workflow,
 	type WorkflowStepRow,
+	type WriteExecutor,
 	workflowSteps,
 	workflows,
 } from "@hyperidle/db";
@@ -43,7 +44,7 @@ export async function getWorkflow(db: HyperIdleDb, id: string): Promise<Workflow
 
 /** These workflows' steps, in order. */
 export function listSteps(
-	db: HyperIdleDb,
+	db: WriteExecutor,
 	workflowIds: readonly string[],
 ): Promise<WorkflowStepRow[]> {
 	if (workflowIds.length === 0) return Promise.resolve([]);
@@ -124,7 +125,7 @@ export async function insertWorkflow(
 export type WorkflowPatch = Partial<Pick<NewWorkflow, "name" | "paused" | "updatedAt">>;
 
 export async function updateWorkflow(
-	db: HyperIdleDb,
+	db: WriteExecutor,
 	id: string,
 	patch: WorkflowPatch,
 ): Promise<void> {
@@ -133,7 +134,7 @@ export async function updateWorkflow(
 
 /** Put a workflow's steps to exactly these rows: kept ids are updated, others added, the rest removed. */
 export async function replaceSteps(
-	db: HyperIdleDb,
+	db: WriteExecutor,
 	workflowId: string,
 	rows: readonly NewWorkflowStep[],
 ): Promise<void> {
@@ -184,12 +185,4 @@ export async function insertStep(
 	if (opts?.onConflictDoNothing)
 		await db.insert(workflowSteps).values(values).onConflictDoNothing();
 	else await db.insert(workflowSteps).values(values);
-}
-
-export type StepPatch = Partial<
-	Pick<NewWorkflowStep, "who" | "event" | "filter" | "schedule" | "nextRunAt" | "updatedAt">
->;
-
-export async function updateStep(db: HyperIdleDb, id: string, patch: StepPatch): Promise<void> {
-	await db.update(workflowSteps).set(patch).where(eq(workflowSteps.id, id));
 }

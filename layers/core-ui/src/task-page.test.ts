@@ -54,6 +54,7 @@ function node(id: string, t: Partial<Task> = {}, children: TaskNode[] = []): Tas
 		startedBy: null,
 		workflowId: null,
 		workflowStepId: null,
+		reviewMessageId: null,
 		archivedAt: null,
 		...t,
 		children,

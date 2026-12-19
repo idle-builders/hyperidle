@@ -41,15 +41,21 @@ export type EditTaskFn = (
 /** `search_tasks` narrowed to what workflow fire needs: team boundary, loop guard, step chaining. */
 export type SearchTasksFireFn = (
 	ctx: ActionContext,
-	input: { readonly ids?: readonly string[]; readonly threadId?: string },
+	input: {
+		readonly ids?: readonly string[];
+		readonly threadId?: string;
+		readonly ownerAgentId?: string;
+	},
 ) => Promise<
 	| {
 			readonly ok: true;
 			readonly data: readonly {
 				readonly id: string;
 				readonly teamId: string;
+				readonly state: string;
 				readonly startedBy: string | null;
 				readonly workflowStepId: string | null;
+				readonly workflowId: string | null;
 			}[];
 	  }
 	| { readonly ok: false; readonly problems: readonly Problem[] }
@@ -110,6 +116,7 @@ async function changeReach(
 	change: ObjectChangeEvent["change"],
 	deps: WorkflowFireDeps,
 	now: string,
+	taskTeamId: string | undefined,
 ): Promise<Reach> {
 	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
 	const none: Reach = new Set();
@@ -119,11 +126,7 @@ async function changeReach(
 		if (doc?.scopeKind === "factory") return "all";
 		return doc?.scopeKind === "team" && doc.scopeId ? new Set([doc.scopeId]) : none;
 	};
-	if (change.object === "task") {
-		const result = await deps.searchTasks(ctx, { ids: [change.objectId] });
-		const teamId = result.ok ? result.data[0]?.teamId : undefined;
-		return teamId ? new Set([teamId]) : none;
-	}
+	if (change.object === "task") return taskTeamId ? new Set([taskTeamId]) : none;
 	if (change.object === "document") return documentReach(change.objectId);
 	if (change.object === "thread") {
 		const found = await deps.searchThreads(ctx, { ids: [change.objectId] });
@@ -144,14 +147,16 @@ async function changedTask(
 	ctx: ActionContext,
 	change: ObjectChangeEvent["change"],
 	deps: WorkflowFireDeps,
-): Promise<{ startedBy: string | null; workflowStepId: string | null } | null> {
-	if (change.object !== "task" && change.object !== "thread") return null;
+) {
+	if (change.object !== "task" && change.object !== "thread") return undefined;
 	const result = await deps.searchTasks(
 		ctx,
 		change.object === "task" ? { ids: [change.objectId] } : { threadId: change.objectId },
 	);
-	const task = result.ok ? result.data[0] : undefined;
-	return task ? { startedBy: task.startedBy, workflowStepId: task.workflowStepId } : null;
+	if (!result.ok) return undefined;
+	return change.object === "task"
+		? result.data[0]
+		: result.data.find((task) => task.workflowId !== null || task.startedBy === SYSTEM_ACTOR_ID);
 }
 
 /**
@@ -222,20 +227,28 @@ async function fireForEvent(
 	// @lore: DB lookup (not actor check) is authoritative — a program run acts as itself, not SYSTEM_ACTOR_ID
 	const task = await changedTask(ctx, change, deps);
 	const madeBy = task?.workflowStepId ?? null;
-	const reach = await changeReach(db, eventBus, change, deps, now);
+	const reach = await changeReach(db, eventBus, change, deps, now, task?.teamId);
+	// Who made the change and is working a workflow's task right now: what they do as part of that
+	// task never starts their own workflow again through an ordinary trigger.
+	const held = await deps.searchTasks(ctx, { ownerAgentId: change.actor });
+	const busyIn = new Set(
+		held.ok
+			? held.data
+					.filter((x) => x.workflowId && x.state !== "done" && x.state !== "killed")
+					.map((x) => x.workflowId)
+			: [],
+	);
 
 	for (const { step, workflow } of listening) {
+		if (step.createdAt >= change.at) continue;
+		if (reach !== "all" && !reach.has(workflow.teamId)) continue;
 		const filter = parseJson<WorkflowFilter>(step.filter);
+		if (!filterMatches(filter, event, madeBy)) continue;
 		if (filter?.step !== undefined) {
-			// The one workflow-made change that fires: a step's own task, for the steps chained to it.
-			if (!filterMatches(filter, event, madeBy)) continue;
+			if (task?.workflowId !== workflow.id) continue;
 		} else {
-			// A workflow's own tasks never fire an ordinary trigger, or a workflow would feed itself.
-			if (task?.startedBy === SYSTEM_ACTOR_ID) continue;
-			// @lore: a step must exist before the event it fires on (no retro-fire)
-			if (step.createdAt >= change.at) continue;
-			if (reach !== "all" && !reach.has(workflow.teamId)) continue;
-			if (!filterMatches(filter, event, madeBy)) continue;
+			if (task?.workflowId || task?.startedBy === SYSTEM_ACTOR_ID) continue;
+			if (busyIn.has(workflow.id)) continue;
 			const who = parseJson<StepWho>(step.who);
 			if (who?.type === "agent" && who.agentId === change.actor) continue;
 		}

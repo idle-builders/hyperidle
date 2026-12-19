@@ -746,9 +746,11 @@ describe("migration 0130 workflow chain", () => {
 				VALUES ('a1', 'ai', 'Bot', 'agent', 'active', '2024-01-01');
 				INSERT INTO workflows (id, team_id, name, event, filter, schedule, paused, next_run_at, steps, created_at, updated_at)
 				VALUES ('wf-event', 't1', 'Retro', 'task.changed', '{"state":"done"}', NULL, false, NULL,
-				        '[{"who":{"type":"agent","agentId":"a1"}},{"who":{"type":"program","program":"codex"},"review":true}]', '2024-01-01', '2024-01-01'),
+				        '[{"who":{"type":"agent","agentId":"a1"},"does":"Summarize the decisions."},{"who":{"type":"program","program":"codex"},"review":true,"does":"Check the release notes."}]', '2024-01-01', '2024-01-01'),
 				       ('wf-time', 't1', 'Weekly', NULL, NULL, '0 9 * * 1', true, '2024-01-08T09:00:00.000Z',
 				        '[{"who":{"type":"program","program":"claude"}}]', '2024-01-01', '2024-01-01');
+				INSERT INTO documents (id, scope_kind, scope_id, title, body, format, status, slot, parent_kind, parent_id, updated_by, created_at, updated_at)
+				VALUES ('retro-prompt', 'team', 't1', 'Retro prompt', 'Read the notes.', 'markdown', 'active', 'prompt', 'workflow', 'wf-event', 'a1', '2024-01-01', '2024-01-01');
 				INSERT INTO threads (id, host_kind, host_id, initiator_id, participants, last_active_at, created_at)
 				VALUES ('th1', 'team', 't1', 'a1', '["a1"]', '2024-01-02', '2024-01-01');
 				INSERT INTO tasks (id, team_id, title, state, thread_id, workflow_id, workflow_step, workflow_round, created_at, updated_at)
@@ -814,6 +816,13 @@ describe("migration 0130 workflow chain", () => {
 				{ id: "wf-time", paused: true },
 			]);
 			expect(task.rows).toEqual([{ workflow_step_id: "wf-event:1" }]);
+			const prompts = await client.query<{ parent_id: string; body: string }>(
+				"SELECT parent_id, body FROM documents WHERE parent_kind = 'workflow' AND slot = 'prompt' ORDER BY parent_id",
+			);
+			expect(prompts.rows).toEqual([
+				{ parent_id: "wf-event", body: "Read the notes.\n\nSummarize the decisions." },
+				{ parent_id: "wf-event:1", body: "Check the release notes." },
+			]);
 		});
 	});
 });

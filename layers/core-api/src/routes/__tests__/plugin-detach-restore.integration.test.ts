@@ -303,13 +303,15 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		};
 		const plugins = await reasonNow();
 
-		const [stepRow] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, reasonId));
+		const customId = "local-step";
 		const res = await editWorkflow(app, {
 			change: [
 				{
 					id: reasonId,
 					paused: true,
-					steps: [{ id: reasonId, who: JSON.parse(stepRow?.who ?? "{}"), schedule: "0 9 * * 1" }],
+					steps: [
+						{ id: customId, who: { type: "person", userId: FOUNDER }, schedule: "0 9 * * 1" },
+					],
 				},
 			],
 		});
@@ -318,7 +320,9 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		expect(changed?.detachedBy).toBe(FOUNDER);
 
 		await install(app);
-		expect((await reasonNow()).schedule, "a reinstall keeps your edit").toBe("0 9 * * 1");
+		const [localStep] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, customId));
+		expect(localStep?.schedule, "a reinstall keeps your edit").toBe("0 9 * * 1");
+		expect(await reasonNow()).toMatchObject({ event: undefined, paused: true });
 
 		const restored = await editPlugin(app, {
 			id: INSTALLED_ID,
@@ -326,6 +330,11 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		});
 		expect(restored.status).toBe(200);
 		expect(await reasonNow()).toEqual(plugins);
+		const restoredSteps = await db
+			.select()
+			.from(workflowSteps)
+			.where(eq(workflowSteps.workflowId, reasonId));
+		expect(restoredSteps.map((step) => step.id)).toEqual([reasonId]);
 		const view = (await contributionsOf(app)).find((c) => c.entityId === reasonId);
 		expect(view?.detachedAt).toBeNull();
 	});

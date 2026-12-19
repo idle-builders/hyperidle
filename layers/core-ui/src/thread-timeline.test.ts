@@ -55,6 +55,7 @@ const task = (t: Partial<Task>): Task => ({
 	startedBy: null,
 	workflowId: null,
 	workflowStepId: null,
+	reviewMessageId: null,
 	archivedAt: null,
 	...t,
 });

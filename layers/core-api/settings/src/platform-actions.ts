@@ -94,7 +94,7 @@ type EditDocumentRunFn = (
 
 /**
  * A plugin's own workflow trigger, as `edit_plugin` writes it: exactly
- * one of `event`/`schedule` (`workflows_trigger_ck`).
+ * one of `event`/`schedule`.
  */
 export interface NewPlatformWorkflow {
 	readonly id: string;
@@ -158,11 +158,12 @@ export interface PlatformActionsDeps {
 			  })
 			| undefined
 		>;
-		/** Put the plugin's trigger back, live or paused as the plugin now is. */
+		/** Put the plugin's routine back, live or paused as the plugin now is. */
 		restore(
 			exec: WriteExecutor,
 			id: string,
 			values: {
+				readonly agentId: string;
 				readonly event: string | null;
 				readonly schedule: string | null;
 				readonly filter: string | null;
@@ -475,11 +476,15 @@ async function restoreAgentOrReason(
 		(r) => workflowItemId(plugin.name, r.id, scopeKind, scopeId) === entityId,
 	);
 	if (!workflow) return false;
-	await deps.workflows.restore(ctx.db, entityId, {
-		event: workflow.event,
-		schedule: workflow.schedule,
-		filter: workflow.filter,
-		paused: plugin.state !== "enabled",
+	if (!(await deps.workflows.get(ctx.db, entityId))) return false;
+	await ctx.db.transaction(async (tx) => {
+		await deps.workflows.restore(tx, entityId, {
+			agentId: agentItemId(plugin.name, workflow.agentId, scopeKind, scopeId),
+			event: workflow.event,
+			schedule: workflow.schedule,
+			filter: workflow.filter,
+			paused: plugin.state !== "enabled",
+		});
 	});
 	return true;
 }
@@ -724,11 +729,13 @@ async function installRun(
 			if (existing) {
 				if (
 					!editedWorkflows.has(workflowDbId) &&
-					(existing.event !== workflowSpec.event ||
+					(existing.userId !== agentDbId ||
+						existing.event !== workflowSpec.event ||
 						existing.schedule !== workflowSpec.schedule ||
 						existing.filter !== workflowSpec.filter)
 				) {
 					await deps.workflows.restore(tx, workflowDbId, {
+						agentId: agentDbId,
 						event: workflowSpec.event,
 						schedule: workflowSpec.schedule,
 						filter: workflowSpec.filter,
@@ -753,7 +760,12 @@ async function installRun(
 			);
 		}
 
-		await setNonDocumentContributionsLive(deps, tx, { agentIds, workflowIds }, true);
+		await setNonDocumentContributionsLive(
+			deps,
+			tx,
+			{ agentIds, workflowIds: workflowIds.filter((id) => !editedWorkflows.has(id)) },
+			true,
+		);
 	});
 
 	// Phase 2 — after that transaction commits: the plugin's documents,

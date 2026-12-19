@@ -162,6 +162,8 @@ export const tasks = pgTable(
 		workflowStepId: text("workflow_step_id").references((): AnyPgColumn => workflowSteps.id, {
 			onDelete: "set null",
 		}),
+		/** The review card the task waits on: only a verdict on it moves the task. */
+		reviewMessageId: text("review_message_id"),
 		/** Set when a person archives a done task out of the open list. */
 		archivedAt: text("archived_at"),
 	},

@@ -47,6 +47,7 @@ import {
 	getGlobalTeam,
 	getStep,
 	getTeam,
+	getWorkflow,
 	type InboxTell,
 	insertStep,
 	insertUser,
@@ -57,11 +58,11 @@ import {
 	listUsers,
 	nextCronMatch,
 	parseCron,
+	replaceSteps,
 	setAgentsStatus,
 	setUserTeams,
 	setWorkflowsPaused,
 	tellUser,
-	updateStep,
 	updateUser,
 	updateWorkflow,
 	type WorkflowFireDeps,
@@ -91,7 +92,12 @@ export function askPersonFor(
 			composeLogger.error("workflow person step: no thread or person", { taskId, userId });
 			return;
 		}
-		const sent = await sendMessage(ctx, { threadId, text: `@${person.name} this step is yours.` });
+		const sourceText = `@${person.name}`;
+		const sent = await sendMessage(ctx, {
+			threadId,
+			text: `${sourceText} this step is yours.`,
+			refs: [{ kind: "mention", identityId: userId, displayName: person.name, sourceText }],
+		});
 		if (!sent.ok)
 			composeLogger.error("workflow person step: message refused", {
 				taskId,
@@ -205,7 +211,8 @@ async function retireRun(exec: WriteExecutor, id: string): Promise<boolean> {
 function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
-	moveTaskToReview: (taskId: string, ctx: ActionContext) => Promise<void>,
+	moveTaskToReview: ThreadActionsDeps["moveTaskToReview"],
+	withdrawReview: ThreadActionsDeps["withdrawReview"],
 	settleTaskAfterVerdict: SettleTaskAfterVerdict,
 ): ThreadActionsDeps {
 	return {
@@ -223,6 +230,7 @@ function buildThreadActionsDeps(
 		taskTitles: taskTitlesByThread,
 		inbox: { tellAgent: agentInbox(bindings.wsPush) },
 		moveTaskToReview,
+		withdrawReview,
 		settleTaskAfterVerdict,
 		...(bindings.wsPush ? { wsPush: bindings.wsPush } : {}),
 	};
@@ -287,11 +295,33 @@ function lazySearchDocuments(getDocumentActions: () => readonly Action[]): Searc
 // @lore: resolved lazily — task actions are built after thread actions, yet a review card must move its task to review
 function lazyMoveTaskToReview(
 	getTaskActions: () => readonly Action[],
-): (taskId: string, ctx: ActionContext) => Promise<void> {
-	return async (taskId, ctx) => {
+): ThreadActionsDeps["moveTaskToReview"] {
+	return async (taskId, reviewId, ctx) => {
 		const editTask = runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task");
-		await editTask({ ...ctx, internal: true }, { id: taskId, state: "review" });
+		await editTask(
+			{ ...ctx, internal: true },
+			{ id: taskId, state: "review", reviewMessageId: reviewId },
+		);
 		// non-ok silently ignored: task may already be in a terminal state
+	};
+}
+
+/** A card its task waited on became a plain message: the task goes back to work. */
+function lazyWithdrawReview(
+	getTaskActions: () => readonly Action[],
+): ThreadActionsDeps["withdrawReview"] {
+	return async (taskId, reviewId, ctx) => {
+		const taskActions = getTaskActions();
+		const opened = await runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task")(
+			ctx,
+			{ id: taskId },
+		);
+		const task = opened.ok ? opened.data.task : undefined;
+		if (task?.state !== "review" || task.reviewMessageId !== reviewId) return;
+		await runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task")(
+			{ ...ctx, internal: true },
+			{ id: taskId, state: "in_progress" },
+		);
 	};
 }
 
@@ -300,6 +330,7 @@ type SettleTaskAfterVerdict = (
 	decision: "approve" | "reject",
 	agentResumes: boolean,
 	ctx: ActionContext,
+	reviewId: string,
 ) => Promise<void>;
 
 /**
@@ -310,13 +341,19 @@ type SettleTaskAfterVerdict = (
 function lazySettleTaskAfterVerdict(
 	getTaskActions: () => readonly Action[],
 ): SettleTaskAfterVerdict {
-	return async (taskId, decision, agentResumes, ctx) => {
+	return async (taskId, decision, agentResumes, ctx, reviewId) => {
 		const taskActions = getTaskActions();
 		const openTask = runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task");
 		const editTask = runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task");
 		const opened = await openTask(ctx, { id: taskId });
-		// non-ok or not in review: the task is gone or already moved on
-		if (!opened.ok || opened.data.task.state !== "review") return;
+		// non-ok or not in review: the task is gone or already moved on. Only a verdict on the card
+		// the task waits on moves it; any other is just a reply.
+		if (
+			!opened.ok ||
+			opened.data.task.state !== "review" ||
+			opened.data.task.reviewMessageId !== reviewId
+		)
+			return;
 		if (decision === "reject") {
 			await editTask({ ...ctx, internal: true }, { id: taskId, state: "in_progress" });
 			return;
@@ -454,36 +491,45 @@ function buildPlatformActionsDeps(
 			setLive: (exec, ids, live) => setWorkflowsPaused(exec, ids, !live, new Date().toISOString()),
 			remove: (exec, ids) => deleteWorkflows(exec, ids),
 			get: async (exec, id) => {
-				const step = await getStep(exec, id);
-				if (!step) return undefined;
+				const found = await getStep(exec, id);
+				const step = found?.workflowId === id ? found : undefined;
+				if (!(step || (await getWorkflow(exec, id)))) return undefined;
 				let agentId = "";
 				try {
-					const who = JSON.parse(step.who) as { type: string; agentId?: string };
-					if (who.type === "agent" && who.agentId) agentId = who.agentId;
+					const who = JSON.parse(step?.who ?? "null") as { type: string; agentId?: string };
+					if (who?.type === "agent" && who.agentId) agentId = who.agentId;
 				} catch {
 					/* noop */
 				}
 				return {
-					label: step.event ?? step.schedule ?? "",
+					label: step?.event ?? step?.schedule ?? "",
 					userId: agentId,
-					event: step.event,
-					schedule: step.schedule,
-					filter: step.filter,
+					event: step?.event ?? null,
+					schedule: step?.schedule ?? null,
+					filter: step?.filter ?? null,
 				};
 			},
 			restore: async (exec, id, values) => {
 				const now = new Date();
-				await updateStep(exec as HyperIdleDb, id, {
-					event: values.event,
-					schedule: values.schedule,
-					filter: values.filter,
-					nextRunAt:
-						values.schedule === null
-							? null
-							: nextCronMatch(parseCron(values.schedule), now).toISOString(),
-					updatedAt: now.toISOString(),
-				});
-				await updateWorkflow(exec as HyperIdleDb, id, {
+				const before = await getStep(exec, id);
+				await replaceSteps(exec, id, [
+					{
+						id,
+						workflowId: id,
+						position: 0,
+						who: JSON.stringify({ type: "agent", agentId: values.agentId }),
+						event: values.event,
+						schedule: values.schedule,
+						filter: values.filter,
+						nextRunAt:
+							values.schedule === null
+								? null
+								: nextCronMatch(parseCron(values.schedule), now).toISOString(),
+						createdAt: before?.createdAt ?? now.toISOString(),
+						updatedAt: now.toISOString(),
+					},
+				]);
+				await updateWorkflow(exec, id, {
 					paused: values.paused,
 					updatedAt: now.toISOString(),
 				});
@@ -546,7 +592,13 @@ export function buildCoreActions(bindings: {
 	const moveTaskToReview = lazyMoveTaskToReview(() => taskActionsForThread);
 	const settleTaskAfterVerdict = lazySettleTaskAfterVerdict(() => taskActionsForThread);
 	const threadActions = createThreadActions(
-		buildThreadActionsDeps(bindings, searchDocuments, moveTaskToReview, settleTaskAfterVerdict),
+		buildThreadActionsDeps(
+			bindings,
+			searchDocuments,
+			moveTaskToReview,
+			lazyWithdrawReview(() => taskActionsForThread),
+			settleTaskAfterVerdict,
+		),
 	) as readonly Action[];
 	const adjustThread = runnerFor<AdjustThreadInput, ThreadView>(threadActions, "adjust_thread");
 	const openThread = runnerFor<OpenThreadInput, ThreadView>(threadActions, "open_thread");

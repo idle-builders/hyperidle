@@ -48,7 +48,7 @@ A workflow is a team's chain of routines: a name, a paused switch, and up to 20 
 
 **Firing.** A clock fires due schedules; object events fire matching steps. Each firing makes a new task in the team, started by the system actor, with the prompt and what fired it as its description. A program step starts a fresh run on it; an agent step gives it to that agent; a person step leaves it with no agent and @mentions the person in its conversation. The task carries `workflowId` and `workflowStepId`.
 
-**Filter.** `objectId` limits a trigger to one object; `state` to a task landing in that state. `step` names a step of the same workflow and fires when a task that step made changes (with `state`, when it lands there): "step 1 is done", "step 2 is stopped". This is how steps chain one after another and loop back. A task a workflow made fires nothing else: ordinary triggers skip it, and a step never fires on a change its own agent made.
+**Filter.** `objectId` limits a trigger to one object; `state` to a task landing in that state. `step` names a step of the same workflow and fires when a task that step made changes (with `state`, when it lands there): "step 1 is done", "step 2 is stopped". This is how steps chain one after another and loop back. A task a workflow made fires nothing else: ordinary triggers skip it, a change made by the agent the step would start, and a change made by anyone holding an unfinished task of that workflow.
 
 Workflows are managed via `edit_workflow`: `add` and `change` take the whole list of steps; a step keeps its id when given, and a new id lets another step's `step` filter point at it in the same call. Steps left out of a change are removed.
 

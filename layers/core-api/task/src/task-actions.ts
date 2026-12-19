@@ -225,6 +225,7 @@ function candidateTask(
 		startedBy: null,
 		workflowId: null,
 		workflowStepId: null,
+		reviewMessageId: null,
 		archivedAt: null,
 		need: null,
 	};
@@ -257,6 +258,7 @@ function candidateTask(
 		...(input.paused !== undefined ? { paused: input.paused } : {}),
 		...(input.workflowId !== undefined ? { workflowId: input.workflowId } : {}),
 		...(input.workflowStepId !== undefined ? { workflowStepId: input.workflowStepId } : {}),
+		...(input.reviewMessageId !== undefined ? { reviewMessageId: input.reviewMessageId } : {}),
 		archivedAt,
 		state: resolvedState as DomainTask["state"],
 	};
@@ -676,13 +678,18 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		ctx: ActionContext,
 		input: EditTaskInput,
 	): Promise<{ ok: true; data: TaskView } | { ok: false; problems: readonly Problem[] }> {
-		if (!ctx.internal && (input.workflowId !== undefined || input.workflowStepId !== undefined)) {
+		if (
+			!ctx.internal &&
+			(input.workflowId !== undefined ||
+				input.workflowStepId !== undefined ||
+				input.reviewMessageId !== undefined)
+		) {
 			return {
 				ok: false,
 				problems: [
 					{
 						code: "forbidden",
-						message: "Only a workflow's own step marks a task as made by it.",
+						message: "Only the system sets a task's workflow and the card it waits on.",
 						path: "workflowId",
 					},
 				],
@@ -1020,6 +1027,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				paused: next.paused,
 				workflowId: next.workflowId,
 				workflowStepId: next.workflowStepId,
+				// Leaving review forgets the card; entering it names the new one.
+				reviewMessageId: resolvedState === "review" ? next.reviewMessageId : null,
 				archivedAt: next.archivedAt,
 				updatedAt: now,
 			};

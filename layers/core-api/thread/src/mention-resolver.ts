@@ -73,12 +73,24 @@ export async function resolveMentionsForMessage(
 	participantIds: readonly string[],
 	senderId: string,
 	deps: MentionResolverDeps,
+	useExplicitMentions = false,
 ): Promise<{
 	refs: InlineRef[];
 	programMentions: ProgramMention[];
 	newParticipantIds: string[];
 	mentionedIds: string[];
 }> {
+	if (useExplicitMentions) {
+		const mentionedIds = existingRefs.flatMap((ref) =>
+			ref.kind === "mention" && ref.identityId !== senderId ? [ref.identityId] : [],
+		);
+		return {
+			refs: [...existingRefs],
+			programMentions: [],
+			newParticipantIds: mentionedIds.filter((id) => !participantIds.includes(id)),
+			mentionedIds,
+		};
+	}
 	if (!text.includes("@")) {
 		return {
 			refs: [...existingRefs],

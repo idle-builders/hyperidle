@@ -24,6 +24,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 		startedBy: null,
 		workflowId: null,
 		workflowStepId: null,
+		reviewMessageId: null,
 		archivedAt: null,
 		state: "in_progress",
 		dependencies: null,

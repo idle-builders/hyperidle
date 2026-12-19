@@ -10,7 +10,7 @@ import type { ActionResult } from "@hyperidle/domain-model";
 import { eq } from "drizzle-orm";
 import type { Action, ActionContext } from "../action-types.js";
 import { findUser } from "../user-store.js";
-import { getWorkflow } from "../workflows-store.js";
+import { getStep } from "../workflows-store.js";
 
 export const NOW = "2026-01-01T00:00:00.000Z";
 
@@ -61,7 +61,7 @@ export function realDocumentActions(): readonly Action[] {
 					.limit(1);
 				return row !== undefined;
 			}
-			if (kind === "workflow") return (await getWorkflow(exec as HyperIdleDb, id)) !== undefined;
+			if (kind === "workflow") return (await getStep(exec as HyperIdleDb, id)) !== undefined;
 			return false;
 		},
 		onBodyChanged: async () => undefined,

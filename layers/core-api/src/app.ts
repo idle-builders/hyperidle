@@ -185,15 +185,21 @@ function registerWorkflowServices(
 		// @lore: {ids?, threadId?} is a structural subtype of both SearchTasksReachFn ({ids required}) and SearchTasksFireFn ({ids?, threadId?})
 		readonly searchTasksRun: (
 			ctx: import("./actions/action.js").ActionContext,
-			input: { readonly ids?: readonly string[]; readonly threadId?: string },
+			input: {
+				readonly ids?: readonly string[];
+				readonly threadId?: string;
+				readonly ownerAgentId?: string;
+			},
 		) => Promise<
 			import("@hyperidle/domain-model").ActionResult<
 				readonly {
 					readonly id: string;
 					readonly teamId: string;
 					readonly ownerAgentId: string | null;
+					readonly state: string;
 					readonly startedBy: string | null;
 					readonly workflowStepId: string | null;
+					readonly workflowId: string | null;
 					readonly threadId: string;
 				}[]
 			>
@@ -302,13 +308,19 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		// follower's reach must never count as a read). `runnerFor` throws
 		// its own "no such action" error, so this adds no branch here.
 		const searchTasksRun = runnerFor<
-			{ readonly ids?: readonly string[]; readonly threadId?: string },
+			{
+				readonly ids?: readonly string[];
+				readonly threadId?: string;
+				readonly ownerAgentId?: string;
+			},
 			readonly {
 				readonly id: string;
 				readonly teamId: string;
 				readonly ownerAgentId: string | null;
+				readonly state: string;
 				readonly startedBy: string | null;
 				readonly workflowStepId: string | null;
+				readonly workflowId: string | null;
 				readonly threadId: string;
 			}[]
 		>(actions, "search_tasks");

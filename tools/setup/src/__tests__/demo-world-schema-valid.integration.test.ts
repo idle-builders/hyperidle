@@ -45,7 +45,7 @@ describe("demo world schema validation", () => {
 			        created_at, updated_at, outcome_verdict, outcome_summary,
 			        outcome_recorded_at, outcome_recorded_by, tokens_actual_json,
 			        source_document_id, completed_at, archived_at, position, paused, started_by,
-			        workflow_id, workflow_step_id
+			        workflow_id, workflow_step_id, review_message_id
 			   FROM tasks`,
 		);
 		expect(taskRows.length).toBeGreaterThan(0);
@@ -95,6 +95,7 @@ describe("demo world schema validation", () => {
 				startedBy: row.started_by ?? null,
 				workflowId: row.workflow_id ?? null,
 				workflowStepId: row.workflow_step_id ?? null,
+				reviewMessageId: row.review_message_id ?? null,
 			});
 			if (!result.success) {
 				failures.push(`task ${row.id as string}: ${result.error.message}`);
