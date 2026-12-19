@@ -2,8 +2,8 @@
  * A task in review waits on one card: only a verdict on that card moves it, any other verdict is a
  * reply, and a card turned back into a plain message sends the task back to work.
  */
-import { type HyperIdleDb, tasks, teams, users, userTeams } from "@hyperidle/db";
-import { eq } from "drizzle-orm";
+import { type HyperIdleDb, inbox, tasks, teams, users, userTeams } from "@hyperidle/db";
+import { and, eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { describe, expect, test } from "../__testing__/test-fixtures.js";
 
@@ -87,10 +87,15 @@ describe("a task in review waits on one card", () => {
 		const task = made.task as { id: string; threadId: string };
 		const older = await card(app, asPerson, task);
 		const current = await card(app, asPerson, task);
-		await verdict(app, asPerson, task.threadId, older, "reject");
+		await verdict(app, asPerson, task.threadId, older, "approve");
 		const afterOlder = await state(db, task.id);
 		await verdict(app, asPerson, task.threadId, current, "reject");
 		expect([afterOlder, await state(db, task.id)]).toEqual(["review", "in_progress"]);
+		const answers = await db
+			.select({ cardId: inbox.objectId })
+			.from(inbox)
+			.where(and(eq(inbox.userId, AGENT), eq(inbox.reason, "review_answered")));
+		expect(answers).toEqual([{ cardId: current }]);
 	});
 
 	test("a card turned back into a plain message sends its task back to work", async ({

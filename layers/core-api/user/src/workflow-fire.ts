@@ -53,6 +53,8 @@ export type SearchTasksFireFn = (
 				readonly id: string;
 				readonly teamId: string;
 				readonly state: string;
+				readonly createdAt: string;
+				readonly updatedAt: string;
 				readonly startedBy: string | null;
 				readonly workflowStepId: string | null;
 				readonly workflowId: string | null;
@@ -228,13 +230,17 @@ async function fireForEvent(
 	const task = await changedTask(ctx, change, deps);
 	const madeBy = task?.workflowStepId ?? null;
 	const reach = await changeReach(db, eventBus, change, deps, now, task?.teamId);
-	// Who made the change and is working a workflow's task right now: what they do as part of that
-	// task never starts their own workflow again through an ordinary trigger.
+	// A worker can finish before this asynchronous listener looks up their task.
 	const held = await deps.searchTasks(ctx, { ownerAgentId: change.actor });
 	const busyIn = new Set(
 		held.ok
 			? held.data
-					.filter((x) => x.workflowId && x.state !== "done" && x.state !== "killed")
+					.filter(
+						(x) =>
+							x.workflowId &&
+							x.createdAt <= change.at &&
+							((x.state !== "done" && x.state !== "killed") || x.updatedAt >= change.at),
+					)
 					.map((x) => x.workflowId)
 			: [],
 	);

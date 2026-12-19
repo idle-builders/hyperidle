@@ -390,6 +390,7 @@ describe("event workflow", () => {
 		db,
 		app,
 		asPerson,
+		eventBus,
 	}) => {
 		await seed(db);
 		await asPerson(FOUNDER);
@@ -399,13 +400,18 @@ describe("event workflow", () => {
 					teamId: "t-wf-a",
 					name: "Docs",
 					steps: [
-						{ id: "work", who: { type: "agent", agentId: AGENT } },
+						{ id: "work", who: { type: "program", program: "codex" } },
 						{ id: "tidy", who: { type: "agent", agentId: AGENT }, event: "document.created" },
 					],
 				},
 			],
 		})) as unknown as { id: string }[];
 		await act(app, "edit_workflow", { run: ["work"] });
+		const [work] = await db
+			.select()
+			.from(tasks)
+			.where(eq(tasks.workflowId, wf?.id ?? ""));
+		if (!work?.ownerAgentId) throw new Error("The program step did not start a run");
 		const write = async () =>
 			act(app, "edit_document", {
 				title: "Notes",
@@ -414,14 +420,26 @@ describe("event workflow", () => {
 				scopeKind: "team",
 				scopeId: "t-wf-a",
 			});
-		await asPerson(AGENT);
+		await asPerson(work.ownerAgentId);
+		const workerWrite = new Promise<import("@hyperidle/event-bus").ObjectChangeEvent>((resolve) => {
+			const off = eventBus.on("document.created", (event) => {
+				off();
+				resolve(event);
+			});
+		});
 		await write();
+		const event = await workerWrite;
+		await settle();
+
+		await asPerson(FOUNDER);
+		await act(app, "edit_task", { id: work.id, state: "done" });
+		// The event handler may get to the document write after the run has finished.
+		eventBus.emit(event);
 		await settle();
 		const afterWorker = await db
 			.select()
 			.from(tasks)
 			.where(eq(tasks.workflowId, wf?.id ?? ""));
-		await asPerson(FOUNDER);
 		await write();
 		await settle();
 		const afterPerson = await db

@@ -28,9 +28,11 @@ INSERT INTO "workflow_steps" ("id", "workflow_id", "position", "who", "event", "
 SELECT w."id", w."id", 0, (w."steps"::jsonb -> 0 -> 'who')::text, w."event", w."filter", w."schedule", w."next_run_at", w."created_at", w."updated_at"
 FROM "workflows" w;
 --> statement-breakpoint
--- Later steps start by hand; a review step becomes an ordinary step.
-INSERT INTO "workflow_steps" ("id", "workflow_id", "position", "who", "created_at", "updated_at")
-SELECT w."id" || ':' || (s.ord - 1), w."id", s.ord - 1, (s.step -> 'who')::text, w."created_at", w."updated_at"
+-- A later step starts when the step before it is done; a review step becomes an ordinary step.
+INSERT INTO "workflow_steps" ("id", "workflow_id", "position", "who", "event", "filter", "created_at", "updated_at")
+SELECT w."id" || ':' || (s.ord - 1), w."id", s.ord - 1, (s.step -> 'who')::text, 'task.changed',
+	json_build_object('step', CASE WHEN s.ord = 2 THEN w."id" ELSE w."id" || ':' || (s.ord - 2) END, 'state', 'done')::text,
+	w."created_at", w."updated_at"
 FROM "workflows" w, jsonb_array_elements(w."steps"::jsonb) WITH ORDINALITY AS s(step, ord)
 WHERE s.ord > 1;
 --> statement-breakpoint

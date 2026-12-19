@@ -128,16 +128,15 @@ export interface ThreadActionsDeps {
 	) => Promise<void>;
 	/** A card turned back into a plain message: its task, if it waited on it, goes back to work. */
 	readonly withdrawReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>;
-	/** Settle the task a review belongs to once a person has decided it: approve closes it, reject sends it back to work. */
+	/** Settle the current review and tell its asker. Returns whether the agent was told. */
 	readonly settleTaskAfterVerdict: (
 		taskId: string,
 		decision: "approve" | "reject",
-		/** True when the verdict resumes the agent that asked: it then carries the task on and closes it itself. */
-		agentResumes: boolean,
+		tellAsker: () => Promise<boolean>,
 		ctx: ActionContext,
 		/** The card decided: only the one the task waits on moves it. */
 		reviewId: string,
-	) => Promise<void>;
+	) => Promise<boolean>;
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 }
 
@@ -1554,7 +1553,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			asker !== null &&
 			replyOf(input) !== undefined &&
 			(await deps.users.getUserById(ctx.db, asker))?.kind === "ai";
-		const askerTold =
+		const tellAsker = async () =>
 			askerIsAgent && asker !== null && resolvesMessageRow
 				? await deps.inbox.tellAgent(ctx.db, {
 						userId: asker,
@@ -1564,23 +1563,24 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						...(messageChangeId ? { changeId: messageChangeId } : {}),
 					})
 				: false;
+		const reviewTask =
+			input.verdict && resolvesMessageRow?.type === "review"
+				? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
+				: undefined;
+		const decision = input.verdict?.decision;
+		const askerTold =
+			typeof reviewTask === "string" &&
+			resolvesMessageRow &&
+			(decision === "approve" || decision === "reject")
+				? await deps.settleTaskAfterVerdict(
+						reviewTask,
+						decision,
+						tellAsker,
+						ctx,
+						resolvesMessageRow.id,
+					)
+				: await tellAsker();
 		const resumed = askerTold ? asker : null;
-
-		// @lore: settle once whether an agent comes back is known; approve closes the task at once only when no agent comes back
-		if (input.verdict !== undefined && resolvesMessageRow?.type === "review") {
-			const { decision } = input.verdict;
-			const taskId =
-				(JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId ?? null;
-			if (typeof taskId === "string" && (decision === "approve" || decision === "reject")) {
-				await deps.settleTaskAfterVerdict(
-					taskId,
-					decision,
-					resumed !== null,
-					ctx,
-					resolvesMessageRow.id,
-				);
-			}
-		}
 
 		for (const agentId of woken.filter((id) => id !== resumed)) {
 			await deps.inbox.tellAgent(ctx.db, {

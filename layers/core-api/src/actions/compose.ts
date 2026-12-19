@@ -328,10 +328,10 @@ function lazyWithdrawReview(
 type SettleTaskAfterVerdict = (
 	taskId: string,
 	decision: "approve" | "reject",
-	agentResumes: boolean,
+	tellAsker: () => Promise<boolean>,
 	ctx: ActionContext,
 	reviewId: string,
-) => Promise<void>;
+) => Promise<boolean>;
 
 /**
  * A person's verdict on a task in review settles the task on its own, so nothing waits on an agent to move it.
@@ -341,7 +341,7 @@ type SettleTaskAfterVerdict = (
 function lazySettleTaskAfterVerdict(
 	getTaskActions: () => readonly Action[],
 ): SettleTaskAfterVerdict {
-	return async (taskId, decision, agentResumes, ctx, reviewId) => {
+	return async (taskId, decision, tellAsker, ctx, reviewId) => {
 		const taskActions = getTaskActions();
 		const openTask = runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task");
 		const editTask = runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task");
@@ -353,10 +353,11 @@ function lazySettleTaskAfterVerdict(
 			opened.data.task.state !== "review" ||
 			opened.data.task.reviewMessageId !== reviewId
 		)
-			return;
+			return false;
+		const agentResumes = await tellAsker();
 		if (decision === "reject") {
 			await editTask({ ...ctx, internal: true }, { id: taskId, state: "in_progress" });
-			return;
+			return agentResumes;
 		}
 		const doneWhen = opened.data.task.doneWhen.map((l) =>
 			l.by === "review" && l.state === "open" ? { ...l, state: "met" as const } : l,
@@ -369,6 +370,7 @@ function lazySettleTaskAfterVerdict(
 				state: !agentResumes && doneWhen.every((l) => l.state === "met") ? "done" : "in_progress",
 			},
 		);
+		return agentResumes;
 	};
 }
 

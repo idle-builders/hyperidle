@@ -197,6 +197,8 @@ function registerWorkflowServices(
 					readonly teamId: string;
 					readonly ownerAgentId: string | null;
 					readonly state: string;
+					readonly createdAt: string;
+					readonly updatedAt: string;
 					readonly startedBy: string | null;
 					readonly workflowStepId: string | null;
 					readonly workflowId: string | null;
@@ -318,6 +320,8 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 				readonly teamId: string;
 				readonly ownerAgentId: string | null;
 				readonly state: string;
+				readonly createdAt: string;
+				readonly updatedAt: string;
 				readonly startedBy: string | null;
 				readonly workflowStepId: string | null;
 				readonly workflowId: string | null;
