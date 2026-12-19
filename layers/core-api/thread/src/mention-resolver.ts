@@ -50,6 +50,8 @@ async function buildMentionLookup(
 		// agents see beside each author in a conversation.
 		const idKey = row.id.toLowerCase();
 		if (!map.has(idKey)) map.set(idKey, { identityId: row.id, displayName: row.name });
+	}
+	for (const row of orderedPool) {
 		// Runs are excluded from the name pool (names like "Claude for X" collide across runs).
 		if (!row.run) {
 			const key = row.name.toLowerCase();

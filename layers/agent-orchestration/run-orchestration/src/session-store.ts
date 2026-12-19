@@ -120,14 +120,11 @@ export async function endSessionByCas(
 }
 
 /** A session that can be continued in a thread. */
-export interface ResumableSessionInfo {
+interface ResumableSessionInfo {
 	readonly id: string;
 	readonly harnessSessionId: string;
 	readonly sandboxPath: string;
 	readonly taskId: string | null;
-	readonly agentId: string;
-	/** The sourceKind the original session ran with — preserved on resume so the agent stays in its original context (task vs thread). */
-	readonly sourceKind: string | null;
 }
 
 /**
@@ -148,8 +145,6 @@ export async function findResumableSessionForThread(
 			harnessSessionId: sessions.harnessSessionId,
 			sandboxPath: sessions.sandboxSnapshot,
 			taskId: sessions.taskId,
-			agentId: sessions.agentId,
-			sourceKind: sessions.sourceKind,
 		})
 		.from(sessions)
 		.where(
@@ -171,8 +166,6 @@ export async function findResumableSessionForThread(
 		harnessSessionId: row.harnessSessionId,
 		sandboxPath: row.sandboxPath,
 		taskId: row.taskId,
-		agentId: row.agentId,
-		sourceKind: row.sourceKind,
 	};
 }
 

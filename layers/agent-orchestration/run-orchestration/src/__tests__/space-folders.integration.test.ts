@@ -77,6 +77,37 @@ afterEach(() => {
 });
 
 describe("mountSpaceFolders", () => {
+	test.for([true, false])(
+		"shares edits only when both checkouts are of the same repo (%s)",
+		async (sameRepo) => {
+			const ownerRepo = path.join(tmpdir, "owner-repo");
+			const helperRepo = sameRepo ? ownerRepo : path.join(tmpdir, "helper-repo");
+			const ownerSpace = path.join(tmpdir, "owner-space");
+			const ownerWorkingFolder = path.join(tmpdir, "owner-work");
+			for (const dir of [ownerRepo, ownerSpace, ownerWorkingFolder]) fs.mkdirSync(dir);
+			initRepo(ownerRepo);
+			if (!sameRepo) {
+				fs.mkdirSync(helperRepo);
+				initRepo(helperRepo);
+			}
+			addSpaceFolder(ownerSpace, ownerRepo, "project");
+			addSpaceFolder(spacePath, helperRepo, "project");
+			await mountSpaceFolders(ownerSpace, ownerWorkingFolder, deps);
+
+			const result = await mountSpaceFolders(spacePath, workingFolder, {
+				...deps,
+				ownerWorkingFolder,
+			});
+			expect(result.failedMounts).toEqual([]);
+			fs.writeFileSync(path.join(workingFolder, "project", "answer.txt"), "Helper's answer");
+			const ownerStatus = execFileSync("git", ["status", "--short"], {
+				cwd: path.join(ownerWorkingFolder, "project"),
+				encoding: "utf8",
+			});
+			expect(ownerStatus).toBe(sameRepo ? "?? answer.txt\n" : "");
+		},
+	);
+
 	test("git repo linked in space → mounted as a git worktree", async () => {
 		const repoDir = path.join(tmpdir, "myrepo");
 		fs.mkdirSync(repoDir);

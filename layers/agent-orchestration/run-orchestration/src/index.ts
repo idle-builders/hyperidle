@@ -77,7 +77,6 @@ export {
 	findResumableSessionForThread,
 	findSessionById,
 	listSessions,
-	type ResumableSessionInfo,
 	type SessionSearchFilter,
 	stopSessionRun,
 	writeSessionNotes,

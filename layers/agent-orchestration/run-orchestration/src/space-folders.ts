@@ -12,7 +12,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { mountGitWorktree, normalizeLocalPath } from "./mounter.js";
+import { isWorktreeOf, mountGitWorktree, normalizeLocalPath } from "./mounter.js";
 import type { MountingGitRunnerFactory } from "./mounter-ports.js";
 import { SANDBOX_SCAFFOLDING_PATHS } from "./scaffolding-paths.js";
 
@@ -177,14 +177,6 @@ export interface SpaceFolderMountDeps {
 	readonly ownerWorkingFolder?: string;
 }
 
-function isRealDirectory(p: string): boolean {
-	try {
-		return fs.lstatSync(p).isDirectory();
-	} catch {
-		return false;
-	}
-}
-
 /**
  * Mount all folder symlinks in `spacePath` into `workingFolder`.
  *
@@ -226,13 +218,19 @@ export async function mountSpaceFolders(
 			const ownerRepo = deps.ownerWorkingFolder
 				? path.join(deps.ownerWorkingFolder, folder.name)
 				: undefined;
-			if (ownerRepo && fs.existsSync(ownerRepo) && !isRealDirectory(mountAt)) {
-				fs.rmSync(mountAt, { force: true });
-				fs.symlinkSync(ownerRepo, mountAt);
-				trustedPaths.push(ownerRepo);
-				continue;
-			}
 			try {
+				const isLink = isSymlinkAt(mountAt);
+				if (
+					ownerRepo &&
+					(isLink || !fs.existsSync(mountAt)) &&
+					isWorktreeOf(ownerRepo, folder.path)
+				) {
+					if (isLink && fs.readlinkSync(mountAt) !== ownerRepo) fs.unlinkSync(mountAt);
+					if (!isSymlinkAt(mountAt)) fs.symlinkSync(ownerRepo, mountAt);
+					trustedPaths.push(ownerRepo);
+					continue;
+				}
+				if (ownerRepo && isLink) fs.unlinkSync(mountAt);
 				const result = await mountGitWorktree(folder.path, mountAt, deps.workBranch, {
 					gitRunnerFactory: deps.gitRunnerFactory,
 				});

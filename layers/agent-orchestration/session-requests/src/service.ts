@@ -668,13 +668,13 @@ const PROMPT_MODE_BY_SOURCE: Record<string, string> = {
 	knowledge: "knowledge",
 };
 
-/** A run the runner built from an inbox row: who runs, what it is about, and what the session reads. */
 /** Whose repo copies a helper's turn mounts: the task's owner, on that task. */
 export interface ShareRepoOf {
 	readonly taskId: string;
 	readonly agentId: string;
 }
 
+/** A run the runner built from an inbox row: who runs, what it is about, and what the session reads. */
 export type BakedRunRequest = {
 	readonly defaultAgentId: string;
 	readonly sourceKind: AgentSessionSourceKind;

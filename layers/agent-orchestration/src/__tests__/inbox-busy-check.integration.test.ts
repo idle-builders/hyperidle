@@ -20,7 +20,7 @@ const TASK_ID = "task-busycheck";
 const THREAD_ID = "thread-busycheck";
 const NOW = "2026-10-01T00:00:00.000Z";
 
-function makeDoor(): CoreDoor {
+function makeDoor(ownerAgentId: string | null = null): CoreDoor {
 	return {
 		call<O>(_key: string, action: string, _input: unknown): Promise<DoorResult<O>> {
 			if (action === "open_task") {
@@ -31,7 +31,7 @@ function makeDoor(): CoreDoor {
 							id: TASK_ID,
 							parentTaskId: null,
 							teamId: TEAM_ID,
-							ownerAgentId: null,
+							ownerAgentId,
 							title: "Busy check task",
 							description: null,
 							descriptionFormat: "plain",
@@ -319,6 +319,48 @@ describe("inbox busy check", () => {
 		expect(await countQueuedRequests(runnerDb)).toBe(2);
 	});
 });
+
+test.for([
+	["task", TASK_ID, AGENT_ID, "task", true],
+	["review_resume", TASK_ID, AGENT_ID, "task", true],
+	["review_resume", null, null, "assistant", true],
+	["task", TASK_ID, "new-owner", "assistant", false],
+] as const)(
+	"a message after a %s session with task %s and owner %s queues a %s run",
+	async ([sourceKind, taskId, owner, nextKind, resumes], { runnerDb, eventBus }) => {
+		await runnerDb.insert(sessions).values({
+			id: "finished",
+			agentId: AGENT_ID,
+			taskId,
+			modelTier: "workhorse",
+			startedAt: NOW,
+			state: "done",
+			sourceKind,
+			sourceCorrelationJson: JSON.stringify({ threadId: THREAD_ID }),
+			harnessSessionId: "native-session",
+			sandboxSnapshot: "/finished",
+		});
+		const change = reviewAnsweredRow.change;
+		if (!change) throw new Error("Expected a message change");
+		await actOnInboxRow({ db: runnerDb, eventBus, door: makeDoor(owner) }, makeAgent(), {
+			...reviewAnsweredRow,
+			reason: "message",
+			objectId: THREAD_ID,
+			change: {
+				...change,
+				after: { messageId: "message", type: "plain", payload: { text: "Following up" } },
+			},
+		});
+		const [request] = await runnerDb.select().from(agentSessionRequests);
+		expect(request).toMatchObject({
+			sourceKind: nextKind,
+			streamId: nextKind === "task" ? `task:${TASK_ID}` : `thread:${THREAD_ID}`,
+			taskId: nextKind === "task" ? TASK_ID : null,
+		});
+		const payload = JSON.parse(request?.payloadJson ?? "{}");
+		expect(payload.resume?.harnessSessionId).toBe(resumes ? "native-session" : undefined);
+	},
+);
 
 test("stops the shared server session when only a pending retry remains", async ({
 	runnerDb,

@@ -214,8 +214,9 @@ function extractShareRepoOf(
 	payloadJson: string | null | undefined,
 ): { readonly taskId: string; readonly agentId: string } | undefined {
 	if (!payloadJson) return undefined;
-	const v = (JSON.parse(payloadJson) as { shareRepoOf?: { taskId?: unknown; agentId?: unknown } })
-		.shareRepoOf;
+	const v = (
+		JSON.parse(payloadJson) as { shareRepoOf?: { taskId?: unknown; agentId?: unknown } } | null
+	)?.shareRepoOf;
 	return typeof v?.taskId === "string" && typeof v.agentId === "string"
 		? { taskId: v.taskId, agentId: v.agentId }
 		: undefined;
@@ -279,7 +280,7 @@ function mapTranscriptToMessages(
 }
 
 /** "Name (@id):" — how a conversation line names its author for an agent. */
-export function authorLabel(name: string | undefined, id: string): string {
+function authorLabel(name: string | undefined, id: string): string {
 	return name ? `${name} (@${id}):` : `@${id}:`;
 }
 
@@ -657,8 +658,7 @@ async function consumeAgentSessionRequest(
 		: undefined;
 	const resume = parseBakedResume(claimedRequest);
 	const provisionParams: RunContextBundle = {
-		// @lore: resume taskId fallback — assistant-turn resumes carry taskId inside resume only; agentSessionRequests.taskId is null for assistant sourceKind
-		taskId: claimedRequest.taskId ?? resume?.taskId ?? null,
+		taskId: claimedRequest.taskId,
 		agentId: claimedRequest.agentId,
 		productId: claimedRequest.teamId ?? "task-free",
 		...(options.modelTier ? { modelTier: options.modelTier } : {}),

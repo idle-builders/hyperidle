@@ -21,6 +21,21 @@ function depsFor(
 }
 
 describe("resolveMentionsForMessage", () => {
+	test("an identity handle wins over a participant with that display name", async () => {
+		const result = await resolveMentionsForMessage(
+			fakeDb,
+			"@agent-1 please look",
+			[],
+			["human-1", "agent-2"],
+			"human-1",
+			depsFor([
+				{ id: "agent-1", name: "Helper" },
+				{ id: "agent-2", name: "agent-1" },
+			]),
+		);
+		expect(result.mentionedIds).toEqual(["agent-1"]);
+	});
+
 	test("no @mentions in the text: both output sets are empty", async () => {
 		const result = await resolveMentionsForMessage(
 			fakeDb,

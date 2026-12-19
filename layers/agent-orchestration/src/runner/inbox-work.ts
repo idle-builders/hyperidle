@@ -1,6 +1,5 @@
 import { createLogger } from "@hyperidle/diagnostics";
 import {
-	type AgentSessionSourceKind,
 	type BakedAgentRunnableConfig,
 	type BakedContextBundle,
 	bakeAgentRunnableConfig,
@@ -303,22 +302,47 @@ async function actOnMessage(
 	// rather than starting a cold new turn — the agent continues where it left off.
 	if (message.type === "plain" && typeof text === "string") {
 		const resumable = await findResumableSessionForThread(deps.db, me.id, threadId);
-		if (resumable) {
+		const task = resumable?.taskId
+			? await deps.door.call<TaskView>(agent.key, "open_task", { id: resumable.taskId })
+			: undefined;
+		const ownedTask = task?.ok ? task.data.task : undefined;
+		const canResumeTask =
+			ownedTask?.ownerAgentId === me.id &&
+			ownedTask.threadId === threadId &&
+			WORKABLE_TASK_STATES.has(ownedTask.state) &&
+			ownedTask.paused === null;
+		if (resumable && (!resumable.taskId || canResumeTask)) {
 			const sender = thread.members.find((m) => m.id === senderId)?.name ?? senderId;
 			const agentConfig = await agentConfigOf(deps, agent);
 			const teamId = me.teams[0]?.id;
+			const shareRepoOf = canResumeTask ? null : await shareRepoOfThread(deps, agent, threadId);
+			if (canResumeTask) await throwIfStreamBusy(deps, me.id, `task:${ownedTask.id}`);
 			await queue(
 				deps,
 				{
 					defaultAgentId: me.id,
-					// @lore: preserve original sourceKind so a resumed task-owner session keeps task orientation and return gate
-					sourceKind: (resumable.sourceKind ?? "assistant") as AgentSessionSourceKind,
-					sourceId: message.id,
-					streamId: `thread:${threadId}`,
-					...(me.run && teamId ? { teamId } : {}),
+					...(canResumeTask
+						? {
+								sourceKind: "task",
+								streamId: `task:${ownedTask.id}`,
+								teamId: ownedTask.teamId,
+								taskId: ownedTask.id,
+								sourceCorrelation: { taskId: ownedTask.id, teamId: ownedTask.teamId, threadId },
+							}
+						: {
+								sourceKind: "assistant",
+								streamId: `thread:${threadId}`,
+								...(me.run && teamId ? { teamId } : {}),
+								sourceCorrelation: {
+									threadId,
+									messageId: message.id,
+									userId: senderId,
+									agentId: me.id,
+								},
+							}),
+					sourceId: canResumeTask ? ownedTask.id : message.id,
 					userId: senderId,
-					sourceCorrelation: { threadId, messageId: message.id, userId: senderId, agentId: me.id },
-					...(resumable.taskId ? { taskId: resumable.taskId } : {}),
+					...(shareRepoOf ? { shareRepoOf } : {}),
 					callingThreadId: threadId,
 					agentConfig,
 					resume: {

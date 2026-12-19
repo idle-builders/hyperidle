@@ -56,7 +56,7 @@ Auth: `native_cli_login` → `claude auth login`. Discovery: `claude --version`;
 
 ## Session resumption
 
-When a message wakes an agent in a thread and it has no live run there, the runner looks for the agent's latest finished session in that thread with a harness session id and working folder. If it finds one, the provisioner calls the adapter's `resumeSession`, which continues that harness session with the message in the same working folder. If no session can be continued, the agent gets a fresh turn and the message still reaches it.
+When the runner finds an [eligible session](../objects/session.md#thread-continuation), the provisioner calls the adapter's `resumeSession` with the new message and the saved working folder path.
 
 | Harness | How |
 |---|---|

@@ -90,6 +90,29 @@ describe("sessionRunRegistry — deliverToConversation", () => {
 		sessionRunRegistry.deregister("s3");
 	});
 
+	it("delivers a plain message to the replacement when the older session ends", async () => {
+		const deliver = vi.fn(async () => "delivered" as const);
+		const entry = {
+			signalAbort: () => {},
+			handle: { sessionId: "thread-run" },
+			adapter: unusedAdapter,
+			deliver,
+			agentId: "agent-replacement",
+			threadId: "thread-replacement",
+		};
+		sessionRunRegistry.register("older-run", entry);
+		sessionRunRegistry.register("newer-run", entry);
+		sessionRunRegistry.deregister("older-run");
+		try {
+			expect(
+				await sessionRunRegistry.deliverToConversation(entry.agentId, entry.threadId, "hello"),
+			).toBe("delivered");
+			expect(deliver).toHaveBeenCalledExactlyOnceWith("hello", false);
+		} finally {
+			sessionRunRegistry.deregister("newer-run");
+		}
+	});
+
 	it("returns not_found when no session for that conversation", async () => {
 		const result = await sessionRunRegistry.deliverToConversation("agent-x", "thread-x", "ping");
 		expect(result).toBe("not_found");

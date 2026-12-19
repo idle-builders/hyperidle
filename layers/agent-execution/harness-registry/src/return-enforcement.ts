@@ -12,7 +12,7 @@ interface ReturnGate {
 	/** The run asked (a review or a question) and waits on the answer in the same session. */
 	readonly waiting: boolean;
 	/** The answer reached the session: the wait is over and the next turn must return again. */
-	resumed(): (() => void) | undefined;
+	resumed(isAnswer?: boolean): (() => void) | undefined;
 }
 
 interface ReturnEnforcement extends EnforcementRegistry {
@@ -50,12 +50,12 @@ export function createReturnEnforcement(): ReturnEnforcement {
 		},
 		createGate(requiredReturnActions, taskId, ownerAgentId) {
 			let returned = false;
-			let waiting = false;
+			let waitingFor: "structured" | "message" | undefined;
 			return {
 				observe(event) {
 					if (event.type !== "tool_call") return;
 					if (isAsk(event.toolName, event.args)) {
-						waiting = true;
+						waitingFor = "structured";
 					} else if (
 						isRequiredReturnAction(
 							event.toolName,
@@ -66,21 +66,23 @@ export function createReturnEnforcement(): ReturnEnforcement {
 						)
 					) {
 						returned = true;
-						waiting = false;
-					} else if (!returned && mentionsSomeone(event.toolName, event.args)) {
-						waiting = true;
+						waitingFor = undefined;
+					} else if (!(returned || waitingFor) && mentionsSomeone(event.toolName, event.args)) {
+						waitingFor = "message";
 					}
 				},
 				get returned() {
 					return returned;
 				},
 				get waiting() {
-					return waiting;
+					return waitingFor !== undefined;
 				},
-				resumed() {
-					waiting = false;
+				resumed(isAnswer = true) {
+					if (!waitingFor || (waitingFor === "structured" && !isAnswer)) return undefined;
+					const previous = waitingFor;
+					waitingFor = undefined;
 					return () => {
-						if (!returned) waiting = true;
+						if (!(returned || waitingFor)) waitingFor = previous;
 					};
 				},
 			};

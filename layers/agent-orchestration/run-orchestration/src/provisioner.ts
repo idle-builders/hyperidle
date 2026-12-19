@@ -186,7 +186,7 @@ interface SessionLifecycleReturnGate {
 	/** The run asked (a review or a question) and waits on the answer in the same session. */
 	readonly waiting: boolean;
 	/** The answer reached the session; its next turn must return again. */
-	resumed(): (() => void) | undefined;
+	resumed(isAnswer?: boolean): (() => void) | undefined;
 }
 
 interface SessionLifecycleHarnessRuntime {
@@ -1614,9 +1614,9 @@ async function runAdmittedSession(
 								const delivery: { restoreWait?: () => void } = {};
 								const delivered =
 									(await harness.deliver?.(registeredHandle, text, () => {
-										if (!(isAnswer && returnGate.waiting)) return;
-										const restoreWait = returnGate.resumed();
-										if (restoreWait) delivery.restoreWait = restoreWait;
+										const restoreWait = returnGate.resumed(isAnswer);
+										if (!restoreWait) return;
+										delivery.restoreWait = restoreWait;
 										const entry = ports.harnessRuntime.enforcementRegistry.get(sessionId);
 										if (entry) entry.forceCount = 0;
 									})) ?? "unsupported";

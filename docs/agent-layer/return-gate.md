@@ -17,7 +17,7 @@ The gate checks the tool against the return required for the session using `isRe
 
 ## Waiting
 
-Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. So does a task run's message that @mentions someone (`mentionsSomeone`): it asked them, and waits for their reply. A message that reaches a waiting run in its thread is that reply. The program can finish its current turn and wait for the answer in the same session. Claude keeps stdin open; Codex keeps its app-server thread.
+Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. So does a task run's message that @mentions someone (`mentionsSomeone`): it asked them, and waits for their reply. A plain message delivered to the run in its thread ends that wait. A review or questionnaire stays pending until its verdict or answer reaches the run. The program can finish its current turn and wait in the same session. Claude keeps stdin open and Codex keeps its app-server thread.
 
 The runner pushes the answer into the live session through Claude stdin or a Codex turn. It resets the wait and the return budget for that turn. If live delivery is unavailable, the runner resumes the program conversation by its saved ID. If no session can take the answer, the runner can start a new turn in the thread.
 

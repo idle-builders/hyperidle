@@ -55,7 +55,8 @@ function register(sessionId: string, entry: SessionRunEntry): void {
 function deregister(sessionId: string): void {
 	const entry = entries.get(sessionId);
 	if (entry?.agentId !== undefined && entry?.threadId !== undefined) {
-		conversationIndex.delete(`${entry.agentId}:${entry.threadId}`);
+		const key = `${entry.agentId}:${entry.threadId}`;
+		if (conversationIndex.get(key) === sessionId) conversationIndex.delete(key);
 	}
 	entries.delete(sessionId);
 }
@@ -121,8 +122,7 @@ async function deliverToConversation(
 ): Promise<"delivered" | "unsupported" | "not_found"> {
 	const sessionId = conversationIndex.get(`${agentId}:${threadId}`);
 	if (sessionId === undefined) return "not_found";
-	// A message reaching a run that waits on someone it asked is the reply it waits for.
-	return await deliverToSession(sessionId, text, true);
+	return await deliverToSession(sessionId, text, false);
 }
 
 export const sessionRunRegistry = {
