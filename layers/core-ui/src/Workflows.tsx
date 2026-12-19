@@ -7,7 +7,6 @@ import {
 	type Task,
 	type TaskState,
 	type UserRow,
-	type WorkflowFilter,
 	type WorkflowStepView,
 	type WorkflowView,
 } from "@hyperidle/domain-model";
@@ -28,7 +27,6 @@ import { loopWords, startsWords, stepsLine, whoName, workflowExamples } from "./
  */
 
 const NO_USERS: readonly UserRow[] = [];
-const lowerFirst = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1);
 const namesOf = (users: readonly UserRow[]): Map<string, string> =>
 	new Map(users.map((u) => [u.id, u.name]));
 
@@ -58,14 +56,23 @@ export function TeamWorkflows({
 	const navigate = useNavigate();
 	const workflows = useAction("search_workflows", { teamIds: [teamId] });
 	const [examples, setExamples] = useState(false);
+	const [saving, setSaving] = useState(false);
 	const [problem, setProblem] = useState<string | null>(null);
 	const names = namesOf(users);
 
 	const add = async (input: EditInput) => {
-		const r = await call("edit_workflow", input);
-		if (!r.ok) return setProblem(r.problems[0]?.message ?? "That did not work.");
-		const made = r.data[0];
-		if (made) navigate(`/workflows/${made.id}`);
+		setSaving(true);
+		setProblem(null);
+		try {
+			const r = await call("edit_workflow", input);
+			if (!r.ok) return setProblem(r.problems[0]?.message ?? "Could not add the workflow.");
+			const made = r.data[0];
+			if (made) navigate(`/workflows/${made.id}`);
+		} catch {
+			setProblem("Could not add the workflow.");
+		} finally {
+			setSaving(false);
+		}
 	};
 
 	return (
@@ -81,8 +88,8 @@ export function TeamWorkflows({
 			{(workflows.data ?? []).length > 0 && (
 				<ul className="wf-rows">
 					{(workflows.data ?? []).map((wf) => {
-						// What starts the chain from outside it; steps waiting on other steps follow from there.
-						const first = wf.steps.find((s) => !s.filter?.step);
+						const triggers = wf.steps.filter((s) => !s.filter?.step && (s.event || s.schedule));
+						const first = triggers[0];
 						return (
 							<li key={wf.id}>
 								<button
@@ -93,7 +100,13 @@ export function TeamWorkflows({
 									<span className="wf-row-name">{wf.name}</span>
 									<span className="wf-row-steps">{stepsLine(wf.steps, names)}</span>
 									<span className="wf-end">
-										{wf.paused ? "Paused" : first ? startsWords(first, wf.steps) : "By hand"}
+										{wf.paused
+											? "Paused"
+											: triggers.length > 1
+												? "Multiple triggers"
+												: first
+													? startsWords(first, wf.steps)
+													: "By hand"}
 									</span>
 								</button>
 							</li>
@@ -105,6 +118,7 @@ export function TeamWorkflows({
 				<button
 					type="button"
 					className="dlg-quiet wf-add"
+					disabled={saving}
 					onClick={() =>
 						void add({
 							add: [
@@ -131,7 +145,12 @@ export function TeamWorkflows({
 			{examples && (
 				<div className="chips wf-examples">
 					{workflowExamples(teamId, you, () => crypto.randomUUID()).map((x) => (
-						<button key={x.title} type="button" onClick={() => void add({ add: [x.add] })}>
+						<button
+							key={x.title}
+							type="button"
+							disabled={saving}
+							onClick={() => void add({ add: [x.add] })}
+						>
 							{x.title}
 						</button>
 					))}
@@ -151,7 +170,9 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 	const [naming, setNaming] = useState(false);
 	const [problem, setProblem] = useState<string | null>(null);
 	const [ran, setRan] = useState<string | null>(null);
-	const wf = found.data?.[0];
+	const [saved, setSaved] = useState<WorkflowView | null>(null);
+	const [saving, setSaving] = useState(false);
+	const wf = saved ?? found.data?.[0];
 	const everyone = users.data ?? NO_USERS;
 
 	if (found.problems || (found.data && !wf))
@@ -175,10 +196,22 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 	const team = teamsOf(everyone).find((t) => t.id === wf.teamId);
 	const teamHref = team ? `/teams/${encodeURIComponent(team.name)}` : "/work";
 	const edit = async (input: EditInput): Promise<boolean> => {
-		const r = await call("edit_workflow", input);
-		setProblem(r.ok ? null : (r.problems[0]?.message ?? "That did not work."));
-		found.reload();
-		return r.ok;
+		setSaving(true);
+		setProblem(null);
+		try {
+			const r = await call("edit_workflow", input);
+			if (!r.ok) {
+				setProblem(r.problems[0]?.message ?? "Could not update the workflow.");
+				return false;
+			}
+			if (r.data[0]) setSaved(r.data[0]);
+			return true;
+		} catch {
+			setProblem("Could not update the workflow.");
+			return false;
+		} finally {
+			setSaving(false);
+		}
 	};
 	const saveSteps = async (steps: StepInput[]) => {
 		if (await edit({ change: [{ id: wf.id, steps }] })) setEditing(null);
@@ -206,6 +239,7 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 					{naming ? (
 						<NameEditor
 							name={wf.name}
+							saving={saving}
 							onCancel={() => setNaming(false)}
 							onSave={async (name) => {
 								if (await edit({ change: [{ id: wf.id, name }] })) setNaming(false);
@@ -213,15 +247,16 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 						/>
 					) : (
 						<h1 className="page-title">
-							<button type="button" className="wf-name" onClick={() => setNaming(true)}>
+							<button
+								type="button"
+								className="wf-name"
+								disabled={saving}
+								onClick={() => setNaming(true)}
+							>
 								{wf.name}
 							</button>
 						</h1>
 					)}
-					<p className="wf-when">
-						{wf.steps.length === 1 ? "One step" : `${wf.steps.length} steps, one after another`}
-					</p>
-
 					<h3 className="wf-h">Steps</h3>
 					<ol className="wf-steps">
 						{wf.steps.map((step, i) =>
@@ -232,6 +267,7 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 									wf={wf}
 									step={step}
 									users={everyone}
+									saving={saving}
 									onCancel={() => setEditing(null)}
 									onSave={(s) => void putStep(i, s)}
 									onRemove={wf.steps.length > 1 ? () => void putStep(i, null) : undefined}
@@ -244,20 +280,26 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 								/>
 							) : (
 								<li key={step.id}>
-									<button type="button" className="wf-step" onClick={() => setEditing(i)}>
+									<button
+										type="button"
+										className="wf-step"
+										disabled={saving}
+										onClick={() => setEditing(i)}
+									>
 										<span className="wf-on">{startsWords(step, wf.steps)}</span>
 										<span className="wf-n">{i + 1}</span>
 										<span className="wf-who">{whoName(step.who, names)}</span>
 										<span className="wf-what">{step.prompt || "No prompt yet."}</span>
 										<span className="wf-end">
-											{ran === step.id ? (
-												"Started"
-											) : loopWords(wf.steps, i) ? (
+											{loopWords(wf.steps, i) ? (
 												<>
 													<span className="wf-loop">↺</span>
 													{loopWords(wf.steps, i)}
+													{ran === step.id && " · Started"}
 												</>
-											) : null}
+											) : (
+												ran === step.id && "Started"
+											)}
 										</span>
 									</button>
 								</li>
@@ -269,6 +311,7 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 								wf={wf}
 								step={null}
 								users={everyone}
+								saving={saving}
 								onCancel={() => setEditing(null)}
 								onSave={(s) => void putStep(wf.steps.length, s)}
 							/>
@@ -278,6 +321,7 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 						<button
 							type="button"
 							className="dlg-quiet wf-add"
+							disabled={saving}
 							onClick={() => setEditing(wf.steps.length)}
 						>
 							Add a step
@@ -288,6 +332,7 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 						<button
 							type="button"
 							className="dlg-quiet"
+							disabled={saving}
 							onClick={() => void edit({ change: [{ id: wf.id, paused: !wf.paused }] })}
 						>
 							{wf.paused ? "Turn it back on" : "Pause it"}
@@ -295,6 +340,7 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 						<button
 							type="button"
 							className="dlg-quiet"
+							disabled={saving}
 							onClick={async () => {
 								if (await edit({ remove: [wf.id] })) navigate(teamHref);
 							}}
@@ -310,10 +356,12 @@ export function WorkflowScreen({ id }: { id: string }): React.ReactElement {
 
 function NameEditor({
 	name,
+	saving,
 	onCancel,
 	onSave,
 }: {
 	name: string;
+	saving: boolean;
 	onCancel: () => void;
 	onSave: (name: string) => Promise<void>;
 }) {
@@ -326,20 +374,22 @@ function NameEditor({
 				if (value.trim()) void onSave(value.trim());
 			}}
 		>
-			<input
-				className="in"
-				aria-label="Workflow name"
-				value={value}
-				onChange={(e) => setValue(e.target.value)}
-			/>
-			<div className="wf-btns">
-				<button type="button" className="btn" onClick={onCancel}>
-					Cancel
-				</button>
-				<button type="submit" className="btn btn--accent">
-					Save
-				</button>
-			</div>
+			<fieldset className="wf-fields" disabled={saving}>
+				<input
+					className="in"
+					aria-label="Workflow name"
+					value={value}
+					onChange={(e) => setValue(e.target.value)}
+				/>
+				<div className="wf-btns">
+					<button type="button" className="btn" onClick={onCancel}>
+						Cancel
+					</button>
+					<button type="submit" className="btn btn--accent">
+						Save
+					</button>
+				</div>
+			</fieldset>
 		</form>
 	);
 }
@@ -394,6 +444,7 @@ function StepEditor({
 	wf,
 	step,
 	users,
+	saving,
 	onCancel,
 	onSave,
 	onRemove,
@@ -403,13 +454,17 @@ function StepEditor({
 	wf: WorkflowView;
 	step: WorkflowStepView | null;
 	users: readonly UserRow[];
+	saving: boolean;
 	onCancel: () => void;
 	onSave: (step: StepInput) => void;
 	onRemove?: () => void;
 	onRun?: () => void;
 }) {
 	const choices = whoChoices(users, wf.teamId);
-	const others = wf.steps.filter((s) => s.id !== step?.id);
+	if (step && !choices.some((choice) => choice.key === whoKey(step.who))) {
+		choices.push({ key: whoKey(step.who), who: step.who, name: whoName(step.who, namesOf(users)) });
+	}
+	const sources = wf.steps.filter((s) => s.id !== step?.id || step.filter?.step === s.id);
 	const before = n > 0 ? wf.steps[n - 1] : undefined;
 	const [key, setKey] = useState(step ? whoKey(step.who) : (choices[0]?.key ?? ""));
 	const [prompt, setPrompt] = useState(step?.prompt ?? "");
@@ -420,50 +475,74 @@ function StepEditor({
 				? "time"
 				: step?.event
 					? "event"
-					: before
+					: !step && before
 						? "step"
 						: "hand",
 	);
 	const [often, setOften] = useState<Often | "current">(step?.schedule ? "current" : "week");
 	const [day, setDay] = useState("Monday");
 	const [time, setTime] = useState("09:00");
+	const matchingEvent = EVENTS.find(
+		(e) => e.event === step?.event && e.filter?.state === step.filter?.state,
+	);
+	const currentEvent =
+		step?.event && !step.filter?.step && (!matchingEvent || step.filter?.objectId);
 	const [eventKey, setEventKey] = useState(
-		step?.event && !step.filter?.step
-			? (EVENTS.find((e) => e.event === step.event && e.filter?.state === step.filter?.state)
-					?.key ??
-					EVENTS[0]?.key ??
-					"")
-			: (EVENTS[0]?.key ?? ""),
+		currentEvent ? "current" : (matchingEvent?.key ?? EVENTS[0]?.key ?? ""),
 	);
 	const [afterStep, setAfterStep] = useState(
-		step?.filter?.step ?? before?.id ?? others[0]?.id ?? "",
+		step?.filter?.step ?? before?.id ?? sources[0]?.id ?? "",
 	);
-	const [afterState, setAfterState] = useState<TaskState>(step?.filter?.state ?? "done");
+	const [afterState, setAfterState] = useState<TaskState | "">(
+		step?.filter?.step ? (step.filter.state ?? "") : "done",
+	);
+	const states = Object.keys(STATE_WORDS) as TaskState[];
+	const stepStates =
+		step?.filter?.state && !STEP_STATES.includes(step.filter.state) ? states : STEP_STATES;
 	const picked = choices.find((c) => c.key === key);
 
 	const trigger = (): Pick<StepInput, "event" | "filter" | "schedule"> | null => {
 		if (starts === "hand") return {};
 		if (starts === "time") {
 			if (often === "current") return step?.schedule ? { schedule: step.schedule } : null;
-			return { schedule: cronOf(often, day, time) };
+			return time ? { schedule: cronOf(often, day, time) } : null;
 		}
 		if (starts === "step") {
 			if (!afterStep) return null;
-			return { event: "task.changed", filter: { step: afterStep, state: afterState } };
+			if (step?.filter?.step === afterStep && (step.filter.state ?? "") === afterState) {
+				return { event: "task.changed", filter: step.filter };
+			}
+			return {
+				event: "task.changed",
+				filter: { step: afterStep, ...(afterState ? { state: afterState } : {}) },
+			};
 		}
+		if (
+			step?.event &&
+			!step.filter?.step &&
+			(eventKey === "current" || (!currentEvent && eventKey === matchingEvent?.key))
+		)
+			return { event: step.event, ...(step.filter ? { filter: step.filter } : {}) };
 		const e = EVENTS.find((x) => x.key === eventKey);
 		if (!e) return null;
-		const filter: WorkflowFilter | undefined = e.filter
-			? { state: e.filter.state as TaskState }
-			: undefined;
-		return { event: e.event as ObjectEventName, ...(filter ? { filter } : {}) };
+		return {
+			event: e.event as ObjectEventName,
+			...(e.filter ? { filter: { state: e.filter.state as TaskState } } : {}),
+		};
 	};
-	const save = () => {
-		const t = trigger();
-		if (!(picked && t)) return;
-		onSave({ ...(step ? { id: step.id } : {}), who: picked.who, ...t, prompt });
-	};
+	const selectedTrigger = trigger();
+	const draft =
+		picked && selectedTrigger
+			? {
+					...(step ? { id: step.id } : {}),
+					who: picked.who,
+					...selectedTrigger,
+					...(prompt === (step?.prompt ?? "") ? {} : { prompt }),
+				}
+			: null;
+	const changed = step && draft && JSON.stringify(draft) !== JSON.stringify(asInput(step));
 	const stepNumber = (id: string) => wf.steps.findIndex((s) => s.id === id) + 1;
+	const linked = step && wf.steps.some((s) => s.id !== step.id && s.filter?.step === step.id);
 
 	return (
 		<li className="wf-edit">
@@ -472,171 +551,185 @@ function StepEditor({
 				className="wf-form"
 				onSubmit={(e) => {
 					e.preventDefault();
-					save();
+					if (draft) onSave(draft);
 				}}
 			>
-				<div className="wf-line">
-					<span className="wf-l">Starts</span>
-					<div className="chips">
-						{(
-							[
-								["hand", "By hand"],
-								["step", "After a step"],
-								["time", "At a time"],
-								["event", "When something happens"],
-							] as const
-						)
-							.filter(([k]) => k !== "step" || others.length > 0)
-							.map(([k, words]) => (
-								<button
-									key={k}
-									type="button"
-									aria-pressed={starts === k}
-									onClick={() => setStarts(k)}
+				<fieldset className="wf-fields" disabled={saving}>
+					<div className="wf-line">
+						<span className="wf-l">Starts</span>
+						<div className="chips">
+							{(
+								[
+									["hand", "By hand"],
+									["step", "After a step"],
+									["time", "At a time"],
+									["event", "When something happens"],
+								] as const
+							)
+								.filter(([k]) => k !== "step" || sources.length > 0)
+								.map(([k, words]) => (
+									<button
+										key={k}
+										type="button"
+										aria-pressed={starts === k}
+										onClick={() => setStarts(k)}
+									>
+										{words}
+									</button>
+								))}
+						</div>
+					</div>
+					{starts === "step" && (
+						<div className="wf-line">
+							<span className="wf-l" />
+							<div className="in-row in-row--words">
+								<span>When</span>
+								<select
+									className="in"
+									aria-label="Which step"
+									value={afterStep}
+									onChange={(e) => setAfterStep(e.target.value)}
 								>
-									{words}
+									{sources.map((s) => (
+										<option key={s.id} value={s.id}>
+											step {stepNumber(s.id)}
+										</option>
+									))}
+								</select>
+								<select
+									className="in"
+									aria-label="Becomes"
+									value={afterState}
+									onChange={(e) => setAfterState(e.target.value as TaskState | "")}
+								>
+									{step?.filter?.step && !step.filter.state && <option value="">changes</option>}
+									{stepStates.map((s) => (
+										<option key={s} value={s}>
+											is {STATE_WORDS[s]}
+										</option>
+									))}
+								</select>
+							</div>
+						</div>
+					)}
+					{starts === "time" && (
+						<div className="wf-line">
+							<span className="wf-l" />
+							<div className="in-row in-row--words">
+								<select
+									className="in"
+									aria-label="How often"
+									value={often}
+									onChange={(e) => setOften(e.target.value as Often | "current")}
+								>
+									{step?.schedule && <option value="current">{startsWords(step, wf.steps)}</option>}
+									{OFTEN.map((x) => (
+										<option key={x} value={x}>
+											{x === "month" ? "Every month on day 1" : `Every ${x}`}
+										</option>
+									))}
+								</select>
+								{often === "week" && (
+									<>
+										<span>on</span>
+										<select
+											className="in"
+											aria-label="Day"
+											value={day}
+											onChange={(e) => setDay(e.target.value)}
+										>
+											{DAYS.map((x) => (
+												<option key={x}>{x}</option>
+											))}
+										</select>
+									</>
+								)}
+								{often !== "current" && (
+									<>
+										<span>at</span>
+										<input
+											className="in in--time"
+											type="time"
+											aria-label="Time (UTC)"
+											value={time}
+											onChange={(e) => setTime(e.target.value)}
+										/>
+										<span>UTC</span>
+									</>
+								)}
+							</div>
+						</div>
+					)}
+					{starts === "event" && (
+						<div className="wf-line">
+							<span className="wf-l" />
+							<select
+								className="in"
+								aria-label="What happens"
+								value={eventKey}
+								onChange={(e) => setEventKey(e.target.value)}
+							>
+								{currentEvent && <option value="current">{startsWords(step, wf.steps)}</option>}
+								{EVENTS.map((e) => (
+									<option key={e.key}>{e.key}</option>
+								))}
+							</select>
+						</div>
+					)}
+					<div className="wf-line">
+						<span className="wf-l">Who</span>
+						<div className="chips">
+							{choices.map((c) => (
+								<button
+									key={c.key}
+									type="button"
+									aria-pressed={c.key === key}
+									onClick={() => setKey(c.key)}
+								>
+									{c.name}
 								</button>
 							))}
-					</div>
-				</div>
-				{starts === "step" && (
-					<div className="wf-line">
-						<span className="wf-l" />
-						<div className="in-row in-row--words">
-							<span>When</span>
-							<select
-								className="in"
-								aria-label="Which step"
-								value={afterStep}
-								onChange={(e) => setAfterStep(e.target.value)}
-							>
-								{others.map((s) => (
-									<option key={s.id} value={s.id}>
-										step {stepNumber(s.id)}
-									</option>
-								))}
-							</select>
-							<span>is</span>
-							<select
-								className="in"
-								aria-label="Becomes"
-								value={afterState}
-								onChange={(e) => setAfterState(e.target.value as TaskState)}
-							>
-								{STEP_STATES.map((s) => (
-									<option key={s} value={s}>
-										{STATE_WORDS[s]}
-									</option>
-								))}
-							</select>
 						</div>
 					</div>
-				)}
-				{starts === "time" && (
-					<div className="wf-line">
-						<span className="wf-l" />
-						<div className="in-row in-row--words">
-							<select
-								className="in"
-								aria-label="How often"
-								value={often}
-								onChange={(e) => setOften(e.target.value as Often | "current")}
-							>
-								{step?.schedule && <option value="current">{startsWords(step, wf.steps)}</option>}
-								{OFTEN.map((x) => (
-									<option key={x} value={x}>
-										Every {x}
-									</option>
-								))}
-							</select>
-							{often === "week" && (
-								<>
-									<span>on</span>
-									<select
-										className="in"
-										aria-label="Day"
-										value={day}
-										onChange={(e) => setDay(e.target.value)}
-									>
-										{DAYS.map((x) => (
-											<option key={x}>{x}</option>
-										))}
-									</select>
-								</>
-							)}
-							{often !== "current" && (
-								<>
-									<span>at</span>
-									<input
-										className="in in--time"
-										type="time"
-										aria-label="Time"
-										value={time}
-										onChange={(e) => setTime(e.target.value)}
-									/>
-								</>
-							)}
-						</div>
-					</div>
-				)}
-				{starts === "event" && (
-					<div className="wf-line">
-						<span className="wf-l" />
-						<select
-							className="in"
-							aria-label="What happens"
-							value={eventKey}
-							onChange={(e) => setEventKey(e.target.value)}
-						>
-							{EVENTS.map((e) => (
-								<option key={e.key}>{e.key}</option>
-							))}
-						</select>
-					</div>
-				)}
-				<div className="wf-line">
-					<span className="wf-l">Who</span>
-					<div className="chips">
-						{choices.map((c) => (
-							<button
-								key={c.key}
-								type="button"
-								aria-pressed={c.key === key}
-								onClick={() => setKey(c.key)}
-							>
-								{c.name}
+					<label className="wf-line wf-line--top">
+						<span className="wf-l">Prompt</span>
+						<textarea
+							className="in wf-prompt"
+							rows={3}
+							value={prompt}
+							placeholder="What this step does. Its task says what started it."
+							onChange={(e) => setPrompt(e.target.value)}
+						/>
+					</label>
+					<div className="wf-btns">
+						{onRemove && !linked && (
+							<button type="button" className="dlg-quiet wf-remove" onClick={onRemove}>
+								Remove this step
 							</button>
-						))}
+						)}
+						{onRun && (
+							<button
+								type="button"
+								className="dlg-quiet"
+								disabled={!draft || Boolean(changed)}
+								onClick={onRun}
+							>
+								{changed ? "Save to run" : "Run it now"}
+							</button>
+						)}
+						<button type="button" className="btn" onClick={onCancel}>
+							Cancel
+						</button>
+						<button type="submit" className="btn btn--accent" disabled={!draft}>
+							{step ? "Save" : "Add step"}
+						</button>
 					</div>
-				</div>
-				<label className="wf-line wf-line--top">
-					<span className="wf-l">Told</span>
-					<textarea
-						className="in wf-prompt"
-						rows={3}
-						value={prompt}
-						placeholder="What this step does. Its task says what started it."
-						onChange={(e) => setPrompt(e.target.value)}
-					/>
-				</label>
-				<div className="wf-btns">
-					{onRemove && (
-						<button type="button" className="dlg-quiet wf-remove" onClick={onRemove}>
-							Remove this step
-						</button>
+					{linked && (
+						<p className="wf-hint">
+							Change the steps that start after this one before removing it.
+						</p>
 					)}
-					{onRun && (
-						<button type="button" className="dlg-quiet" onClick={onRun}>
-							Run it now
-						</button>
-					)}
-					<button type="button" className="btn" onClick={onCancel}>
-						Cancel
-					</button>
-					<button type="submit" className="btn btn--accent" disabled={!picked}>
-						{step ? "Save" : "Add step"}
-					</button>
-				</div>
+				</fieldset>
 			</form>
 		</li>
 	);
@@ -652,14 +745,12 @@ export function TaskWorkflow({ task }: { task: Task }): React.ReactElement | nul
 	const wf = found.data?.[0];
 	if (!(task.workflowId && wf)) return null;
 	const n = wf.steps.findIndex((s) => s.id === task.workflowStepId) + 1;
-	const step = wf.steps[n - 1];
 	return (
 		<p className="wf-made">
 			{n > 0 ? `Step ${n} of ${wf.steps.length} of ` : "A removed step of "}
 			<button type="button" className="wf-link" onClick={() => navigate(`/workflows/${wf.id}`)}>
 				{wf.name}
 			</button>
-			{step && `, started ${lowerFirst(startsWords(step, wf.steps))}`}
 		</p>
 	);
 }

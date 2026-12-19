@@ -301,7 +301,7 @@ async function writeSteps(
 			deps,
 			id,
 			workflow.teamId,
-			`${workflow.name} · step ${i + 1}`,
+			inputs.length > 1 ? `${workflow.name} · step ${i + 1}` : workflow.name,
 			step.prompt,
 			prompts.get(id),
 		);

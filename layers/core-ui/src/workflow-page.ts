@@ -15,7 +15,9 @@ export function startsWords(
 ): string {
 	const words = workflowWhen(step, steps);
 	if (!words) return "By hand";
-	return step.event ? `When ${words.charAt(0).toLowerCase()}${words.slice(1)}` : words;
+	if (step.schedule) return `${words} UTC`;
+	const object = step.filter?.objectId;
+	return `When ${words.charAt(0).toLowerCase()}${words.slice(1)}${object ? ` (only ${object})` : ""}`;
 }
 
 /** The steps in one line, for a list: "Claude → Codex → Finn". */

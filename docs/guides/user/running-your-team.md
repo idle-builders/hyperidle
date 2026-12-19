@@ -28,7 +28,7 @@ On a workflow's page each step is a row: what starts it on a quiet line on top, 
 
 - **By hand** — open it and press **Run it now**.
 - **After a step** — when another step's task is done, stopped, in review, blocked or under way. This is how steps follow each other, and how one goes back to an earlier step.
-- **At a time** — every day, week or month.
+- **At a time** — every day, week or on the first day of each month. Times are in UTC.
 - **When something happens** in the team — a task, thread, document or person changing.
 
 Each time a step starts it makes a task for its who; a person gets a mention in that task's conversation. When a step's task starts an earlier step again, the end of its row says so: "↺ Back to 1 when stopped". **Pause it** stops the whole workflow from starting on its own; **Remove this workflow** deletes it.

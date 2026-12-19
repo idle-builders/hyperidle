@@ -200,7 +200,8 @@ export function workflowWhen(
 			? `${which} is ${STATE_WORDS[step.filter.state]}`
 			: `${which} changes`;
 	}
-	if (step.event === "task.changed" && step.filter?.state === "done") return "A task is done";
+	if (step.event === "task.changed" && step.filter?.state)
+		return `A task is ${STATE_WORDS[step.filter.state]}`;
 	return EVENT_WORDS[step.event];
 }
 
