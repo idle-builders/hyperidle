@@ -63,7 +63,7 @@ Source: `layers/agent-orchestration/run-orchestration/src/`. The server session 
 
 ## Working folder
 
-Sessions get working folders inside the agent’s space directory. The default root is `~/HyperIdle/`. Set `HYPERIDLE_SPACES_DIR` to use a different root. The path inside the space depends on the work.
+Sessions get working folders inside the agent’s space directory. The default root is the hidden `~/.hyperidle/spaces/`; spaces made under the earlier `~/HyperIdle/` move there when the runner starts. Set `HYPERIDLE_SPACES_DIR` to use a different root. The path inside the space depends on the work.
 
 - Task run: `<space>/tasks/<taskId>/`
 - Program run in a thread: `<space>/conversations/<threadId>/<runId>/`

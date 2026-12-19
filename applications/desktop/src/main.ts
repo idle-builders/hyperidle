@@ -358,7 +358,7 @@ function sanitizeAgentName(name: string): string {
 }
 
 function computeAgentSpacePath(agentName: string): string {
-	const root = process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), "HyperIdle");
+	const root = process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), ".hyperidle", "spaces");
 	return path.join(root, sanitizeAgentName(agentName));
 }
 

@@ -822,6 +822,27 @@ export async function requeueRun(
 	if (!existing) throw new Error("requeueRun: conflict insert produced no row");
 	return existing;
 }
+/** Keep queued review resumes tied to the relocated session's working directory. */
+export async function moveResumeSandboxPath(
+	tx: RunnerWriteExecutor,
+	agentId: string,
+	sessionId: string,
+	sandboxPath: string,
+): Promise<void> {
+	await tx
+		.update(agentSessionRequests)
+		.set({
+			payloadJson: sql`jsonb_set(${agentSessionRequests.payloadJson}::jsonb, '{resume,sandboxPath}', to_jsonb(${sandboxPath}::text))::text`,
+		})
+		.where(
+			and(
+				eq(agentSessionRequests.agentId, agentId),
+				eq(agentSessionRequests.sourceKind, "review_resume"),
+				sql`${agentSessionRequests.payloadJson}::jsonb -> 'resume' ->> 'sessionId' = ${sessionId}`,
+			),
+		);
+}
+
 export function queueResume(
 	db: RunnerDb,
 	input: {

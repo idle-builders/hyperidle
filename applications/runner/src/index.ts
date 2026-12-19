@@ -20,6 +20,7 @@ import {
 	createGitRunner,
 	deletePendingReport,
 	loadPendingReports,
+	moveOldAgentSpaces,
 	persistPendingReport,
 	recordPendingReportFailure,
 	type SessionReportInput,
@@ -246,6 +247,12 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		const created = await createPgliteRunnerDb(runnerDbDir);
 		ownedRunnerDbHandle = created;
 		runnerDb = created.db;
+	}
+	try {
+		await moveOldAgentSpaces(runnerDb);
+	} catch (error) {
+		await ownedRunnerDbHandle?.close();
+		throw error;
 	}
 
 	// Use the caller-provided MCP bridge port (must match agentExecution's mcpBaseUrl).

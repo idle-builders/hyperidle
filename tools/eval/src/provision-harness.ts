@@ -252,7 +252,7 @@ export async function runEvalSession(
 	const prevApiKey = process.env.HYPERIDLE_API_KEY;
 	process.env.HYPERIDLE_API_KEY = evalApiKey;
 	// Create a private temp root for HYPERIDLE_SPACES_DIR so each eval run
-	// gets its own isolated space and never touches ~/HyperIdle.
+	// gets its own isolated space and never touches ~/.hyperidle/spaces.
 	const evalSpacesDir = mkdtempSync(path.join(os.tmpdir(), "eval-spaces-"));
 	const prevSpacesDir = process.env.HYPERIDLE_SPACES_DIR;
 	process.env.HYPERIDLE_SPACES_DIR = evalSpacesDir;
