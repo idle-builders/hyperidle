@@ -19,6 +19,7 @@ export {
 	createCoreDoor,
 	type DoorResult,
 } from "./runner/core-door.js";
+export { moveOldAgentSpaces } from "./runner/move-old-agent-spaces.js";
 /** Exposed for callers with no HTTP composition root (e.g. `tools/eval`'s `runEvalSession`). */
 export type {
 	ProvisionSessionDeps,

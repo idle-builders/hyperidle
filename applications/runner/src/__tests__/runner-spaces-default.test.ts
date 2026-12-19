@@ -1,6 +1,6 @@
 /**
  * Runner spaces-dir default: dev/test modes redirect to dataDir; production
- * leaves HYPERIDLE_SPACES_DIR unset so agent-space falls back to ~/HyperIdle.
+ * leaves HYPERIDLE_SPACES_DIR unset so agent-space falls back to ~/.hyperidle/spaces.
  */
 import * as path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -18,7 +18,7 @@ describe("runnerSpacesDirDefault", () => {
 	});
 
 	test.each([[undefined], ["production"], ["staging"]])(
-		"mode %s → undefined (production default ~/HyperIdle unchanged)",
+		"mode %s → undefined (production default ~/.hyperidle/spaces unchanged)",
 		(mode) => {
 			expect(runnerSpacesDirDefault(mode, DATA)).toBeUndefined();
 		},

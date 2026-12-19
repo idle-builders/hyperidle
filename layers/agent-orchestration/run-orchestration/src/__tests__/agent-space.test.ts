@@ -1,5 +1,5 @@
 /**
- * spacesRoot() production default: ~/HyperIdle when HYPERIDLE_SPACES_DIR is
+ * spacesRoot() production default: ~/.hyperidle/spaces when HYPERIDLE_SPACES_DIR is
  * unset; set the env var to override (dev/test isolation).
  */
 import * as os from "node:os";
@@ -23,8 +23,8 @@ describe("spacesRoot", () => {
 		}
 	});
 
-	test("defaults to ~/HyperIdle when env var is unset (production default)", () => {
-		expect(spacesRoot()).toBe(path.join(os.homedir(), "HyperIdle"));
+	test("defaults to the hidden ~/.hyperidle/spaces when env var is unset (production default)", () => {
+		expect(spacesRoot()).toBe(path.join(os.homedir(), ".hyperidle", "spaces"));
 	});
 
 	test("returns HYPERIDLE_SPACES_DIR when set (dev/test override)", () => {

@@ -51,6 +51,7 @@ export {
 	sanitizeBranch,
 } from "./mounter.js";
 export type { MountingGitRunnerFactory } from "./mounter-ports.js";
+export { moveAgentSpaces } from "./move-agent-spaces.js";
 export {
 	deletePendingReport,
 	loadPendingReports,

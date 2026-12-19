@@ -16,10 +16,11 @@ import { readAgentRunConfig, writeAgentRunConfig } from "./agent-run-config-stor
  * Root directory for all agent spaces on this computer.
  *
  * Override with `HYPERIDLE_SPACES_DIR` for tests or alternative installs;
- * defaults to `~/HyperIdle`.
+ * defaults to the hidden `~/.hyperidle/spaces` — users reach spaces through the
+ * app, never by browsing their home folder.
  */
 export function spacesRoot(): string {
-	return process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), "HyperIdle");
+	return process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), ".hyperidle", "spaces");
 }
 
 /**

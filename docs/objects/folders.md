@@ -1,10 +1,10 @@
 # Folders
 
-A folder is a symlink to a local directory or a directory placed directly in an agent's space (`~/HyperIdle/<name>`). HyperIdle reserves working directory names such as `conversations` and `tasks`, as well as session files and folders such as `.git`, `work`, and `context`. Give a link a different name if its target uses a reserved name.
+A folder is a symlink to a local directory or a directory placed directly in an agent's space (`~/.hyperidle/spaces/<agent>/<name>`). HyperIdle reserves working directory names such as `conversations` and `tasks`, as well as session files and folders such as `.git`, `work`, and `context`. Give a link a different name if its target uses a reserved name.
 
 Source: `layers/agent-orchestration/run-orchestration/src/space-folders.ts`.
 
-Program runs share a space by owner name. A run displayed as "Claude for Pat" or "Codex for Pat" uses `~/HyperIdle/Claude-for-Pat/` by default. Repositories linked there are available to both programs. Each run works in the folder for its task or conversation inside that space.
+Program runs share a space by owner name. A run displayed as "Claude for Pat" or "Codex for Pat" uses `~/.hyperidle/spaces/Claude-for-Pat/` by default. Repositories linked there are available to both programs. Each run works in the folder for its task or conversation inside that space.
 
 ## Fields
 
