@@ -11,10 +11,13 @@ import * as path from "node:path";
 import type { AgentExecutionBoot } from "@hyperidle/agent-execution";
 import { type CoreDoor, createCoreDoor } from "@hyperidle/agent-orchestration";
 import type { HyperIdleDb } from "@hyperidle/db";
-import { checkout as checkoutCoreDb, checkin as checkinCoreDb } from "@hyperidle/db/test-pool";
+import { checkin as checkinCoreDb, checkout as checkoutCoreDb } from "@hyperidle/db/test-pool";
 import { createServer } from "@hyperidle/remote-server/create-server";
 import type { RunnerDb } from "@hyperidle/runner-db";
-import { checkout as checkoutRunnerDb, checkin as checkinRunnerDb } from "@hyperidle/runner-db/test-pool";
+import {
+	checkin as checkinRunnerDb,
+	checkout as checkoutRunnerDb,
+} from "@hyperidle/runner-db/test-pool";
 import { vi } from "vitest";
 import { type RunnerHandle, resolveFreePort, startRunner } from "../index.js";
 
