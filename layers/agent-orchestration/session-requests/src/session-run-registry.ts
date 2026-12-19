@@ -55,7 +55,8 @@ function register(sessionId: string, entry: SessionRunEntry): void {
 function deregister(sessionId: string): void {
 	const entry = entries.get(sessionId);
 	if (entry?.agentId !== undefined && entry?.threadId !== undefined) {
-		conversationIndex.delete(`${entry.agentId}:${entry.threadId}`);
+		const key = `${entry.agentId}:${entry.threadId}`;
+		if (conversationIndex.get(key) === sessionId) conversationIndex.delete(key);
 	}
 	entries.delete(sessionId);
 }

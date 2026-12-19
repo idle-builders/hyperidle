@@ -34,6 +34,11 @@ describe("buildVerdictMessage — the person's reply reaches the resumed agent",
 			reply: { decision: "answer", answer: { text: "Monthly until March." } },
 			says: ["answered", "Monthly until March."],
 		},
+		{
+			name: "a plain message relay returns the raw text",
+			reply: { decision: "message", answer: { text: "Alice wrote in the conversation: hello" } },
+			says: ["Alice wrote in the conversation: hello"],
+		},
 	];
 
 	it.each(cases)("$name", ({ reply, says }) => {

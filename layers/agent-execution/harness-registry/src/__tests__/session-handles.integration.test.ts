@@ -186,7 +186,7 @@ describe("session handles — claude-code", () => {
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// codex (CodexAppServerAdapter — no resumeSession)
+// codex (CodexAppServerAdapter)
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe("session handles — codex", () => {
@@ -282,4 +282,65 @@ describe("session handles — codex", () => {
 			await rmSandbox(baseDir);
 		}
 	}, 180_000);
+
+	test("captures native session id and resumes with prior context via thread/resume", async () => {
+		await requireHarnessAuthed("codex");
+
+		const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-codex-resume-"));
+		const sandboxPath = baseDir;
+
+		try {
+			ensureSandboxGitRepo(sandboxPath);
+
+			const adapter = productionHarnessAdapter("codex");
+
+			const configP1: SessionConfig = {
+				sessionId: `sh-codex-resume-p1-${Math.random().toString(36).slice(2, 8)}`,
+				sandboxPath,
+				assembledPrompt: PHASE1_PROMPT,
+				instruction: PHASE1_PROMPT,
+				modelTier: "workhorse",
+				tools: [],
+				selectedModel: HARNESS_TEST_MODELS.codex.model,
+			};
+
+			const handleP1 = await adapter.startSession(configP1);
+			track(adapter, handleP1);
+			const { fullText: p1Full } = await drainEvents(adapter, handleP1);
+
+			const nativeId = adapter.getNativeSessionId?.(handleP1);
+
+			const r1 = await adapter.stopSession(handleP1);
+			expect(r1.outcome).toBe("completed");
+
+			expect(nativeId, "codex: native id required for resume").toBeTruthy();
+			expect(
+				p1Full.includes("PHASE1_OK") || p1Full.includes(CODEWORD),
+				`Phase 1 must acknowledge. Got: ${p1Full.slice(0, 120)}`,
+			).toBe(true);
+
+			const resumeConfig: SessionResumeConfig = {
+				sandboxPath,
+				modelTier: "workhorse",
+				selectedModel: HARNESS_TEST_MODELS.codex.model,
+			};
+
+			if (!nativeId) return;
+			const handleP2 = await adapter.resumeSession?.(nativeId, PHASE2_PROMPT, resumeConfig);
+			track(adapter, handleP2);
+			expect(handleP2, "codex: resumeSession must return a handle").toBeDefined();
+			if (!handleP2) return;
+
+			const { fullText: p2Full } = await drainEvents(adapter, handleP2);
+			const r2 = await adapter.stopSession(handleP2);
+			expect(r2.outcome).toBe("completed");
+
+			expect(
+				knownCodeword(p2Full),
+				`Phase 2 must recall ${CODEWORD} from the resumed session. Got: ${p2Full.slice(0, 200)}`,
+			).toBe(true);
+		} finally {
+			await rmSandbox(baseDir);
+		}
+	}, 240_000);
 });

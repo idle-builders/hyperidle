@@ -53,6 +53,10 @@ The runner classifies failures and applies the matching retry policy.
 
 Each scope sends at most one desktop notice per pause episode.
 
+## Thread continuation
+
+When a plain message wakes an agent with no live run in the thread, the runner looks for its latest finished session there with a saved harness ID and working folder path. A task session continues only while the task is open, unpaused, and still owned by that agent. When there is no eligible session, the agent gets a fresh turn. How each harness continues a session: [Session resumption](../agent-layer/harnesses.md#session-resumption).
+
 ## Lifecycle source
 
 Source: `layers/agent-orchestration/run-orchestration/src/`. The server session record lives in `layers/core-api/session/src/`.
@@ -74,6 +78,10 @@ The working folder contains four named zones and the agent's space folders:
 - `work/` — scratch area. `work/task-notes.md` and `work/session-notes.md` are watched; writes there go to `sessions.notes`. Everything else in `work/` is ignored by writeback.
 - `.fabric/manifest.json` — manifest of assembled items; read-only for the agent.
 - **Space folders** — each symlink in the agent's space is mounted here at session start. Git repositories appear as git worktrees; plain directories appear as symlinks. See [Folders](folders.md).
+
+### Helpers in a task's thread
+
+An agent woken in a task's thread that does not own the task keeps its own working folder for that conversation, with its own instructions and settings. When the runner can find the owner's task checkout, it links the helper to that checkout if both spaces use the same repo and folder name. Existing worktree directories stay in place. A repo without a matching owner checkout uses the usual worktree. The helper returns by posting in the thread, like any conversation turn.
 
 ## Notes
 

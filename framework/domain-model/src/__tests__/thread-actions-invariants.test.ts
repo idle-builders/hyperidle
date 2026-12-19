@@ -380,6 +380,30 @@ describe("canReadThread / canWriteThread — the read/write/join predicate", () 
 describe("agentsToWake", () => {
 	const isAgentIn = (agentIds: readonly string[]) => (id: string) => agentIds.includes(id);
 
+	it("wakes the agent whose latest message asked the sender — the reply reaches the asker", () => {
+		expect(
+			agentsToWake({
+				members: ["human-1", "claude-run", "codex-run"],
+				senderId: "codex-run",
+				mentionedIds: [],
+				askedByIds: ["claude-run"],
+				isAgent: isAgentIn(["claude-run", "codex-run"]),
+			}),
+		).toEqual(["claude-run"]);
+	});
+
+	it("a person who asked is not woken — only agents run", () => {
+		expect(
+			agentsToWake({
+				members: ["human-1", "human-2", "codex-run"],
+				senderId: "codex-run",
+				mentionedIds: [],
+				askedByIds: ["human-1"],
+				isAgent: isAgentIn(["codex-run"]),
+			}),
+		).toEqual([]);
+	});
+
 	it("a sender outside a two-member thread wakes nobody, whichever member was listed first", () => {
 		// A thread lists its creator first, so an agent-started DM is [agent, person].
 		for (const members of [

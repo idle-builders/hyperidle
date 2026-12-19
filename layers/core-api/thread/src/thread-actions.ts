@@ -186,6 +186,28 @@ function rowToThread(
 	};
 }
 
+/** Everyone whose latest message in the thread mentions `senderId` — those waiting on its reply. */
+async function askedBy(db: HyperIdleDb, threadId: string, senderId: string): Promise<string[]> {
+	const rows = await store.listMessages(db, {
+		threadId,
+		order: "createdAt",
+		dir: "desc",
+		tiebreakId: true,
+	});
+	const seen = new Set<string>([senderId]);
+	const askers: string[] = [];
+	for (const row of rows) {
+		if (seen.has(row.senderId) || row.deletedAt !== null) continue;
+		seen.add(row.senderId);
+		const refs = (
+			JSON.parse(row.payload) as { refs?: Array<{ kind?: string; identityId?: string }> }
+		).refs;
+		if (refs?.some((r) => r.kind === "mention" && r.identityId === senderId))
+			askers.push(row.senderId);
+	}
+	return askers;
+}
+
 function rowToMessage(row: {
 	id: string;
 	threadId: string;
@@ -1517,6 +1539,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				members: finalMembers,
 				senderId: ctx.actor,
 				mentionedIds,
+				askedByIds: await askedBy(ctx.db, effectiveThreadId, ctx.actor),
 				isAgent,
 			});
 		}

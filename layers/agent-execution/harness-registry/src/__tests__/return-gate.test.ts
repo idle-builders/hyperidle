@@ -320,6 +320,18 @@ describe("ReturnGate — an ask makes the run wait", () => {
 		expect(shouldForceReturn(gate, 0)).toBe(FORCE_RETURN_MESSAGE);
 	});
 
+	it.each([
+		["review", { review: { title: "Ship it?" } }, true],
+		["questionnaire", { questionnaire: { title: "Which one?" } }, true],
+		["mention", { text: "@helper What do you think?" }, false],
+	] as const)("a plain reply preserves a structured wait (%s)", (_kind, args, stillWaiting) => {
+		const gate = enforcement.createGate(["edit_task"], "task-1");
+		gate.observe(toolCallEvent("send_message", args));
+		expect(gate.waiting).toBe(true);
+		gate.resumed(false);
+		expect(gate.waiting).toBe(stillWaiting);
+	});
+
 	it("a hand-over ends the wait", () => {
 		const gate = createReturnGate("task-1");
 		gate.observe(ask);

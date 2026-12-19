@@ -54,6 +54,15 @@ Auth: `native_cli_login` → `claude auth login`. Discovery: `claude --version`;
 
 **Return enforcement:** `settings-claude` — `.claude/settings.json` with a `hooks.Stop` entry whose command calls the return-status bridge.
 
+## Session resumption
+
+When the runner finds an [eligible session](../objects/session.md#thread-continuation), the provisioner calls the adapter's `resumeSession` with the new message and the saved working folder path.
+
+| Harness | How |
+|---|---|
+| `claude-code` | `claude -p <msg> --resume <session-uuid>` |
+| `codex` | `thread/resume` JSON-RPC in a new app-server with the existing thread id |
+
 ## Bring your own key
 
 HyperIdle holds no model API key. Each harness authenticates itself at login. An agent's `agent_run_config` names the harness and model; no key flows through HyperIdle.

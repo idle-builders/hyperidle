@@ -11,7 +11,7 @@ import * as path from "node:path";
 import type { SessionOutcome } from "@hyperidle/domain-model";
 import type { EventBus, SessionEndedEvent } from "@hyperidle/event-bus";
 import { type RunnerDb, type Session, sessions } from "@hyperidle/runner-db";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, like } from "drizzle-orm";
 
 /** Full row by id; `undefined` on a miss. */
 export async function findSessionById(
@@ -117,6 +117,56 @@ export async function endSessionByCas(
 	}
 
 	return await findSessionById(db, sessionId);
+}
+
+/** A session that can be continued in a thread. */
+interface ResumableSessionInfo {
+	readonly id: string;
+	readonly harnessSessionId: string;
+	readonly sandboxPath: string;
+	readonly taskId: string | null;
+}
+
+/**
+ * Find the latest 'done' session this agent ran in a given thread.
+ * Matches any session whose sourceCorrelationJson contains the threadId — both
+ * assistant-turn sessions and task-run sessions (task runs store threadId in their
+ * sourceCorrelation when the task has a thread).
+ * Returns undefined when no resumable session exists.
+ */
+export async function findResumableSessionForThread(
+	db: RunnerDb,
+	agentId: string,
+	threadId: string,
+): Promise<ResumableSessionInfo | undefined> {
+	const rows = await db
+		.select({
+			id: sessions.id,
+			harnessSessionId: sessions.harnessSessionId,
+			sandboxPath: sessions.sandboxSnapshot,
+			taskId: sessions.taskId,
+		})
+		.from(sessions)
+		.where(
+			and(
+				eq(sessions.agentId, agentId),
+				eq(sessions.state, "done"),
+				isNotNull(sessions.harnessSessionId),
+				isNotNull(sessions.sandboxSnapshot),
+				like(sessions.sourceCorrelationJson, `%"threadId":"${threadId}"%`),
+			),
+		)
+		.orderBy(desc(sessions.startedAt))
+		.limit(1);
+
+	const row = rows[0];
+	if (!(row?.harnessSessionId && row.sandboxPath)) return undefined;
+	return {
+		id: row.id,
+		harnessSessionId: row.harnessSessionId,
+		sandboxPath: row.sandboxPath,
+		taskId: row.taskId,
+	};
 }
 
 /** Set `notes` and nothing else. */

@@ -46,6 +46,15 @@ export function isAsk(toolName: string, args?: Record<string, unknown>): boolean
 }
 
 /**
+ * A message that @mentions someone: it asks them. A run that has not handed its task over
+ * waits for their reply instead of being counted as unfinished.
+ */
+export function mentionsSomeone(toolName: string, args?: Record<string, unknown>): boolean {
+	if (stripMcpNamespace(toolName) !== "send_message") return false;
+	return typeof args?.text === "string" && /(?:^|\s)@[\p{L}\p{N}]/u.test(args.text);
+}
+
+/**
  * Per-tool return predicate. True when `toolName` is a member of the
  * closed accepted-return set AND its per-tool argument predicate holds.
  *

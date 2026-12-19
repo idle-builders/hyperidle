@@ -8,6 +8,7 @@ import {
 	isRequiredReturnAction,
 	isReturnAction,
 	mcpNamespacedToolName,
+	mentionsSomeone,
 	shouldForceReturn,
 } from "../return-actions.js";
 
@@ -56,5 +57,22 @@ describe("the push to hand over names the run's own task", () => {
 		);
 		expect(message).toContain("mcp__hyperidle__send_message` with a `review`");
 		expect(message).toContain("a plain message does not wait");
+	});
+});
+
+describe("a message that @mentions someone asks them", () => {
+	it.each([
+		[
+			"a handle at the start",
+			"mcp__hyperidle__send_message",
+			{ text: "@codex read notes.txt" },
+			true,
+		],
+		["a handle mid-sentence", "send_message", { text: "please, @0df16c29-e560 reply" }, true],
+		["no handle", "send_message", { text: "Done." }, false],
+		["an email address", "send_message", { text: "mail tess@example.com" }, false],
+		["another tool", "edit_task", { text: "@codex" }, false],
+	] as const)("%s", (_label, toolName, args, asks) => {
+		expect(mentionsSomeone(toolName, args)).toBe(asks);
 	});
 });
