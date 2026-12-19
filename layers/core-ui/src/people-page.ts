@@ -2,8 +2,10 @@ import type {
 	FollowEventName,
 	FollowView,
 	Task,
+	TaskState,
 	ThreadListRow,
 	UserRow,
+	WorkflowStepView,
 	WorkflowView,
 } from "@hyperidle/domain-model";
 import { NEED_WORDS, PAUSE_WORDS } from "./sidebar-lists";
@@ -183,42 +185,78 @@ export function startRows(
 	];
 }
 
-/** When a workflow fires, in words. */
-export function workflowWhen(wf: Pick<WorkflowView, "event" | "filter" | "schedule">): string {
-	if (wf.schedule) return cronWords(wf.schedule);
-	if (!wf.event) return "";
-	if (wf.event === "task.changed" && wf.filter?.state === "done") return "A task is done";
-	return EVENT_WORDS[wf.event];
+/** When a step starts, in words; empty for by hand. */
+export function workflowWhen(
+	step: Pick<WorkflowStepView, "event" | "filter" | "schedule">,
+	steps: readonly Pick<WorkflowStepView, "id">[] = [],
+): string {
+	if (step.schedule) return cronWords(step.schedule);
+	if (!step.event) return "";
+	const after = step.filter?.step;
+	if (after !== undefined) {
+		const n = steps.findIndex((s) => s.id === after) + 1;
+		const which = n > 0 ? `Step ${n}` : "An earlier step";
+		return step.filter?.state
+			? `${which} is ${STATE_WORDS[step.filter.state]}`
+			: `${which} changes`;
+	}
+	if (step.event === "task.changed" && step.filter?.state === "done") return "A task is done";
+	return EVENT_WORDS[step.event];
 }
 
-/** The reasons an agent starts, computed from its workflows. */
+/** A task state as the end of "Step 2 is …". */
+const STATE_WORDS: Record<TaskState, string> = {
+	proposed: "proposed",
+	accepted: "accepted",
+	hold: "on hold",
+	in_progress: "under way",
+	blocked: "blocked",
+	review: "in review",
+	done: "done",
+	killed: "stopped",
+};
+
+/** The steps an agent does, each with its workflow. */
+function agentSteps(
+	workflows: readonly WorkflowView[],
+	agentId: string,
+): { wf: WorkflowView; step: WorkflowStepView }[] {
+	return workflows.flatMap((wf) =>
+		wf.steps
+			.filter((s) => s.who.type === "agent" && s.who.agentId === agentId)
+			.map((step) => ({ wf, step })),
+	);
+}
+
+/** The reasons an agent starts, computed from the workflow steps it does. */
 export function startRowsForAgent(
 	name: string,
+	agentId: string,
 	workflows: readonly WorkflowView[],
 ): (Pair & { id?: string; paused?: boolean })[] {
 	return [
 		{ what: `Someone mentions @${name}`, why: "it joins that thread", fixed: true },
 		{ what: "A task is handed to it", why: "it starts when a session is free", fixed: true },
-		...workflows.map((wf) => ({
+		...agentSteps(workflows, agentId).map(({ wf, step }) => ({
 			id: wf.id,
-			what: workflowWhen(wf),
+			what: workflowWhen(step, wf.steps) || "By hand",
 			why: `it starts “${wf.name}”`,
 			paused: wf.paused,
 		})),
 	];
 }
 
-/** The soonest nextRunAt across scheduled workflows; null when none. */
+/** The soonest scheduled step this agent does; null when none. */
 export function nextRunFromWorkflows(
 	workflows: readonly WorkflowView[],
+	agentId: string,
 ): { title: string; when: string } | null {
-	const due = workflows
-		.filter((wf) => wf.schedule !== null && wf.nextRunAt !== null && !wf.paused)
-		.sort((a, b) => (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? ""));
+	const due = agentSteps(workflows, agentId)
+		.filter(({ wf, step }) => step.schedule !== null && step.nextRunAt !== null && !wf.paused)
+		.sort((a, b) => (a.step.nextRunAt ?? "").localeCompare(b.step.nextRunAt ?? ""));
 	const first = due[0];
-	if (!first) return null;
-	const { nextRunAt } = first;
-	if (!nextRunAt) return null;
+	const nextRunAt = first?.step.nextRunAt;
+	if (!(first && nextRunAt)) return null;
 	const ms = new Date(nextRunAt).getTime() - Date.now();
 	const mins = Math.round(ms / 60_000);
 	const when =
@@ -229,7 +267,7 @@ export function nextRunFromWorkflows(
 				: mins < 1440
 					? `in ${Math.round(mins / 60)} hour${Math.round(mins / 60) === 1 ? "" : "s"}`
 					: `in ${Math.round(mins / 1440)} day${Math.round(mins / 1440) === 1 ? "" : "s"}`;
-	return { title: first.name, when };
+	return { title: first.wf.name, when };
 }
 
 /** How a task reads in someone's list: waiting on a person, paused, or how far it is. */

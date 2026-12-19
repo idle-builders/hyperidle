@@ -22,6 +22,7 @@ import {
 	users,
 	userTeams,
 	type WriteExecutor,
+	workflowSteps,
 	workflows,
 } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
@@ -161,23 +162,31 @@ function buildDeps(overrides: Partial<PlatformActionsDeps> = {}): PlatformAction
 		},
 		workflows: {
 			insert: async (exec, values, opts) => {
-				const row = {
+				const wf = {
 					id: values.id,
 					teamId: values.teamId,
 					name: values.name,
+					paused: false,
+					createdAt: values.createdAt,
+					updatedAt: values.createdAt,
+				};
+				const step = {
+					id: values.id,
+					workflowId: values.id,
+					position: 0,
+					who: JSON.stringify({ type: "agent", agentId: values.agentId }),
 					event: values.event,
 					schedule: values.schedule,
 					filter: values.filter,
-					paused: false,
-					nextRunAt: null,
-					steps: JSON.stringify([{ who: { type: "agent", agentId: values.agentId } }]),
 					createdAt: values.createdAt,
 					updatedAt: values.createdAt,
 				};
 				if (opts?.onConflictDoNothing) {
-					await exec.insert(workflows).values(row).onConflictDoNothing();
+					await exec.insert(workflows).values(wf).onConflictDoNothing();
+					await exec.insert(workflowSteps).values(step).onConflictDoNothing();
 				} else {
-					await exec.insert(workflows).values(row);
+					await exec.insert(workflows).values(wf);
+					await exec.insert(workflowSteps).values(step);
 				}
 			},
 			setLive: async (exec, ids, live) => {
@@ -193,34 +202,23 @@ function buildDeps(overrides: Partial<PlatformActionsDeps> = {}): PlatformAction
 			},
 			get: async (exec, id) => {
 				const [row] = await exec
-					.select({
-						event: workflows.event,
-						schedule: workflows.schedule,
-						filter: workflows.filter,
-						steps: workflows.steps,
-					})
-					.from(workflows)
-					.where(eq(workflows.id, id))
+					.select()
+					.from(workflowSteps)
+					.where(eq(workflowSteps.id, id))
 					.limit(1);
 				if (!row) return undefined;
-				let agentId = "";
-				try {
-					const steps = JSON.parse(row.steps) as Array<{ who: { type: string; agentId?: string } }>;
-					const step = steps[0];
-					if (step?.who.type === "agent" && step.who.agentId) agentId = step.who.agentId;
-				} catch {
-					/* noop */
-				}
+				const who = JSON.parse(row.who) as { type: string; agentId?: string };
 				return {
 					label: row.event ?? row.schedule ?? "",
-					userId: agentId,
+					userId: who.type === "agent" ? (who.agentId ?? "") : "",
 					event: row.event,
 					schedule: row.schedule,
 					filter: row.filter,
 				};
 			},
-			restore: async (exec, id, values) => {
-				await exec.update(workflows).set(values).where(eq(workflows.id, id));
+			restore: async (exec, id, { paused, ...trigger }) => {
+				await exec.update(workflowSteps).set(trigger).where(eq(workflowSteps.id, id));
+				await exec.update(workflows).set({ paused }).where(eq(workflows.id, id));
 			},
 		},
 		editDocument: runnerFor(documentActions, "edit_document"),
@@ -418,8 +416,8 @@ describe("createPlatformActions", () => {
 
 			const [workflowRow] = await db
 				.select()
-				.from(workflows)
-				.where(eq(workflows.id, workflowContribution?.entityId ?? ""));
+				.from(workflowSteps)
+				.where(eq(workflowSteps.id, workflowContribution?.entityId ?? ""));
 			expect(workflowRow).toBeDefined();
 			expect(workflowRow?.filter).toBe(JSON.stringify({ state: "done" }));
 

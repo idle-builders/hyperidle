@@ -1,22 +1,32 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
-import type { Problem, WorkflowFilter } from "@hyperidle/domain-model";
-import { OBJECT_EVENTS, StepsSchema, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
+import type { Problem, StepWho, WorkflowFilter } from "@hyperidle/domain-model";
+import { OBJECT_EVENTS, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
 import type { SearchThreadsReachFn } from "./follow-fire.js";
 import { findUser } from "./user-store.js";
-import { listWorkflows } from "./workflows-store.js";
+import {
+	listLiveStepsOn,
+	listSteps,
+	type Workflow,
+	type WorkflowStepRow,
+} from "./workflows-store.js";
 
 const logger = createLogger({ pkg: "user.workflow-fire" });
 
-/** Structural mirror of `edit_task` input, narrowed to starting a workflow on a new task. */
+/** Structural mirror of `edit_task` input, narrowed to what fire needs. */
 interface EditTaskFireInput {
 	readonly title: string;
 	readonly teamId: string;
 	readonly description?: string;
 	readonly sourceDocumentId?: string;
-	readonly workflowId: string;
+	readonly state?: string;
+	readonly startRun?: boolean;
+	readonly program?: string;
+	readonly ownerAgentId?: string;
+	readonly workflowId?: string;
+	readonly workflowStepId?: string;
 }
 
 /** `edit_task` as SYSTEM_ACTOR_ID, structurally typed — `@hyperidle/user` may not import `@hyperidle/task`. */
@@ -24,11 +34,11 @@ export type EditTaskFn = (
 	ctx: ActionContext,
 	input: EditTaskFireInput,
 ) => Promise<
-	| { readonly ok: true; readonly data: { readonly id: string } }
+	| { readonly ok: true; readonly data: { readonly task: { readonly id: string } } }
 	| { readonly ok: false; readonly problems: readonly Problem[] }
 >;
 
-/** `search_tasks` narrowed to what workflow fire needs: team boundary + loop guard. */
+/** `search_tasks` narrowed to what workflow fire needs: team boundary, loop guard, step chaining. */
 export type SearchTasksFireFn = (
 	ctx: ActionContext,
 	input: { readonly ids?: readonly string[]; readonly threadId?: string },
@@ -39,6 +49,7 @@ export type SearchTasksFireFn = (
 				readonly id: string;
 				readonly teamId: string;
 				readonly startedBy: string | null;
+				readonly workflowStepId: string | null;
 			}[];
 	  }
 	| { readonly ok: false; readonly problems: readonly Problem[] }
@@ -49,41 +60,41 @@ export interface WorkflowFireDeps {
 	readonly searchTasks: SearchTasksFireFn;
 	readonly searchThreads: SearchThreadsReachFn;
 	readonly searchDocuments: SearchDocumentsRunFn;
+	/** Tell a person a step's task is theirs, in the task's own conversation. */
+	readonly askPerson: (ctx: ActionContext, taskId: string, userId: string) => Promise<void>;
 }
 
 function field(row: Record<string, unknown> | null, key: string): unknown {
 	return row === null ? undefined : row[key];
 }
 
-/** Whether a workflow's filter passes for this event. */
-function filterMatches(filter: WorkflowFilter | null, event: ObjectChangeEvent): boolean {
+/** Whether a step's filter passes for this event; `madeBy` is the step that made the changed task. */
+function filterMatches(
+	filter: WorkflowFilter | null,
+	event: ObjectChangeEvent,
+	madeBy: string | null,
+): boolean {
 	if (!filter) return true;
 	const change = event.change;
 	if (filter.objectId !== undefined && filter.objectId !== change.objectId) return false;
+	if (filter.step !== undefined && filter.step !== madeBy) return false;
 	if (filter.state !== undefined) {
 		// state filter: fires only when the task transitions TO this state
 		const after = field(change.after as Record<string, unknown> | null, "state");
 		const before = field(change.before as Record<string, unknown> | null, "state");
 		if (after !== filter.state) return false;
-		if (before === filter.state) return false; // already in that state, not a transition
+		if (before === filter.state) return false;
 	}
 	return true;
 }
 
-function parseFilter(filterJson: string | null): WorkflowFilter | null {
-	if (!filterJson) return null;
+function parseJson<T>(json: string | null): T | null {
+	if (!json) return null;
 	try {
-		return JSON.parse(filterJson) as WorkflowFilter;
+		return JSON.parse(json) as T;
 	} catch {
 		return null;
 	}
-}
-
-/** The named agents a workflow's steps put to work: a change they make never starts it again. */
-function stepAgents(stepsJson: string): ReadonlySet<string> {
-	const parsed = StepsSchema.safeParse(JSON.parse(stepsJson));
-	if (!parsed.success) return new Set();
-	return new Set(parsed.data.flatMap((s) => (s.who.type === "agent" ? [s.who.agentId] : [])));
 }
 
 /** The teams a change belongs to: some, every one (company-wide), or none a team can see. */
@@ -128,60 +139,63 @@ async function changeReach(
 	return user.teamIds.length > 0 ? new Set(user.teamIds) : "all";
 }
 
-/**
- * For task/thread change events: look up the task's startedBy to detect workflow-fired tasks.
- * Returns null for other event types.
- */
-async function changedTaskStartedBy(
-	db: HyperIdleDb,
-	eventBus: EventBus,
+/** The task a change is about, for a task or its thread: who started it and which step made it. */
+async function changedTask(
+	ctx: ActionContext,
 	change: ObjectChangeEvent["change"],
 	deps: WorkflowFireDeps,
-	now: string,
-): Promise<string | null> {
-	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
-	if (change.object === "task") {
-		const result = await deps.searchTasks(ctx, { ids: [change.objectId] });
-		return result.ok ? (result.data[0]?.startedBy ?? null) : null;
-	}
-	if (change.object === "thread") {
-		const result = await deps.searchTasks(ctx, { threadId: change.objectId });
-		return result.ok ? (result.data[0]?.startedBy ?? null) : null;
-	}
-	return null;
+): Promise<{ startedBy: string | null; workflowStepId: string | null } | null> {
+	if (change.object !== "task" && change.object !== "thread") return null;
+	const result = await deps.searchTasks(
+		ctx,
+		change.object === "task" ? { ids: [change.objectId] } : { threadId: change.objectId },
+	);
+	const task = result.ok ? result.data[0] : undefined;
+	return task ? { startedBy: task.startedBy, workflowStepId: task.workflowStepId } : null;
 }
 
 /**
- * A firing: a new task in the workflow's team, its prompt as the description, started on the
- * workflow — whose first step's who takes it.
+ * Fire one step: a new task in the workflow's team, its prompt as the description and what fired
+ * it below, for the step's who — a program's fresh run, a named agent, or a person told in its
+ * conversation. The task remembers the workflow and the step, for the steps chained after it.
  */
-export async function startWorkflowTask(
-	db: HyperIdleDb,
-	eventBus: EventBus,
-	wf: { readonly id: string; readonly teamId: string; readonly name: string },
-	deps: Pick<WorkflowFireDeps, "editTask" | "searchDocuments">,
-	now: string,
+export async function fireStep(
+	ctx: ActionContext,
+	workflow: Workflow,
+	step: WorkflowStepRow,
+	deps: Pick<WorkflowFireDeps, "editTask" | "searchDocuments" | "askPerson">,
 	firedBy: string,
-): Promise<void> {
-	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
-	const docsResult = await deps.searchDocuments(ctx, {
-		parent: { kind: "workflow", id: wf.id },
-		slot: "prompt",
-	});
-	const promptDoc = docsResult.ok ? docsResult.data[0] : undefined;
+): Promise<{ ok: true } | { ok: false; problems: readonly Problem[] }> {
+	const who = parseJson<StepWho>(step.who);
+	if (!who) return { ok: false, problems: [{ code: "bad_step", message: "The step has no who." }] };
+	const docs = await deps.searchDocuments(
+		{ ...ctx, internal: true },
+		{ parent: { kind: "workflow", id: step.id }, slot: "prompt" },
+	);
+	const prompt = docs.ok ? docs.data[0] : undefined;
+	const steps = await listSteps(ctx.db, [workflow.id]);
+	const n = steps.findIndex((s) => s.id === step.id) + 1;
+	const where = `Workflow "${workflow.name}", step ${n} of ${steps.length}. Fired by: ${firedBy}`;
 	const result = await deps.editTask(ctx, {
-		title: wf.name,
-		teamId: wf.teamId,
-		description: promptDoc ? `${promptDoc.body}\n\nFired by: ${firedBy}` : `Fired by: ${firedBy}`,
-		...(promptDoc ? { sourceDocumentId: promptDoc.id } : {}),
-		workflowId: wf.id,
+		title: steps.length > 1 ? `${workflow.name} · step ${n}` : workflow.name,
+		teamId: workflow.teamId,
+		description: prompt?.body ? `${prompt.body}\n\n${where}` : where,
+		...(prompt ? { sourceDocumentId: prompt.id } : {}),
+		state: "accepted",
+		workflowId: workflow.id,
+		workflowStepId: step.id,
+		...(who.type === "program"
+			? { startRun: true, program: who.program }
+			: who.type === "agent"
+				? { ownerAgentId: who.agentId }
+				: {}),
 	});
 	if (!result.ok) {
-		logger.error("workflow start: edit_task failed", {
-			workflowId: wf.id,
-			problems: result.problems,
-		});
+		logger.error("workflow step: edit_task failed", { stepId: step.id, problems: result.problems });
+		return result;
 	}
+	if (who.type === "person") await deps.askPerson(ctx, result.data.task.id, who.userId);
+	return { ok: true };
 }
 
 async function fireForEvent(
@@ -192,46 +206,44 @@ async function fireForEvent(
 ): Promise<void> {
 	const now = new Date().toISOString();
 	const change = event.change;
+	const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
 
-	// Loop guard: a workflow's task and its thread are created by SYSTEM_ACTOR_ID, before the
-	// task row can be looked up from its thread.
+	const listening = await listLiveStepsOn(db, event.type);
+	if (listening.length === 0) return;
+
+	// A workflow's task and its thread are created by SYSTEM_ACTOR_ID before the task row can be
+	// looked up from its thread: such a creation never fires anything.
 	if (
 		(change.object === "task" || change.object === "thread") &&
 		change.kind === "created" &&
 		change.actor === SYSTEM_ACTOR_ID
 	)
 		return;
-
-	// Loop guard: skip task/thread changes where the task was started by a workflow (startedBy=SYSTEM_ACTOR_ID)
 	// @lore: DB lookup (not actor check) is authoritative — a program run acts as itself, not SYSTEM_ACTOR_ID
-	const startedBy = await changedTaskStartedBy(db, eventBus, change, deps, now);
-	if (startedBy === SYSTEM_ACTOR_ID) return;
-
+	const task = await changedTask(ctx, change, deps);
+	const madeBy = task?.workflowStepId ?? null;
 	const reach = await changeReach(db, eventBus, change, deps, now);
-	if (reach !== "all" && reach.size === 0) return;
 
-	const workflowRows = await listWorkflows(db, { paused: false });
-	const candidates = workflowRows.filter((wf) => {
-		if (wf.event !== event.type) return false;
-		if (!wf.teamId) return false;
-		// @lore: workflow must exist before the event it fires on (no retro-fire)
-		if (wf.createdAt >= change.at) return false;
-		// Team boundary: only fire for a change the workflow's own team can see
-		if (reach !== "all" && !reach.has(wf.teamId)) return false;
-		const filter = parseFilter(wf.filter);
-		return filterMatches(filter, event);
-	});
-
-	for (const wf of candidates) {
-		// Loop guard: a change one of its own agents made never starts it again
-		if (stepAgents(wf.steps).has(change.actor)) continue;
-
-		await startWorkflowTask(
-			db,
-			eventBus,
-			wf,
+	for (const { step, workflow } of listening) {
+		const filter = parseJson<WorkflowFilter>(step.filter);
+		if (filter?.step !== undefined) {
+			// The one workflow-made change that fires: a step's own task, for the steps chained to it.
+			if (!filterMatches(filter, event, madeBy)) continue;
+		} else {
+			// A workflow's own tasks never fire an ordinary trigger, or a workflow would feed itself.
+			if (task?.startedBy === SYSTEM_ACTOR_ID) continue;
+			// @lore: a step must exist before the event it fires on (no retro-fire)
+			if (step.createdAt >= change.at) continue;
+			if (reach !== "all" && !reach.has(workflow.teamId)) continue;
+			if (!filterMatches(filter, event, madeBy)) continue;
+			const who = parseJson<StepWho>(step.who);
+			if (who?.type === "agent" && who.agentId === change.actor) continue;
+		}
+		await fireStep(
+			ctx,
+			workflow,
+			step,
 			deps,
-			now,
 			`${change.object}.${change.kind} on ${change.object} ${change.objectId}`,
 		);
 	}

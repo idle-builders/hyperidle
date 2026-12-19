@@ -16,7 +16,6 @@ import {
 	ReasonSchema,
 	type SearchDocumentsInput,
 	type SearchTasksInput,
-	type StepWho,
 	SYSTEM_ACTOR_ID,
 	searchTasks as searchTasksDeclaration,
 	type TaskListItem,
@@ -32,7 +31,6 @@ import { handleDependencyKilled } from "./dependency-watcher.js";
 import type { Task } from "./task-service.js";
 import * as taskDb from "./task-service.js";
 import { taskDispatchAttemptStore } from "./task-service.js";
-import { rewriteForWorkflow, type WorkflowStepsFn } from "./workflow-step.js";
 
 /**
  * Parse the JSON text columns `done_when` and `reasons` of a DB row into a domain Task.
@@ -71,8 +69,6 @@ function toTask(row: Task): DomainTask {
 
 /** Task action dependencies — every one is a sibling Service or the seam; this module may not import any directly (service boundary). */
 export interface TaskActionsDeps {
-	/** A workflow's steps, for a task that goes through one. */
-	readonly workflowSteps: WorkflowStepsFn;
 	readonly changes: {
 		appendChange(exec: WriteExecutor, row: NewChange): Promise<Change>;
 	};
@@ -178,17 +174,6 @@ async function hasUnfinishedDependency(
 	return false;
 }
 
-async function lockUnfinishedDependency(
-	tx: WriteExecutor,
-	dependencyIds: readonly string[],
-): Promise<boolean> {
-	for (const depId of [...dependencyIds].sort()) {
-		const dep = await taskDb.getTaskForUpdate(tx, depId);
-		if (dep?.state !== "done") return true;
-	}
-	return false;
-}
-
 async function dependsOnTransitively(
 	exec: WriteExecutor,
 	fromId: string,
@@ -239,9 +224,7 @@ function candidateTask(
 		paused: null,
 		startedBy: null,
 		workflowId: null,
-		workflowStep: null,
-		workflowRound: 0,
-		reviewMessageId: null,
+		workflowStepId: null,
 		archivedAt: null,
 		need: null,
 	};
@@ -273,9 +256,7 @@ function candidateTask(
 		...(input.tokensActualJson !== undefined ? { tokensActualJson: input.tokensActualJson } : {}),
 		...(input.paused !== undefined ? { paused: input.paused } : {}),
 		...(input.workflowId !== undefined ? { workflowId: input.workflowId } : {}),
-		...(input.workflowStep !== undefined ? { workflowStep: input.workflowStep } : {}),
-		...(input.workflowRound !== undefined ? { workflowRound: input.workflowRound } : {}),
-		...(input.reviewMessageId !== undefined ? { reviewMessageId: input.reviewMessageId } : {}),
+		...(input.workflowStepId !== undefined ? { workflowStepId: input.workflowStepId } : {}),
 		archivedAt,
 		state: resolvedState as DomainTask["state"],
 	};
@@ -623,15 +604,9 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const freed = new Set<string>();
 		for (const t of waiting) {
 			const waitsFor = parseDependencyIds(t.dependencies);
-			const waitsOnDependencies =
-				waitsFor.length > 0 || (t.workflowId !== null && t.dependencies === "[]");
-			if (waitsOnDependencies && !(await hasUnfinishedDependency(ctx.db, waitsFor))) {
-				const pickedUp = await editTaskRun(ctx, {
-					id: t.id,
-					state: "accepted",
-					...(waitsFor.length === 0 ? { dependencies: null } : {}),
-				});
-				if (pickedUp.ok) freed.add(t.id);
+			if (waitsFor.length > 0 && !(await hasUnfinishedDependency(ctx.db, waitsFor))) {
+				await editTaskRun(ctx, { id: t.id, state: "accepted" });
+				freed.add(t.id);
 			}
 		}
 		function isRestartable(n: {
@@ -697,31 +672,30 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		}
 	}
 
-	/** A step's who by the name the thread knows it by. */
-	async function whoName(db: HyperIdleDb, who: StepWho): Promise<string> {
-		if (who.type === "program") return who.program.charAt(0).toUpperCase() + who.program.slice(1);
-		const id = who.type === "agent" ? who.agentId : who.userId;
-		return (await deps.users.getUserById(db, id))?.name ?? "its reviewer";
-	}
-
 	async function editTaskRun(
 		ctx: ActionContext,
-		given: EditTaskInput,
+		input: EditTaskInput,
 	): Promise<{ ok: true; data: TaskView } | { ok: false; problems: readonly Problem[] }> {
-		// -- 1. load prev --------------------------------------------------------
-		const prev = given.id ? ((await taskDb.get(ctx.db, "task", given.id)) ?? null) : null;
-		if (given.id && !prev) {
+		if (!ctx.internal && (input.workflowId !== undefined || input.workflowStepId !== undefined)) {
 			return {
 				ok: false,
-				problems: [{ code: "not_found", message: `Task ${given.id} not found` }],
+				problems: [
+					{
+						code: "forbidden",
+						message: "Only a workflow's own step marks a task as made by it.",
+						path: "workflowId",
+					},
+				],
 			};
 		}
-		const stepped = await rewriteForWorkflow(ctx, given, prev, deps.workflowSteps, (who) =>
-			whoName(ctx.db, who),
-		);
-		if (!stepped.ok) return stepped;
-		const input = stepped.input;
-		const workflowMoves = stepped.moves;
+		// -- 1. load prev --------------------------------------------------------
+		const prev = input.id ? ((await taskDb.get(ctx.db, "task", input.id)) ?? null) : null;
+		if (input.id && !prev) {
+			return {
+				ok: false,
+				problems: [{ code: "not_found", message: `Task ${input.id} not found` }],
+			};
+		}
 
 		let teamId = input.teamId ?? prev?.teamId;
 		/** A new part of a paused task is paused with it. */
@@ -780,8 +754,6 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			// Auto-park only when the task CAN still reach hold — a task already
 			// in_progress keeps its state; adding a dependency to it is not rewound.
 			canTransitionTaskState(prev.state as DomainTask["state"], "hold") &&
-			// A task in review keeps waiting on its verdict; only a workflow's hand-over parks it.
-			prev.state !== "review" &&
 			(await hasUnfinishedDependency(ctx.db, input.dependencies))
 		) {
 			resolvedState = "hold";
@@ -792,33 +764,6 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		) {
 			resolvedState = "hold";
 		}
-
-		const workflowStartWaiting =
-			input.workflowId !== undefined &&
-			(input.state ?? prev?.state) === "accepted" &&
-			(!prev || prev.state === "hold" || prev.state === "proposed" || prev.state === "accepted") &&
-			dependencyIds.length > 0;
-		if (workflowStartWaiting) resolvedState = "hold";
-		const workflowHoldEdit =
-			prev?.workflowId != null &&
-			prev.state === "hold" &&
-			resolvedState === "hold" &&
-			input.dependencies !== undefined &&
-			(prev.dependencies !== null || dependencyIds.length > 0);
-		const workflowAutoPark =
-			prev?.workflowId != null &&
-			prev.state !== "hold" &&
-			resolvedState === "hold" &&
-			input.state !== "hold";
-		const workflowHoldPickup =
-			prev?.workflowId != null && prev.state === "hold" && resolvedState === "accepted";
-
-		const reviewHandoff =
-			ctx.internal === true &&
-			workflowMoves &&
-			prev?.state === "review" &&
-			given.state === "done" &&
-			resolvedState === "in_progress";
 
 		if (input.startRun) {
 			if (input.ownerAgentId !== undefined) {
@@ -846,22 +791,11 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const runId = input.startRun ? randomUUID() : undefined;
 		const ownerAgentId = runId ?? input.ownerAgentId;
 		const next = candidateTask(prev, { ...input, ownerAgentId }, resolvedState, ctx.now);
-		// An empty list remembers a dependency hold cleared during a pause until resumeSubtree can wake it.
-		if (workflowHoldEdit && next.paused !== null && dependencyIds.length === 0) {
-			next.dependencies = "[]";
-		}
 		if (teamId) next.teamId = teamId;
 		if (!prev && input.paused === undefined) next.paused = parentPaused;
 
 		// -- 2. pure invariants ---------------------------------------------------
 		const problems: Problem[] = [...taskInvariants(next, prev ? toTask(prev) : null)];
-		if (prev?.state === "review" && next.state === "hold") {
-			problems.push({
-				code: "invalid_transition",
-				message: "A task in review can only enter hold when approval hands it to a worker.",
-				path: "state",
-			});
-		}
 
 		// @lore: only a review card moves a task to review (internal path); edit_task refuses it for every outside caller
 		if (
@@ -934,15 +868,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		// that state is not a pickup — only an actual transition INTO it is
 		// gated. Otherwise an unrelated edit (e.g. adding a dependency) to an
 		// already-running task would wrongly trip the unfinished-dependency guard.
-		// The system moving a task out of review (a verdict, a withdrawn card) resumes work already under way: it never waits on a dependency.
-		const systemReviewMove =
-			ctx.internal === true && prev?.state === "review" && resolvedState === "in_progress";
 		const wasPickup =
-			prev !== null &&
-			prev.state !== resolvedState &&
-			isPickup(resolvedState, prev.state) &&
-			!systemReviewMove &&
-			!reviewHandoff;
+			prev !== null && prev.state !== resolvedState && isPickup(resolvedState, prev.state);
 		if (
 			wasPickup &&
 			dependencyIds.length > 0 &&
@@ -1030,14 +957,11 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		let publishThreadChange: (() => void) | undefined;
 		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
 			const taskId = prev?.id ?? next.id;
-			if (
-				prev &&
-				(runId || workflowMoves || workflowHoldEdit || workflowAutoPark || workflowHoldPickup)
-			) {
-				// Check the last committed task under the lock before dispatching another worker.
-				const current = await taskDb.getTaskForUpdate(tx, taskId);
-				if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
-				if (runId && !workflowMoves) {
+			if (runId) {
+				if (prev) {
+					// The task lock makes concurrent starts inspect the last committed owner.
+					const current = await taskDb.getTaskForUpdate(tx, taskId);
+					if (!current) return [{ code: "not_found", message: `Task ${taskId} not found` }];
 					const owner = current.ownerAgentId
 						? await deps.users.getUserById(tx, current.ownerAgentId)
 						: undefined;
@@ -1050,35 +974,12 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 							},
 						];
 					}
+					if (current.updatedAt !== prev.updatedAt || current.ownerAgentId !== prev.ownerAgentId) {
+						return [{ code: "stale", message: "The task changed since you last read it." }];
+					}
 				}
-				if (
-					current.updatedAt !== prev.updatedAt ||
-					current.state !== prev.state ||
-					current.dependencies !== prev.dependencies ||
-					current.ownerAgentId !== prev.ownerAgentId ||
-					current.workflowId !== prev.workflowId ||
-					current.workflowStep !== prev.workflowStep ||
-					current.workflowRound !== prev.workflowRound
-				) {
-					return [{ code: "stale", message: "The task changed since you last read it." }];
-				}
-			}
-			if (reviewHandoff || workflowStartWaiting || workflowHoldEdit || workflowAutoPark) {
-				// Serialize parking with dependency completion so the watcher sees the committed hold.
-				const waiting = await lockUnfinishedDependency(tx, dependencyIds);
-				if (reviewHandoff && waiting) resolvedState = "hold";
-				if ((workflowStartWaiting || workflowHoldEdit) && !waiting && next.paused === null) {
-					resolvedState = "accepted";
-				}
-				if (workflowAutoPark && !waiting) resolvedState = prev.state;
-			}
-			if (runId) {
 				if (existingThreadId) {
-					const joinCtx =
-						reviewHandoff && ctx.workflowRunAuthorizer
-							? { ...ctx, actor: ctx.workflowRunAuthorizer }
-							: ctx;
-					const added = await deps.addRunToThread(tx, joinCtx, existingThreadId, runId);
+					const added = await deps.addRunToThread(tx, ctx, existingThreadId, runId);
 					if (!added.ok) return added.problems;
 					publishThreadChange = added.data;
 				}
@@ -1118,10 +1019,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				tokensActualJson: next.tokensActualJson,
 				paused: next.paused,
 				workflowId: next.workflowId,
-				workflowStep: next.workflowStep,
-				workflowRound: next.workflowRound,
-				// Leaving review forgets the card; entering it names the new one.
-				reviewMessageId: resolvedState === "review" ? next.reviewMessageId : null,
+				workflowStepId: next.workflowStepId,
 				archivedAt: next.archivedAt,
 				updatedAt: now,
 			};
@@ -1152,8 +1050,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					sourceDocumentId: next.sourceDocumentId,
 					paused: next.paused,
 					workflowId: next.workflowId,
-					workflowStep: next.workflowStep,
-					workflowRound: next.workflowRound,
+					workflowStepId: next.workflowStepId,
 					startedBy: ctx.actor,
 					createdAt: now,
 					updatedAt: now,
@@ -1220,13 +1117,10 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					dispatch = { attemptId: inserted.id, ownerAgentId: next.ownerAgentId, occasion };
 				}
 			} else if (
-				resolvedState !== "hold" &&
 				ownerAgentId &&
-				(ownerAgentId !== prev?.ownerAgentId || workflowMoves) &&
+				ownerAgentId !== prev?.ownerAgentId &&
 				prev &&
-				(prev.state === "accepted" ||
-					prev.state === "in_progress" ||
-					(workflowMoves && resolvedState === "in_progress"))
+				(prev.state === "accepted" || prev.state === "in_progress")
 			) {
 				const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
 					taskId,
@@ -1254,14 +1148,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			"killed",
 		);
 		// Wake the old owner to release its process, including when no new run is dispatched.
-		if (
-			prev?.ownerAgentId &&
-			(retiredOwner ||
-				dispatch?.occasion === "owner_handoff" ||
-				((reviewHandoff || workflowStartWaiting) &&
-					resolvedState === "hold" &&
-					next.ownerAgentId !== prev.ownerAgentId))
-		) {
+		if (prev?.ownerAgentId && (retiredOwner || dispatch?.occasion === "owner_handoff")) {
 			await deps.inbox.tellAgentAlways(ctx.db, {
 				userId: prev.ownerAgentId,
 				reason: "task_stop",

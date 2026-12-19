@@ -14,7 +14,7 @@ import {
 import { Hono } from "hono";
 import type { Action, ActionContext } from "./actions/action.js";
 import { createActionsRouter } from "./actions/actions-router.js";
-import { buildCoreActions, runnerFor } from "./actions/compose.js";
+import { askPersonFor, buildCoreActions, runnerFor } from "./actions/compose.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { authHealth } from "./routes/health.js";
 import { createSearchRoutes } from "./routes/search.js";
@@ -193,12 +193,15 @@ function registerWorkflowServices(
 					readonly teamId: string;
 					readonly ownerAgentId: string | null;
 					readonly startedBy: string | null;
+					readonly workflowStepId: string | null;
+					readonly threadId: string;
 				}[]
 			>
 		>;
 		readonly searchThreadsRun: import("@hyperidle/user").SearchThreadsReachFn;
 		readonly searchDocumentsRun: import("./actions/action.js").SearchDocumentsRunFn;
 		readonly editTaskRun: import("@hyperidle/user").WorkflowFireDeps["editTask"];
+		readonly askPerson: import("@hyperidle/user").WorkflowFireDeps["askPerson"];
 	},
 ): Array<() => void> {
 	const wsPush = options.wsHub
@@ -217,11 +220,13 @@ function registerWorkflowServices(
 		searchTasks: runners.searchTasksRun,
 		searchThreads: runners.searchThreadsRun,
 		searchDocuments: runners.searchDocumentsRun,
+		askPerson: runners.askPerson,
 	});
 	// The schedule half — started and stopped alongside the fire mechanism.
 	const workflowClock = startWorkflowClock(db, eventBus, {
 		editTask: runners.editTaskRun,
 		searchDocuments: runners.searchDocumentsRun,
+		askPerson: runners.askPerson,
 	});
 	return [
 		unsubFollowFire,
@@ -303,6 +308,8 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 				readonly teamId: string;
 				readonly ownerAgentId: string | null;
 				readonly startedBy: string | null;
+				readonly workflowStepId: string | null;
+				readonly threadId: string;
 			}[]
 		>(actions, "search_tasks");
 		const searchThreadsRun = runnerFor<
@@ -359,6 +366,7 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 				searchThreadsRun,
 				searchDocumentsRun,
 				editTaskRun: editTask as import("@hyperidle/user").WorkflowFireDeps["editTask"],
+				askPerson: askPersonFor(searchTasksRun, sendMessage),
 			}),
 		);
 

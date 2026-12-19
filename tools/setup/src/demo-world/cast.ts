@@ -18,6 +18,7 @@ import {
 	pluginContributions,
 	users,
 	userTeams,
+	workflowSteps,
 	workflows,
 } from "@hyperidle/db";
 import { type HarnessType, PERSON_REASONS } from "@hyperidle/domain-model";
@@ -28,7 +29,7 @@ import {
 	serviceConnections,
 	serviceConnectionWithholds,
 } from "@hyperidle/runner-db";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import {
 	BUILDER_ID,
 	DESIGNER_ID,
@@ -461,12 +462,20 @@ async function seedGrowthsMonday(db: HyperIdleDb, clock: DemoClock): Promise<voi
 			id,
 			teamId: PRODUCT_TEAM_ID,
 			name: "Support themes, weekly",
-			event: null,
-			filter: null,
-			schedule: "0 7 * * 1",
 			paused: false,
+			createdAt: clock.daysAgo(84),
+			updatedAt: clock.daysAgo(84),
+		})
+		.onConflictDoNothing();
+	await db
+		.insert(workflowSteps)
+		.values({
+			id,
+			workflowId: id,
+			position: 0,
+			who: JSON.stringify({ type: "agent", agentId: GROWTH_ID }),
+			schedule: "0 7 * * 1",
 			nextRunAt: clock.at(clock.daysSinceMonday - 7, "07:00"),
-			steps: JSON.stringify([{ who: { type: "agent", agentId: GROWTH_ID } }]),
 			createdAt: clock.daysAgo(84),
 			updatedAt: clock.daysAgo(84),
 		})
@@ -516,10 +525,16 @@ async function seedTeamHabits(
 	// The install counts the next Friday from its own date, long past; the
 	// Fridays since then have run, so the next one is still to come.
 	const daysToFriday = (4 - clock.daysSinceMonday + 7) % 7 || 7;
+	const olsenWorkflows = db
+		.select({ id: workflows.id })
+		.from(workflows)
+		.where(eq(workflows.teamId, OLSEN_LABS_TEAM_ID));
 	await db
-		.update(workflows)
+		.update(workflowSteps)
 		.set({ nextRunAt: clock.at(-daysToFriday, "16:00") })
-		.where(and(eq(workflows.teamId, OLSEN_LABS_TEAM_ID), isNotNull(workflows.schedule)));
+		.where(
+			and(inArray(workflowSteps.workflowId, olsenWorkflows), isNotNull(workflowSteps.schedule)),
+		);
 
 	for (const edit of PLUGIN_EDITS) {
 		const contribution = view.contributions.find(

@@ -211,18 +211,18 @@ export {
 } from "./actions/user.js";
 export type {
 	AddWorkflowInput,
+	ChangeWorkflowInput,
 	EditWorkflowInput,
 	SearchWorkflowsInput,
-	Step,
+	StepInput,
 	StepWho,
 	WorkflowFilter,
+	WorkflowStepView,
 	WorkflowView,
 } from "./actions/workflow.js";
 export {
-	DEFAULT_REVIEW_ROUNDS,
 	editWorkflow,
-	StepSchema,
-	StepsSchema,
+	StepInputSchema,
 	StepWhoSchema,
 	searchWorkflows,
 	WORKFLOW_ACTIONS,

@@ -3,7 +3,7 @@ import { TASK_STATES } from "../types.js";
 import type { ActionDeclaration } from "./action.js";
 import { OBJECT_EVENTS } from "./user.js";
 
-/** Who does a step: a program (a fresh run), a named agent, or — on a review step only — a person. */
+/** Who a step's task is for: a program (a fresh run), a named agent, or a person. */
 export const StepWhoSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("program"), program: z.string().min(1) }).strict(),
 	z.object({ type: z.literal("agent"), agentId: z.string().min(1) }).strict(),
@@ -11,64 +11,42 @@ export const StepWhoSchema = z.discriminatedUnion("type", [
 ]);
 export type StepWho = z.infer<typeof StepWhoSchema>;
 
-/** A review step sends back to the work before it at most this many times, then asks a person. */
-export const DEFAULT_REVIEW_ROUNDS = 5;
-
 /**
- * One step. A work step's who works the task; a review step's who approves it (on to the next
- * step) or sends it back to the work before it.
- */
-export const StepSchema = z
-	.object({
-		who: StepWhoSchema,
-		review: z.boolean().optional(),
-		/** What the step's who is asked to do, in a line. */
-		does: z.string().min(1).max(500).optional(),
-		/** Review steps only: send-backs before a person decides. */
-		rounds: z.number().int().min(1).max(10).optional(),
-	})
-	.strict();
-export type Step = z.infer<typeof StepSchema>;
-
-/** The first step works; a person may only review; only a review step has rounds. */
-export const StepsSchema = z
-	.array(StepSchema)
-	.min(1)
-	.max(10)
-	.superRefine((steps, issue) => {
-		if (steps[0]?.review) issue.addIssue({ code: "custom", message: "The first step works." });
-		steps.forEach((step, i) => {
-			if (step.who.type === "person" && !step.review)
-				issue.addIssue({ code: "custom", message: "A person can only review.", path: [i] });
-			if (step.rounds !== undefined && !step.review)
-				issue.addIssue({ code: "custom", message: "Only a review step has rounds.", path: [i] });
-		});
-	});
-
-/**
- * Narrows a workflow to exactly the matching event state transition — only valid with
- * task.created or task.changed, and state must be one of the task lifecycle values.
+ * Narrows an event trigger. `objectId` limits it to one object; `state` to a task landing in that
+ * state; `step` to a task one step of the same workflow made — "step X became done, killed, …",
+ * the one event a workflow adds, for chaining and looping back.
  */
 export const WorkflowFilterSchema = z
 	.object({
 		objectId: z.string().min(1).optional(),
 		state: z.enum(TASK_STATES).optional(),
+		step: z.string().min(1).optional(),
 	})
 	.strict();
 export type WorkflowFilter = z.infer<typeof WorkflowFilterSchema>;
+
+/** A step as read: a routine — its trigger, its who, and its prompt. */
+export const WorkflowStepViewSchema = z.object({
+	id: z.string(),
+	who: StepWhoSchema,
+	/** No event and no schedule: it starts only by hand. */
+	event: z.enum(OBJECT_EVENTS).nullable(),
+	filter: WorkflowFilterSchema.nullable(),
+	schedule: z.string().nullable(),
+	nextRunAt: z.string().nullable(),
+	/** What the who is told, from the step's prompt document. Empty before one is written. */
+	prompt: z.string(),
+	/** The prompt document; null before one is written. */
+	documentId: z.string().nullable(),
+});
+export type WorkflowStepView = z.infer<typeof WorkflowStepViewSchema>;
 
 export const WorkflowViewSchema = z.object({
 	id: z.string(),
 	teamId: z.string(),
 	name: z.string(),
-	event: z.enum(OBJECT_EVENTS).nullable(),
-	filter: WorkflowFilterSchema.nullable(),
-	schedule: z.string().nullable(),
 	paused: z.boolean(),
-	nextRunAt: z.string().nullable(),
-	steps: z.array(StepSchema),
-	/** The prompt document id — the step's instruction. Null before one is written. */
-	documentId: z.string().nullable(),
+	steps: z.array(WorkflowStepViewSchema),
 });
 export type WorkflowView = z.infer<typeof WorkflowViewSchema>;
 
@@ -84,22 +62,34 @@ export type SearchWorkflowsInput = z.infer<typeof SearchWorkflowsInputSchema>;
 
 export const searchWorkflows: ActionDeclaration<SearchWorkflowsInput, WorkflowView[]> = {
 	name: "search_workflows",
-	sentence: "List workflows. No filter returns all; filter by ids, teams or the agent they run.",
+	sentence: "List workflows. No filter returns all; filter by ids, teams or an agent one does.",
 	input: SearchWorkflowsInputSchema,
 	output: z.array(WorkflowViewSchema),
 };
+
+/**
+ * A step as written. A known `id` keeps that step; a new `id` names a new step, so another step's
+ * `filter.step` can point at it in the same call; no `id` makes one up.
+ */
+export const StepInputSchema = z
+	.object({
+		id: z.string().min(1).optional(),
+		who: StepWhoSchema,
+		event: z.enum(OBJECT_EVENTS).optional(),
+		filter: WorkflowFilterSchema.optional(),
+		schedule: z.string().min(1).optional(),
+		/** What the who is told. Left out, a kept step keeps its prompt. */
+		prompt: z.string().optional(),
+	})
+	.strict();
+export type StepInput = z.infer<typeof StepInputSchema>;
 
 const AddWorkflowSchema = z
 	.object({
 		teamId: z.string().min(1),
 		name: z.string().min(1),
-		event: z.enum(OBJECT_EVENTS).optional(),
-		filter: WorkflowFilterSchema.optional(),
-		schedule: z.string().min(1).optional(),
-		/** The step's instruction text. Empty string makes an empty document. */
-		prompt: z.string().nullable().optional(),
 		paused: z.boolean().optional(),
-		steps: StepsSchema,
+		steps: z.array(StepInputSchema).min(1).max(20),
 	})
 	.strict();
 export type AddWorkflowInput = z.infer<typeof AddWorkflowSchema>;
@@ -108,20 +98,20 @@ const ChangeWorkflowSchema = z
 	.object({
 		id: z.string().min(1),
 		name: z.string().min(1).optional(),
-		event: z.enum(OBJECT_EVENTS).optional(),
-		filter: WorkflowFilterSchema.optional(),
-		schedule: z.string().min(1).optional(),
-		prompt: z.string().nullable().optional(),
 		paused: z.boolean().optional(),
-		steps: StepsSchema.optional(),
+		/** The whole list, in order: steps left out are removed. */
+		steps: z.array(StepInputSchema).min(1).max(20).optional(),
 	})
 	.strict();
+export type ChangeWorkflowInput = z.infer<typeof ChangeWorkflowSchema>;
 
 const EditWorkflowInputSchema = z
 	.object({
 		add: z.array(AddWorkflowSchema).optional(),
 		change: z.array(ChangeWorkflowSchema).optional(),
 		remove: z.array(z.string().min(1)).optional(),
+		/** Step ids to fire now, by hand. */
+		run: z.array(z.string().min(1)).optional(),
 	})
 	.strict();
 export type EditWorkflowInput = z.infer<typeof EditWorkflowInputSchema>;
@@ -129,7 +119,7 @@ export type EditWorkflowInput = z.infer<typeof EditWorkflowInputSchema>;
 export const editWorkflow: ActionDeclaration<EditWorkflowInput, WorkflowView[]> = {
 	name: "edit_workflow",
 	sentence:
-		"Create, update or remove workflows. Add needs teamId, name and steps; an event or a schedule starts it on its own, and edit_task's workflowId starts it on a task by hand.",
+		"Create, change, remove or run workflows. A workflow is a team's chain of steps; each step is a routine — a who, a prompt and a trigger (an event, a schedule, or none for by hand). Filter `step` chains steps: it fires when a task that step made changes (with `state`, when it lands there).",
 	input: EditWorkflowInputSchema,
 	output: z.array(WorkflowViewSchema),
 };

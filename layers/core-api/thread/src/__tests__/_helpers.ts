@@ -239,9 +239,7 @@ export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadAc
 		inbox: { tellAgent: vi.fn(async () => true) },
 		// @lore: no-op here; cross-module task-state effect is tested in layers/core-api/src/__tests__/
 		moveTaskToReview: async () => undefined,
-		withdrawReview: async () => undefined,
 		settleTaskAfterVerdict: async () => undefined,
-		agentMayDecide: async () => false,
 		...overrides,
 	};
 }

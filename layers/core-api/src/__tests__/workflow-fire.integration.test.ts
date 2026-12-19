@@ -4,7 +4,7 @@
  * only for its own team, only on the state it filters for, and never on its own task.
  */
 
-import { type HyperIdleDb, tasks, teams, users, userTeams } from "@hyperidle/db";
+import { type HyperIdleDb, messages, tasks, teams, users, userTeams } from "@hyperidle/db";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -13,6 +13,7 @@ import { describe, expect, test } from "../__testing__/test-fixtures.js";
 const NOW = new Date(Date.now() - 60_000).toISOString();
 const FOUNDER = "u-wf-founder";
 const AGENT = "u-wf-retro";
+const CHECKER = "u-wf-checker";
 
 async function act(
 	app: Hono,
@@ -82,10 +83,14 @@ describe("event workflow", () => {
 				{
 					teamId: "t-wf-a",
 					name: "Write the retro",
-					event: "task.changed",
-					filter: { state: "done" },
-					prompt: "Write down what we learned.",
-					steps: [{ who: { type: "agent", agentId: AGENT } }],
+					steps: [
+						{
+							who: { type: "agent", agentId: AGENT },
+							event: "task.changed",
+							filter: { state: "done" },
+							prompt: "Write down what we learned.",
+						},
+					],
 				},
 			],
 		});
@@ -119,10 +124,14 @@ describe("event workflow", () => {
 				{
 					teamId: "t-wf-a",
 					name: "Write the retro",
-					event: "task.changed",
-					filter: { state: "done" },
 					paused: true,
-					steps: [{ who: { type: "agent", agentId: AGENT } }],
+					steps: [
+						{
+							who: { type: "agent", agentId: AGENT },
+							event: "task.changed",
+							filter: { state: "done" },
+						},
+					],
 				},
 			],
 		});
@@ -132,7 +141,7 @@ describe("event workflow", () => {
 		expect(await workflowTasks(db)).toHaveLength(0);
 	});
 
-	test("search_workflows and a pause both name the workflow's prompt document", async ({
+	test("a step's prompt is its own document, read back on the step", async ({
 		db,
 		app,
 		asPerson,
@@ -144,23 +153,19 @@ describe("event workflow", () => {
 				{
 					teamId: "t-wf-a",
 					name: "Write the retro",
-					event: "task.changed",
-					prompt: "Write down what we learned.",
-					steps: [{ who: { type: "agent", agentId: AGENT } }],
+					steps: [
+						{ who: { type: "agent", agentId: AGENT }, prompt: "Write down what we learned." },
+					],
 				},
 			],
-		})) as unknown as { id: string; documentId: string }[];
-		const found = (await act(app, "search_workflows", { agentId: AGENT })) as unknown as {
-			documentId: string | null;
+		})) as unknown as { steps: { prompt: string; documentId: string | null }[] }[];
+		const [found] = (await act(app, "search_workflows", { agentId: AGENT })) as unknown as {
+			steps: { prompt: string; documentId: string | null }[];
 		}[];
-		const [paused] = (await act(app, "edit_workflow", {
-			change: [{ id: made?.id, paused: true }],
-		})) as unknown as { documentId: string | null }[];
-		expect(typeof made?.documentId).toBe("string");
-		expect([found.map((w) => w.documentId), paused?.documentId]).toEqual([
-			[made?.documentId],
-			made?.documentId,
+		expect(found?.steps.map((s) => [s.prompt, s.documentId])).toEqual([
+			["Write down what we learned.", made?.steps[0]?.documentId],
 		]);
+		expect(typeof made?.steps[0]?.documentId).toBe("string");
 	});
 
 	test("a thread.created workflow fires once for its team's new thread, never for its own task's", async ({
@@ -175,8 +180,7 @@ describe("event workflow", () => {
 				{
 					teamId: "t-wf-a",
 					name: "Write the retro",
-					event: "thread.created",
-					steps: [{ who: { type: "agent", agentId: AGENT } }],
+					steps: [{ who: { type: "agent", agentId: AGENT }, event: "thread.created" }],
 				},
 			],
 		});
@@ -198,8 +202,7 @@ describe("event workflow", () => {
 				{
 					teamId: "t-wf-a",
 					name: "Write the retro",
-					event: "thread.message",
-					steps: [{ who: { type: "agent", agentId: AGENT } }],
+					steps: [{ who: { type: "agent", agentId: AGENT }, event: "thread.message" }],
 				},
 			],
 		});
@@ -236,8 +239,7 @@ describe("event workflow", () => {
 				{
 					teamId: "t-wf-b",
 					name: "Write the retro",
-					event: "user.changed",
-					steps: [{ who: { type: "agent", agentId: AGENT } }],
+					steps: [{ who: { type: "agent", agentId: AGENT }, event: "user.changed" }],
 				},
 			],
 		});
@@ -249,5 +251,93 @@ describe("event workflow", () => {
 		await act(app, "edit_user", { id: FOUNDER, name: "Founder in both teams" });
 		await settle();
 		expect((await workflowTasks(db)).map((task) => task.teamId)).toEqual(["t-wf-b"]);
+	});
+
+	test("steps chain on each other's tasks: step 2 when step 1's task is done, back to step 1 when step 2's is stopped", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await db.insert(users).values({
+			id: CHECKER,
+			kind: "ai",
+			name: "Checker",
+			role: "member",
+			status: "active",
+			createdAt: NOW,
+		});
+		await db.insert(userTeams).values({ userId: CHECKER, teamId: "t-wf-a" });
+		await asPerson(FOUNDER);
+		const [wf] = (await act(app, "edit_workflow", {
+			add: [
+				{
+					teamId: "t-wf-a",
+					name: "Ship",
+					steps: [
+						{
+							id: "build",
+							who: { type: "agent", agentId: AGENT },
+							event: "task.changed",
+							filter: { step: "check", state: "killed" },
+						},
+						{
+							id: "check",
+							who: { type: "agent", agentId: CHECKER },
+							event: "task.changed",
+							filter: { step: "build", state: "done" },
+						},
+					],
+				},
+			],
+		})) as unknown as { id: string }[];
+		const chain = async () =>
+			(
+				await db
+					.select()
+					.from(tasks)
+					.where(eq(tasks.workflowId, wf?.id ?? ""))
+			).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+		await act(app, "edit_workflow", { run: ["build"] });
+		const [first] = await chain();
+		await act(app, "edit_task", { id: first?.id, state: "done" });
+		await settle();
+		const second = (await chain())[1];
+		await act(app, "edit_task", { id: second?.id, state: "killed" });
+		await settle();
+
+		expect((await chain()).map((x) => [x.workflowStepId, x.ownerAgentId, x.startedBy])).toEqual([
+			["build", AGENT, SYSTEM_ACTOR_ID],
+			["check", CHECKER, SYSTEM_ACTOR_ID],
+			["build", AGENT, SYSTEM_ACTOR_ID],
+		]);
+	});
+
+	test("a person's step makes a task with no agent and tells them in its conversation", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seed(db);
+		await asPerson(FOUNDER);
+		const [wf] = (await act(app, "edit_workflow", {
+			add: [
+				{ teamId: "t-wf-a", name: "Look", steps: [{ who: { type: "person", userId: FOUNDER } }] },
+			],
+		})) as unknown as { id: string; steps: { id: string }[] }[];
+		await act(app, "edit_workflow", { run: [wf?.steps[0]?.id ?? ""] });
+		const [made] = await db
+			.select()
+			.from(tasks)
+			.where(eq(tasks.workflowId, wf?.id ?? ""));
+		const said = await db
+			.select()
+			.from(messages)
+			.where(eq(messages.threadId, made?.threadId ?? ""));
+		expect([
+			made?.ownerAgentId,
+			said.map((m) => (JSON.parse(m.payload) as { text?: string }).text),
+		]).toEqual([null, ["@Founder this step is yours."]]);
 	});
 });

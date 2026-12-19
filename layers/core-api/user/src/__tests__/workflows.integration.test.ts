@@ -10,13 +10,13 @@ import {
 	teams,
 	users,
 	userTeams,
+	workflowSteps,
 	workflows,
 } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import type { DocumentRow, WorkflowView } from "@hyperidle/domain-model";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { EventBus } from "@hyperidle/event-bus";
-import { eq } from "drizzle-orm";
 import type { ActionContext } from "../action-types.js";
 import { registerFollowFire } from "../follow-fire.js";
 import { listInboxRows } from "../follows-store.js";
@@ -24,7 +24,7 @@ import { createWorkflowActions } from "../workflow-actions.js";
 import type { WorkflowClockDeps } from "../workflow-clock.js";
 import { tick } from "../workflow-clock.js";
 import type { WorkflowFireDeps } from "../workflow-fire.js";
-import { claimWorkflowRun } from "../workflows-store.js";
+import { claimStepRun } from "../workflows-store.js";
 import { NOW, runnerFor } from "./_helpers.js";
 
 const PAST = "2020-01-01T00:00:00.000Z";
@@ -101,85 +101,96 @@ function fakeSearchDocuments(
 	};
 }
 
+const NO_DOCS: WorkflowFireDeps["searchDocuments"] = async () => ({
+	ok: true as const,
+	data: [] as unknown as readonly DocumentRow[],
+});
+
+function workflowActions(): ReturnType<typeof runnerFor<unknown, WorkflowView[]>> {
+	const actions = createWorkflowActions({
+		editDocument: async () => ({ ok: false as const, problems: [{ code: "unused", message: "" }] }),
+		searchDocuments: NO_DOCS,
+		onPluginPartEdited: async () => undefined,
+		runStep: async () => ({ ok: true as const, data: undefined }),
+	});
+	return runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
+}
+
+async function seedScheduledStep(db: HyperIdleDb, id: string, teamId: string): Promise<void> {
+	await db
+		.insert(workflows)
+		.values({ id, teamId, name: "Nightly codex run", createdAt: NOW, updatedAt: NOW });
+	await db.insert(workflowSteps).values({
+		id,
+		workflowId: id,
+		position: 0,
+		who: JSON.stringify({ type: "program", program: "codex" }),
+		schedule: "0 0 * * *",
+		nextRunAt: PAST,
+		createdAt: NOW,
+		updatedAt: NOW,
+	});
+}
+
 // ---------------------------------------------------------------------------
-describe("workflow clock — fires task with prompt body and sourceDocumentId", () => {
-	test("tick picks up prompt doc and passes body + sourceDocumentId to editTask", async ({
+describe("workflow clock", () => {
+	test("a due step fires a task with its prompt and marks it as made by that step", async ({
 		db,
 	}) => {
 		await seedTeam(db, "t-clock");
-		await seedAgent(db, "agent-clock", "t-clock");
-
-		const wfId = "wf-clock";
-		await db.insert(workflows).values({
-			id: wfId,
-			teamId: "t-clock",
-			name: "Nightly codex run",
-			event: null,
-			filter: null,
-			schedule: "0 0 * * *",
-			paused: false,
-			nextRunAt: PAST, // in the past — due on next tick
-			steps: JSON.stringify([{ who: { type: "program", program: "codex" } }]),
-			createdAt: NOW,
-			updatedAt: NOW,
-		});
-
-		const docId = "doc-clock-prompt";
-		const promptBody = "Run the full test suite and report results.";
-
-		const captured: unknown[] = [];
-		const eventBus = new EventBus();
+		await seedScheduledStep(db, "wf-clock", "t-clock");
+		const captured: Record<string, unknown>[] = [];
 		const deps: WorkflowClockDeps = {
 			editTask: async (_ctx, input) => {
-				captured.push(input);
-				return { ok: true as const, data: { id: "task-clock-new" } };
+				captured.push(input as unknown as Record<string, unknown>);
+				return { ok: true as const, data: { task: { id: "task-clock-new" } } };
 			},
-			searchDocuments: fakeSearchDocuments({ [wfId]: { id: docId, body: promptBody } }),
+			searchDocuments: fakeSearchDocuments({
+				"wf-clock": { id: "doc-clock-prompt", body: "Run the full test suite." },
+			}),
+			askPerson: async () => undefined,
 		};
 
-		await tick(db, eventBus, deps);
+		await tick(db, new EventBus(), deps);
 
-		expect(captured).toHaveLength(1);
-		const input = captured[0] as Record<string, unknown>;
-		expect(input.sourceDocumentId).toBe(docId);
-		expect(typeof input.description).toBe("string");
-		expect((input.description as string).startsWith(promptBody)).toBe(true);
+		expect(
+			captured.map((c) => [c.sourceDocumentId, c.workflowId, c.workflowStepId, c.program]),
+		).toEqual([["doc-clock-prompt", "wf-clock", "wf-clock", "codex"]]);
+		expect(String(captured[0]?.description).startsWith("Run the full test suite.")).toBe(true);
+	});
+
+	test("only one clock claims a due run", async ({ db }) => {
+		await seedTeam(db, "t-claim");
+		await seedScheduledStep(db, "wf-claim", "t-claim");
+		const next = { nextRunAt: NOW, updatedAt: NOW };
+		const won = await Promise.all([
+			claimStepRun(db, "wf-claim", PAST, next),
+			claimStepRun(db, "wf-claim", PAST, next),
+		]);
+		expect(won.filter(Boolean)).toHaveLength(1);
 	});
 });
 
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-describe("edit_workflow — team boundary", () => {
+describe("edit_workflow", () => {
 	test("actor outside the workflow's team can neither change nor remove it", async ({ db }) => {
 		await seedTeam(db, "t-owner");
 		await seedTeam(db, "t-other");
 		await seedAgent(db, "agent-owner", "t-owner");
 		await seedAgent(db, "agent-other", "t-other");
 		await seedAgent(db, "agent-step", "t-owner");
-
-		const actions = createWorkflowActions({
-			editDocument: async () => ({
-				ok: false as const,
-				problems: [{ code: "unused", message: "" }],
-			}),
-			searchDocuments: async () => ({ ok: true as const, data: [] }),
-			onPluginPartEdited: async () => undefined,
-		});
-		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
+		const editWorkflow = workflowActions();
 
 		const created = await editWorkflow(ctxFor(db, "agent-owner"), {
 			add: [
 				{
 					teamId: "t-owner",
 					name: "Owner WF",
-					event: "task.created",
-					steps: [{ who: { type: "agent", agentId: "agent-step" } }],
+					steps: [{ who: { type: "agent", agentId: "agent-step" }, event: "task.created" }],
 				},
 			],
 		});
-		expect(created.ok).toBe(true);
-		if (!created.ok) return;
-		const wfId = created.data[0]?.id ?? "";
+		const wfId = created.ok ? (created.data[0]?.id ?? "") : "";
 
 		const codes = [];
 		for (const input of [{ change: [{ id: wfId, name: "Hijacked" }] }, { remove: [wfId] }]) {
@@ -190,131 +201,120 @@ describe("edit_workflow — team boundary", () => {
 		expect(await db.select().from(workflows)).toHaveLength(1);
 	});
 
-	test("actor inside the workflow's team can edit it", async ({ db }) => {
-		await seedTeam(db, "t-same");
-		await seedAgent(db, "agent-creator", "t-same");
-		await seedAgent(db, "agent-colleague", "t-same");
-		await seedAgent(db, "agent-runner", "t-same");
-
-		const actions = createWorkflowActions({
-			editDocument: async () => ({
-				ok: false as const,
-				problems: [{ code: "unused", message: "" }],
-			}),
-			searchDocuments: async () => ({ ok: true as const, data: [] }),
-			onPluginPartEdited: async () => undefined,
-		});
-		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
-
-		const created = await editWorkflow(ctxFor(db, "agent-creator"), {
-			add: [
+	test.for([
+		[
+			"an event and a schedule at once",
+			[
 				{
-					teamId: "t-same",
-					name: "Team WF",
+					who: { type: "program", program: "claude" },
 					event: "task.created",
-					steps: [{ who: { type: "agent", agentId: "agent-runner" } }],
+					schedule: "0 9 * * *",
 				},
 			],
+			"trigger_exclusive",
+		],
+		[
+			"a state filter on a document event",
+			[
+				{
+					who: { type: "program", program: "claude" },
+					event: "document.changed",
+					filter: { state: "done" },
+				},
+			],
+			"invalid_filter",
+		],
+		[
+			"a step filter on another event than task.changed",
+			[
+				{ id: "s1", who: { type: "program", program: "claude" } },
+				{
+					who: { type: "program", program: "codex" },
+					event: "task.created",
+					filter: { step: "s1" },
+				},
+			],
+			"invalid_filter",
+		],
+		[
+			"a step filter naming no step of the workflow",
+			[
+				{
+					who: { type: "program", program: "claude" },
+					event: "task.changed",
+					filter: { step: "elsewhere" },
+				},
+			],
+			"invalid_filter",
+		],
+		["a person who is an agent", [{ who: { type: "person", userId: "agent-v" } }], "not_a_person"],
+		["an unknown program", [{ who: { type: "program", program: "nope" } }], "unknown_program"],
+	] as const)("refuses a step with %s", async ([, steps, code], { db }) => {
+		await seedTeam(db, "t-v");
+		await seedAgent(db, "agent-v", "t-v");
+		const result = await workflowActions()(ctxFor(db, "agent-v"), {
+			add: [{ teamId: "t-v", name: "Bad", steps }],
 		});
-		expect(created.ok).toBe(true);
-		if (!created.ok) return;
-		const wfId = created.data[0]?.id ?? "";
-
-		const result = await editWorkflow(ctxFor(db, "agent-colleague"), {
-			change: [{ id: wfId, name: "Renamed by colleague" }],
-		});
-		expect(result.ok).toBe(true);
-		if (!result.ok) return;
-		expect(result.data[0]?.name).toBe("Renamed by colleague");
+		expect(result.ok ? null : result.problems[0]?.code).toBe(code);
+		expect(await db.select().from(workflows)).toHaveLength(0);
 	});
-});
 
-// ---------------------------------------------------------------------------
-describe("edit_workflow — filter with objectId and state together", () => {
-	test("accepts both objectId and state in a single filter", async ({ db }) => {
-		await seedTeam(db, "t-filter");
-		await seedAgent(db, "agent-filter", "t-filter");
-		await seedAgent(db, "agent-filter-step", "t-filter");
-
-		const actions = createWorkflowActions({
-			editDocument: async () => ({
-				ok: false as const,
-				problems: [{ code: "unused", message: "" }],
-			}),
-			searchDocuments: async () => ({ ok: true as const, data: [] }),
-			onPluginPartEdited: async () => undefined,
-		});
-		const editWorkflow = runnerFor<unknown, WorkflowView[]>(actions, "edit_workflow");
-
-		const result = await editWorkflow(ctxFor(db, "agent-filter"), {
+	test("a step chained to an earlier one by its new id, and steps kept, added and removed by id", async ({
+		db,
+	}) => {
+		await seedTeam(db, "t-chain");
+		await seedPerson(db, "finn", "t-chain");
+		const editWorkflow = workflowActions();
+		const made = await editWorkflow(ctxFor(db, "finn"), {
 			add: [
 				{
-					teamId: "t-filter",
-					name: "Done-filter WF",
-					event: "task.changed",
-					filter: { objectId: "task-x", state: "done" },
-					steps: [{ who: { type: "agent", agentId: "agent-filter-step" } }],
+					teamId: "t-chain",
+					name: "Ship",
+					steps: [
+						{ id: "build", who: { type: "program", program: "claude" } },
+						{
+							id: "check",
+							who: { type: "program", program: "codex" },
+							event: "task.changed",
+							filter: { step: "build", state: "done" },
+						},
+					],
 				},
 			],
 		});
-		expect(result.ok).toBe(true);
-		if (!result.ok) return;
-		const wf = result.data[0];
-		expect(wf?.filter).toEqual({ objectId: "task-x", state: "done" });
-
-		// A new event its kept state filter can never match is refused, not silently stranded.
-		const moved = await editWorkflow(ctxFor(db, "agent-filter"), {
-			change: [{ id: wf?.id, event: "document.changed" }],
+		const wf = made.ok ? made.data[0] : undefined;
+		const changed = await editWorkflow(ctxFor(db, "finn"), {
+			change: [
+				{
+					id: wf?.id,
+					steps: [
+						{ id: "build", who: { type: "program", program: "claude" } },
+						{
+							id: "look",
+							who: { type: "person", userId: "finn" },
+							event: "task.changed",
+							filter: { step: "build", state: "done" },
+						},
+					],
+				},
+			],
 		});
-		expect(moved.ok ? null : moved.problems[0]?.code).toBe("invalid_filter");
-
-		const scheduled = await editWorkflow(ctxFor(db, "agent-filter"), {
-			change: [{ id: wf?.id, schedule: "0 9 * * *" }],
-		});
-		expect(scheduled.ok ? scheduled.data[0]?.filter : scheduled.problems).toBeNull();
-
-		const invalid = await editWorkflow(ctxFor(db, "agent-filter"), {
-			change: [{ id: wf?.id, event: "task.changed", schedule: "0 9 * * *" }],
-		});
-		expect(invalid.ok ? null : invalid.problems[0]?.code).toBe("trigger_exclusive");
-
-		// Back to an event with a state filter, then clearing that filter in the same change
-		// as a new event is how to move it to an event the filter could not match.
-		await editWorkflow(ctxFor(db, "agent-filter"), {
-			change: [{ id: wf?.id, event: "task.changed", filter: { state: "done" } }],
-		});
-		const cleared = await editWorkflow(ctxFor(db, "agent-filter"), {
-			change: [{ id: wf?.id, event: "document.changed", filter: null }],
-		});
-		expect(
-			cleared.ok ? [cleared.data[0]?.event, cleared.data[0]?.filter] : cleared.problems,
-		).toEqual(["document.changed", null]);
-	});
-});
-
-// ---------------------------------------------------------------------------
-describe("workflow clock — one firing per due run", () => {
-	test("only one clock claims a due run, and neither can claim a paused run", async ({ db }) => {
-		await seedTeam(db, "t-claim");
-		await db.insert(workflows).values({
-			id: "wf-claim",
-			teamId: "t-claim",
-			name: "Daily",
-			schedule: "0 9 * * *",
-			nextRunAt: PAST,
-			steps: "[]",
-			createdAt: PAST,
-			updatedAt: PAST,
-		});
-		const next = { nextRunAt: NOW, updatedAt: NOW };
-		const won = await Promise.all([
-			claimWorkflowRun(db, "wf-claim", PAST, next),
-			claimWorkflowRun(db, "wf-claim", PAST, next),
+		const after = changed.ok ? changed.data[0]?.steps : [];
+		expect([
+			wf?.steps.map((s) => [s.id, s.filter?.step ?? null]),
+			after?.map((s) => [s.id, s.who.type]),
+			(await db.select().from(workflowSteps)).map((s) => s.id).sort(),
+		]).toEqual([
+			[
+				["build", null],
+				["check", "build"],
+			],
+			[
+				["build", "program"],
+				["look", "person"],
+			],
+			["build", "look"],
 		]);
-		expect(won.filter(Boolean)).toHaveLength(1);
-
-		await db.update(workflows).set({ paused: true }).where(eq(workflows.id, "wf-claim"));
-		expect(await claimWorkflowRun(db, "wf-claim", NOW, { ...next, nextRunAt: null })).toBe(false);
 	});
 });
 

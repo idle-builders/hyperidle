@@ -12,7 +12,15 @@
 import { cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { documents, type HyperIdleDb, teams, users, userTeams, workflows } from "@hyperidle/db";
+import {
+	documents,
+	type HyperIdleDb,
+	teams,
+	users,
+	userTeams,
+	workflowSteps,
+	workflows,
+} from "@hyperidle/db";
 import type { DocumentRow } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
 import { agentItemId, skillItemId, workflowItemId } from "@hyperidle/settings";
@@ -160,9 +168,12 @@ describe("document-management plugin install", () => {
 		const decayId = workflowItemId(PLUGIN_ID, "document-decay", "team", T);
 		const promotionId = workflowItemId(PLUGIN_ID, "document-triage", "team", T);
 		const retroId = workflowItemId(PLUGIN_ID, "post-task-retro", "team", T);
-		const [decay] = await db.select().from(workflows).where(eq(workflows.id, decayId));
-		const [promotion] = await db.select().from(workflows).where(eq(workflows.id, promotionId));
-		const [retro] = await db.select().from(workflows).where(eq(workflows.id, retroId));
+		const [decay] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, decayId));
+		const [promotion] = await db
+			.select()
+			.from(workflowSteps)
+			.where(eq(workflowSteps.id, promotionId));
+		const [retro] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, retroId));
 
 		expect(decay?.schedule).toBe("0 3 * * 0");
 		expect(promotion?.schedule).toBe("0 4 * * 0");
@@ -179,19 +190,19 @@ describe("document-management plugin install", () => {
 
 		// An upgraded row that lost the plugin's trigger (an older install, no filter) gets it back
 		// on reinstall, because nobody edited it.
-		await db.update(workflows).set({ filter: null }).where(eq(workflows.id, retroId));
+		await db.update(workflowSteps).set({ filter: null }).where(eq(workflowSteps.id, retroId));
 		const due = "2020-01-05T03:00:00.000Z";
-		await db.update(workflows).set({ nextRunAt: due }).where(eq(workflows.id, decayId));
+		await db.update(workflowSteps).set({ nextRunAt: due }).where(eq(workflowSteps.id, decayId));
 
 		// Second install (reinstall) — same rows, and the plugin's trigger again.
 		await installKmPlugin(db, app, () => asPerson("u-founder"));
-		const [retroAfter] = await db.select().from(workflows).where(eq(workflows.id, retroId));
+		const [retroAfter] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, retroId));
 		expect(retroAfter?.filter).toBe(JSON.stringify({ state: "done" }));
 		const agentsAfter = await db.select().from(users).where(eq(users.id, agentId));
 		const workflowsAfter = await db
 			.select()
-			.from(workflows)
-			.where(inArray(workflows.id, [decayId, promotionId, retroId]));
+			.from(workflowSteps)
+			.where(inArray(workflowSteps.id, [decayId, promotionId, retroId]));
 		expect(agentsAfter).toHaveLength(1);
 		expect(workflowsAfter).toHaveLength(3);
 		expect(workflowsAfter.find((row) => row.id === decayId)?.nextRunAt).toBe(due);

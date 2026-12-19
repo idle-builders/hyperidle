@@ -1,4 +1,10 @@
-import type { Task, ThreadListRow, UserRow, WorkflowView } from "@hyperidle/domain-model";
+import type {
+	Task,
+	ThreadListRow,
+	UserRow,
+	WorkflowStepView,
+	WorkflowView,
+} from "@hyperidle/domain-model";
 import { describe, expect, it } from "vitest";
 import {
 	agentAssignmentLine,
@@ -18,6 +24,7 @@ import {
 	startRowsForAgent,
 	viewerMayTake,
 	waitingJobs,
+	workflowWhen,
 } from "./people-page";
 
 const NOW = Date.parse("2026-10-21T12:00:00.000Z");
@@ -70,9 +77,7 @@ const task = (id: string, t: Partial<Task> = {}): Task => ({
 	paused: null,
 	startedBy: null,
 	workflowId: null,
-	workflowStep: null,
-	workflowRound: 0,
-	reviewMessageId: null,
+	workflowStepId: null,
 	archivedAt: null,
 	need: null,
 	...t,
@@ -375,29 +380,40 @@ describe("reportProblemUrl", () => {
 	});
 });
 
-const wf = (id: string, w: Partial<WorkflowView> = {}): WorkflowView => ({
+const wf = (
+	id: string,
+	step: Partial<WorkflowStepView> = {},
+	w: Partial<WorkflowView> = {},
+): WorkflowView => ({
 	id,
 	teamId: "t-product",
 	name: id,
-	event: null,
-	filter: null,
-	schedule: null,
 	paused: false,
-	nextRunAt: null,
-	steps: [{ who: { type: "agent", agentId: "growth" } }],
-	documentId: null,
+	steps: [
+		{
+			id: `${id}-1`,
+			who: { type: "agent", agentId: "growth" },
+			event: null,
+			filter: null,
+			schedule: null,
+			nextRunAt: null,
+			prompt: "",
+			documentId: null,
+			...step,
+		},
+	],
 	...w,
 });
 
 describe("startRowsForAgent", () => {
-	it("always leads with the two fixed rows, then the agent's workflows", () => {
-		const rows = startRowsForAgent("Growth", [
-			wf("weekly-themes", { schedule: "0 7 * * 1", name: "Support themes, weekly" }),
-			wf("task-done", {
-				event: "task.changed",
-				filter: { state: "done" },
-				name: "Post-task retro",
-			}),
+	it("always leads with the two fixed rows, then the steps the agent does", () => {
+		const rows = startRowsForAgent("Growth", "growth", [
+			wf("weekly-themes", { schedule: "0 7 * * 1" }, { name: "Support themes, weekly" }),
+			wf(
+				"task-done",
+				{ event: "task.changed", filter: { state: "done" } },
+				{ name: "Post-task retro" },
+			),
 		]);
 		expect(rows[0]).toMatchObject({ what: "Someone mentions @Growth", fixed: true });
 		expect(rows[1]).toMatchObject({ what: "A task is handed to it", fixed: true });
@@ -410,14 +426,47 @@ describe("startRowsForAgent", () => {
 	});
 
 	it("fixed rows are always present even with no workflows", () => {
-		const rows = startRowsForAgent("Builder", []);
+		const rows = startRowsForAgent("Builder", "builder", []);
 		expect(rows).toHaveLength(2);
 		expect(rows.every((r) => r.fixed)).toBe(true);
 	});
 
 	it("paused flag is carried from the workflow", () => {
-		const rows = startRowsForAgent("Growth", [wf("wf-1", { paused: true })]);
+		const rows = startRowsForAgent("Growth", "growth", [wf("wf-1", {}, { paused: true })]);
 		expect(rows[2]?.paused).toBe(true);
+	});
+});
+
+describe("workflowWhen", () => {
+	const steps = [{ id: "s1" }, { id: "s2" }];
+	it.each([
+		["a schedule", { event: null, filter: null, schedule: "0 9 * * 1" }, "Every Monday at 09:00"],
+		["by hand", { event: null, filter: null, schedule: null }, ""],
+		[
+			"an earlier step landing in a state",
+			{
+				event: "task.changed" as const,
+				filter: { step: "s1", state: "done" as const },
+				schedule: null,
+			},
+			"Step 1 is done",
+		],
+		[
+			"a later step being stopped",
+			{
+				event: "task.changed" as const,
+				filter: { step: "s2", state: "killed" as const },
+				schedule: null,
+			},
+			"Step 2 is stopped",
+		],
+		[
+			"any change to a step's task",
+			{ event: "task.changed" as const, filter: { step: "s2" }, schedule: null },
+			"Step 2 changes",
+		],
+	])("says when a step starts: %s", (_, step, words) => {
+		expect(workflowWhen(step, steps)).toBe(words);
 	});
 });
 
@@ -425,24 +474,30 @@ describe("nextRunFromWorkflows", () => {
 	const SOON = new Date(Date.now() + 60_000).toISOString();
 	const LATER = new Date(Date.now() + 3_600_000).toISOString();
 
-	it("returns null when there are no scheduled workflows", () => {
-		expect(nextRunFromWorkflows([])).toBeNull();
-		expect(nextRunFromWorkflows([wf("event-only", { event: "task.changed" })])).toBeNull();
+	it("returns null when there are no scheduled steps", () => {
+		expect(nextRunFromWorkflows([], "growth")).toBeNull();
+		expect(
+			nextRunFromWorkflows([wf("event-only", { event: "task.changed" })], "growth"),
+		).toBeNull();
 	});
 
 	it("returns null for a paused scheduled workflow", () => {
 		expect(
-			nextRunFromWorkflows([
-				wf("paused", { schedule: "0 7 * * 1", nextRunAt: SOON, paused: true }),
-			]),
+			nextRunFromWorkflows(
+				[wf("paused", { schedule: "0 7 * * 1", nextRunAt: SOON }, { paused: true })],
+				"growth",
+			),
 		).toBeNull();
 	});
 
-	it("picks the soonest non-paused scheduled workflow", () => {
-		const result = nextRunFromWorkflows([
-			wf("later", { schedule: "0 7 * * 1", name: "Weekly review", nextRunAt: LATER }),
-			wf("soon", { schedule: "0 8 * * *", name: "Daily check", nextRunAt: SOON }),
-		]);
+	it("picks the soonest non-paused scheduled step", () => {
+		const result = nextRunFromWorkflows(
+			[
+				wf("later", { schedule: "0 7 * * 1", nextRunAt: LATER }, { name: "Weekly review" }),
+				wf("soon", { schedule: "0 8 * * *", nextRunAt: SOON }, { name: "Daily check" }),
+			],
+			"growth",
+		);
 		expect(result?.title).toBe("Daily check");
 		expect(result?.when).toMatch(/^in \d+ minute/);
 	});

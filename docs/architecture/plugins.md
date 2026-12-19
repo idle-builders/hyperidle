@@ -17,7 +17,7 @@ Contributed row ids hash the manifest name and the scope, so every install's row
 | Kind | Becomes | Declared as |
 |---|---|---|
 | **Agent** | a `users` row, plus its identity | `agents[]` in the manifest, with an optional `identity` file |
-| **Workflow** | a `workflows` row, plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
+| **Workflow** | a one-step workflow (a routine), plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
 | **Skill** | a `documents` row with `slot = 'skill'` | a `skills/<name>/SKILL.md` file in the plugin |
 | **MCP server** | nothing stored — read from the install folder's `mcp.json` each time a session starts | `mcp.json` |
 

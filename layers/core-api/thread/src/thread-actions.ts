@@ -42,7 +42,6 @@ import {
 	type SendMessageInput,
 	type SendMessageOutput,
 	type SessionResumeReply,
-	SYSTEM_ACTOR_ID,
 	searchThreads as searchThreadsDeclaration,
 	sendMessage as sendMessageDeclaration,
 	sendMessageInvariants,
@@ -120,15 +119,8 @@ export interface ThreadActionsDeps {
 	readonly inbox: {
 		tellAgent(db: HyperIdleDb, tell: AgentInboxTell): Promise<boolean>;
 	};
-	/** Move a task to `review` after a review card is filed for it, once the message is committed; `reviewId` is the card's message id. */
-	readonly moveTaskToReview: (
-		taskId: string,
-		reviewId: string,
-		threadId: string,
-		ctx: ActionContext,
-	) => Promise<void>;
-	/** A card turned back into a plain message: its task, if it waited on it, goes back to work. */
-	readonly withdrawReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>;
+	/** Move a task to `review` state after a review card is filed for it. Called after the message is committed. */
+	readonly moveTaskToReview: (taskId: string, ctx: ActionContext) => Promise<void>;
 	/** Settle the task a review belongs to once a person has decided it: approve closes it, reject sends it back to work. */
 	readonly settleTaskAfterVerdict: (
 		taskId: string,
@@ -136,12 +128,7 @@ export interface ThreadActionsDeps {
 		/** True when the verdict resumes the agent that asked: it then carries the task on and closes it itself. */
 		agentResumes: boolean,
 		ctx: ActionContext,
-		reviewSenderId: string,
-		/** The card decided: only the one the task waits on moves it. */
-		reviewId: string,
 	) => Promise<void>;
-	/** Whether an agent may give this task's verdict: a workflow put an agent or program on its review. */
-	readonly agentMayDecide: (taskId: string, ctx: ActionContext) => Promise<boolean>;
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 }
 
@@ -1090,15 +1077,6 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					problems: [{ code: "not_your_message", message: "Only the author can edit a message." }],
 				};
 			}
-			// An edited card keeps the task it was filed for.
-			const keptTaskId =
-				existingMessageRow.type === "review"
-					? (JSON.parse(existingMessageRow.payload) as { taskId?: unknown }).taskId
-					: undefined;
-			if (body.type === "review" && reviewTaskId === null && typeof keptTaskId === "string") {
-				reviewTaskId = keptTaskId;
-				body.payload = { ...body.payload, taskId: keptTaskId };
-			}
 		}
 
 		if (input.review?.producedItemId !== undefined && ctx.caller?.taskId) {
@@ -1160,15 +1138,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			}
 			if (input.verdict !== undefined) {
 				const sender = await deps.users.getUserById(ctx.db, ctx.actor);
-				const reviewedTaskId =
-					resolvesMessageRow.type === "review"
-						? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
-						: undefined;
-				const agentDecides =
-					sender?.kind === "ai" &&
-					typeof reviewedTaskId === "string" &&
-					(await deps.agentMayDecide(reviewedTaskId, ctx));
-				if (sender?.kind !== "human" && !agentDecides) {
+				if (sender?.kind !== "human") {
 					return {
 						ok: false,
 						problems: [{ code: "verdict_not_human", message: "Only a human may give a verdict." }],
@@ -1329,12 +1299,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 								: undefined;
 						for (const { ref, program, discipline } of programMentions) {
 							for (const member of existingMembers) {
-								// HyperIdle's own ask for a review replaces only an earlier reviewer, never the run it reviews.
 								if (
 									member.run &&
 									member.program === program &&
-									(ctx.actor !== SYSTEM_ACTOR_ID ||
-										(member.discipline ?? null) === (discipline ?? null)) &&
 									member.ownerUserId === ownerId &&
 									member.status === "active"
 								) {
@@ -1540,21 +1507,8 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		// the create (if any) and the resolve/reopen (if any).
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 
-		// A new card (or a message turned into one) is what its task waits on; editing a card leaves that as it is.
-		if (
-			body.type === "review" &&
-			reviewTaskId !== null &&
-			existingMessageRow?.type !== "review" &&
-			existingMessageRow?.resolvedAt == null
-		) {
-			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
-		}
-		if (existingMessageRow?.type === "review" && body.type !== "review") {
-			const withdrawnTaskId = (JSON.parse(existingMessageRow.payload) as { taskId?: unknown })
-				.taskId;
-			if (typeof withdrawnTaskId === "string") {
-				await deps.withdrawReview(withdrawnTaskId, existingMessageRow.id, ctx);
-			}
+		if (body.type === "review" && reviewTaskId !== null) {
+			await deps.moveTaskToReview(reviewTaskId, ctx);
 		}
 
 		// Every agent this message is for gets it in its inbox; its runner hands it to a live run in
@@ -1584,14 +1538,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			const taskId =
 				(JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId ?? null;
 			if (typeof taskId === "string" && (decision === "approve" || decision === "reject")) {
-				await deps.settleTaskAfterVerdict(
-					taskId,
-					decision,
-					resumed !== null,
-					ctx,
-					resolvesMessageRow.senderId,
-					resolvesMessageRow.id,
-				);
+				await deps.settleTaskAfterVerdict(taskId, decision, resumed !== null, ctx);
 			}
 		}
 

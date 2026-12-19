@@ -28,6 +28,7 @@ export {
 	type NewThread,
 	type NewUser,
 	type NewWorkflow,
+	type NewWorkflowStep,
 	orgEdges,
 	type PluginRow,
 	pluginContributions,
@@ -43,6 +44,8 @@ export {
 	users,
 	userTeams,
 	type Workflow,
+	type WorkflowStepRow,
+	workflowSteps,
 	workflows,
 } from "./schema.js";
 export type { WriteExecutor } from "./write-executor.js";
