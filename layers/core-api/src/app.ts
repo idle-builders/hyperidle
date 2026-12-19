@@ -14,7 +14,7 @@ import {
 import { Hono } from "hono";
 import type { Action, ActionContext } from "./actions/action.js";
 import { createActionsRouter } from "./actions/actions-router.js";
-import { buildCoreActions, runnerFor } from "./actions/compose.js";
+import { askPersonFor, buildCoreActions, runnerFor } from "./actions/compose.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { authHealth } from "./routes/health.js";
 import { createSearchRoutes } from "./routes/search.js";
@@ -185,20 +185,31 @@ function registerWorkflowServices(
 		// @lore: {ids?, threadId?} is a structural subtype of both SearchTasksReachFn ({ids required}) and SearchTasksFireFn ({ids?, threadId?})
 		readonly searchTasksRun: (
 			ctx: import("./actions/action.js").ActionContext,
-			input: { readonly ids?: readonly string[]; readonly threadId?: string },
+			input: {
+				readonly ids?: readonly string[];
+				readonly threadId?: string;
+				readonly ownerAgentId?: string;
+			},
 		) => Promise<
 			import("@hyperidle/domain-model").ActionResult<
 				readonly {
 					readonly id: string;
 					readonly teamId: string;
 					readonly ownerAgentId: string | null;
+					readonly state: string;
+					readonly createdAt: string;
+					readonly updatedAt: string;
 					readonly startedBy: string | null;
+					readonly workflowStepId: string | null;
+					readonly workflowId: string | null;
+					readonly threadId: string;
 				}[]
 			>
 		>;
 		readonly searchThreadsRun: import("@hyperidle/user").SearchThreadsReachFn;
 		readonly searchDocumentsRun: import("./actions/action.js").SearchDocumentsRunFn;
 		readonly editTaskRun: import("@hyperidle/user").WorkflowFireDeps["editTask"];
+		readonly askPerson: import("@hyperidle/user").WorkflowFireDeps["askPerson"];
 	},
 ): Array<() => void> {
 	const wsPush = options.wsHub
@@ -217,11 +228,13 @@ function registerWorkflowServices(
 		searchTasks: runners.searchTasksRun,
 		searchThreads: runners.searchThreadsRun,
 		searchDocuments: runners.searchDocumentsRun,
+		askPerson: runners.askPerson,
 	});
 	// The schedule half — started and stopped alongside the fire mechanism.
 	const workflowClock = startWorkflowClock(db, eventBus, {
 		editTask: runners.editTaskRun,
 		searchDocuments: runners.searchDocumentsRun,
+		askPerson: runners.askPerson,
 	});
 	return [
 		unsubFollowFire,
@@ -297,12 +310,22 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		// follower's reach must never count as a read). `runnerFor` throws
 		// its own "no such action" error, so this adds no branch here.
 		const searchTasksRun = runnerFor<
-			{ readonly ids?: readonly string[]; readonly threadId?: string },
+			{
+				readonly ids?: readonly string[];
+				readonly threadId?: string;
+				readonly ownerAgentId?: string;
+			},
 			readonly {
 				readonly id: string;
 				readonly teamId: string;
 				readonly ownerAgentId: string | null;
+				readonly state: string;
+				readonly createdAt: string;
+				readonly updatedAt: string;
 				readonly startedBy: string | null;
+				readonly workflowStepId: string | null;
+				readonly workflowId: string | null;
+				readonly threadId: string;
 			}[]
 		>(actions, "search_tasks");
 		const searchThreadsRun = runnerFor<
@@ -359,6 +382,7 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 				searchThreadsRun,
 				searchDocumentsRun,
 				editTaskRun: editTask as import("@hyperidle/user").WorkflowFireDeps["editTask"],
+				askPerson: askPersonFor(searchTasksRun, sendMessage),
 			}),
 		);
 

@@ -1,66 +1,118 @@
 /**
- * Workflows — the single owner of `workflows` row reads and writes.
- * A workflow is one row per `team · (event|schedule) · filter? · steps · paused`.
+ * Workflows — the single owner of `workflows` and `workflow_steps` reads and writes.
+ * A workflow is a team's named chain of steps; each step row is a routine with its own trigger.
  */
-import { type HyperIdleDb, type NewWorkflow, workflows } from "@hyperidle/db";
-import { and, eq, inArray, isNotNull, lte } from "drizzle-orm";
+import {
+	type HyperIdleDb,
+	type NewWorkflow,
+	type NewWorkflowStep,
+	type Workflow,
+	type WorkflowStepRow,
+	type WriteExecutor,
+	workflowSteps,
+	workflows,
+} from "@hyperidle/db";
+import { and, asc, eq, inArray, isNotNull, lte } from "drizzle-orm";
 
-export type NewWorkflowRow = NewWorkflow;
+export type { NewWorkflow, NewWorkflowStep, Workflow, WorkflowStepRow };
 
 export interface WorkflowsFilter {
 	readonly ids?: readonly string[];
-	readonly teamId?: string;
 	/** Filter by any of these team ids — union across teams. */
 	readonly teamIds?: readonly string[];
-	/** Filter to workflows whose only step names this agent. Applied in-memory (steps is JSON). */
-	readonly agentId?: string;
 	readonly paused?: boolean;
 }
 
-export async function listWorkflows(
-	db: HyperIdleDb,
-	filter: WorkflowsFilter = {},
-): Promise<Array<typeof workflows.$inferSelect>> {
+export function listWorkflows(db: HyperIdleDb, filter: WorkflowsFilter = {}): Promise<Workflow[]> {
 	if (filter.ids !== undefined && filter.ids.length === 0) return Promise.resolve([]);
 	const preds = [];
 	if (filter.ids !== undefined) preds.push(inArray(workflows.id, Array.from(filter.ids)));
-	if (filter.teamId !== undefined) preds.push(eq(workflows.teamId, filter.teamId));
 	if (filter.teamIds !== undefined && filter.teamIds.length > 0) {
 		preds.push(inArray(workflows.teamId, Array.from(filter.teamIds)));
 	}
 	if (filter.paused !== undefined) preds.push(eq(workflows.paused, filter.paused));
-	const rows = await db
+	return db
 		.select()
 		.from(workflows)
 		.where(preds.length > 0 ? and(...preds) : undefined);
-	if (!filter.agentId) return rows;
-	// @lore: agentId is inside JSON steps — filter in-memory rather than a JSON SQL expression
-	const agentId = filter.agentId;
-	return rows.filter((row) => {
-		try {
-			const steps = JSON.parse(row.steps) as Array<{
-				who: { type: string; agentId?: string };
-			}>;
-			return steps.some((step) => step.who.type === "agent" && step.who.agentId === agentId);
-		} catch {
-			return false;
-		}
-	});
 }
 
-export async function getWorkflow(
-	db: HyperIdleDb,
-	id: string,
-): Promise<typeof workflows.$inferSelect | undefined> {
+export async function getWorkflow(db: HyperIdleDb, id: string): Promise<Workflow | undefined> {
 	const [row] = await db.select().from(workflows).where(eq(workflows.id, id)).limit(1);
 	return row;
 }
 
+/** These workflows' steps, in order. */
+export function listSteps(
+	db: WriteExecutor,
+	workflowIds: readonly string[],
+): Promise<WorkflowStepRow[]> {
+	if (workflowIds.length === 0) return Promise.resolve([]);
+	return db
+		.select()
+		.from(workflowSteps)
+		.where(inArray(workflowSteps.workflowId, Array.from(workflowIds)))
+		.orderBy(asc(workflowSteps.workflowId), asc(workflowSteps.position));
+}
+
+export async function getStep(db: HyperIdleDb, id: string): Promise<WorkflowStepRow | undefined> {
+	const [row] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, id)).limit(1);
+	return row;
+}
+
+/** Steps of live workflows that listen for this event. */
+export function listLiveStepsOn(
+	db: HyperIdleDb,
+	event: string,
+): Promise<Array<{ step: WorkflowStepRow; workflow: Workflow }>> {
+	return db
+		.select({ step: workflowSteps, workflow: workflows })
+		.from(workflowSteps)
+		.innerJoin(workflows, eq(workflows.id, workflowSteps.workflowId))
+		.where(and(eq(workflowSteps.event, event), eq(workflows.paused, false)));
+}
+
+/** Steps of live workflows whose schedule is due at `now`. */
+export function listDueSteps(
+	db: HyperIdleDb,
+	now: string,
+): Promise<Array<{ step: WorkflowStepRow; workflow: Workflow }>> {
+	return db
+		.select({ step: workflowSteps, workflow: workflows })
+		.from(workflowSteps)
+		.innerJoin(workflows, eq(workflows.id, workflowSteps.workflowId))
+		.where(
+			and(
+				eq(workflows.paused, false),
+				isNotNull(workflowSteps.nextRunAt),
+				lte(workflowSteps.nextRunAt, now),
+			),
+		);
+}
+
+/**
+ * Move a due schedule to its next run, only if it still stands at `dueAt`.
+ * True for the one caller that moved it — that caller fires, any other does not.
+ */
+export async function claimStepRun(
+	db: HyperIdleDb,
+	id: string,
+	dueAt: string,
+	patch: { readonly nextRunAt: string | null; readonly updatedAt: string },
+): Promise<boolean> {
+	const moved = await db
+		.update(workflowSteps)
+		.set(patch)
+		.where(and(eq(workflowSteps.id, id), eq(workflowSteps.nextRunAt, dueAt)))
+		.returning({ id: workflowSteps.id });
+	return moved.length > 0;
+}
+
 export async function insertWorkflow(
 	db: HyperIdleDb,
-	values: NewWorkflowRow,
+	values: NewWorkflow,
 	opts?: { readonly onConflictDoNothing?: boolean },
-): Promise<typeof workflows.$inferSelect | undefined> {
+): Promise<Workflow | undefined> {
 	const [row] = opts?.onConflictDoNothing
 		? await db.insert(workflows).values(values).onConflictDoNothing().returning()
 		: await db.insert(workflows).values(values).returning();
@@ -70,37 +122,35 @@ export async function insertWorkflow(
 	return row;
 }
 
-export type WorkflowPatch = Partial<
-	Pick<
-		NewWorkflow,
-		"name" | "event" | "filter" | "schedule" | "paused" | "nextRunAt" | "updatedAt" | "steps"
-	>
->;
+export type WorkflowPatch = Partial<Pick<NewWorkflow, "name" | "paused" | "updatedAt">>;
 
 export async function updateWorkflow(
-	db: HyperIdleDb,
+	db: WriteExecutor,
 	id: string,
 	patch: WorkflowPatch,
 ): Promise<void> {
 	await db.update(workflows).set(patch).where(eq(workflows.id, id));
 }
 
-/**
- * Move a due schedule to its next run, only if it is live and still stands at `dueAt`.
- * True for the one caller that moved it — that caller fires, any other does not.
- */
-export async function claimWorkflowRun(
-	db: HyperIdleDb,
-	id: string,
-	dueAt: string,
-	patch: Pick<WorkflowPatch, "nextRunAt" | "updatedAt">,
-): Promise<boolean> {
-	const moved = await db
-		.update(workflows)
-		.set(patch)
-		.where(and(eq(workflows.id, id), eq(workflows.nextRunAt, dueAt), eq(workflows.paused, false)))
-		.returning({ id: workflows.id });
-	return moved.length > 0;
+/** Put a workflow's steps to exactly these rows: kept ids are updated, others added, the rest removed. */
+export async function replaceSteps(
+	db: WriteExecutor,
+	workflowId: string,
+	rows: readonly NewWorkflowStep[],
+): Promise<void> {
+	const before = await listSteps(db, [workflowId]);
+	const keep = new Set(rows.map((r) => r.id));
+	const gone = before.filter((s) => !keep.has(s.id)).map((s) => s.id);
+	if (gone.length > 0) await db.delete(workflowSteps).where(inArray(workflowSteps.id, gone));
+	const known = new Set(before.map((s) => s.id));
+	for (const row of rows) {
+		if (known.has(row.id)) {
+			const { id, createdAt: _created, ...patch } = row;
+			await db.update(workflowSteps).set(patch).where(eq(workflowSteps.id, id));
+		} else {
+			await db.insert(workflowSteps).values(row);
+		}
+	}
 }
 
 /** Pause or unpause every one of these workflows — plugin enable/disable lifecycle's `setLive`, batched by id. */
@@ -117,7 +167,7 @@ export async function setWorkflowsPaused(
 		.where(inArray(workflows.id, Array.from(ids)));
 }
 
-/** Hard-delete every one of these workflows — a reinstall's cleanup. */
+/** Hard-delete every one of these workflows and their steps — a reinstall's cleanup. */
 export async function deleteWorkflows(db: HyperIdleDb, ids: readonly string[]): Promise<void> {
 	if (ids.length === 0) return;
 	await db.delete(workflows).where(inArray(workflows.id, Array.from(ids)));
@@ -127,19 +177,12 @@ export async function deleteWorkflow(db: HyperIdleDb, id: string): Promise<void>
 	await db.delete(workflows).where(eq(workflows.id, id));
 }
 
-/** All workflows whose `nextRunAt` is at or before `now` and are not paused. */
-export function listDueWorkflows(
+export async function insertStep(
 	db: HyperIdleDb,
-	now: string,
-): Promise<Array<typeof workflows.$inferSelect>> {
-	return db
-		.select()
-		.from(workflows)
-		.where(
-			and(
-				eq(workflows.paused, false),
-				isNotNull(workflows.nextRunAt),
-				lte(workflows.nextRunAt, now),
-			),
-		);
+	values: NewWorkflowStep,
+	opts?: { readonly onConflictDoNothing?: boolean },
+): Promise<void> {
+	if (opts?.onConflictDoNothing)
+		await db.insert(workflowSteps).values(values).onConflictDoNothing();
+	else await db.insert(workflowSteps).values(values);
 }

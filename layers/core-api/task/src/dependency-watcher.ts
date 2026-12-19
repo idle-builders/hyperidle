@@ -66,8 +66,8 @@ export async function checkAndUnblockDependents(
 }
 
 /**
- * Drop all killed dependencies together so simultaneous kills cannot leave a dead blocker behind.
- * Ordinary held tasks return for re-planning. A workflow still has a worker and a step to resume.
+ * After a task is killed, drop the killed id from every dependent.
+ * `hold` dependents reset to `proposed` — their premise is gone, so they are not freed to start.
  */
 export async function handleDependencyKilled(
 	ctx: ActionContext,
@@ -100,14 +100,11 @@ export async function handleDependencyKilled(
 
 		if (!deplist.includes(killedTaskId)) continue;
 
-		const otherIds = deplist.filter((id) => id !== killedTaskId);
-		const others = await list(ctx.db, "task", { ids: otherIds });
-		const killed = new Set(others.filter((dep) => dep.state === "killed").map((dep) => dep.id));
-		const remaining = otherIds.filter((id) => !killed.has(id));
+		const remaining = deplist.filter((id) => id !== killedTaskId);
 		const result = await editTask(ctx, {
 			id: task.id,
 			dependencies: remaining.length > 0 ? remaining : null,
-			...(task.state === "hold" && !task.workflowId ? { state: "proposed" as const } : {}),
+			...(task.state === "hold" ? { state: "proposed" as const } : {}),
 		});
 		if (!result.ok) {
 			logger.warn("dependency-watcher: dependency-killed cleanup refused", {

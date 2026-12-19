@@ -73,19 +73,16 @@ first. See [interface/reviews.md](../interface/reviews.md).
 
 ## Workflows
 
-A workflow is a team-owned automation: a name, a trigger and a stack of steps. The trigger is
-one of the nine object events, a cron schedule, or none — then a person starts it on a task by hand.
-When it fires, a task is created in the team.
+A workflow is a team's chain of routines. Each step is a routine: a trigger, a who (Claude, Codex,
+a named agent or a person) and a prompt. When a step's trigger fires, a task is made in the team for
+that step's who. A routine on its own is a workflow with one step.
 
-Each step works or reviews. Claude or Codex can do a step, and so can a named agent; a person can
-review. A review approves the work, which moves the task on, or sends it back to the preceding work step with
-a note. After a few send-backs a person decides. For example: Claude builds, Codex reviews until it
-passes, a person approves, then a Deployer agent delivers.
+A trigger is a schedule, an event (scoped to one object with `objectId` or one state with `state`),
+or nothing — then the step runs by hand. One event belongs to workflows: "step X's task became done,
+stopped, …". It lets steps follow each other and loop back — for example, step 2 starts when step 1's
+task is done, and step 1 starts again when step 2's task is stopped.
 
-A workflow's trigger can be scoped to one object (`objectId`) or one state (`state`). For example:
-trigger on `task.changed` with `state: "done"` to run a retro every time a task finishes.
-
-How the steps move: [Workflows](../objects/user.md#workflows).
+Workflows are created and edited via `edit_workflow`.
 
 ---
 

@@ -576,8 +576,8 @@ describe("migration 0125 subscription to follows+workflows", () => {
 			);
 		});
 
-		// Apply migration 0125 (and any later ones).
-		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
+		// Apply migration 0125; later ones reshape workflows again.
+		await applyMigrations(dataDir, makeMigrationsFolderUpTo(tmpDir, "0125_workflows"));
 
 		// Verify every transformation.
 		await withDatabase(dataDir, async (client) => {
@@ -732,37 +732,96 @@ describe("migration 0125 subscription to follows+workflows", () => {
 	});
 });
 
-describe("migration 0128 task review card", () => {
-	test("a task already in review waits on its newest open card", { timeout: 180_000 }, async () => {
-		const folder = makeMigrationsFolderUpTo(tmpDir, "0127_retire_cursor_opencode_programs");
-		const dataDir = path.join(tmpDir, "pgdata-0128-brownfield");
+describe("migration 0130 workflow chain", () => {
+	test("each workflow's steps become rows that keep its trigger, prompt and tasks", {
+		timeout: 180_000,
+	}, async () => {
+		const folder = makeMigrationsFolderUpTo(tmpDir, "0129_sidebar_inbox_archive_and_order");
+		const dataDir = path.join(tmpDir, "pgdata-0130-brownfield");
 		await applyMigrations(dataDir, folder);
 		await withDatabase(dataDir, async (client) => {
 			await client.exec(`
 				INSERT INTO teams (id, name, created_at) VALUES ('t1', 'Team', '2024-01-01');
 				INSERT INTO users (id, kind, name, role, status, created_at)
-				VALUES ('u1', 'human', 'Ann', 'member', 'active', '2024-01-01'),
-				       ('a1', 'ai', 'Bot', 'agent', 'active', '2024-01-01');
+				VALUES ('a1', 'ai', 'Bot', 'agent', 'active', '2024-01-01');
+				INSERT INTO workflows (id, team_id, name, event, filter, schedule, paused, next_run_at, steps, created_at, updated_at)
+				VALUES ('wf-event', 't1', 'Retro', 'task.changed', '{"state":"done"}', NULL, false, NULL,
+				        '[{"who":{"type":"agent","agentId":"a1"},"does":"Summarize the decisions."},{"who":{"type":"program","program":"codex"},"review":true,"does":"Check the release notes."}]', '2024-01-01', '2024-01-01'),
+				       ('wf-time', 't1', 'Weekly', NULL, NULL, '0 9 * * 1', true, '2024-01-08T09:00:00.000Z',
+				        '[{"who":{"type":"program","program":"claude"}}]', '2024-01-01', '2024-01-01');
+				INSERT INTO documents (id, scope_kind, scope_id, title, body, format, status, slot, parent_kind, parent_id, updated_by, created_at, updated_at)
+				VALUES ('retro-prompt', 'team', 't1', 'Retro prompt', 'Read the notes.', 'markdown', 'active', 'prompt', 'workflow', 'wf-event', 'a1', '2024-01-01', '2024-01-01');
 				INSERT INTO threads (id, host_kind, host_id, initiator_id, participants, last_active_at, created_at)
-				VALUES ('th1', 'team', 't1', 'u1', '["u1","a1"]', '2024-01-02', '2024-01-01');
-				INSERT INTO tasks (id, team_id, owner_agent_id, title, state, thread_id, created_at, updated_at)
-				VALUES ('k-review', 't1', 'a1', 'In review', 'review', 'th1', '2024-01-01', '2024-01-02'),
-				       ('k-working', 't1', 'a1', 'Working', 'in_progress', 'th1', '2024-01-01', '2024-01-02');
-				INSERT INTO messages (id, sender_id, thread_id, type, payload, client_key, created_at, resolved_at)
-				VALUES ('r-old', 'a1', 'th1', 'review', '{"title":"a","reasoning":[],"taskId":"k-review"}', 'c1', '2024-01-02', NULL),
-				       ('r-new', 'a1', 'th1', 'review', '{"title":"b","reasoning":[],"taskId":"k-review"}', 'c2', '2024-01-03', NULL),
-				       ('r-done', 'a1', 'th1', 'review', '{"title":"c","reasoning":[],"taskId":"k-review"}', 'c3', '2024-01-04', '2024-01-04'),
-				       ('r-other', 'a1', 'th1', 'review', '{"title":"d","reasoning":[],"taskId":"k-working"}', 'c4', '2024-01-05', NULL);
+				VALUES ('th1', 'team', 't1', 'a1', '["a1"]', '2024-01-02', '2024-01-01');
+				INSERT INTO tasks (id, team_id, title, state, thread_id, workflow_id, workflow_step, workflow_round, created_at, updated_at)
+				VALUES ('k1', 't1', 'Reviewing', 'review', 'th1', 'wf-event', 1, 2, '2024-01-01', '2024-01-02');
 			`);
 		});
 		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
 		await withDatabase(dataDir, async (client) => {
-			const rows = await client.query<{ id: string; review_message_id: string | null }>(
-				"SELECT id, review_message_id FROM tasks ORDER BY id",
+			const steps = await client.query<Record<string, unknown>>(
+				"SELECT id, workflow_id, position, who, event, filter, schedule, next_run_at FROM workflow_steps ORDER BY workflow_id, position",
 			);
-			expect(rows.rows.map((r) => [r.id, r.review_message_id])).toEqual([
-				["k-review", "r-new"],
-				["k-working", null],
+			const workflows = await client.query<Record<string, unknown>>(
+				"SELECT id, paused FROM workflows ORDER BY id",
+			);
+			const task = await client.query<{ workflow_step_id: string | null }>(
+				"SELECT workflow_step_id FROM tasks WHERE id = 'k1'",
+			);
+			expect(
+				steps.rows.map((s) => [
+					s.id,
+					s.workflow_id,
+					s.position,
+					JSON.parse(String(s.who)),
+					s.event,
+					s.filter,
+					s.schedule,
+					s.next_run_at,
+				]),
+			).toEqual([
+				[
+					"wf-event",
+					"wf-event",
+					0,
+					{ type: "agent", agentId: "a1" },
+					"task.changed",
+					'{"state":"done"}',
+					null,
+					null,
+				],
+				[
+					"wf-event:1",
+					"wf-event",
+					1,
+					{ type: "program", program: "codex" },
+					"task.changed",
+					'{"step" : "wf-event", "state" : "done"}',
+					null,
+					null,
+				],
+				[
+					"wf-time",
+					"wf-time",
+					0,
+					{ type: "program", program: "claude" },
+					null,
+					null,
+					"0 9 * * 1",
+					"2024-01-08T09:00:00.000Z",
+				],
+			]);
+			expect(workflows.rows).toEqual([
+				{ id: "wf-event", paused: false },
+				{ id: "wf-time", paused: true },
+			]);
+			expect(task.rows).toEqual([{ workflow_step_id: "wf-event:1" }]);
+			const prompts = await client.query<{ parent_id: string; body: string }>(
+				"SELECT parent_id, body FROM documents WHERE parent_kind = 'workflow' AND slot = 'prompt' ORDER BY parent_id",
+			);
+			expect(prompts.rows).toEqual([
+				{ parent_id: "wf-event", body: "Read the notes.\n\nSummarize the decisions." },
+				{ parent_id: "wf-event:1", body: "Check the release notes." },
 			]);
 		});
 	});

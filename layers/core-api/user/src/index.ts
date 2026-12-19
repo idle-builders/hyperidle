@@ -88,18 +88,17 @@ export type {
 	WorkflowFireDeps,
 	WorkflowFireDisposer,
 } from "./workflow-fire.js";
-export { registerWorkflowFire } from "./workflow-fire.js";
-export type { StepTask, WorkflowStepsDeps } from "./workflow-steps.js";
-export { afterVerdict, agentMayDecide, askReviewer, workflowSteps } from "./workflow-steps.js";
+export { fireStep, registerWorkflowFire } from "./workflow-fire.js";
 // -- workflows store --
-export type { WorkflowsFilter } from "./workflows-store.js";
+export type { Workflow, WorkflowStepRow, WorkflowsFilter } from "./workflows-store.js";
 export {
-	deleteWorkflow,
 	deleteWorkflows,
+	getStep,
 	getWorkflow,
+	insertStep,
 	insertWorkflow,
-	listDueWorkflows,
-	listWorkflows,
+	listSteps,
+	replaceSteps,
 	setWorkflowsPaused,
 	updateWorkflow,
 } from "./workflows-store.js";

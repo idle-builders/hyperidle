@@ -1,17 +1,18 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
+import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
-import type { SearchDocumentsRunFn } from "./action-types.js";
+import type { ActionContext } from "./action-types.js";
 import { nextCronMatch, parseCron } from "./cron.js";
-import { type EditTaskFn, startWorkflowTask } from "./workflow-fire.js";
-import { claimWorkflowRun, listDueWorkflows } from "./workflows-store.js";
+import { fireStep, type WorkflowFireDeps } from "./workflow-fire.js";
+import { claimStepRun, listDueSteps } from "./workflows-store.js";
 
 const logger = createLogger({ pkg: "user.workflow-clock" });
 
-export interface WorkflowClockDeps {
-	readonly editTask: EditTaskFn;
-	readonly searchDocuments: SearchDocumentsRunFn;
-}
+export type WorkflowClockDeps = Pick<
+	WorkflowFireDeps,
+	"editTask" | "searchDocuments" | "askPerson"
+>;
 
 export interface WorkflowClockConfig {
 	/** Default 30s poll cadence. */
@@ -22,50 +23,25 @@ export interface WorkflowClock {
 	readonly stop: () => void;
 }
 
-/**
- * Advance a due schedule before firing it as SYSTEM_ACTOR_ID.
- */
-async function fireSchedule(
-	db: HyperIdleDb,
-	eventBus: EventBus,
-	wf: {
-		readonly id: string;
-		readonly teamId: string;
-		readonly name: string;
-		readonly schedule: string | null;
-		readonly nextRunAt: string | null;
-		readonly steps: string;
-	},
-	deps: WorkflowClockDeps,
-): Promise<void> {
-	if (wf.nextRunAt === null || wf.schedule === null) return;
-
-	// @lore: next_run_at moves before firing, and only if still due — a restart or a second clock never fires twice
-	const nowDate = new Date();
-	let nextRunAt: string | null;
-	try {
-		nextRunAt = nextCronMatch(parseCron(wf.schedule), nowDate).toISOString();
-	} catch {
-		nextRunAt = null;
-	}
-	const claimed = await claimWorkflowRun(db, wf.id, wf.nextRunAt, {
-		nextRunAt,
-		updatedAt: nowDate.toISOString(),
-	});
-	if (!claimed) return;
-
-	await startWorkflowTask(db, eventBus, wf, deps, nowDate.toISOString(), `schedule ${wf.schedule}`);
-}
-
 export async function tick(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	deps: WorkflowClockDeps,
 ): Promise<void> {
-	const now = new Date().toISOString();
-	const due = await listDueWorkflows(db, now);
-	for (const wf of due) {
-		await fireSchedule(db, eventBus, wf, deps);
+	const nowDate = new Date();
+	const now = nowDate.toISOString();
+	for (const { step, workflow } of await listDueSteps(db, now)) {
+		if (step.nextRunAt === null || step.schedule === null) continue;
+		let nextRunAt: string | null;
+		try {
+			nextRunAt = nextCronMatch(parseCron(step.schedule), nowDate).toISOString();
+		} catch {
+			nextRunAt = null;
+		}
+		// @lore: next_run_at moves before firing, and only if still due — a restart or a second clock never fires twice
+		if (!(await claimStepRun(db, step.id, step.nextRunAt, { nextRunAt, updatedAt: now }))) continue;
+		const ctx: ActionContext = { actor: SYSTEM_ACTOR_ID, db, eventBus, now, internal: true };
+		await fireStep(ctx, workflow, step, deps, `schedule ${step.schedule}`);
 	}
 }
 

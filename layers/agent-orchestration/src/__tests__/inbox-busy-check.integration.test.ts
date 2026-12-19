@@ -6,7 +6,6 @@
 
 import type { InboxRowView, UserView } from "@hyperidle/domain-model";
 import type { HarnessAdapter } from "@hyperidle/harness-protocol";
-import { recordReviewSession } from "@hyperidle/run-orchestration";
 import { agentSessionRequests, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { sessionRunRegistry } from "@hyperidle/session-requests";
 import { eq } from "drizzle-orm";
@@ -21,7 +20,7 @@ const TASK_ID = "task-busycheck";
 const THREAD_ID = "thread-busycheck";
 const NOW = "2026-10-01T00:00:00.000Z";
 
-function makeDoor(approvedTask?: { workflowId: string | null; close: () => void }): CoreDoor {
+function makeDoor(): CoreDoor {
 	return {
 		call<O>(_key: string, action: string, _input: unknown): Promise<DoorResult<O>> {
 			if (action === "open_task") {
@@ -37,8 +36,7 @@ function makeDoor(approvedTask?: { workflowId: string | null; close: () => void 
 							description: null,
 							descriptionFormat: "plain",
 							doneWhen: [],
-							state: approvedTask ? "in_progress" : "ready",
-							workflowId: approvedTask?.workflowId ?? null,
+							state: "ready",
 							dependencies: null,
 							threadId: THREAD_ID,
 							notes: null,
@@ -93,10 +91,8 @@ function makeDoor(approvedTask?: { workflowId: string | null; close: () => void 
 								id: "review-msg-busycheck",
 								threadId: THREAD_ID,
 								senderId: "person-busycheck",
-								type: approvedTask ? "review" : "verdict",
-								payload: approvedTask
-									? { taskId: TASK_ID, title: "Ready", reasoning: ["Built it"] }
-									: { decision: "approve" },
+								type: "verdict",
+								payload: { decision: "approve" },
 								createdAt: NOW,
 								editedAt: null,
 								deletedAt: null,
@@ -111,10 +107,6 @@ function makeDoor(approvedTask?: { workflowId: string | null; close: () => void 
 			}
 			if (action === "search_documents" || action === "search_sessions") {
 				return Promise.resolve({ ok: true, data: [] as unknown as O });
-			}
-			if (action === "edit_task" && approvedTask) {
-				approvedTask.close();
-				return Promise.resolve({ ok: true, data: {} as O });
 			}
 			return Promise.resolve({
 				ok: false,
@@ -241,19 +233,6 @@ const taskStopRow: InboxRowView = {
 };
 
 describe("inbox busy check", () => {
-	test.for([
-		["ordinary", null, 1],
-		["workflow", "ship", 0],
-	] as const)(
-		"leaves workflow progression to core and still closes ordinary tasks after approval (%s)",
-		async ([, workflowId, closes], { runnerDb, eventBus }) => {
-			const close = vi.fn();
-			const door = makeDoor({ workflowId, close });
-			await actOnInboxRow({ db: runnerDb, eventBus, door }, makeAgent(), reviewAnsweredRow);
-			expect(close).toHaveBeenCalledTimes(closes);
-		},
-	);
-
 	test("a new owner waits for the old owner's local run to finish handing off the task", async ({
 		runnerDb,
 		eventBus,
@@ -428,69 +407,3 @@ test("a task handed away stops its run's held process", async ({ runnerDb, event
 	const [row] = await runnerDb.select().from(sessions).where(eq(sessions.id, "session-held"));
 	expect(row?.state).toBe("done");
 });
-
-test.for([
-	["live session", "in_progress", 2],
-	["new turn", "in_progress", 2],
-	["live session, read before core moves the task", "review", 1],
-] as const)(
-	"an approval tells its worker the next review (%s)",
-	async ([path, state, workflowStep], { runnerDb, eventBus }) => {
-		if (path.startsWith("live session")) {
-			await seedActiveSession(runnerDb, "session-asked");
-			await recordReviewSession(
-				runnerDb,
-				{ reviewMessageId: "review-msg-busycheck", sessionId: "session-asked" },
-				NOW,
-			);
-		}
-		const base = makeDoor({ workflowId: "wf-ship", close: () => undefined });
-		const openedTask = vi.fn();
-		const door: CoreDoor = {
-			async call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
-				if (action === "search_workflows") {
-					const steps = [
-						{ who: { type: "agent", agentId: AGENT_ID } },
-						{ who: { type: "program", program: "codex" }, review: true },
-						{ who: { type: "person", userId: "person-busycheck" }, review: true },
-					];
-					return { ok: true, data: [{ id: "wf-ship", name: "Ship a change", steps }] as O };
-				}
-				if (action === "search_users") return { ok: true, data: [{ name: "Tess" }] as O };
-				const answer = await base.call<O>(key, action, input);
-				if (action !== "open_task" || !answer.ok) return answer;
-				openedTask();
-				const view = answer.data as { task: Record<string, unknown> };
-				return {
-					ok: true,
-					data: {
-						...view,
-						task: { ...view.task, ownerAgentId: AGENT_ID, state, workflowStep, workflowRound: 0 },
-					} as O,
-				};
-			},
-		};
-		const delivered: string[] = [];
-		const deliver = vi
-			.spyOn(sessionRunRegistry, "deliverToSession")
-			.mockImplementation(async (_sessionId, text) => {
-				delivered.push(text);
-				return "delivered";
-			});
-		try {
-			await actOnInboxRow({ db: runnerDb, eventBus, door }, makeAgent(), reviewAnsweredRow);
-		} finally {
-			deliver.mockRestore();
-		}
-		const [queued] = await runnerDb.select().from(agentSessionRequests);
-		const payload = JSON.parse(queued?.payloadJson ?? "{}") as {
-			transcript?: { payload: string }[];
-		};
-		const verdict = path.startsWith("live session")
-			? delivered[0]
-			: (JSON.parse(payload.transcript?.at(-1)?.payload ?? "{}") as { text?: string }).text;
-		expect(verdict).toContain('Workflow step:** "Ship a change", step 3 of 3.');
-		expect(verdict).toContain("send a review with send_message and wait: Tess reviews it next");
-		expect(openedTask).toHaveBeenCalledOnce();
-	},
-);

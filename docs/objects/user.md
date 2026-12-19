@@ -42,23 +42,15 @@ Follows are managed via `edit_user({ follows: { add, remove, change } })`.
 
 ## Workflows
 
-A workflow is a team-owned automation: a name, a trigger and a list of steps.
+A workflow is a team's chain of routines: a name, a paused switch, and up to 20 steps in order (`workflows` and `workflow_steps`). A routine on its own is a one-step workflow.
 
-**Trigger.** A cron schedule, one of the 9 object events with an optional filter of `{objectId?, state?}`, or neither — then it starts only by hand. The filter's `objectId` limits a workflow to one object; `state` limits it to changes that land the object in that state. A clock fires scheduled workflows; object events fire matching workflows. Each firing creates a task in the team, started by the system actor. `edit_task({ id, workflowId })` starts a workflow on an existing task by hand.
+**A step is a routine.** It has a `who` — a program (`claude`, `codex`, a fresh run), a named agent, or a person — a prompt (its own document, slot `prompt`, parented to the step as `workflow`), and a trigger: a cron schedule, one of the 9 object events with an optional filter, or neither, so it starts only by hand (`edit_workflow({ run: [stepId] })`).
 
-**Steps.** Up to 10. Each has a `who` and an optional `does` line. A step either works or reviews (`review: true`). The first step works. A work step's `who` is a program (`claude`, `codex`) — a fresh run — or a named agent. A review step's `who` is a program, a named agent or a person.
+**Firing.** A clock fires due schedules; object events fire matching steps. Each firing makes a new task in the team, started by the system actor, with the prompt and what fired it as its description. A program step starts a fresh run on it; an agent step gives it to that agent; a person step leaves it with no agent and @mentions the person in its conversation. The task carries `workflowId` and `workflowStepId`.
 
-**Moving through the steps.** The task carries `workflowId`, `workflowStep` and `workflowRound`. A worker's task run is told which step it is at, what that step asks, and what comes after. While a task goes through a workflow, only its steps change who has it: an outside owner change is refused with `workflow_owner`.
-- Starting the workflow gives the task to the first step's `who`.
-- When the next step reviews, the worker sends a review card. Finishing the task first is refused with `workflow_review_next`.
-- The card moves the task to that review step. HyperIdle posts where the card was sent, @mentioning the reviewer and naming the review. A program reviewer is mentioned as `@<program>/review`, which starts a fresh run.
-- An agent or program reviewer may give the verdict on that review. Otherwise only a person may.
-- Sent back: the task returns to its work step, one round more. The worker carries on with the note.
-- Approved: the task moves to the next review (the worker sends a new card), or to the next work step's `who`, or it is done. If the task gained a dependency that is not finished, the next worker gets it in `hold` and starts once the dependency is done; a send-back returns to the work step either way.
-- When the worker finishes a work step, the task goes to the next work step's `who`.
-- Send-backs count from the start of a work step, across all its reviews. Once they reach a review step's `rounds` (default 5, at most 10), that reviewer is no longer asked. The person who started the task decides — or, if an agent or the system started it, the team's default runner, else anyone in the team.
+**Filter.** `objectId` limits a trigger to one object; `state` to a task landing in that state. `step` names a step of the same workflow and fires when a task that step made changes (with `state`, when it lands there): "step 1 is done", "step 2 is stopped". This is how steps chain one after another and loop back. A task a workflow made fires nothing else: ordinary triggers skip it, a change made by the agent the step would start, and a change made by anyone holding an unfinished task of that workflow.
 
-Workflows are managed via `edit_workflow`.
+Workflows are managed via `edit_workflow`: `add` and `change` take the whole list of steps; a step keeps its id when given, and a new id lets another step's `step` filter point at it in the same call. Steps left out of a change are removed.
 
 **First start.** First start creates the person, their team, and an empty conversation. The person starts with no follows.
 

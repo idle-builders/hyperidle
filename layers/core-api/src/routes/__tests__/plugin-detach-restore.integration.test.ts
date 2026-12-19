@@ -13,7 +13,15 @@
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { documents, type HyperIdleDb, teams, users, userTeams, workflows } from "@hyperidle/db";
+import {
+	documents,
+	type HyperIdleDb,
+	teams,
+	users,
+	userTeams,
+	workflowSteps,
+	workflows,
+} from "@hyperidle/db";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, vi } from "vitest";
@@ -289,20 +297,32 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		const contributions = await contributionsOf(app);
 		const reasonId = contributions.find((c) => c.kind === "workflow")?.entityId ?? "";
 		const reasonNow = async () => {
-			const [r] = await db.select().from(workflows).where(eq(workflows.id, reasonId));
-			return { event: r?.event, schedule: r?.schedule, filter: r?.filter, paused: r?.paused };
+			const [r] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, reasonId));
+			const [w] = await db.select().from(workflows).where(eq(workflows.id, reasonId));
+			return { event: r?.event, schedule: r?.schedule, filter: r?.filter, paused: w?.paused };
 		};
 		const plugins = await reasonNow();
 
+		const customId = "local-step";
 		const res = await editWorkflow(app, {
-			change: [{ id: reasonId, schedule: "0 9 * * 1", paused: true }],
+			change: [
+				{
+					id: reasonId,
+					paused: true,
+					steps: [
+						{ id: customId, who: { type: "person", userId: FOUNDER }, schedule: "0 9 * * 1" },
+					],
+				},
+			],
 		});
 		expect(res.status).toBe(200);
 		const changed = (await contributionsOf(app)).find((c) => c.entityId === reasonId);
 		expect(changed?.detachedBy).toBe(FOUNDER);
 
 		await install(app);
-		expect((await reasonNow()).schedule, "a reinstall keeps your edit").toBe("0 9 * * 1");
+		const [localStep] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, customId));
+		expect(localStep?.schedule, "a reinstall keeps your edit").toBe("0 9 * * 1");
+		expect(await reasonNow()).toMatchObject({ event: undefined, paused: true });
 
 		const restored = await editPlugin(app, {
 			id: INSTALLED_ID,
@@ -310,6 +330,11 @@ describe("editing a plugin's contribution detaches it; restore hands it back", (
 		});
 		expect(restored.status).toBe(200);
 		expect(await reasonNow()).toEqual(plugins);
+		const restoredSteps = await db
+			.select()
+			.from(workflowSteps)
+			.where(eq(workflowSteps.workflowId, reasonId));
+		expect(restoredSteps.map((step) => step.id)).toEqual([reasonId]);
 		const view = (await contributionsOf(app)).find((c) => c.entityId === reasonId);
 		expect(view?.detachedAt).toBeNull();
 	});

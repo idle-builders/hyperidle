@@ -154,14 +154,14 @@ export const tasks = pgTable(
 		paused: text("paused"),
 		/** Who started it: whoever made it. */
 		startedBy: text("started_by").references(() => users.id, { onDelete: "set null" }),
-		/** The workflow it goes through; a removed workflow leaves the task where it was. */
+		/** The workflow whose step made it; a removed workflow leaves the task as it is. */
 		workflowId: text("workflow_id").references((): AnyPgColumn => workflows.id, {
 			onDelete: "set null",
 		}),
-		/** Index of the step it is at; meaningful only with a workflow. */
-		workflowStep: integer("workflow_step"),
-		/** How often the current review sent it back. */
-		workflowRound: integer("workflow_round").notNull().default(0),
+		/** The step that made it: its "step finished" event is this task changing state. */
+		workflowStepId: text("workflow_step_id").references((): AnyPgColumn => workflowSteps.id, {
+			onDelete: "set null",
+		}),
 		/** The review card the task waits on: only a verdict on it moves the task. */
 		reviewMessageId: text("review_message_id"),
 		/** Set when a person archives a done task out of the open list. */
@@ -332,7 +332,7 @@ export const orgEdges = pgTable(
 
 // --- Workflows, follows, and inbox ---
 
-/** Team-owned triggers that fire tasks: each fires as SYSTEM_ACTOR_ID and creates a task. */
+/** A team's chain of routines: a name over its steps. */
 export const workflows = pgTable(
 	"workflows",
 	{
@@ -341,36 +341,52 @@ export const workflows = pgTable(
 			.notNull()
 			.references(() => teams.id, { onDelete: "cascade" }),
 		name: text("name").notNull(),
-		/** One of the nine object events; null means the trigger is a schedule. */
-		event: text("event"),
-		/** JSON: WorkflowFilter {objectId?, state?} */
-		filter: text("filter"),
-		/** Cron expression; null means event-based. */
-		schedule: text("schedule"),
 		paused: boolean("paused").notNull().default(false),
+		createdAt: text("created_at").notNull(),
+		updatedAt: text("updated_at").notNull(),
+	},
+	(table) => [index("workflows_team_idx").on(table.teamId)],
+);
+
+/**
+ * One step of a workflow — a routine: a trigger, a who and (in its prompt document) what it is
+ * told. Each firing makes a task as SYSTEM_ACTOR_ID. No event and no schedule: it starts by hand.
+ */
+export const workflowSteps = pgTable(
+	"workflow_steps",
+	{
+		id: text("id").primaryKey(),
+		workflowId: text("workflow_id")
+			.notNull()
+			.references(() => workflows.id, { onDelete: "cascade" }),
+		position: integer("position").notNull(),
+		/** JSON: StepWho. */
+		who: text("who").notNull(),
+		/** One of the nine object events. */
+		event: text("event"),
+		/** JSON: WorkflowFilter {objectId?, state?, step?} */
+		filter: text("filter"),
+		/** Cron expression. */
+		schedule: text("schedule"),
 		nextRunAt: text("next_run_at"),
-		/** JSON: Step[] — exactly one step in phase A. */
-		steps: text("steps").notNull(),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
 	(table) => [
-		index("workflows_team_idx").on(table.teamId),
-		index("workflows_event_idx").on(table.event).where(sql`${table.event} IS NOT NULL`),
-		// No event and no schedule: it starts only by hand.
-		check("workflows_trigger_ck", sql`${table.event} IS NULL OR ${table.schedule} IS NULL`),
+		index("workflow_steps_workflow_idx").on(table.workflowId, table.position),
+		check("workflow_steps_trigger_ck", sql`${table.event} IS NULL OR ${table.schedule} IS NULL`),
 		check(
-			"workflows_event_ck",
+			"workflow_steps_next_run_ck",
+			sql`${table.nextRunAt} IS NULL OR ${table.schedule} IS NOT NULL`,
+		),
+		check(
+			"workflow_steps_event_ck",
 			sql`${table.event} IS NULL OR ${table.event} IN (
 				'task.created', 'task.changed',
 				'thread.created', 'thread.message', 'thread.changed',
 				'document.created', 'document.changed',
 				'user.created', 'user.changed'
 			)`,
-		),
-		check(
-			"workflows_next_run_ck",
-			sql`${table.nextRunAt} IS NULL OR ${table.schedule} IS NOT NULL`,
 		),
 	],
 );
@@ -688,6 +704,8 @@ export type NewUser = typeof users.$inferInsert;
 
 export type Workflow = typeof workflows.$inferSelect;
 export type NewWorkflow = typeof workflows.$inferInsert;
+export type WorkflowStepRow = typeof workflowSteps.$inferSelect;
+export type NewWorkflowStep = typeof workflowSteps.$inferInsert;
 
 export type Follow = typeof follows.$inferSelect;
 export type NewFollow = typeof follows.$inferInsert;

@@ -904,6 +904,13 @@
 			"when": 1797436800000,
 			"tag": "0129_sidebar_inbox_archive_and_order",
 			"breakpoints": true
+		},
+		{
+			"idx": 130,
+			"version": "7",
+			"when": 1797523200000,
+			"tag": "0130_workflow_chain",
+			"breakpoints": true
 		}
 	]
 }

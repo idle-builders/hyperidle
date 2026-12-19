@@ -90,7 +90,7 @@ WebSocket pushes to the browser come from the bus. The socket serves topics `con
 
 ## Workflows and follows
 
-A **workflow** is a team-owned automation: a name, a trigger (a cron schedule, one of the 9 object events with an optional `{objectId?, state?}` filter, or none — by hand only) and up to 10 steps. Each step works or reviews, done by a program, a named agent or — reviewing — a person. A firing creates a task in the team (started by the system actor). Its steps ride the normal task run, review cards, verdicts and owner hand-off. See [Workflows](../objects/user.md#workflows).
+A **workflow** is a team's chain of routines: steps, each with a trigger (a cron schedule, an object event with an optional `{objectId?, state?, step?}` filter, or by hand), a who (a program, a named agent or a person) and a prompt. Each firing makes a task in the team (started by the system actor) for that step's who. The `step` filter — "step X's task became done, stopped, …" — chains steps and loops back. See [Workflows](../objects/user.md#workflows). Workflows are managed via `edit_workflow`.
 
 A **follow** is a person-only notification rule (`edit_user({ follows })`): an event and an optional `objectId`. When the event fires for that object, a `follow` row lands in the person's inbox.
 

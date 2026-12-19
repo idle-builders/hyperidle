@@ -20,6 +20,7 @@ import {
 	threads,
 	users,
 	userTeams,
+	workflowSteps,
 	workflows,
 } from "@hyperidle/db";
 import type { DocumentRow, DocumentView, SearchDocumentsInput } from "@hyperidle/domain-model";
@@ -253,17 +254,16 @@ async function seedTaskWithThread(db: HyperIdleDb, taskId: string, teamId: strin
 	});
 }
 
-/** A real workflow row — `edit_document`'s internal path checks a named
- * `workflow` parent actually exists (`deps.systemParentExists`). */
+/** A real workflow step — `edit_document`'s internal path checks a named
+ * `workflow` parent (a step) actually exists (`deps.systemParentExists`). */
 async function seedWorkflow(db: HyperIdleDb, id: string, teamId: string): Promise<void> {
 	const now = new Date().toISOString();
-	await db.insert(workflows).values({
+	await db.insert(workflows).values({ id, teamId, name: id, createdAt: now, updatedAt: now });
+	await db.insert(workflowSteps).values({
 		id,
-		teamId,
-		name: id,
-		event: "task.changed",
-		paused: false,
-		steps: "[]",
+		workflowId: id,
+		position: 0,
+		who: JSON.stringify({ type: "program", program: "claude" }),
 		createdAt: now,
 		updatedAt: now,
 	});

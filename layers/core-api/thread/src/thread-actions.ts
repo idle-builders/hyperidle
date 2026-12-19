@@ -120,28 +120,23 @@ export interface ThreadActionsDeps {
 	readonly inbox: {
 		tellAgent(db: HyperIdleDb, tell: AgentInboxTell): Promise<boolean>;
 	};
-	/** Move a task to `review` after a review card is filed for it, once the message is committed; `reviewId` is the card's message id. */
+	/** Move a task to `review` after a review card is filed for it, once the message is committed; `reviewId` is the card it now waits on. */
 	readonly moveTaskToReview: (
 		taskId: string,
 		reviewId: string,
-		threadId: string,
 		ctx: ActionContext,
 	) => Promise<void>;
 	/** A card turned back into a plain message: its task, if it waited on it, goes back to work. */
 	readonly withdrawReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>;
-	/** Settle the task a review belongs to once a person has decided it: approve closes it, reject sends it back to work. */
+	/** Settle the current review and tell its asker. Returns whether the agent was told. */
 	readonly settleTaskAfterVerdict: (
 		taskId: string,
 		decision: "approve" | "reject",
-		/** True when the verdict resumes the agent that asked: it then carries the task on and closes it itself. */
-		agentResumes: boolean,
+		tellAsker: () => Promise<boolean>,
 		ctx: ActionContext,
-		reviewSenderId: string,
 		/** The card decided: only the one the task waits on moves it. */
 		reviewId: string,
-	) => Promise<void>;
-	/** Whether an agent may give this task's verdict: a workflow put an agent or program on its review. */
-	readonly agentMayDecide: (taskId: string, ctx: ActionContext) => Promise<boolean>;
+	) => Promise<boolean>;
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 }
 
@@ -1160,15 +1155,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			}
 			if (input.verdict !== undefined) {
 				const sender = await deps.users.getUserById(ctx.db, ctx.actor);
-				const reviewedTaskId =
-					resolvesMessageRow.type === "review"
-						? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
-						: undefined;
-				const agentDecides =
-					sender?.kind === "ai" &&
-					typeof reviewedTaskId === "string" &&
-					(await deps.agentMayDecide(reviewedTaskId, ctx));
-				if (sender?.kind !== "human" && !agentDecides) {
+				if (sender?.kind !== "human") {
 					return {
 						ok: false,
 						problems: [{ code: "verdict_not_human", message: "Only a human may give a verdict." }],
@@ -1315,6 +1302,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						finalMembers,
 						ctx.actor,
 						{ listEveryone: (d) => deps.users.listEveryone(d) },
+						ctx.internal === true &&
+							ctx.actor === SYSTEM_ACTOR_ID &&
+							input.refs?.some((ref) => ref.kind === "mention") === true,
 					);
 					const runIdsByRef = new Map<(typeof refs)[number], string>();
 					const retiredRunIds = new Set<string>();
@@ -1329,12 +1319,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 								: undefined;
 						for (const { ref, program, discipline } of programMentions) {
 							for (const member of existingMembers) {
-								// HyperIdle's own ask for a review replaces only an earlier reviewer, never the run it reviews.
 								if (
 									member.run &&
 									member.program === program &&
-									(ctx.actor !== SYSTEM_ACTOR_ID ||
-										(member.discipline ?? null) === (discipline ?? null)) &&
 									member.ownerUserId === ownerId &&
 									member.status === "active"
 								) {
@@ -1547,7 +1534,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			existingMessageRow?.type !== "review" &&
 			existingMessageRow?.resolvedAt == null
 		) {
-			await deps.moveTaskToReview(reviewTaskId, messageId, effectiveThreadId, ctx);
+			await deps.moveTaskToReview(reviewTaskId, messageId, ctx);
 		}
 		if (existingMessageRow?.type === "review" && body.type !== "review") {
 			const withdrawnTaskId = (JSON.parse(existingMessageRow.payload) as { taskId?: unknown })
@@ -1566,7 +1553,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			asker !== null &&
 			replyOf(input) !== undefined &&
 			(await deps.users.getUserById(ctx.db, asker))?.kind === "ai";
-		const askerTold =
+		const tellAsker = async () =>
 			askerIsAgent && asker !== null && resolvesMessageRow
 				? await deps.inbox.tellAgent(ctx.db, {
 						userId: asker,
@@ -1576,24 +1563,24 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						...(messageChangeId ? { changeId: messageChangeId } : {}),
 					})
 				: false;
+		const reviewTask =
+			input.verdict && resolvesMessageRow?.type === "review"
+				? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
+				: undefined;
+		const decision = input.verdict?.decision;
+		const askerTold =
+			typeof reviewTask === "string" &&
+			resolvesMessageRow &&
+			(decision === "approve" || decision === "reject")
+				? await deps.settleTaskAfterVerdict(
+						reviewTask,
+						decision,
+						tellAsker,
+						ctx,
+						resolvesMessageRow.id,
+					)
+				: await tellAsker();
 		const resumed = askerTold ? asker : null;
-
-		// @lore: settle once whether an agent comes back is known; approve closes the task at once only when no agent comes back
-		if (input.verdict !== undefined && resolvesMessageRow?.type === "review") {
-			const { decision } = input.verdict;
-			const taskId =
-				(JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId ?? null;
-			if (typeof taskId === "string" && (decision === "approve" || decision === "reject")) {
-				await deps.settleTaskAfterVerdict(
-					taskId,
-					decision,
-					resumed !== null,
-					ctx,
-					resolvesMessageRow.senderId,
-					resolvesMessageRow.id,
-				);
-			}
-		}
 
 		for (const agentId of woken.filter((id) => id !== resumed)) {
 			await deps.inbox.tellAgent(ctx.db, {

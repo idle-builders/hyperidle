@@ -5,6 +5,7 @@ import type {
 	ObjectEventName,
 	PluginListing,
 	Task,
+	TaskState,
 	UserRow,
 	UserView,
 	WorkflowView,
@@ -665,7 +666,11 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	const ownDocs = useAction("search_documents", { scopeKind: "user" }, ["documents"]);
 	const agentWorkflows = useAction("search_workflows", agent ? { agentId: u.id } : {});
 	const promptIds = agent
-		? (agentWorkflows.data ?? []).flatMap((w) => (w.documentId ? [w.documentId] : []))
+		? (agentWorkflows.data ?? []).flatMap((w) =>
+				w.steps.flatMap((s) =>
+					s.who.type === "agent" && s.who.agentId === u.id && s.documentId ? [s.documentId] : [],
+				),
+			)
 		: [];
 	const fileIds = [...view.documentIds.map((d) => d.id), ...promptIds];
 	const files = useAction("search_documents", { ids: fileIds }, ["documents"]);
@@ -764,7 +769,7 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 				asking: tasks.filter(
 					(t) => t.ownerAgentId === u.id && (t.need === "input" || t.need === "stuck"),
 				).length,
-				nextRun: nextRunFromWorkflows(workflows),
+				nextRun: nextRunFromWorkflows(workflows, u.id),
 				now,
 			})
 		: personStand(waiting, isMe);
@@ -818,7 +823,9 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 	];
 
 	// The box's lists.
-	const reasons = agent ? startRowsForAgent(u.name, workflows) : startRows(u.name, view.follows);
+	const reasons = agent
+		? startRowsForAgent(u.name, u.id, workflows)
+		: startRows(u.name, view.follows);
 	const told = view.follows.filter((s) => s.objectId === null && s.event !== null);
 	const toldRows = [...told].sort(
 		(a, b) =>
@@ -1161,9 +1168,9 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 						if (agent) {
 							const change = [...save.paused].map(([wid, p]) => ({ id: wid, paused: p }));
 							const teamId = home?.id ?? "";
-							const steps = [{ who: { type: "agent" as const, agentId: u.id } }];
-							// Decode composite event keys ("event" or "event:state") into workflow add entries.
-							const add = [
+							const who = { type: "agent" as const, agentId: u.id };
+							// A reason is a routine: a one-step workflow. Composite keys are "event" or "event:state".
+							const add: AddWorkflowInput[] = [
 								...save.events.map((key) => {
 									const colonIdx = key.indexOf(":");
 									const event = (colonIdx === -1 ? key : key.slice(0, colonIdx)) as ObjectEventName;
@@ -1171,16 +1178,21 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 									return {
 										teamId,
 										name: save.name,
-										event,
-										...(state ? { filter: { state } } : {}),
-										prompt: "",
-										steps,
-									} as AddWorkflowInput;
+										steps: [
+											{
+												who,
+												event,
+												...(state ? { filter: { state: state as TaskState } } : {}),
+												prompt: "",
+											},
+										],
+									};
 								}),
-								...save.times.map(
-									(schedule) =>
-										({ teamId, name: save.name, schedule, prompt: "", steps }) as AddWorkflowInput,
-								),
+								...save.times.map((schedule) => ({
+									teamId,
+									name: save.name,
+									steps: [{ who, schedule, prompt: "" }],
+								})),
 							];
 							if (add.length === 0 && change.length === 0) {
 								reload();
@@ -1196,8 +1208,8 @@ function UserPage({ view, me, reload }: { view: UserView; me: UserView; reload: 
 							agentWorkflows.reload();
 							reload();
 							close();
-							const made = r.data.find((w) => !before.has(w.id) && w.documentId);
-							if (made?.documentId) navigate(docHref(made.documentId, true));
+							const made = r.data.find((w) => !before.has(w.id))?.steps[0]?.documentId;
+							if (made) navigate(docHref(made, true));
 							return null;
 						}
 						// Person follows: composite keys decode to the base event name (persons have no filter).

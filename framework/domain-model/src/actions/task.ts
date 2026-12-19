@@ -7,7 +7,6 @@ import type { ActionDeclaration, Problem } from "./action.js";
  * `review` and `done` are legal from every non-terminal state — required for the parent auto-completion cascade; a container task never worked must reach both.
  * `proposed -> hold`: entrance to the dependency-wait chain; no direct `hold -> in_progress` edge — the existing watcher chain is reused.
  * `hold -> proposed`: exit when a dependency is killed (premise gone, return for re-planning); distinct from `hold -> accepted` (wait ended because work finished).
- * `review -> hold`: a workflow's next worker waits on a dependency the task gained in review.
  * Do not remove these edges as "over-permissive" — used only via controlled lifecycle propagation paths.
  */
 export const TASK_STATE_TRANSITIONS: Record<TaskState, readonly TaskState[]> = {
@@ -16,7 +15,7 @@ export const TASK_STATE_TRANSITIONS: Record<TaskState, readonly TaskState[]> = {
 	hold: ["accepted", "proposed", "review", "done", "killed"],
 	in_progress: ["review", "blocked", "done", "killed"],
 	blocked: ["in_progress", "review", "done", "killed"],
-	review: ["done", "in_progress", "hold", "killed"],
+	review: ["done", "in_progress", "killed"],
 	done: ["killed"],
 	killed: [],
 } as const;
@@ -96,10 +95,9 @@ export const TaskSchema = z.object({
 	paused: z.enum(TASK_PAUSES).nullable(),
 	/** Who started it; null for a task from before this was kept. */
 	startedBy: z.string().nullable(),
-	/** The workflow this task goes through, the step it is at, and how often that step's review sent it back. */
+	/** The workflow and the step that made it; null for a task no workflow made. */
 	workflowId: z.string().nullable(),
-	workflowStep: z.number().int().nullable(),
-	workflowRound: z.number().int(),
+	workflowStepId: z.string().nullable(),
 	/** The review card the task waits on, while in review. */
 	reviewMessageId: z.string().nullable(),
 	/** Set when a person archives a done task out of the open list. */
@@ -239,11 +237,9 @@ export const EditTaskInputSchema = z
 		version: z.string().optional(),
 		/** Absent on create ⇒ edit_task creates one via adjustThread hosted on the task's own team. */
 		threadId: z.string().optional(),
-		/** Start this workflow on the task: its first step's who takes it. */
+		/** Internal only — set when a workflow's step makes the task. */
 		workflowId: z.string().optional(),
-		/** Internal only — the workflow's own moves between steps and review rounds. */
-		workflowStep: z.number().int().min(0).optional(),
-		workflowRound: z.number().int().min(0).optional(),
+		workflowStepId: z.string().optional(),
 		/** Internal only — the card a review move waits on. */
 		reviewMessageId: z.string().optional(),
 		/** Archive a done task out of the open list (`true`), or bring it back (`false`). */

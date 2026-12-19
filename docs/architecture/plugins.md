@@ -17,7 +17,7 @@ Contributed row ids hash the manifest name and the scope, so every install's row
 | Kind | Becomes | Declared as |
 |---|---|---|
 | **Agent** | a `users` row, plus its identity | `agents[]` in the manifest, with an optional `identity` file |
-| **Workflow** | a `workflows` row, plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
+| **Workflow** | a one-step workflow (a routine), plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
 | **Skill** | a `documents` row with `slot = 'skill'` | a `skills/<name>/SKILL.md` file in the plugin |
 | **MCP server** | nothing stored — read from the install folder's `mcp.json` each time a session starts | `mcp.json` |
 
@@ -41,9 +41,9 @@ Nothing a plugin added is deleted when it is removed: its agents go `inactive`, 
 
 ## Detach and restore
 
-Editing what a plugin added makes it the team's: the registry stamps `detached_at` and `detached_by`, the contributions view says who and when, and a reinstall leaves that version alone. That is a document's body, an agent's name, discipline or what it does (the fields a manifest declares, `edit_user`), and a workflow's trigger or pause (`edit_workflow`'s change). An agent's harness is not tracked: a plugin never ships one.
+Editing what a plugin added makes it the team's: the registry stamps `detached_at` and `detached_by`, the contributions view says who and when, and a reinstall leaves that version alone. That is a document's body, an agent's name, discipline or what it does (the fields a manifest declares, `edit_user`), and a workflow's steps or pause (`edit_workflow`'s change). An agent's harness is not tracked: a plugin never ships one.
 
-**Restore** hands it back: the plugin's version is re-read from the install folder and the stamp cleared — a document's body, an agent's declared fields, a workflow's trigger (paused only while the plugin is off). A skill document's id is a one-way hash of the plugin id and the skill directory, so restore inverts it by enumerating the plugin's skill directories — the id derivation stays the single source of truth rather than the mapping being stored twice.
+**Restore** hands it back: the plugin's version is re-read from the install folder and the stamp cleared — a document's body, an agent's declared fields, a workflow's original routine (paused while the plugin is off). A skill document's id is a one-way hash of the plugin id and the skill directory, so restore inverts it by enumerating the plugin's skill directories — the id derivation stays the single source of truth rather than the mapping being stored twice.
 
 ## Where a plugin came from
 

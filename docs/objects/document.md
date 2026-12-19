@@ -38,7 +38,7 @@ Five: `ordinary`, `skill`, `rule`, `agent_file`, `prompt`.
 - `skill` — a skill document used by agents.
 - `rule` — a rule document used by agents.
 - `agent_file` — an agent's identity file.
-- `prompt` — a workflow's prompt document; parented to `workflow`.
+- `prompt` — a workflow step's prompt document; parented to `workflow` with the step's id.
 
 ## Scope
 
