@@ -44,7 +44,6 @@ import {
 } from "./task-page";
 import { clock, timeline } from "./thread-timeline";
 import { useAction } from "./useAction";
-import { TaskWorkflow } from "./Workflows";
 
 /**
  * RUN THE SHIFT — the task page. Planning happens before, in documents and conversations;
@@ -228,12 +227,6 @@ function TaskScreen({
 		reload();
 	};
 
-	const startWorkflow = async (id: string, workflowId: string) => {
-		const done = await call("edit_task", { id, workflowId });
-		setProblem(done.ok ? null : (done.problems[0]?.message ?? "That did not work."));
-		reload();
-	};
-
 	const stopRunningSession = async (): Promise<void> => {
 		if (!runningSession) return;
 		const res = await call("stop_session", { id: runningSession.id });
@@ -266,12 +259,6 @@ function TaskScreen({
 					<div className="tk-main">
 						<h1 className="page-title">{root.title}</h1>
 						<Stand tree={tree} n={root} running={running} owner={owner} />
-						<TaskWorkflow
-							key={`workflow-${root.id}`}
-							task={root}
-							users={users.data ?? []}
-							onStart={(workflowId) => void startWorkflow(root.id, workflowId)}
-						/>
 						<Description task={root} />
 
 						{root.children.length > 0 && (
@@ -301,11 +288,6 @@ function TaskScreen({
 								<>
 									<h2 className="tk-part-title">{sel.title}</h2>
 									<Stand tree={tree} n={sel} running={running} owner={owner} />
-									<TaskWorkflow
-										task={sel}
-										users={users.data ?? []}
-										onStart={(workflowId) => void startWorkflow(sel.id, workflowId)}
-									/>
 									<Description task={sel} />
 								</>
 							)}

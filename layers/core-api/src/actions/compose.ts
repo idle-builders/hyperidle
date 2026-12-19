@@ -27,7 +27,6 @@ import { createPlatformActions, markDetached, type PlatformActionsDeps } from "@
 import {
 	addTaskTokens,
 	createTaskActions,
-	hasUnfinishedWorkflowTasks,
 	list as listTasks,
 	type TaskActionsDeps,
 	taskDispatchAttemptStore,
@@ -601,7 +600,6 @@ export function buildCoreActions(bindings: {
 	) as readonly Action[];
 	const workflowActions = createWorkflowActions({
 		editDocument: runnerFor<EditDocumentInput, DocumentView>(documentActions, "edit_document"),
-		hasUnfinishedWorkflowTasks,
 		searchDocuments: runnerFor<SearchDocumentsInput, DocumentRow[]>(
 			documentActions,
 			"search_documents",

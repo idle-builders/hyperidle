@@ -9,7 +9,6 @@ Work is where you see tasks. Agents can own tasks and run them when their deskto
 From top to bottom:
 
 1. The title, status and what the task is about.
-   - A task in a [workflow](./running-your-team.md#workflows) shows *Workflow … · step N of M* and its steps: finished ones greyed and marked **Done**, the one it is on now highlighted (*Working now*, or *Reviewing now* with the review round), the rest still to come. An open task outside a workflow offers **Put it through a workflow** when its team has one.
 2. **Parts** — the task's parts drawn as a graph.
 3. **Decisions and assumptions.**
 4. **Done when.**
