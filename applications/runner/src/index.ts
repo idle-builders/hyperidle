@@ -70,11 +70,7 @@ export interface StartRunnerDeps {
 	 * the server's version at startup; a mismatch sends a notice and aborts.
 	 */
 	readonly clientVersion?: string;
-	/**
-	 * @lore: test-only injection — avoids per-test PGlite migrations; not stable API.
-	 * When provided, startRunner uses this DB instead of creating its own and does NOT
-	 * close it on stop() — the caller owns the lifecycle.
-	 */
+	// @lore: test-only injection — caller owns the lifecycle; stop() skips close; avoids per-test PGlite migrations.
 	readonly _runnerDb?: RunnerDb;
 }
 
