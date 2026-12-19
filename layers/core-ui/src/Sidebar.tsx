@@ -530,7 +530,11 @@ export function Sidebar() {
 	const { pathname, search } = useLocation();
 	const [, section = "", rawId = ""] = pathname.split("/");
 	const here = decodeURIComponent(rawId);
-	const routeSpine: Spine | null = isSpine(section) ? section : section === "teams" ? "work" : null;
+	const routeSpine: Spine | null = isSpine(section)
+		? section
+		: section === "teams" || section === "workflows"
+			? "work"
+			: null;
 
 	const me = useAction("open_user", {});
 	const you = me.data?.user?.id ?? "";

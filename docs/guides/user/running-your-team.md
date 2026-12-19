@@ -18,6 +18,25 @@ The box on the right holds the team's **plugins**.
 
 ---
 
+## Workflows
+
+A workflow is a few routines in a row. Each step is one routine: what starts it, who does it (Claude, Codex, one of the team's agents, or one of its people), and what it is told. A routine on its own is a workflow with one step.
+
+The team page lists the team's workflows: each row shows who does the steps, in order, and what starts it. **Add a workflow** makes one with a single Claude step; **or start from an example** offers *Ship a change* (Claude builds, Codex checks and sends it back to Claude by stopping its task, you look at the result), *Upgrade dependencies every Monday* and *Codex checks Claude*.
+
+On a workflow's page each step is a row: what starts it on a quiet line on top, then its number, who and what it is told. Click the name to rename it. Click a step to change it, or **Add a step**. A step starts:
+
+- **By hand** — open it and press **Run it now**.
+- **After a step** — when another step's task is done, stopped, in review, blocked or under way. This is how steps follow each other, and how one goes back to an earlier step.
+- **At a time** — every day, week or month.
+- **When something happens** in the team — a task, thread, document or person changing.
+
+Each time a step starts it makes a task for its who; a person gets a mention in that task's conversation. When a step's task starts an earlier step again, the end of its row says so: "↺ Back to 1 when stopped". **Pause it** stops the whole workflow from starting on its own; **Remove this workflow** deletes it.
+
+A task a workflow made says which step of which workflow it is, with a link to the workflow. How triggers chain: [Workflows](../../objects/user.md#workflows).
+
+---
+
 ## Plugins
 
 A plugin is a ready-made pack of agents, skills, reasons to start, and services. What it adds are ordinary agents and documents, yours to change. Plugins live in the team page's box; there is no store.

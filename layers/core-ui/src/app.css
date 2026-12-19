@@ -4487,3 +4487,245 @@ button.item:hover {
 	margin-left: auto;
 	flex: none;
 }
+
+/* WORKFLOWS — a calm stack of rows, one per step: number · who · what · quiet words at the end */
+.wf-page {
+	width: 100%;
+	max-width: 760px;
+	margin: 0 auto;
+	padding: var(--sp-5) 0 var(--sp-9);
+	display: flex;
+	flex-direction: column;
+	gap: var(--sp-3);
+	font: var(--t-lead);
+	color: var(--ink);
+}
+.wf-crumb {
+	font: var(--t-meta);
+	color: var(--ink-3);
+}
+.wf-made {
+	color: var(--ink-2);
+}
+.wf-link {
+	font: inherit;
+	color: var(--ink);
+	font-weight: 550;
+}
+.wf-crumb button:hover,
+.wf-link:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.wf-name {
+	font: inherit;
+	text-align: left;
+}
+.wf-when {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 var(--sp-1);
+	color: var(--ink-2);
+}
+.wf-when b,
+.wf-link {
+	color: var(--ink);
+	font-weight: 550;
+}
+.wf-when .dlg-quiet {
+	margin-left: var(--sp-2);
+}
+.wf-h,
+.wf-list h3 {
+	margin-top: var(--sp-5);
+	font: var(--t-label);
+	color: var(--ink-3);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.wf-steps,
+.wf-rows {
+	list-style: none;
+	border-top: var(--line-w) solid var(--line);
+}
+.wf-step,
+.wf-row {
+	display: grid;
+	grid-template-columns: 28px min(112px, 23%) minmax(0, 1fr) fit-content(38%);
+	align-items: baseline;
+	gap: var(--sp-3);
+	width: 100%;
+	padding: var(--sp-4) var(--sp-1);
+	border-bottom: var(--line-w) solid var(--line);
+	text-align: left;
+	font: var(--t-body);
+}
+.wf-row {
+	grid-template-columns: min(190px, 38%) minmax(0, 1fr) fit-content(38%);
+}
+/* a step's trigger, a quiet line over its who and prompt */
+.wf-on {
+	grid-row: 1;
+	grid-column: 2 / -1;
+	font: var(--t-meta);
+	color: var(--ink-3);
+}
+.wf-line--top {
+	align-items: start;
+}
+.wf-prompt {
+	min-height: 72px;
+	padding: var(--sp-2) var(--sp-3);
+	resize: vertical;
+}
+button.wf-step:hover,
+.wf-row:hover {
+	background: var(--sunk);
+}
+.wf-n {
+	font: var(--t-data);
+	color: var(--ink-3);
+}
+.wf-who,
+.wf-row-name {
+	font: var(--t-strong);
+}
+.wf-who,
+.wf-what,
+.wf-row-name,
+.wf-end {
+	overflow-wrap: anywhere;
+}
+.wf-row-steps {
+	color: var(--ink-2);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.wf-end {
+	font: var(--t-meta);
+	color: var(--ink-3);
+	text-align: right;
+}
+.wf-loop {
+	margin-right: 6px;
+}
+.wf-step--done .wf-n,
+.wf-step--done .wf-who,
+.wf-step--done .wf-what {
+	color: var(--ink-3);
+}
+.wf-step--now {
+	background: var(--surface);
+}
+.wf-step--now .wf-end {
+	color: var(--ink);
+	font-weight: 500;
+}
+.wf-step--later .wf-who,
+.wf-step--later .wf-what {
+	color: var(--ink-2);
+}
+.wf-task {
+	display: flex;
+	flex-direction: column;
+	gap: var(--sp-3);
+	margin: var(--sp-2) 0 var(--sp-3);
+}
+.wf-edit {
+	display: grid;
+	grid-template-columns: 28px minmax(0, 1fr);
+	gap: var(--sp-3);
+	margin: var(--sp-2) 0;
+	padding: var(--sp-4);
+	border-radius: var(--r);
+	background: var(--surface);
+	box-shadow: var(--sh-1);
+	font: var(--t-body);
+}
+.wf-form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--sp-3);
+	font: var(--t-body);
+}
+.wf-page > .wf-form {
+	padding: var(--sp-4);
+	border-radius: var(--r);
+	background: var(--surface);
+	box-shadow: var(--sh-1);
+}
+.wf-line {
+	display: grid;
+	grid-template-columns: 96px minmax(0, 1fr);
+	align-items: center;
+	gap: var(--sp-3);
+}
+.wf-l {
+	font: var(--t-meta);
+	color: var(--ink-3);
+}
+.wf-check {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--sp-3);
+}
+.wf-check label {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--sp-2);
+}
+.wf-hint {
+	font: var(--t-meta);
+	color: var(--ink-3);
+}
+.wf-btns {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--sp-3);
+}
+.wf-remove {
+	margin-right: auto;
+}
+.wf-adds {
+	display: flex;
+	align-items: baseline;
+	gap: var(--sp-4);
+	margin-top: var(--sp-3);
+}
+.wf-add {
+	align-self: flex-start;
+	font: var(--t-label);
+	color: var(--ink-2);
+}
+.wf-or {
+	font: var(--t-label);
+	color: var(--ink-3);
+}
+.wf-or:hover {
+	color: var(--ink-2);
+}
+.wf-examples,
+.wf-start {
+	align-self: flex-start;
+	margin-top: var(--sp-2);
+}
+.wf-problem {
+	font: var(--t-meta);
+	color: var(--diff-out-ink);
+}
+.wf-foot {
+	display: flex;
+	gap: var(--sp-5);
+	margin-top: var(--sp-6);
+}
+/* under a step's trigger line, the rest of its row */
+.wf-on ~ .wf-n,
+.wf-on ~ .wf-who,
+.wf-on ~ .wf-what,
+.wf-on ~ .wf-end {
+	grid-row: 2;
+}

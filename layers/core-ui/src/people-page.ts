@@ -205,7 +205,7 @@ export function workflowWhen(
 }
 
 /** A task state as the end of "Step 2 is …". */
-const STATE_WORDS: Record<TaskState, string> = {
+export const STATE_WORDS: Record<TaskState, string> = {
 	proposed: "proposed",
 	accepted: "accepted",
 	hold: "on hold",

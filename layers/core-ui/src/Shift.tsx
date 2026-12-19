@@ -44,6 +44,7 @@ import {
 } from "./task-page";
 import { clock, timeline } from "./thread-timeline";
 import { useAction } from "./useAction";
+import { TaskWorkflow } from "./Workflows";
 
 /**
  * RUN THE SHIFT — the task page. Planning happens before, in documents and conversations;
@@ -259,6 +260,7 @@ function TaskScreen({
 					<div className="tk-main">
 						<h1 className="page-title">{root.title}</h1>
 						<Stand tree={tree} n={root} running={running} owner={owner} />
+						<TaskWorkflow task={root} />
 						<Description task={root} />
 
 						{root.children.length > 0 && (
