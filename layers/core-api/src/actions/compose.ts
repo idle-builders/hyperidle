@@ -42,6 +42,7 @@ import {
 	createThreadActions,
 	listMessages,
 	listThreads,
+	readableThreadRows,
 	type ThreadActionsDeps,
 } from "@hyperidle/thread";
 import {
@@ -227,14 +228,8 @@ export async function readableDocumentIds(
 async function visibleThreads(db: HyperIdleDb, actor: string, ids: readonly string[]) {
 	if (!ids.length) return new Set<string>();
 	const rows = await listThreads(db, { ids: [...ids], includeDeleted: false });
-	const allowed = await readableDocumentIds(
-		db,
-		actor,
-		rows.filter((r) => r.hostKind === "document").map((r) => r.hostId),
-	);
-	return new Set(
-		rows.filter((r) => r.hostKind !== "document" || allowed.has(r.hostId)).map((r) => r.id),
-	);
+	const allowed = await readableThreadRows({ db, actor }, readableDocumentIds, rows);
+	return new Set(allowed.map((row) => row.id));
 }
 
 function buildThreadActionsDeps(

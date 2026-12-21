@@ -801,9 +801,26 @@ test("document access controls joined conversation hits, saved inbox payloads an
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(input),
 		});
-	await db
-		.insert(agentSessions)
-		.values({ id: "work", agentId: owner, threadId, state: "ended", handoverNotes: "Secretword" });
+	await db.insert(agentSessions).values([
+		{
+			id: "work",
+			agentId: owner,
+			threadId,
+			state: "ended",
+			handoverNotes: "Secretword",
+			endedAt: NOW,
+		},
+		{
+			id: "prior",
+			agentId: owner,
+			state: "ended",
+			handoverNotes: "Older",
+			endedAt: "2000-01-01T00:00:00.000Z",
+		},
+	]);
+	const latest = async () =>
+		(await post("search_sessions", { agentId: owner, withHandoverNotes: true, limit: 1 })).json();
+	expect(await latest()).toMatchObject({ ok: true, data: [{ id: "work" }] });
 	const sessions = async () => (await post("search_sessions", { threadId })).json();
 	expect(await sessions()).toMatchObject({ ok: true, data: [{ handoverNotes: "Secretword" }] });
 	const find = async () => (await app.request("/api/search?q=Secretword")).json();
@@ -819,6 +836,7 @@ test("document access controls joined conversation hits, saved inbox payloads an
 		.where(eq(documents.id, "host"));
 	expect.soft(await find()).toMatchObject({ conversations: [], apps: [] });
 	expect(await sessions()).toMatchObject({ ok: true, data: [] });
+	expect(await latest()).toMatchObject({ ok: true, data: [{ id: "prior" }] });
 	await db.insert(inbox).values(
 		Array.from({ length: 51 }, (_, i) => ({
 			id: `older-${i}`,

@@ -9,7 +9,11 @@ import { API_ERROR_CODES, appSummary, appTitle } from "@hyperidle/domain-model";
 import type { HyperIdleEnv } from "@hyperidle/domain-model/http";
 import type { EventBus } from "@hyperidle/event-bus";
 import * as work from "@hyperidle/task";
-import { firstConversationSearchTexts, searchParticipantContent } from "@hyperidle/thread";
+import {
+	appSearchPattern,
+	firstConversationSearchTexts,
+	searchParticipantContent,
+} from "@hyperidle/thread";
 import { listTeams } from "@hyperidle/user";
 import { Hono } from "hono";
 import z from "zod";
@@ -86,13 +90,7 @@ export function createSearchRoutes(
 		const ctx: ActionContext = { actor: userId, db, eventBus, now: new Date().toISOString() };
 
 		const pattern = likePattern(query);
-		// An HTML entity can change punctuation, but the words still occur in the source.
-		const words = query.match(/[\p{L}\p{N}]+/gu) ?? [];
-		const longestWord = words.reduce(
-			(longest, word) => (word.length > longest.length ? word : longest),
-			"",
-		);
-		const appPattern = likePattern(longestWord);
+		const appPattern = appSearchPattern(query);
 
 		const conversations = new Map<string, Hit>();
 		const appMessageHits: AppHit[] = [];

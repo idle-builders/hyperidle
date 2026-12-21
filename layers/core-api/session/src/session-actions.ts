@@ -150,17 +150,24 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 		ctx: ActionContext,
 		input: SearchSessionsInput,
 	): Promise<ActionResult<ServerSession[]>> {
-		const rows = await sessionDb.searchSessions(ctx.db, {
-			taskId: input.taskId,
-			threadId: input.threadId,
-			agentId: input.agentId,
-			state: input.state,
-			withHandoverNotes: input.withHandoverNotes,
-			limit: input.limit,
-		});
-		const ids = rows.flatMap((r) => (r.threadId ? [r.threadId] : []));
-		const visible = await deps.visibleThreads(ctx.db, ctx.actor, ids);
-		return { ok: true, data: rows.filter((r) => !r.threadId || visible.has(r.threadId)) };
+		if (input.threadId !== undefined) {
+			const visible = await deps.visibleThreads(ctx.db, ctx.actor, [input.threadId]);
+			const data = visible.has(input.threadId) ? await sessionDb.searchSessions(ctx.db, input) : [];
+			return { ok: true, data };
+		}
+
+		const limit = input.limit ?? 50;
+		const batchSize = 50;
+		const data: ServerSession[] = [];
+		for (let offset = 0; data.length < limit; offset += batchSize) {
+			const rows = await sessionDb.searchSessions(ctx.db, { ...input, limit: batchSize }, offset);
+			const ids = [...new Set(rows.flatMap((row) => (row.threadId != null ? [row.threadId] : [])))];
+			const visible =
+				ids.length > 0 ? await deps.visibleThreads(ctx.db, ctx.actor, ids) : undefined;
+			data.push(...rows.filter((row) => row.threadId == null || visible?.has(row.threadId)));
+			if (rows.length < batchSize) break;
+		}
+		return { ok: true, data: data.slice(0, limit) };
 	}
 
 	async function stopSessionRun(

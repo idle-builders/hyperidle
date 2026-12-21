@@ -320,54 +320,6 @@ export function listLastMessagePerThread(
 // Joined / aggregate surfaces
 // =============================================================================
 
-export interface ThreadSearchRow {
-	readonly id: string;
-	readonly hostKind: string;
-	readonly hostId: string;
-	readonly lastActiveAt: string;
-	readonly participants: string;
-	readonly title: string | null;
-}
-
-/** One candidate per thread. Message search requires participation, title search uses host access. */
-export function searchConversations(
-	exec: HyperIdleDb,
-	participantPattern: string,
-	pattern: string,
-	limit: number,
-	offset = 0,
-): Promise<ThreadSearchRow[]> {
-	const matching = exec
-		.select({ threadId: messages.threadId })
-		.from(messages)
-		.where(and(liveMessage, sql`${messages.payload} ILIKE ${pattern} ESCAPE '\\'`));
-	return exec
-		.select({
-			id: threads.id,
-			hostKind: threads.hostKind,
-			hostId: threads.hostId,
-			lastActiveAt: threads.lastActiveAt,
-			participants: threads.participants,
-			title: threads.title,
-		})
-		.from(threads)
-		.where(
-			and(
-				isNull(threads.deletedAt),
-				or(
-					sql`${threads.title} ILIKE ${pattern} ESCAPE '\\'`,
-					and(
-						sql`${threads.participants} LIKE ${participantPattern} ESCAPE '\\'`,
-						inArray(threads.id, matching),
-					),
-				),
-			),
-		)
-		.orderBy(desc(threads.lastActiveAt), desc(threads.id))
-		.limit(limit)
-		.offset(offset);
-}
-
 // Older rows store JSON in text columns. Guard each cast, including malformed
 // UTF escapes that PostgreSQL's JSONB parser rejects.
 function searchJson(column: typeof messages.payload | typeof threads.participants): SQL {
@@ -385,6 +337,87 @@ const liveMessage = and(
 	sql`${searchPayload}->'redacted' is distinct from 'true'::jsonb`,
 );
 
+function searchParticipant(actor: string) {
+	const participants = searchJson(threads.participants);
+	return sql`jsonb_typeof(${participants}) = 'array'
+ and not jsonb_path_exists(${participants}, '$[*] ? (@.type() != "string" || @ == "")')
+ and ${participants} @> ${JSON.stringify([actor])}::jsonb`;
+}
+
+function searchMatch(value: SQL | typeof threads.title, pattern: string) {
+	return sql<boolean>`${value} ilike ${pattern} escape '\\'`;
+}
+
+// Keep this SQL prefilter conservative. Unicode case folding can differ between
+// PostgreSQL and JS (e.g. Greek final sigma). Verify decoded metadata in JS.
+export function appSearchPattern(query: string): string {
+	const words = query.match(/[a-zA-Z0-9]+/g) ?? [];
+	const longest = words.reduce((best, word) => (word.length > best.length ? word : best), "");
+	return `%${longest}%`;
+}
+
+function matchingApp(pattern: string) {
+	return and(htmlMessage, searchMatch(messageText, pattern));
+}
+
+function matchingPlainText(pattern: string) {
+	return and(sql`not ${htmlMessage}`, searchMatch(messageText, pattern));
+}
+
+interface ThreadSearchCursor {
+	readonly lastActiveAt: string;
+	readonly id: string;
+	readonly messageId?: string | null;
+}
+
+/** Title hits use host access. Only members can search message content. */
+export function searchConversations(
+	exec: HyperIdleDb,
+	actor: string,
+	pattern: string,
+	appPattern: string,
+	limit: number,
+	after?: ThreadSearchCursor,
+) {
+	const titleMatch = sql<boolean>`coalesce(${searchMatch(threads.title, pattern)}, false)`;
+	return exec
+		.select({
+			id: threads.id,
+			hostKind: threads.hostKind,
+			hostId: threads.hostId,
+			lastActiveAt: threads.lastActiveAt,
+			participants: threads.participants,
+			messageId: sql<string | null>`${messages.id}`,
+			appText: sql<string | null>`case when ${htmlMessage} then ${messageText} end`,
+		})
+		.from(threads)
+		.leftJoin(
+			messages,
+			and(
+				eq(messages.threadId, threads.id),
+				sql`not ${titleMatch}`,
+				searchParticipant(actor),
+				liveMessage,
+				or(matchingPlainText(pattern), matchingApp(appPattern)),
+			),
+		)
+		.where(
+			and(
+				isNull(threads.deletedAt),
+				or(titleMatch, sql`${messages.id} is not null`),
+				after &&
+					or(
+						sql`(${threads.lastActiveAt}, ${threads.id}) < (${after.lastActiveAt}, ${after.id})`,
+						after.messageId != null
+							? and(eq(threads.id, after.id), sql`${messages.id} > ${after.messageId}`)
+							: undefined,
+					),
+			),
+		)
+		.orderBy(desc(threads.lastActiveAt), desc(threads.id), asc(messages.id))
+		.limit(limit);
+}
+
 export function searchParticipantContent(
 	exec: HyperIdleDb,
 	actor: string,
@@ -396,8 +429,7 @@ export function searchParticipantContent(
 	after?: { at: string; id: string },
 ) {
 	const conversation = kind === "conversation";
-	const participants = searchJson(threads.participants);
-	const appCandidate = and(htmlMessage, sql`${messageText} ilike ${appPattern} escape '\\'`);
+	const appCandidate = matchingApp(appPattern);
 	return exec
 		.select({
 			id: threads.id,
@@ -416,9 +448,7 @@ export function searchParticipantContent(
 			and(
 				eq(messages.threadId, threads.id),
 				liveMessage,
-				conversation
-					? sql`(${appCandidate} or (not ${htmlMessage} and ${messageText} ilike ${pattern} escape '\\'))`
-					: appCandidate,
+				conversation ? or(appCandidate, matchingPlainText(pattern)) : appCandidate,
 			),
 		)
 		.where(
@@ -426,9 +456,9 @@ export function searchParticipantContent(
 				isNull(threads.deletedAt),
 				after &&
 					sql`(${threads.lastActiveAt} < ${after.at} or (${threads.lastActiveAt} = ${after.at} and ${threads.id} > ${after.id}))`,
-				sql`jsonb_typeof(${participants}) = 'array' and ${participants} @> ${JSON.stringify([actor])}::jsonb`,
+				searchParticipant(actor),
 				conversation
-					? sql`(${messages.id} is not null or ${threads.title} ilike ${pattern} escape '\\')`
+					? or(sql`${messages.id} is not null`, searchMatch(threads.title, pattern))
 					: sql`${messages.id} is not null`,
 			),
 		)

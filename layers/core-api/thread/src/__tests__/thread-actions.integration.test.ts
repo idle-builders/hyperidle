@@ -1204,6 +1204,65 @@ describe("search_threads", () => {
 		}
 	});
 
+	test("text search requires membership for messages, skips decoy threads, and dedups doc checks", async ({
+		db,
+	}) => {
+		await seedTeam(db, "t1");
+		const seen: string[][] = [];
+		const readableDocumentIds = async (_e: unknown, _a: string, ids: readonly string[]) => {
+			seen.push([...ids]);
+			return new Set(ids.filter((id) => id === "doc-ok"));
+		};
+		const actions = createThreadActions(threadDeps({ readableDocumentIds }));
+		const q = "slash\\hit";
+		const at = "2026-01-05T00:00:00.000Z";
+		const baseThread = {
+			initiatorId: FOUNDER_ID,
+			participants: "[]",
+			lastActiveAt: at,
+			createdAt: at,
+		};
+		const joined = { ...baseThread, participants: JSON.stringify([FOUNDER_ID]) };
+		await db.insert(threads).values([
+			{ ...baseThread, id: "nm-factory", hostKind: "factory", hostId: "f1" },
+			{ ...baseThread, id: "nm-team", hostKind: "team", hostId: "t1" },
+			{ ...baseThread, id: "nm-doc", hostKind: "document", hostId: "doc-ok" },
+			{ ...baseThread, id: "revoked-title", hostKind: "document", hostId: "doc-no", title: q },
+			{
+				...joined,
+				id: "decoys",
+				hostKind: "document",
+				hostId: "doc-ok",
+				lastActiveAt: "2026-01-04",
+			},
+			{ ...joined, id: "hit", hostKind: "team", hostId: "t1", lastActiveAt: "2026-01-03" },
+		]);
+		const mb = { senderId: FOUNDER_ID, type: "plain" as const, createdAt: at };
+		const plainPayload = JSON.stringify({ text: q });
+		const htmlPayload = JSON.stringify({ text: `<p title="${q}">x</p>`, format: "html" });
+		const messageRow = (id: string, threadId: string, payload: string) => ({
+			...mb,
+			id,
+			threadId,
+			clientKey: id,
+			payload,
+		});
+		const rows = [
+			...["nm-factory", "nm-team", "nm-doc", "hit"].map((t) =>
+				messageRow(`m-${t}`, t, plainPayload),
+			),
+			...Array.from({ length: 55 }, (_, i) => messageRow(`d-${i}`, "decoys", htmlPayload)),
+		];
+		await db.insert(messages).values(rows);
+		const res = await call<Array<{ id: string }>>(actions, db, new EventBus(), "search_threads", {
+			text: q,
+			limit: 2,
+		});
+		expect(res.body.data?.map((r) => r.id)).toEqual(["hit"]);
+		expect(new Set(seen.flat())).toEqual(new Set(["doc-no", "doc-ok"]));
+		expect(seen.every((batch) => new Set(batch).size === batch.length)).toBe(true);
+	});
+
 	test("text search orders combined title and message hits by lastActive and honors limit", async ({
 		db,
 	}) => {

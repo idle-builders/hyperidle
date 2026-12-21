@@ -7,14 +7,15 @@ export {
 	type AgentInboxTell,
 	addRunToThread,
 	createThreadActions,
+	readableThreadRows,
 	type ThreadActionsDeps,
 } from "./thread-actions.js";
 export type {
 	MessageFilter,
 	ThreadFilter,
-	ThreadSearchRow,
 } from "./thread-service.js";
 export {
+	appSearchPattern,
 	canRelayHuddleSignal,
 	endLiveHuddles,
 	findLiveHuddlesForPerson,
@@ -22,6 +23,5 @@ export {
 	firstConversationSearchTexts,
 	listMessages,
 	listThreads,
-	searchConversations,
 	searchParticipantContent,
 } from "./thread-service.js";

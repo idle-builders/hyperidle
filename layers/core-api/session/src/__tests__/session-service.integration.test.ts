@@ -448,6 +448,90 @@ describe("addTaskTokens concurrent accumulation", () => {
 });
 
 describe("search_sessions action", () => {
+	test.for([{ threadId: "" }, { agentId: "" }, { taskId: "" }])(
+		"does not widen an explicit empty filter %j",
+		async (filter, { db }) => {
+			await seedWorld(db);
+			await db.insert(agentSessions).values({ id: "one", agentId: AGENT_ID, state: "running" });
+			const search = createSessionActions(makeDeps(db)).find(
+				(action) => action.declaration.name === "search_sessions",
+			)!;
+			expect(await search.run(makeCtx(db, AGENT_ID), filter)).toEqual({ ok: true, data: [] });
+		},
+	);
+
+	test.for([{ withHandoverNotes: false }, { withHandoverNotes: true }])(
+		"fills readable session limits with notes mode $withHandoverNotes",
+		async ({ withHandoverNotes }, { db }) => {
+			await seedWorld(db);
+			const readableThreadId = "readable-thread";
+			await db.insert(threads).values({
+				id: readableThreadId,
+				hostKind: "team",
+				hostId: TEAM_ID,
+				initiatorId: AGENT_ID,
+				participants: "[]",
+				lastActiveAt: NOW,
+				createdAt: NOW,
+			});
+			const common = { taskId: TASK_ID, agentId: AGENT_ID, state: "ended", handoverNotes: "Notes" };
+			const readableIds = Array.from(
+				{ length: 52 },
+				(_, index) => `visible-${String(51 - index).padStart(2, "0")}`,
+			);
+			await db.insert(agentSessions).values([
+				...Array.from({ length: 120 }, (_, index) => ({
+					...common,
+					id: `hidden-${index}`,
+					threadId: THREAD_ID,
+					queuedAt: "2026-12-04T10:40:00.000Z",
+					endedAt: "2026-12-04T10:50:00.000Z",
+				})),
+				...readableIds.map((id, index) => ({
+					...common,
+					id,
+					threadId: index === 0 ? readableThreadId : null,
+					queuedAt: index < 2 ? NOW : null,
+					endedAt: NOW,
+				})),
+				{ ...common, id: "other-agent", agentId: OTHER_ID, queuedAt: NOW, endedAt: NOW },
+				{ ...common, id: "other-task", taskId: null, queuedAt: NOW, endedAt: NOW },
+				{ ...common, id: "other-state", state: "running", queuedAt: NOW, endedAt: NOW },
+			]);
+			const searchedThreads: string[][] = [];
+			const search = createSessionActions({
+				...makeDeps(db),
+				visibleThreads: async (_db, _actor, ids) => {
+					searchedThreads.push(ids);
+					return new Set(ids.filter((id) => id === readableThreadId));
+				},
+			}).find((action) => action.declaration.name === "search_sessions")!;
+			const ctx = makeCtx(db, AGENT_ID);
+			const filters = { taskId: TASK_ID, agentId: AGENT_ID, state: "ended", withHandoverNotes };
+			expect(await search.run(ctx, { ...filters, limit: 1 })).toMatchObject({
+				ok: true,
+				data: [{ id: readableIds[0] }],
+			});
+			expect(await search.run(ctx, filters)).toMatchObject({
+				ok: true,
+				data: readableIds.slice(0, 50).map((id) => ({ id })),
+			});
+			expect(await search.run(ctx, { ...filters, limit: 100 })).toMatchObject({
+				ok: true,
+				data: readableIds.map((id) => ({ id })),
+			});
+			expect(searchedThreads).not.toContainEqual([]);
+			searchedThreads.length = 0;
+			expect(await search.run(ctx, { ...filters, threadId: "forbidden-without-sessions" })).toEqual(
+				{
+					ok: true,
+					data: [],
+				},
+			);
+			expect(searchedThreads).toEqual([["forbidden-without-sessions"]]);
+		},
+	);
+
 	test("finds the latest handover by end time before applying the limit", async ({ db }) => {
 		await seedWorld(db);
 		await db.insert(agentSessions).values(

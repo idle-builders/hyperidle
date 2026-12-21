@@ -1,4 +1,11 @@
-import { documents, type HyperIdleDb, messages, threads, users } from "@hyperidle/db";
+import {
+	agentSessions,
+	documents,
+	type HyperIdleDb,
+	messages,
+	threads,
+	users,
+} from "@hyperidle/db";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { eq } from "drizzle-orm";
 import { expect } from "vitest";
@@ -130,4 +137,148 @@ test("thread text search fills the limit with readable hits in descending tie or
 		input,
 	);
 	expect(systemResult.ok && systemResult.data).toEqual([]);
+});
+
+test("thread search matches live text or decoded app metadata and keeps host titles visible", async ({
+	db,
+	eventBus,
+}) => {
+	await seedSearch(db);
+	const base = {
+		hostKind: "factory",
+		hostId: "",
+		initiatorId: owner,
+		participants: JSON.stringify([reader]),
+		lastActiveAt: older,
+		createdAt: older,
+	};
+	const cases = [
+		{ id: "wrong-array", participants: JSON.stringify([reader, 42]) },
+		{ id: "greek", payload: JSON.stringify({ text: "<title>ΟΣ</title>", format: "html" }) },
+		{ id: "key", payload: JSON.stringify({ [query]: "other" }) },
+		{ id: "metadata", payload: JSON.stringify({ text: "other", label: query }) },
+		{ id: "nonstring", payload: JSON.stringify({ text: [query] }) },
+		{ id: "broken-payload", payload: `{"text":"${query}` },
+		{ id: "broken-participants", participants: `["${reader}"` },
+		{ id: "object-participants", participants: JSON.stringify({ actor: reader }) },
+		{ id: "redacted", payload: JSON.stringify({ text: query, redacted: true }) },
+		{ id: "deleted" },
+		{ id: "wildcard", payload: JSON.stringify({ text: "zebraX100X" }) },
+		{ id: "answer" },
+		{ id: "factory-title", title: query, participants: "[]" },
+		{ id: "team-title", title: query, hostKind: "team", participants: "[]" },
+		{
+			id: "document-title",
+			title: query,
+			hostKind: "document",
+			hostId: "readable-doc",
+			participants: "[]",
+		},
+		{
+			id: "app-title",
+			payload: JSON.stringify({
+				text: `<title>&lt;&amp;&gt; ${query.toUpperCase()}</title>`,
+				format: "html",
+			}),
+		},
+		{
+			id: "app-summary",
+			payload: JSON.stringify({
+				text: '<meta name="description" content="&lt;&amp;&gt;"><title>Other</title>',
+				format: "html",
+			}),
+		},
+		{
+			id: "decoys",
+			lastActiveAt: newer,
+			payload: JSON.stringify({ text: `<title>${query}</title>`, format: "html" }),
+		},
+	];
+	await db.insert(threads).values(cases.map(({ payload: _, ...row }) => ({ ...base, ...row })));
+	await db.insert(messages).values(
+		cases.flatMap(({ id, payload }) => {
+			const message = {
+				id: `${id}-message`,
+				threadId: id,
+				senderId: owner,
+				clientKey: `${id}-message`,
+				type: id === "answer" ? ("answer" as const) : ("plain" as const),
+				payload: payload ?? JSON.stringify({ text: query }),
+				createdAt: older,
+				deletedAt: id === "deleted" ? newer : null,
+			};
+			return id === "decoys"
+				? [
+						...Array.from({ length: 110 }, (_, index) => ({
+							...message,
+							id: `decoy-${index}`,
+							clientKey: `decoy-${index}`,
+							payload: JSON.stringify({
+								text: `<p title="${query} <&>">Other</p>`,
+								format: "html",
+							}),
+						})),
+						message,
+					]
+				: [message];
+		}),
+	);
+	const action = buildCoreActions({}).find((entry) => entry.declaration.name === "search_threads");
+	if (!action) throw new Error("search_threads action is missing");
+	const ctx = { actor: reader, db, eventBus, now: newer };
+	const greek = await action.run(ctx, { text: "ος" });
+	expect.soft(greek).toMatchObject({ ok: true, data: [{ id: "greek" }] });
+	const literal = await action.run(ctx, { text: query, limit: 8 });
+	expect(literal.ok && (literal.data as { id: string }[]).map(({ id }) => id)).toEqual([
+		"decoys",
+		"team-title",
+		"readable-b",
+		"readable-a",
+		"factory-title",
+		"document-title",
+		"app-title",
+		"answer",
+	]);
+	const punctuation = await action.run(ctx, { text: "<&>", limit: 2 });
+	expect(punctuation.ok && (punctuation.data as { id: string }[]).map(({ id }) => id)).toEqual([
+		"app-title",
+		"app-summary",
+	]);
+});
+
+test("session notes follow direct conversation membership and system document restrictions", async ({
+	db,
+	eventBus,
+}) => {
+	await seedSearch(db);
+	await db.insert(threads).values({
+		id: "direct",
+		hostKind: "user",
+		hostId: owner,
+		participants: JSON.stringify([owner]),
+		initiatorId: owner,
+		createdAt: older,
+		lastActiveAt: older,
+	});
+	await db
+		.update(documents)
+		.set({ scopeKind: "factory", scopeId: null })
+		.where(eq(documents.id, "readable-doc"));
+	await db.insert(agentSessions).values(
+		["direct", "readable-a"].map((threadId) => ({
+			id: threadId,
+			threadId,
+			agentId: owner,
+			state: "ended",
+			handoverNotes: "Notes",
+			endedAt: newer,
+		})),
+	);
+	const action = buildCoreActions({}).find((a) => a.declaration.name === "search_sessions")!;
+	const run = async (actor: string, threadId?: string) =>
+		action.run({ db, eventBus, actor, now: newer }, { threadId, withHandoverNotes: true });
+	expect.soft(await run(reader)).toMatchObject({ ok: true, data: [{ id: "readable-a" }] });
+	expect.soft(await run(reader, "direct")).toMatchObject({ ok: true, data: [] });
+	expect.soft(await run(SYSTEM_ACTOR_ID)).toMatchObject({ ok: true, data: [] });
+	expect(await run(owner, "direct")).toMatchObject({ ok: true, data: [{ id: "direct" }] });
 });

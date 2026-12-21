@@ -15,6 +15,7 @@ import {
 	adjustThread as adjustThreadDeclaration,
 	adjustThreadInvariants,
 	agentsToWake,
+	appSummary,
 	appTitle,
 	canPostToThread,
 	canReadThread,
@@ -488,6 +489,27 @@ function emitObjectEvents(
 	}
 }
 
+export async function readableThreadRows<
+	T extends { hostKind: string; hostId: string; participants: string },
+>(
+	ctx: Pick<ActionContext, "db" | "actor">,
+	readableDocumentIds: ThreadActionsDeps["readableDocumentIds"],
+	page: readonly T[],
+): Promise<T[]> {
+	const ids = [...new Set(page.filter((r) => r.hostKind === "document").map((r) => r.hostId))];
+	const docs =
+		ids.length && ctx.actor !== SYSTEM_ACTOR_ID
+			? await readableDocumentIds(ctx.db, ctx.actor, ids)
+			: new Set<string>();
+	return page.filter((row) =>
+		canReadThread(ctx.actor, {
+			hostKind: row.hostKind as HostKind,
+			members: parseParticipants(row.participants),
+			documentReadable: docs.has(row.hostId),
+		}),
+	);
+}
+
 async function canReadDocumentHost(
 	deps: Pick<ThreadActionsDeps, "readableDocumentIds">,
 	exec: WriteExecutor,
@@ -746,22 +768,6 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		ctx: ActionContext,
 		input: SearchThreadsInput,
 	): Promise<{ ok: true; data: ThreadListRow[] } | { ok: false; problems: readonly Problem[] }> {
-		async function readableRows<
-			T extends { hostKind: string; hostId: string; participants: string },
-		>(page: readonly T[]): Promise<T[]> {
-			const ids = page.filter((r) => r.hostKind === "document").map((r) => r.hostId);
-			const docs =
-				ids.length && ctx.actor !== SYSTEM_ACTOR_ID
-					? await deps.readableDocumentIds(ctx.db, ctx.actor, ids)
-					: new Set<string>();
-			return page.filter((row) =>
-				canReadThread(ctx.actor, {
-					hostKind: row.hostKind as HostKind,
-					members: parseParticipants(row.participants),
-					documentReadable: docs.has(row.hostId),
-				}),
-			);
-		}
 		let rows: Awaited<ReturnType<typeof store.listThreads>>;
 		if (input.ids !== undefined) {
 			rows =
@@ -775,27 +781,50 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				includeDeleted: false,
 			});
 		} else if (input.text !== undefined) {
-			const participantProbe = `%${JSON.stringify(ctx.actor).replace(/[\\%_]/g, "\\$&")}%`;
+			const query = input.text.toLowerCase();
 			const textPattern = `%${input.text.replace(/[\\%_]/g, "\\$&")}%`;
-			const ids: string[] = [];
+			const appPattern = store.appSearchPattern(input.text);
+			const ids = new Set<string>();
 			const limit = input.limit ?? 50;
 			const batch = 50;
-			for (let offset = 0; ids.length < limit; offset += batch) {
+			let after: Parameters<typeof store.searchConversations>[5];
+			while (ids.size < limit) {
 				const candidates = await store.searchConversations(
 					ctx.db,
-					participantProbe,
+					ctx.actor,
 					textPattern,
+					appPattern,
 					batch,
-					offset,
+					after,
 				);
-				for (const row of await readableRows(candidates)) {
-					if (!ids.includes(row.id)) ids.push(row.id);
-					if (ids.length === limit) break;
+				const visible = new Set(
+					(await readableThreadRows(ctx, deps.readableDocumentIds, candidates)).map(
+						(row) => row.id,
+					),
+				);
+				for (const row of candidates) {
+					if (!visible.has(row.id) || ids.has(row.id)) continue;
+					if (
+						row.appText !== null &&
+						![appSummary(row.appText), appTitle(row.appText)].some((text) =>
+							text?.toLowerCase().includes(query),
+						)
+					)
+						continue;
+					ids.add(row.id);
+					if (ids.size === limit) break;
 				}
-				if (candidates.length < batch) break;
+				const last = candidates.at(-1);
+				if (!last || candidates.length < batch) break;
+				// Matched or unreadable threads have no more candidates to inspect.
+				after = visible.has(last.id) && !ids.has(last.id) ? last : { ...last, messageId: null };
 			}
-			rows = ids.length
-				? await store.listThreads(ctx.db, { ids, order: "lastActive", includeDeleted: false })
+			rows = ids.size
+				? await store.listThreads(ctx.db, {
+						ids: [...ids],
+						order: "lastActive",
+						includeDeleted: false,
+					})
 				: [];
 		} else if (input.member !== undefined) {
 			const probe = `%${JSON.stringify(input.member).replace(/[\\%_]/g, "\\$&")}%`;
@@ -822,7 +851,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			rows = [];
 		}
 
-		const allowed = await readableRows(rows);
+		const allowed = await readableThreadRows(ctx, deps.readableDocumentIds, rows);
 		const readable =
 			input.ids || input.host || input.limit === undefined
 				? allowed
