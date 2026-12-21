@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { zValidator } from "@hono/zod-validator";
-import type { Context, Env, MiddlewareHandler } from "hono";
+import type { Context } from "hono";
+import { validator } from "hono/validator";
 import type { z } from "zod";
 import { API_ERROR_CODES, type ApiErrorResponse } from "./api-types.js";
 
@@ -59,45 +59,18 @@ export function constantTimeStringEqual(actual: string, expected: string): boole
 	return timingSafeEqual(a, b);
 }
 
-/**
- * Validation hook for Zod validators — returns 400 with ApiErrorResponse
- * format on failure.
- */
-function validationHook(
-	result: { success: boolean; error?: { issues: unknown[] } },
-	c: Context,
-): Response | undefined {
-	if (!result.success) {
+/** Validate the JSON body and pass the schema's transformed value to the handler. */
+export function validateBody<T extends z.ZodTypeAny>(schema: T) {
+	async function parse(value: unknown, c: Context) {
+		const result = await schema.safeParseAsync(value);
+		if (result.success) return result.data;
 		const response: ApiErrorResponse = {
 			error: "Validation failed",
 			code: API_ERROR_CODES.VALIDATION_ERROR,
-			details: { issues: result.error?.issues ?? [] },
+			details: { issues: result.error.issues },
 		};
-		return c.json(response, 400) as Response;
+		return c.json(response, 400);
 	}
-}
-
-/**
- * The Hono `Input` map a route handler reads back via `c.req.valid("json")`.
- * Carries the server-local zod `z.output<T>` so validated bodies are
- * typed at the route boundary instead of erased to `unknown`/string-ish.
- */
-export type ValidatedJson<T extends z.ZodTypeAny> = {
-	in: { json: z.input<T> };
-	out: { json: z.output<T> };
-};
-
-/**
- * Request body validator using Zod.
- * Returns 400 with VALIDATION_ERROR code on failure.
- *
- */
-export function validateBody<T extends z.ZodTypeAny>(
-	schema: T,
-): MiddlewareHandler<Env, string, ValidatedJson<T>> {
-	return zValidator("json", schema as never, validationHook) as MiddlewareHandler<
-		Env,
-		string,
-		ValidatedJson<T>
-	>;
+	// Hono otherwise infers the client's JSON from the transformed return value.
+	return validator<z.input<T>, string, string, "json", string, typeof parse>("json", parse);
 }

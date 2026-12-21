@@ -16,7 +16,7 @@ export function registerTestRoutes(api: Hono): void {
 
 	// Validation route
 	api.post("/test-validate", validateBody(testBodySchema), (c) => {
-		const data = c.req.valid("json" as never);
+		const data = c.req.valid("json");
 		return c.json(data);
 	});
 
