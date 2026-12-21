@@ -471,17 +471,45 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			detached: true,
 		});
 
+		const stdinOpen = this.config.stdinDelivery === "json-stream";
+		const { sessionId, spawnResult } = this.registerSession(
+			child,
+			config,
+			stdinOpen,
+			claudeAssignedSessionId,
+		);
+
 		// @lore: cli-adapter-stdin — json-stream: stdin stays open for delivers; codex: stdin closes at spawn, prompt via argv
-		if (this.config.stdinDelivery !== "json-stream") {
+		if (!stdinOpen) {
 			child.stdin?.end();
 		}
 
+		// For json-stream delivery: write the first user message as a JSON line now that
+		// the session is registered. Stdin stays open for subsequent deliver() calls.
+		if (stdinOpen) {
+			const promptText = config.instruction?.trim() ?? "proceed";
+			const line = JSON.stringify({
+				type: "user",
+				message: { role: "user", content: [{ type: "text", text: promptText }] },
+			});
+			child.stdin?.write(`${line}\n`);
+		}
+
+		if (spawnResult) await spawnResult;
+		return { sessionId };
+	}
+
+	private registerSession(
+		child: ChildProcess,
+		config: Pick<SessionConfig, "modelTier" | "holdOpen">,
+		stdinOpen: boolean,
+		nativeSessionId: string | undefined,
+	): { sessionId: string; spawnResult: Promise<void> | undefined } {
 		const sessionId = `cli-session-${nextId++}`;
 
 		const session: CliSession = {
 			child,
 			sessionId,
-			// store real config sessionId for registry lookup
 			done: false,
 			exitCode: null,
 			exitSignal: null,
@@ -507,10 +535,8 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			toolCalls: 0,
 			completionEvents: 0,
 			modelTier: config.modelTier,
-			// for claude, we assigned this at start time; for all other harnesses
-			// it is captured from the event stream (set in parseStdoutLine).
-			nativeSessionId: claudeAssignedSessionId,
-			stdinOpen: this.config.stdinDelivery === "json-stream",
+			nativeSessionId,
+			stdinOpen,
 			...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
 		};
 
@@ -522,21 +548,10 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.stdinOpen = false;
 		});
 
-		// For json-stream delivery: write the first user message as a JSON line now that
-		// the session is registered. Stdin stays open for subsequent deliver() calls.
-		if (this.config.stdinDelivery === "json-stream") {
-			const promptText = config.instruction?.trim() ?? "proceed";
-			const line = JSON.stringify({
-				type: "user",
-				message: { role: "user", content: [{ type: "text", text: promptText }] },
-			});
-			child.stdin?.write(`${line}\n`);
-		}
-
-		// for claude, persist the assigned id immediately so getNativeSessionId
+		// Persist the assigned or resumed ID immediately so getNativeSessionId
 		// works even after stopSession removes the session from `sessions`.
-		if (claudeAssignedSessionId !== undefined) {
-			this.nativeSessionIds.set(sessionId, claudeAssignedSessionId);
+		if (nativeSessionId !== undefined) {
+			this.nativeSessionIds.set(sessionId, nativeSessionId);
 		}
 
 		// Wire stdout line reader
@@ -570,8 +585,10 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.resolveStop?.(result);
 		});
 
-		if (child.pid === undefined) await this.waitForSpawnResult(session);
-		return { sessionId };
+		return {
+			sessionId,
+			spawnResult: child.pid === undefined ? this.waitForSpawnResult(session) : undefined,
+		};
 	}
 
 	private releaseAdapterIfIdle(): void {
@@ -881,77 +898,19 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			detached: true,
 		});
 
-		const sessionId = `cli-session-${nextId++}`;
-		const session: CliSession = {
+		const { sessionId, spawnResult } = this.registerSession(
 			child,
-			sessionId,
-			done: false,
-			exitCode: null,
-			exitSignal: null,
-			stdoutLines: [],
-			stderrLines: [],
-			notifyStream: null,
-			resolveStop: null,
-			stopping: null,
-			killTimer: null,
-			metricsProcessedLineCount: 0,
-			inputTokens: 0,
-			outputTokens: 0,
-			cachedInputTokens: 0,
-			cacheCreationInputTokens: 0,
-			reasoningOutputTokens: 0,
-			pendingInputTokens: 0,
-			pendingOutputTokens: 0,
-			pendingCachedInputTokens: 0,
-			pendingCacheCreationInputTokens: 0,
-			pendingReasoningOutputTokens: 0,
-			modelTurns: 0,
-			processStarts: 1,
-			toolCalls: 0,
-			completionEvents: 0,
-			modelTier: config.modelTier,
-			// Resume sessions use the same native id we resumed into.
+			config,
+			streamInput,
 			nativeSessionId,
-			stdinOpen: streamInput,
-			...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
-		};
-
-		this.sessions.set(sessionId, session);
-		liveAdapters.add(this);
-		// Persist the native id so getNativeSessionId works after stopSession.
-		this.nativeSessionIds.set(sessionId, nativeSessionId);
-		this.wireStdout(session);
-		this.wireStderr(session);
-		child.stdin?.on("error", () => {
-			session.stdinOpen = false;
-		});
+		);
 		if (streamInput) {
 			void this.deliver({ sessionId }, message);
 		} else {
 			child.stdin?.end();
 		}
 
-		child.on("exit", (code, signal) => {
-			for (let i = 0; i < session.stdoutLines.length; i++) {
-				const bufferedLine = session.stdoutLines[i];
-				if (bufferedLine !== undefined) {
-					this.parseStdoutLine(bufferedLine, session, i);
-				}
-			}
-			session.exitCode = code;
-			session.exitSignal = signal;
-			session.done = true;
-			this.releaseAdapterIfIdle();
-			if (session.killTimer) {
-				clearTimeout(session.killTimer);
-				session.killTimer = null;
-			}
-			session.notifyStream?.();
-			const result = this.buildResult(session, code, signal);
-			session.resolveStop?.(result);
-		});
-
-		if (child.pid === undefined) await this.waitForSpawnResult(session);
+		if (spawnResult) await spawnResult;
 		return { sessionId };
 	}
 

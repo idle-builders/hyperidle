@@ -49,7 +49,9 @@ test("the exit sweep visits an adapter only while it has live sessions", async (
 	expect(sweepCalls()).toBe(0);
 
 	const started = nextChild(101);
-	await adapter.startSession(config);
+	const startedHandle = await adapter.startSession(config);
+	const assignedId = adapter.getNativeSessionId(startedHandle);
+	expect(assignedId).toMatch(/^[a-f0-9-]{36}$/);
 	const resumed = nextChild(102);
 	const handle = await adapter.resumeSession("native", "Continue.", config);
 	expect(sweepCalls()).toBe(1);
@@ -59,6 +61,8 @@ test("the exit sweep visits an adapter only while it has live sessions", async (
 	]);
 
 	started.emit("exit", 0, null);
+	await adapter.stopSession(startedHandle);
+	expect(adapter.getNativeSessionId(startedHandle)).toBe(assignedId);
 	killFn.mockClear();
 	expect(sweepCalls()).toBe(1);
 	expect(killFn.mock.calls).toEqual([[-102, "SIGKILL"]]);
