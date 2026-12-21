@@ -74,9 +74,20 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 	const rowFailures = new Map<string, number>();
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let stopped = false;
+	let starting: Promise<void> | undefined;
+	let stopping: Promise<void> | undefined;
+	const pending = new Set<Promise<void>>();
+
+	function track(work: Promise<void>): Promise<void> {
+		const tracked = work.finally(() => pending.delete(tracked));
+		pending.add(tracked);
+		return tracked;
+	}
 
 	/** Persist a newly taken key. Best-effort — a failure only means no reuse after restart. */
 	async function persistKey(agentId: string, key: string): Promise<void> {
+		// A late 401 from the old key must see the rotation even if shutdown skips activation.
+		if (keys.has(agentId)) keys.set(agentId, key);
 		try {
 			await persistAgentRunnerKey(deps.db, agentId, key);
 		} catch (err) {
@@ -139,21 +150,33 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 	}
 
 	function activateAgent(agentId: string, key: string): void {
+		if (stopped) return;
+		// Another take may have subscribed while this one was waiting on the server.
+		if (keys.has(agentId)) dropAgent(agentId);
+		if (stopped) return;
 		keys.set(agentId, key);
 		movedAway.delete(agentId);
-		unsubscribers.set(
-			agentId,
-			deps.subscribeInbox(agentId, () => void drain(agentId)),
-		);
+		const unsubscribe = deps.subscribeInbox(agentId, () => void drain(agentId));
+		if (stopped) {
+			unsubscribe();
+			return;
+		}
+		unsubscribers.set(agentId, unsubscribe);
 		void drain(agentId);
 	}
 
 	function dropAgent(agentId: string): void {
 		keys.delete(agentId);
-		const off = unsubscribers.get(agentId);
-		if (off) {
-			off();
-			unsubscribers.delete(agentId);
+		detach(agentId);
+	}
+
+	function detach(id: string): void {
+		const off = unsubscribers.get(id);
+		unsubscribers.delete(id);
+		try {
+			off?.();
+		} catch (error) {
+			logger.warn("runner unsubscribe failed", { id, error: String(error) });
 		}
 	}
 
@@ -177,10 +200,11 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 	}
 
 	async function lookForAgents(): Promise<void> {
+		if (stopped) return;
 		const personKey = deps.personKey();
 		if (!personKey) return;
 		const me = await deps.door.call<UserView>(personKey, "open_user", {});
-		if (!(me.ok && me.data.user)) return;
+		if (stopped || !(me.ok && me.data.user)) return;
 		const personId = me.data.user.id;
 		const personTeamIds = new Set<string>(me.data.user.teams.map((t) => t.id));
 		const agents = await deps.door.call<UserRow[]>(personKey, "search_users", {
@@ -206,6 +230,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 			});
 			if (!(given.ok && given.data.key)) continue;
 			await persistKey(agent.id, given.data.key);
+			if (stopped) return;
 			activateAgent(agent.id, given.data.key);
 		}
 	}
@@ -286,8 +311,20 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 		}
 	}
 
+	async function cleanupTasks(agentId: string, key: string): Promise<void> {
+		try {
+			await cleanupFinishedTaskWorktrees(deps.db, agentId, deps.door, key);
+		} catch (error) {
+			logger.warn("cleanupFinishedTaskWorktrees failed", {
+				agentId,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
 	/** One pass at a time per agent; a nudge during a pass asks for one more. */
 	function drain(agentId: string): Promise<void> {
+		if (stopped) return Promise.resolve();
 		const running = draining.get(agentId);
 		if (running) {
 			again.add(agentId);
@@ -325,20 +362,11 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 				}
 				// Best-effort cleanup: remove worktrees for tasks core says are finished.
 				const key = keys.get(agentId);
-				if (key) {
-					const cleanup = cleanupFinishedTaskWorktrees(deps.db, agentId, deps.door, key).catch(
-						(err: unknown) => {
-							logger.warn("cleanupFinishedTaskWorktrees failed", {
-								agentId,
-								error: err instanceof Error ? err.message : String(err),
-							});
-						},
-					);
-					if (retired && key === keyAtPassStart) {
-						await cleanup;
-						await releaseAgentRunnerKey(deps.db, agentId, key);
-						if (keys.get(agentId) === key) dropAgent(agentId);
-					}
+				const cleanup = key && !stopped ? track(cleanupTasks(agentId, key)) : undefined;
+				if (retired && key && key === keyAtPassStart) {
+					await cleanup;
+					await releaseAgentRunnerKey(deps.db, agentId, key);
+					if (keys.get(agentId) === key) dropAgent(agentId);
 				}
 			} while (again.has(agentId) && !stopped);
 		})().finally(() => draining.delete(agentId));
@@ -347,25 +375,28 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 	}
 
 	async function sweep(): Promise<void> {
+		if (stopped) return;
 		await takeAgents();
+		if (stopped) return;
 		await Promise.all([...keys.keys()].map((agentId) => drain(agentId)));
 	}
 
-	return {
-		keyFor: (agentId) => keys.get(agentId),
-		heldAgentIds: () => [...keys.keys()],
-		movedAwayAgentIds: () => [...movedAway],
-
+	const operations = {
 		async start() {
+			if (stopped) return;
 			// Load persisted keys from previous run; reuse them without calling edit_user again.
 			const stored = await loadHeldAgentRunnerKeys(deps.db);
+			if (stopped) return;
 			for (const row of stored) {
+				if (stopped) return;
 				if (!keys.has(row.agentId)) {
 					activateAgent(row.agentId, row.agentKey);
 				}
 			}
+			if (stopped) return;
 			// Also load moved-away set so we don't re-take them on the first sweep.
 			const away = await loadMovedAwayAgentIds(deps.db);
+			if (stopped) return;
 			for (const agentId of away) {
 				movedAway.add(agentId);
 			}
@@ -386,6 +417,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 				}),
 			);
 			await sweep();
+			if (stopped) return;
 			timer = setInterval(() => {
 				void sweep().catch((error) => {
 					logger.error("runner sweep failed", {
@@ -397,6 +429,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 		},
 
 		async takeAgent(agentId: string) {
+			if (stopped) return;
 			const personKey = deps.personKey();
 			if (!personKey) throw new Error("no person key to take agent with");
 			const given = await deps.door.call<UserView>(personKey, "edit_user", {
@@ -407,28 +440,31 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 				throw new Error(`takeAgent ${agentId}: server refused — ${JSON.stringify(given)}`);
 			}
 			await persistKey(agentId, given.data.key);
-			movedAway.delete(agentId);
-			if (!keys.has(agentId)) {
-				activateAgent(agentId, given.data.key);
-			} else {
-				// Key rotated on a held agent: tear down the old WS listener (it won't
-				// receive nudges with the new key) and re-activate so a fresh listener is
-				// registered and an immediate inbox pass is scheduled.
-				const off = unsubscribers.get(agentId);
-				if (off) {
-					off();
-					unsubscribers.delete(agentId);
-				}
-				activateAgent(agentId, given.data.key);
-			}
+			if (stopped) return;
+			activateAgent(agentId, given.data.key);
 		},
+	};
 
-		async stop() {
+	return {
+		keyFor: (agentId) => keys.get(agentId),
+		heldAgentIds: () => [...keys.keys()],
+		movedAwayAgentIds: () => [...movedAway],
+
+		start: () => (starting ??= track(operations.start())),
+		takeAgent: (agentId) => track(operations.takeAgent(agentId)),
+
+		stop() {
+			if (stopping) return stopping;
 			stopped = true;
-			if (timer) clearInterval(timer);
-			for (const unsubscribe of unsubscribers.values()) unsubscribe();
-			unsubscribers.clear();
-			await Promise.all([...draining.values(), ...(taking ? [taking] : [])]);
+			clearInterval(timer);
+			timer = undefined;
+			stopping = Promise.resolve().then(async () => {
+				while (pending.size > 0 || draining.size > 0 || taking) {
+					await Promise.allSettled([...pending, ...draining.values(), ...(taking ? [taking] : [])]);
+				}
+			});
+			for (const id of unsubscribers.keys()) detach(id);
+			return stopping;
 		},
 	};
 }

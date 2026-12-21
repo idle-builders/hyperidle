@@ -1,4 +1,6 @@
 import {
+	addProgramMentionAliases,
+	programMentionId,
 	RUN_PROGRAMS,
 	type RunProgram,
 	resolveMentionsInText,
@@ -61,7 +63,7 @@ function programMentionables(users: readonly UserRow[]): Mentionable[] {
 	return (Object.keys(RUN_PROGRAMS) as RunProgram[])
 		.filter((program) => !taken.has(program))
 		.map((program) => ({
-			id: `program:${program}`,
+			id: programMentionId(program),
 			name: program,
 			initials: programMark(program),
 			human: false,
@@ -80,12 +82,7 @@ export function mentionedIn(text: string, options: readonly Mentionable[]): Ment
 		const key = m.name.toLowerCase();
 		if (!names.has(key)) names.set(key, { identityId: m.id, displayName: m.name });
 	}
-	for (const match of text.matchAll(/(?:^|\s)@([a-z]+)\/([\p{L}\p{N}_-]+)/giu)) {
-		const program = match[1]?.toLowerCase() ?? "";
-		const key = `${program}/${match[2]?.toLowerCase()}`;
-		const entry = names.get(program);
-		if (entry && byId.get(entry.identityId)?.program && !names.has(key)) names.set(key, entry);
-	}
+	addProgramMentionAliases(text, names, (id) => byId.get(id)?.program !== undefined);
 	return resolveMentionsInText(text, names).flatMap(({ identityId, sourceText }) => {
 		const option = byId.get(identityId);
 		return option ? [{ ...option, sourceText }] : [];

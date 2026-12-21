@@ -1,7 +1,7 @@
 /**
  * Mention parsing utilities.
  *
- * One pure function: scan text for `@` mentions and resolve each directly
+ * Scan text for `@` mentions and resolve each directly
  * against a known pool of names — no separate "extract raw tokens, then look
  * them up" pass. Pure: no DB, no HTTP, no React. Usable by both server and
  * client.
@@ -9,6 +9,7 @@
  */
 
 import type { IdentityId } from "./thread.js";
+import type { RunProgram } from "./types.js";
 
 /** Maximum number of resolved mentions returned for a single message. */
 export const MAX_MENTIONS_PER_MESSAGE = 20;
@@ -23,6 +24,23 @@ export interface ResolvedMention {
 	displayName: string;
 	/** The "@" plus the exact substring as typed, so the UI can locate it in the text. */
 	sourceText: string;
+}
+
+export function programMentionId(program: RunProgram): string {
+	return `program:${program}`;
+}
+
+export function addProgramMentionAliases(
+	text: string,
+	names: Map<string, { identityId: string; displayName: string }>,
+	isProgram: (identityId: string) => boolean,
+): void {
+	for (const match of text.matchAll(/(?:^|\s)@([a-z]+)\/([\p{L}\p{N}_-]+)/giu)) {
+		const program = match[1]?.toLowerCase() ?? "";
+		const key = `${program}/${match[2]?.toLowerCase()}`;
+		const entry = names.get(program);
+		if (entry && isProgram(entry.identityId) && !names.has(key)) names.set(key, entry);
+	}
 }
 
 // ── resolveMentionsInText ───────────────────────────────────────────────────

@@ -1,8 +1,10 @@
 import { EventBus } from "@hyperidle/event-bus";
 import type { AgentSessionRequest, RunnerDb } from "@hyperidle/runner-db";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as runConfigStore from "../agent-run-config-store.js";
 import type { RuntimeDeps, RuntimePorts } from "../contracts.js";
 import { ConcurrencyLimitError } from "../errors.js";
+import { ScopePauses } from "../scope-pauses.js";
 
 const state = vi.hoisted(() => ({
 	failWritebackStart: false,
@@ -255,4 +257,107 @@ describe("startRuntime resource ownership", () => {
 			await runtime.dispose();
 		}
 	});
+});
+
+describe("startRuntime retry effects", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.clearAllMocks();
+		vi.useRealTimers();
+	});
+
+	it.each([
+		[
+			"crashed",
+			"not logged in",
+			undefined,
+			["lookup", "pause:account:configured", "release", "requeue", "account"],
+		],
+		["crashed", "rate limit", "actual", ["pause:account:actual", "release", "requeue"]],
+		["crashed", "failed to connect", undefined, ["pause:network:runner", "release", "requeue"]],
+		[
+			"crashed",
+			"model is not supported when using codex",
+			undefined,
+			["pause:agent:worker", "release", "requeue", "note"],
+		],
+		["crashed", "prompt is too long", undefined, ["release", "report", "note"]],
+		["crashed", undefined, undefined, ["release", "requeue:stale crash"]],
+		["not_returned", "not logged in", undefined, ["release", "requeue"]],
+	] as const)(
+		"applies the ordered effects for %s (%s)",
+		async (outcome, errorMessage, harnessType, expected) => {
+			vi.useFakeTimers();
+			const effects: string[] = [];
+			const runtimeDeps = deps();
+			const { eventBus, ports } = runtimeDeps;
+			if (!(eventBus && ports)) throw new Error("test runtime wiring missing");
+			vi.spyOn(runConfigStore, "readAgentRunConfig").mockImplementation(async () => {
+				effects.push("lookup");
+				return { ...runConfigStore.DEFAULT_AGENT_RUN_CONFIG, harnessType: "configured" };
+			});
+			const pause = ScopePauses.prototype.pause;
+			vi.spyOn(ScopePauses.prototype, "pause").mockImplementation(function (
+				this: ScopePauses,
+				...args
+			) {
+				effects.push(`pause:${args[0]}`);
+				pause.apply(this, args);
+			});
+			vi.spyOn(ScopePauses.prototype, "releaseProbe").mockImplementation(() => {
+				effects.push("release");
+			});
+			const request = {
+				streamId: "thread:conversation",
+				payloadJson: "{}",
+				serverSessionId: "server-session",
+				attemptCount: 0,
+				errorMessage: "stale crash",
+			} as AgentSessionRequest;
+			ports.sessionRequests.findSessionRequest = vi.fn(
+				async () => request,
+			) as unknown as RuntimePorts["sessionRequests"]["findSessionRequest"];
+			ports.sessionRequests.requeueRun = vi.fn(async (_db, _request, opts) => {
+				effects.push(opts && "previousError" in opts ? `requeue:${opts.previousError}` : "requeue");
+				return request;
+			});
+			const report = vi.fn(async () => {
+				effects.push("report");
+			});
+			const accountTrouble = vi.fn(() => {
+				effects.push("account");
+			});
+			eventBus.on("run_failed_permanently", (event) => {
+				effects.push(`note:${event.streamId}:${event.threadId}:${event.failureReason}`);
+			});
+			const runtime = await startRuntime({
+				...runtimeDeps,
+				ports: { ...ports, sessionReporter: { report }, agentNotify: { accountTrouble } },
+			});
+			try {
+				eventBus.emit({
+					type: "session_ended",
+					outcome,
+					streamId: "session",
+					sessionId: "session",
+					requestId: "request",
+					agentId: "worker",
+					sourceKind: "assistant",
+					sourceId: "assistant",
+					taskId: null,
+					errorMessage,
+					harnessType,
+					timestamp: Date.now(),
+				});
+				await vi.advanceTimersByTimeAsync(0);
+				expect(effects).toEqual(
+					expected.map((effect) =>
+						effect === "note" ? `note:thread:conversation:conversation:${errorMessage}` : effect,
+					),
+				);
+			} finally {
+				await runtime.dispose();
+			}
+		},
+	);
 });

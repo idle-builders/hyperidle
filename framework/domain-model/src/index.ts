@@ -269,7 +269,9 @@ export {
 // @lore: HyperIdleEnv/validateBody/constantTimeStringEqual — server-only (node:crypto); never import from the barrel — Vite bundles it into core-ui
 export type { ResolvedMention } from "./mention.js";
 export {
+	addProgramMentionAliases,
 	MAX_MENTIONS_PER_MESSAGE,
+	programMentionId,
 	resolveMentionsInText,
 } from "./mention.js";
 export type { ModelProvider } from "./model-provider.js";
