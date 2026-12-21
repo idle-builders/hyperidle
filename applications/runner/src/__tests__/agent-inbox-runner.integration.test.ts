@@ -201,7 +201,7 @@ describe("an agent acts on its inbox", () => {
 				const heldFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 					if (input instanceof Request && input.url.endsWith("/actions/send_message")) {
 						const body = (await input.clone().json()) as { clientKey?: string };
-						if (body.clientKey?.startsWith(prefix + ":")) {
+						if (body.clientKey?.startsWith(`${prefix}:`)) {
 							noticeStarted.resolve();
 							await releaseNotice.promise;
 						}
@@ -230,7 +230,7 @@ describe("an agent acts on its inbox", () => {
 					}
 					const posted = await db.select().from(messages).where(eq(messages.senderId, BUILDER));
 					expect(posted.map((row) => row.clientKey)).toEqual([
-						expect.stringMatching(new RegExp("^" + prefix + ":")),
+						expect.stringMatching(new RegExp(`^${prefix}:`)),
 					]);
 				} finally {
 					releaseNotice.resolve();
