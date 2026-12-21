@@ -358,10 +358,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		this.config = config;
 		this.spawnFn = deps?.spawnFn ?? spawn;
 		this.killFn = deps?.killFn ?? ((pid, signal) => process.kill(pid, signal));
-		// Every instance registers itself with the single shared 'exit'
-		// backstop above — see registerExitHandlerOnce for why this is shared,
-		// not per-instance.
-		liveAdapters.add(this);
 		registerExitHandlerOnce();
 	}
 
@@ -519,6 +515,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		};
 
 		this.sessions.set(sessionId, session);
+		liveAdapters.add(this);
 
 		// @lore: stdin-epipe — without this listener, a stdin write to a fast-exit child escapes as an uncaught exception; clear stdinOpen so deliver() stops sending.
 		child.stdin?.on("error", () => {
@@ -563,6 +560,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.exitCode = code;
 			session.exitSignal = signal;
 			session.done = true;
+			this.releaseAdapterIfIdle();
 			if (session.killTimer) {
 				clearTimeout(session.killTimer);
 				session.killTimer = null;
@@ -572,35 +570,43 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.resolveStop?.(result);
 		});
 
-		// Catch ENOENT from spawn and produce a clear "binary not found" error.
-		// @lore: ENOENT handling — when spawn fails, child.pid is undefined and 'error' fires on next tick; waiting avoids timer heuristics under vi.useFakeTimers()
-		if (child.pid === undefined) {
-			// pid is undefined — spawn failed; wait for the error event to arrive.
-			await new Promise<void>((resolve, reject) => {
-				const onError = (err: NodeJS.ErrnoException) => {
-					child.off("exit", onExit);
-					if (err.code === "ENOENT") {
-						reject(
-							new Error(
-								`CliHarnessAdapter: binary not found — '${this.config.binary}' is not installed or not on PATH`,
-							),
-						);
-					} else {
-						reject(err);
-					}
-				};
-				// Guard: if exit fires before error (e.g. tests), resolve cleanly
-				const onExit = () => {
-					child.off("error", onError);
-					resolve();
-				};
-				child.once("error", onError);
-				child.once("exit", onExit);
-			});
-		}
-		// pid is defined — process spawned successfully. Resolve immediately.
-
+		if (child.pid === undefined) await this.waitForSpawnResult(session);
 		return { sessionId };
+	}
+
+	private releaseAdapterIfIdle(): void {
+		for (const session of this.sessions.values()) {
+			if (!session.done) return;
+		}
+		liveAdapters.delete(this);
+	}
+
+	// @lore: ENOENT handling — when spawn fails, child.pid is undefined and 'error' fires on next tick; waiting avoids timer heuristics under vi.useFakeTimers()
+	private waitForSpawnResult(session: CliSession): Promise<void> {
+		const { child, sessionId } = session;
+		return new Promise((resolve, reject) => {
+			const onError = (err: NodeJS.ErrnoException) => {
+				child.off("exit", onExit);
+				this.sessions.delete(sessionId);
+				this.nativeSessionIds.delete(sessionId);
+				this.releaseAdapterIfIdle();
+				if (err.code === "ENOENT") {
+					reject(
+						new Error(
+							`CliHarnessAdapter: binary not found — '${this.config.binary}' is not installed or not on PATH`,
+						),
+					);
+				} else {
+					reject(err);
+				}
+			};
+			const onExit = () => {
+				child.off("error", onError);
+				resolve();
+			};
+			child.once("error", onError);
+			child.once("exit", onExit);
+		});
 	}
 
 	streamEvents(handle: SessionHandle): AsyncIterable<HarnessEvent> {
@@ -782,7 +788,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		);
 	}
 
-	// biome-ignore lint/suspicious/useAwait: throws synchronously for an unsupported binary below; async is what turns that throw into a rejected promise for callers.
 	async resumeSession(
 		nativeSessionId: string,
 		message: string,
@@ -912,6 +917,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		};
 
 		this.sessions.set(sessionId, session);
+		liveAdapters.add(this);
 		// Persist the native id so getNativeSessionId works after stopSession.
 		this.nativeSessionIds.set(sessionId, nativeSessionId);
 		this.wireStdout(session);
@@ -935,6 +941,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.exitCode = code;
 			session.exitSignal = signal;
 			session.done = true;
+			this.releaseAdapterIfIdle();
 			if (session.killTimer) {
 				clearTimeout(session.killTimer);
 				session.killTimer = null;
@@ -944,6 +951,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.resolveStop?.(result);
 		});
 
+		if (child.pid === undefined) await this.waitForSpawnResult(session);
 		return { sessionId };
 	}
 
