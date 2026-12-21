@@ -703,6 +703,11 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		ctx: ActionContext,
 		input: SearchThreadsInput,
 	): Promise<{ ok: true; data: ThreadListRow[] } | { ok: false; problems: readonly Problem[] }> {
+		const canRead = (row: { hostKind: string; participants: string }) =>
+			canReadThread(ctx.actor, {
+				hostKind: row.hostKind as HostKind,
+				members: parseParticipants(row.participants),
+			});
 		let rows: Awaited<ReturnType<typeof store.listThreads>>;
 		if (input.ids !== undefined) {
 			rows =
@@ -717,20 +722,27 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			});
 		} else if (input.text !== undefined) {
 			const participantProbe = `%${JSON.stringify(ctx.actor).replace(/[\\%_]/g, "\\$&")}%`;
-			const messagePattern = `%${input.text.replace(/[\\%_]/g, "\\$&")}%`;
-			const byMessage = await store.searchConversations(
-				ctx.db,
-				participantProbe,
-				messagePattern,
-				input.limit ?? 50,
-			);
-			const byTitle = await store.searchThreadsByTitle(
-				ctx.db,
-				`%${input.text}%`,
-				input.limit ?? 50,
-			);
-			const ids = [...new Set([...byMessage.map((r) => r.id), ...byTitle.map((r) => r.id)])];
-			rows = ids.length > 0 ? await store.listThreads(ctx.db, { ids, includeDeleted: false }) : [];
+			const textPattern = `%${input.text.replace(/[\\%_]/g, "\\$&")}%`;
+			const ids: string[] = [];
+			const limit = input.limit ?? 50;
+			const batch = 50;
+			for (let offset = 0; ids.length < limit; offset += batch) {
+				const candidates = await store.searchConversations(
+					ctx.db,
+					participantProbe,
+					textPattern,
+					batch,
+					offset,
+				);
+				for (const row of candidates) {
+					if (canRead(row)) ids.push(row.id);
+					if (ids.length === limit) break;
+				}
+				if (candidates.length < batch) break;
+			}
+			rows = ids.length
+				? await store.listThreads(ctx.db, { ids, order: "lastActive", includeDeleted: false })
+				: [];
 		} else if (input.member !== undefined) {
 			const probe = `%${JSON.stringify(input.member).replace(/[\\%_]/g, "\\$&")}%`;
 			const raw = await store.listThreads(ctx.db, {
@@ -758,12 +770,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			rows = [];
 		}
 
-		const readable = rows.filter((r) =>
-			canReadThread(ctx.actor, {
-				hostKind: r.hostKind as HostKind,
-				members: parseParticipants(r.participants),
-			}),
-		);
+		const readable = rows.filter(canRead);
 		if (readable.length === 0) return { ok: true, data: [] };
 
 		const threadIds = readable.map((r) => r.id);

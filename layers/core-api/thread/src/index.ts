@@ -10,7 +10,6 @@ export {
 	type ThreadActionsDeps,
 } from "./thread-actions.js";
 export type {
-	AppMessageRow,
 	MessageFilter,
 	ThreadFilter,
 	ThreadSearchRow,
@@ -20,8 +19,9 @@ export {
 	endLiveHuddles,
 	findLiveHuddlesForPerson,
 	findThread,
+	firstConversationSearchTexts,
 	listMessages,
 	listThreads,
-	searchAppMessages,
 	searchConversations,
+	searchParticipantContent,
 } from "./thread-service.js";

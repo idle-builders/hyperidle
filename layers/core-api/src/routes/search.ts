@@ -1,7 +1,3 @@
-/**
- * @lore: search threads — participants LIKE-probe then JS-verified for exact membership; a substring LIKE could match a user whose id is a prefix of another
- */
-
 import type { HyperIdleDb } from "@hyperidle/db";
 import type {
 	ActionResult,
@@ -13,7 +9,7 @@ import { API_ERROR_CODES, appSummary, appTitle } from "@hyperidle/domain-model";
 import type { HyperIdleEnv } from "@hyperidle/domain-model/http";
 import type { EventBus } from "@hyperidle/event-bus";
 import * as work from "@hyperidle/task";
-import { listMessages, searchAppMessages, searchConversations } from "@hyperidle/thread";
+import { firstConversationSearchTexts, searchParticipantContent } from "@hyperidle/thread";
 import { listTeams } from "@hyperidle/user";
 import { Hono } from "hono";
 import z from "zod";
@@ -47,21 +43,6 @@ interface AppHit extends Hit {
 	readonly on: { readonly kind: "thread" | "task"; readonly id: string } | null;
 }
 
-/** A message's text as find shows it; an app shows what it says about itself, never its code. */
-function payloadText(payloadJson: string): string {
-	try {
-		const parsed = JSON.parse(payloadJson) as unknown;
-		if (typeof parsed === "object" && parsed !== null && "text" in parsed) {
-			const { text, format } = parsed as { text: unknown; format?: unknown };
-			if (typeof text !== "string") return "";
-			return format === "html" ? (appSummary(text) ?? "") : text;
-		}
-		return "";
-	} catch {
-		return "";
-	}
-}
-
 /** The first of `texts` that matches, as its excerpt; empty when only something unshown matched. */
 function firstExcerpt(texts: readonly (string | null | undefined)[], query: string): string {
 	for (const text of texts) {
@@ -69,6 +50,11 @@ function firstExcerpt(texts: readonly (string | null | undefined)[], query: stri
 		if (found) return found;
 	}
 	return "";
+}
+
+/** Quote LIKE metacharacters so a query is a literal substring. */
+function likePattern(query: string): string {
+	return `%${query.replace(/[\\%_]/g, "\\$&")}%`;
 }
 
 export function createSearchRoutes(
@@ -98,82 +84,97 @@ export function createSearchRoutes(
 		const query = parsed.data;
 		const ctx: ActionContext = { actor: userId, db, eventBus, now: new Date().toISOString() };
 
-		// Escape LIKE wildcards so user's literal chars do not become SQL operators.
-		const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
-
-		// ── Conversations ──────────────────────────────────────────────────────
-
-		const participantPattern = `%"${userId.replace(/[\\%_]/g, "\\$&")}"%`;
-
-		// Over-fetch ordered desc(lastActiveAt), asc(threads.id) — JS cap picks the same top rows regardless of DB page order.
-		const matchingThreadRows = await searchConversations(
-			db,
-			participantPattern,
-			pattern,
-			MAX_PER_CATEGORY * 10, // over-fetch so we can JS-filter then cap
+		const pattern = likePattern(query);
+		// An HTML entity can change punctuation, but the words still occur in the source.
+		const words = query.match(/[\p{L}\p{N}]+/gu) ?? [];
+		const longestWord = words.reduce(
+			(longest, word) => (word.length > longest.length ? word : longest),
+			"",
 		);
+		const appPattern = likePattern(longestWord);
 
-		// JS-verify exact participant membership and deduplicate threads
-		const verified = new Map<string, (typeof matchingThreadRows)[number]>();
-		for (const row of matchingThreadRows) {
-			if (verified.has(row.id)) continue;
-			try {
-				const parts = JSON.parse(row.participants) as unknown;
-				if (Array.isArray(parts) && parts.includes(userId)) verified.set(row.id, row);
-			} catch {
-				// Malformed participants JSON — skip this thread
+		const conversations = new Map<string, Hit>();
+		const appMessageHits: AppHit[] = [];
+		// HTML candidates are matched using the same decoded metadata shown in results.
+		// Page through candidates so filtered pages cannot push real hits out of the cap.
+		const batchSize = MAX_PER_CATEGORY * 10;
+		let after: Hit | undefined;
+		let conversationOffset = 0;
+		while (conversations.size < MAX_PER_CATEGORY) {
+			const rows = await searchParticipantContent(
+				db,
+				userId,
+				pattern,
+				appPattern,
+				"conversation",
+				conversationOffset,
+				batchSize,
+				after,
+			);
+			for (const row of rows) {
+				if (conversations.has(row.id)) continue;
+				const text = row.html && row.text ? appSummary(row.text) : row.text;
+				const appName = row.html && row.text ? appTitle(row.text) : null;
+				const snippet = firstExcerpt([text, appName, row.title], query);
+				if (!snippet) continue;
+				conversations.set(row.id, {
+					id: row.id,
+					title: row.title?.trim() ? row.title : "",
+					snippet,
+					team: null,
+					at: row.lastActiveAt,
+				});
+				if (conversations.size === MAX_PER_CATEGORY) break;
 			}
-			if (verified.size >= MAX_PER_CATEGORY) break;
+			if (rows.length < batchSize) break;
+			// Skip the rest of a matched thread. Unverified HTML may still hide a hit.
+			const last = rows.at(-1);
+			const hit = last && conversations.get(last.id);
+			if (hit) {
+				after = hit;
+				conversationOffset = 0;
+			} else conversationOffset += batchSize;
 		}
-
-		const threadIds = [...verified.keys()];
-		const texts = new Map<string, string[]>();
-		if (threadIds.length > 0) {
-			const allMsgs = await listMessages(db, {
-				threadIds,
-				includeDeleted: false,
-				order: "createdAt",
-			});
-			for (const msg of allMsgs)
-				texts.set(msg.threadId, [...(texts.get(msg.threadId) ?? []), payloadText(msg.payload)]);
-		}
-		const conversations: Hit[] = [...verified.values()].map((row) => {
-			const said = texts.get(row.id) ?? [];
-			return {
-				id: row.id,
-				title: row.title ?? (said[0] ?? "").slice(0, 80),
-				snippet: firstExcerpt([...said, row.title], query),
-				team: null,
-				at: row.lastActiveAt,
-			};
+		// Find uses the stored title or the first live text message, at most one row per hit.
+		const untitled = [...conversations.values()].filter((hit) => !hit.title).map((hit) => hit.id);
+		const titleSources =
+			untitled.length > 0 ? await firstConversationSearchTexts(db, untitled) : [];
+		const firstByThread = new Map(titleSources.map((row) => [row.threadId, row]));
+		const conversationHits = [...conversations.values()].map((hit) => {
+			if (hit.title) return hit;
+			const first = firstByThread.get(hit.id);
+			const label = first?.html && first.text ? appSummary(first.text) : first?.text;
+			return { ...hit, title: label?.trim().slice(0, 80) || "Untitled conversation" };
 		});
 
-		// ── Apps in conversations ──────────────────────────────────────────────
-		const appMessageRows = (
-			await searchAppMessages(db, participantPattern, pattern, MAX_PER_CATEGORY * 10)
-		)
-			.filter((row) => {
-				try {
-					const parts = JSON.parse(row.participants) as unknown;
-					return Array.isArray(parts) && parts.includes(userId);
-				} catch {
-					return false;
-				}
-			})
-			.slice(0, MAX_PER_CATEGORY);
-		const appMessageHits: AppHit[] = appMessageRows.map((row) => {
-			const page = (JSON.parse(row.payload) as { text: string }).text;
-			const title = appTitle(page) ?? "An app";
-			return {
-				kind: "message",
-				id: row.id,
-				title,
-				snippet: firstExcerpt([appSummary(page), title], query),
-				team: null,
-				at: row.createdAt,
-				on: { kind: "thread", id: row.threadId },
-			};
-		});
+		for (let offset = 0; appMessageHits.length < MAX_PER_CATEGORY; offset += batchSize) {
+			const rows = await searchParticipantContent(
+				db,
+				userId,
+				pattern,
+				appPattern,
+				"app",
+				offset,
+				batchSize,
+			);
+			for (const row of rows) {
+				if (!(row.messageId && row.messageAt && row.text)) continue;
+				const title = appTitle(row.text);
+				const snippet = firstExcerpt([appSummary(row.text), title], query);
+				if (!snippet) continue;
+				appMessageHits.push({
+					kind: "message",
+					id: row.messageId,
+					title: title ?? "An app",
+					snippet,
+					team: null,
+					at: row.messageAt,
+					on: { kind: "thread", id: row.id },
+				});
+				if (appMessageHits.length === MAX_PER_CATEGORY) break;
+			}
+			if (rows.length < batchSize) break;
+		}
 
 		// ── Work ───────────────────────────────────────────────────────────────
 		const taskRows = await work.list(db, "task", {
@@ -233,7 +234,12 @@ export function createSearchRoutes(
 			...appMessageHits,
 		];
 
-		return c.json({ conversations, work: workHits, documents: documentHits, apps: appHits });
+		return c.json({
+			conversations: conversationHits,
+			work: workHits,
+			documents: documentHits,
+			apps: appHits,
+		});
 	});
 
 	return router;
