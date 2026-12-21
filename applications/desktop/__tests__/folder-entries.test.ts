@@ -34,10 +34,13 @@ test.each(["TaSkS", "AGENTS.md"])("hides and preserves a managed link named %s",
 	expect(folders).toEqual([]);
 });
 
-test.each(["", ".", "..", "a/b", "a\\b", "../project"])("rejects invalid name %j", (name) => {
+test.each(["", ".", "..", "a/b", "a\\b", "../outside"])("rejects invalid name %j", (name) => {
+	const outside = path.join(root, "outside");
+	fs.symlinkSync(target, outside);
 	expect(addFolderEntry(space, target, name)).toEqual({ ok: false, code: "INVALID_NAME" });
 	fs.mkdirSync(space);
 	expect(removeFolderEntry(space, name)).toEqual({ ok: false, code: "NOT_FOUND" });
+	expect(fs.readlinkSync(outside)).toBe(target);
 });
 
 test("creates the space and lists and removes an ordinary link", () => {

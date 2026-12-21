@@ -176,7 +176,18 @@ describe("removeSpaceFolder", () => {
 	test.each(["", ".", "..", "a/b", "a\\b", "../outside", "TaSkS", "AGENTS.md"])(
 		"refuses NOT_FOUND for invalid or reserved name: %s",
 		(name) => {
+			const target = path.join(tmpDir, "target");
+			const outside = path.join(tmpDir, "outside");
+			const reservedCase = path.join(spacePath, "TaSkS");
+			const scaffolding = path.join(spacePath, "AGENTS.md");
+			fs.mkdirSync(target);
+			fs.symlinkSync(target, outside);
+			fs.symlinkSync(target, reservedCase);
+			fs.symlinkSync(target, scaffolding);
 			expect(removeSpaceFolder(spacePath, name)).toMatchObject({ ok: false, code: "NOT_FOUND" });
+			expect(fs.readlinkSync(outside)).toBe(target);
+			expect(fs.readlinkSync(reservedCase)).toBe(target);
+			expect(fs.readlinkSync(scaffolding)).toBe(target);
 		},
 	);
 

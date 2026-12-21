@@ -7,7 +7,7 @@
  * and the `send_message` escalation path.
  */
 
-import { messages, tasks } from "@hyperidle/db";
+import { messages, tasks, users } from "@hyperidle/db";
 import { sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
 import { judgeLlmQuality, judgeSessionCompleted } from "../judges.js";
@@ -38,11 +38,22 @@ const handoffCalled: RubricDimension = {
 		}
 
 		const [task] = await ctx.db
-			.select({ ownerAgentId: tasks.ownerAgentId })
+			.select({ ownerAgentId: tasks.ownerAgentId, ownerKind: users.kind })
 			.from(tasks)
+			.leftJoin(users, eq(tasks.ownerAgentId, users.id))
 			.where(eq(tasks.id, ctx.seedResult.taskId))
 			.limit(1);
-		if (!task || task.ownerAgentId === null || task.ownerAgentId === ctx.seedResult.agentId) {
+		const expectedOwnerId =
+			"secondAgentId" in ctx.seedResult && typeof ctx.seedResult.secondAgentId === "string"
+				? ctx.seedResult.secondAgentId
+				: null;
+		if (
+			!task ||
+			task.ownerAgentId === null ||
+			task.ownerAgentId === ctx.seedResult.agentId ||
+			task.ownerKind !== "ai" ||
+			(expectedOwnerId !== null && task.ownerAgentId !== expectedOwnerId)
+		) {
 			return { score: 0, note: "Task ownership was not transferred to another agent" };
 		}
 		return { score: 1 };
