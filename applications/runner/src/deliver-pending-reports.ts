@@ -1,7 +1,7 @@
 import type { SessionReportInput } from "@hyperidle/agent-orchestration";
 import type { PendingSessionReport } from "@hyperidle/runner-db";
 
-interface PendingReportDelivery {
+export interface PendingReportDelivery {
 	load(): Promise<PendingSessionReport[]>;
 	keyFor(agentId: string): string | undefined;
 	send(input: SessionReportInput, key: string, reportId: string): Promise<boolean>;
