@@ -312,6 +312,11 @@ export {
 	knowledgeSessionRequestInputSchema,
 	taskSessionRequestInputSchema,
 } from "./session-request.js";
+export {
+	RESERVED_SPACE_NAMES,
+	SANDBOX_SCAFFOLDING_PATHS,
+	validateSpaceFolderName,
+} from "./space-folder.js";
 export type {
 	EntityRef,
 	HostKind,
@@ -356,5 +361,4 @@ export {
 	TASK_OUTCOME_VERDICTS,
 	TASK_STATES,
 } from "./types.js";
-
 export { versionFits } from "./version-fit.js";

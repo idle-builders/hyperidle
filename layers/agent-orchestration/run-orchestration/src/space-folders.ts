@@ -12,21 +12,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { RESERVED_SPACE_NAMES, validateSpaceFolderName } from "@hyperidle/domain-model";
 import { isWorktreeOf, mountGitWorktree, normalizeLocalPath } from "./mounter.js";
 import type { MountingGitRunnerFactory } from "./mounter-ports.js";
-import { SANDBOX_SCAFFOLDING_PATHS } from "./scaffolding-paths.js";
-
-/**
- * Top-level names that are always reserved in an agent's space directory.
- * None of these names may be used for a folder link.
- */
-export const RESERVED_SPACE_NAMES = new Set([
-	"conversations",
-	"tasks",
-	".codex-owner",
-	".git",
-	...SANDBOX_SCAFFOLDING_PATHS.map((name) => name.toLowerCase()),
-]);
 
 /** Wire view of one folder in an agent's space. */
 export interface SpaceFolderView {
@@ -50,14 +38,6 @@ export type SpaceFolderRemoveCode = "NOT_FOUND" | "NOT_A_SYMLINK";
 
 export type SpaceFolderAddResult = { ok: true } | { ok: false; code: SpaceFolderAddCode };
 export type SpaceFolderRemoveResult = { ok: true } | { ok: false; code: SpaceFolderRemoveCode };
-
-/** Reject a folder name that would be unsafe or reserved. */
-function validateName(name: string): SpaceFolderAddCode | null {
-	if (!name || name === "." || name === "..") return "INVALID_NAME";
-	if (name.includes("/") || name.includes("\\")) return "INVALID_NAME";
-	if (RESERVED_SPACE_NAMES.has(name.toLowerCase())) return "RESERVED_NAME";
-	return null;
-}
 
 /**
  * List all folders in `spacePath`.
@@ -120,7 +100,7 @@ export function addSpaceFolder(
 ): SpaceFolderAddResult {
 	const realTarget = normalizeLocalPath(folderPath);
 	const entryName = name ?? path.basename(realTarget);
-	const nameError = validateName(entryName);
+	const nameError = validateSpaceFolderName(entryName);
 	if (nameError) return { ok: false, code: nameError };
 	if (!fs.existsSync(realTarget)) return { ok: false, code: "SOURCE_NOT_FOUND" };
 	try {
@@ -152,7 +132,7 @@ function isSymlinkAt(p: string): boolean {
  * reserved name refuses with NOT_FOUND (path traversal is blocked here).
  */
 export function removeSpaceFolder(spacePath: string, name: string): SpaceFolderRemoveResult {
-	if (validateName(name) !== null) return { ok: false, code: "NOT_FOUND" };
+	if (validateSpaceFolderName(name) !== null) return { ok: false, code: "NOT_FOUND" };
 	const linkPath = path.join(spacePath, name);
 	let stat: fs.Stats;
 	try {

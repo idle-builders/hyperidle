@@ -30,6 +30,12 @@ import { startAutoUpdater } from "./auto-update.js";
 import { getPort, startServer, waitForHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
+import {
+	addFolderEntry,
+	type FolderInfo,
+	listFolderEntries,
+	removeFolderEntry,
+} from "./folder-entries.js";
 import type { LogRotator } from "./log-rotation.js";
 import { createLogRotator } from "./log-rotation.js";
 import { resolveMigrationsFolder, runMigrations } from "./migrate.js";
@@ -311,14 +317,6 @@ let signedIn: { serverUrl: string; idToken: string } | null = null;
 
 // ---- folder management (desktop-only feature) ----
 
-interface FolderInfo {
-	name: string;
-	/** Absolute path the symlink resolves to. */
-	path: string;
-	isGit: boolean;
-	isMissing: boolean;
-}
-
 /** Sanitize an agent name to a directory component, matching agent-space.ts logic. */
 function sanitizeAgentName(name: string): string {
 	return (
@@ -335,75 +333,6 @@ function sanitizeAgentName(name: string): string {
 function computeAgentSpacePath(agentName: string): string {
 	const root = process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), ".hyperidle", "spaces");
 	return path.join(root, sanitizeAgentName(agentName));
-}
-
-const RESERVED_FOLDER_NAMES = new Set([
-	"conversations",
-	"tasks",
-	".codex-owner",
-	".git",
-	".",
-	"..",
-]);
-
-function listFolderEntries(spacePath: string): FolderInfo[] {
-	if (!fs.existsSync(spacePath)) return [];
-	const results: FolderInfo[] = [];
-	for (const entry of fs.readdirSync(spacePath)) {
-		if (RESERVED_FOLDER_NAMES.has(entry)) continue;
-		const entryPath = path.join(spacePath, entry);
-		try {
-			const stat = fs.lstatSync(entryPath);
-			if (!stat.isSymbolicLink()) continue;
-			const target = fs.readlinkSync(entryPath);
-			const resolved = path.resolve(spacePath, target);
-			const isMissing = !fs.existsSync(entryPath);
-			const isGit = !isMissing && fs.existsSync(path.join(entryPath, ".git"));
-			results.push({ name: entry, path: resolved, isGit, isMissing });
-		} catch {
-			// Skip unreadable entries.
-		}
-	}
-	return results;
-}
-
-function addFolderEntry(
-	spacePath: string,
-	folderPath: string,
-	name?: string,
-): { ok: boolean; code?: string } {
-	const folderName = name ?? path.basename(folderPath);
-	if (RESERVED_FOLDER_NAMES.has(folderName)) return { ok: false, code: "RESERVED_NAME" };
-	if (folderName.includes("/") || folderName.includes("\\"))
-		return { ok: false, code: "INVALID_NAME" };
-	if (!folderName) return { ok: false, code: "INVALID_NAME" };
-	const targetPath = path.join(spacePath, folderName);
-	const targetStat = (() => {
-		try {
-			return fs.lstatSync(targetPath);
-		} catch {
-			return null;
-		}
-	})();
-	if (targetStat !== null) return { ok: false, code: "CONFLICT" };
-	if (!fs.existsSync(folderPath)) return { ok: false, code: "SOURCE_NOT_FOUND" };
-	if (!fs.statSync(folderPath).isDirectory()) return { ok: false, code: "SOURCE_NOT_DIRECTORY" };
-	fs.mkdirSync(spacePath, { recursive: true });
-	fs.symlinkSync(folderPath, targetPath);
-	return { ok: true };
-}
-
-function removeFolderEntry(spacePath: string, folderName: string): { ok: boolean; code?: string } {
-	const entryPath = path.join(spacePath, folderName);
-	let stat: fs.Stats;
-	try {
-		stat = fs.lstatSync(entryPath);
-	} catch {
-		return { ok: false, code: "NOT_FOUND" };
-	}
-	if (!stat.isSymbolicLink()) return { ok: false, code: "NOT_A_SYMLINK" };
-	fs.unlinkSync(entryPath);
-	return { ok: true };
 }
 
 async function fetchAgentSpacePath(

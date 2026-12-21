@@ -14,8 +14,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { SANDBOX_SCAFFOLDING_PATHS } from "@hyperidle/domain-model";
 import { provisionHarnessEnvironment } from "@hyperidle/harness-registry";
-import { SANDBOX_SCAFFOLDING_PATHS } from "@hyperidle/run-orchestration";
 import {
 	createContextAssembler,
 	createProvisioner,
@@ -46,7 +46,7 @@ function assertAllCovered(writerName: string, emittedRoots: readonly string[]): 
 		if (!covered) {
 			throw new Error(
 				`DRIFT: ${writerName} emits '${root}' which is NOT covered by SANDBOX_SCAFFOLDING_PATHS.\n` +
-					`Add '${root}' (or its parent root) to layers/core-api/filesystems/src/scaffolding-paths.ts`,
+					`Add '${root}' (or its parent root) to framework/domain-model/src/space-folder.ts`,
 			);
 		}
 	}
