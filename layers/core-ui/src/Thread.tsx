@@ -8,7 +8,6 @@ import {
 	type ReviewPayload,
 	type ServerSession,
 	SYSTEM_ACTOR_ID,
-	SYSTEM_ACTOR_NAME,
 	type Task,
 	type VerdictPayload,
 } from "@hyperidle/domain-model";
@@ -36,6 +35,7 @@ import { useSealedPage } from "./ReviewPart";
 import { RichText } from "./RichText";
 import { senderLooks } from "./senders";
 import { initials, shortName, teamsOf } from "./sidebar-lists";
+import { type People, peopleOf, readThreadMessages, threadWaitingText } from "./thread-page";
 import { clock, huddleLabel, runBanner, timeline, titleFrom, workState } from "./thread-timeline";
 import { useAction } from "./useAction";
 
@@ -44,19 +44,6 @@ import { useAction } from "./useAction";
  * carries its state in place; while an agent works on it, one line says so and can show its
  * steps, but the session never enters the thread.
  */
-interface Person {
-	readonly name: string;
-	readonly human: boolean;
-	readonly run?: boolean;
-	readonly hasKey?: boolean;
-	readonly runnerConnected?: boolean;
-	readonly status?: string;
-	readonly program?: string | null;
-	readonly discipline?: string | null;
-}
-export type People = ReadonlyMap<string, Person>;
-
-const NO_MESSAGES: readonly Message[] = [];
 const NO_DOCS: readonly DocumentRow[] = [];
 
 /** Re-render every half minute, so "12m" keeps up. */
@@ -302,102 +289,6 @@ export function Body({
 	return <RichText text={p.text} mentions={mentions} />;
 }
 
-/**
- * Returns display name and why for the first mentioned agent if the newest message is a plain
- * message from a human with an @agent ref. Used to show a "waiting" banner when no session is
- * active.
- *
- * Expects messages in ascending order (oldest first) — the same order Thread.tsx renders them
- * after reversing open_thread's newest-first response. The newest message is the last element.
- *
- * @lore: @claude refs carry the run-row UUID, not "program:claude" — thread-actions.ts replaces identityId on send; check runnerConnected on the People entry.
- */
-export function pendingAgentMention(
-	messages: readonly Message[],
-	people: People,
-): { displayName: string; why: string } | null {
-	const newest = messages[messages.length - 1];
-	if (!newest) return null;
-	if (newest.type !== "plain") return null;
-	if (newest.senderId === SYSTEM_ACTOR_ID) return null;
-	const sender = people.get(newest.senderId);
-	if (!sender?.human) return null; // only show when a human sent the last message
-	const p = newest.payload as {
-		refs?: Array<{ kind: string; identityId: string; displayName: string }>;
-	};
-	const refs = p.refs ?? [];
-	for (const r of refs) {
-		if (r.kind !== "mention") continue;
-		const mentioned = people.get(r.identityId);
-		if (!mentioned || mentioned.human) continue;
-		// For run-rows: show why based on live runner connection (from WsConnectionHub via search_users).
-		if (mentioned.run) {
-			const why =
-				mentioned.runnerConnected === false
-					? "No runner is connected. Open the HyperIdle app to let it reply."
-					: "";
-			return { displayName: r.displayName, why };
-		}
-		// Named agent (not a run-row): just show waiting with no explanation.
-		return { displayName: r.displayName, why: "" };
-	}
-	return null;
-}
-
-export function threadWaitingText(
-	messages: readonly Message[],
-	people: People,
-	queuedAgentName?: string,
-): string | null {
-	const pending = pendingAgentMention(messages, people);
-	if (pending?.why) return `Waiting for ${pending.displayName} to respond — ${pending.why}`;
-	if (queuedAgentName) return `${queuedAgentName} is waiting to work on this`;
-	return pending ? `Waiting for ${pending.displayName} to respond` : null;
-}
-
-/** Each answered question or decided review, by the message that answered or decided it. */
-export function resolvingOf(messages: readonly Message[]): ReadonlyMap<string, Message> {
-	return new Map(
-		messages.flatMap((m): [string, Message][] =>
-			(m.type === "answer" || m.type === "verdict") && !isRedactedPayload(m.payload)
-				? [[(m.payload as { resolvesMessageId: string }).resolvesMessageId, m]]
-				: [],
-		),
-	);
-}
-
-/** Everyone who can be in a thread, by id. */
-export function peopleOf(
-	users: readonly {
-		readonly id: string;
-		readonly name: string;
-		readonly kind: string;
-		readonly run?: boolean;
-		readonly hasKey?: boolean;
-		readonly runnerConnected?: boolean;
-		readonly status?: string;
-		readonly program?: string | null;
-		readonly discipline?: string | null;
-	}[],
-): People {
-	return new Map([
-		[SYSTEM_ACTOR_ID, { name: SYSTEM_ACTOR_NAME, human: false }],
-		...users.map((u): [string, Person] => [
-			u.id,
-			{
-				name: u.name,
-				human: u.kind === "human",
-				run: u.run,
-				hasKey: u.hasKey,
-				runnerConnected: u.runnerConnected,
-				status: u.status,
-				program: u.program,
-				discipline: u.discipline,
-			},
-		]),
-	]);
-}
-
 export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean }) {
 	const navigate = useNavigate();
 	const me = useAction("open_user", {});
@@ -442,13 +333,10 @@ export function ThreadPage({ id, firstStart }: { id: string; firstStart: boolean
 		activeSessions.reload();
 	};
 
-	const messages = [...(view.data?.messages ?? NO_MESSAGES)]
-		.filter((m) => m.deletedAt === null)
-		.reverse();
+	const { messages, resolving } = readThreadMessages(view.data?.messages);
 	const waitingText = runningSession
 		? null
 		: threadWaitingText(messages, people, queuedSession && firstName(queuedSession.agentId));
-	const resolving = resolvingOf(messages);
 	const lookOf = senderLooks(
 		messages.map((m) => m.senderId),
 		people,

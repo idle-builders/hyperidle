@@ -21,7 +21,7 @@ import { type Need, NeedIcon } from "./NeedIcon";
 import { RichText } from "./RichText";
 import { senderLooks } from "./senders";
 import { initials } from "./sidebar-lists";
-import { Body, type People, peopleOf, resolvingOf } from "./Thread";
+import { Body } from "./Thread";
 import {
 	ago,
 	cameFrom,
@@ -42,6 +42,7 @@ import {
 	tally,
 	waitsFor,
 } from "./task-page";
+import { type People, peopleOf, readThreadMessages } from "./thread-page";
 import { clock, timeline } from "./thread-timeline";
 import { useAction } from "./useAction";
 import { TaskWorkflow } from "./Workflows";
@@ -406,8 +407,7 @@ function Conversation({
 	const navigate = useNavigate();
 	const thread = useAction("open_thread", { id: task.threadId }, [`thread:${task.threadId}`]);
 	const [problem, setProblem] = useState<string | null>(null);
-	const messages = [...(thread.data?.messages ?? [])].filter((m) => m.deletedAt === null).reverse();
-	const resolving = resolvingOf(messages);
+	const { messages, resolving } = readThreadMessages(thread.data?.messages);
 	const first = (uid: string) =>
 		uid === you ? "You" : (people.get(uid)?.name.split(" ")[0] ?? "Someone");
 	const entries = timeline(messages, [], first);

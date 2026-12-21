@@ -2,7 +2,7 @@
 import type { Message } from "@hyperidle/domain-model";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { describe, expect, test } from "vitest";
-import { type People, pendingAgentMention, threadWaitingText } from "./Thread";
+import { type People, pendingAgentMention, threadWaitingText } from "./thread-page";
 
 const at = "2026-10-20T10:00:00.000Z";
 
