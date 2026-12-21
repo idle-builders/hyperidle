@@ -1,0 +1,10 @@
+[package]
+name = "rune-thread"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false, features = ["accessibility", "metal-backend", "embedded-sans", "png", "text-selection", "uber-shaders", "macos-standard-menus"] }
+rune-http = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1" }
+rune-json = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1" }
