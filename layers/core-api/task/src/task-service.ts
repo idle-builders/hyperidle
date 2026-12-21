@@ -652,3 +652,14 @@ export async function addTaskTokens(
 		.set({ tokensActualJson: JSON.stringify(merged), updatedAt: now })
 		.where(eq(tasks.id, taskId));
 }
+
+export async function hasUnfinishedDependency(
+	exec: WriteExecutor,
+	dependencyIds: readonly string[],
+): Promise<boolean> {
+	for (const depId of dependencyIds) {
+		const dep = await get(exec, "task", depId);
+		if (dep?.state !== "done") return true;
+	}
+	return false;
+}
