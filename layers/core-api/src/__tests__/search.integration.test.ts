@@ -609,3 +609,117 @@ describe("GET /api/search — search backend", () => {
 		vi.unstubAllEnvs();
 	});
 });
+
+test("finds participant titles and app metadata with literal matching and stable IDs", async ({
+	app,
+	db,
+	asPerson,
+}) => {
+	vi.stubEnv("HYPERIDLE_API_KEY", TEST_API_KEY);
+	const member = "search-reader";
+	const outsider = "search-read";
+	await seedUser(db, member);
+	await seedUser(db, outsider);
+	await seedTeam(db, "search-team", "Search Team");
+	await db.insert(documents).values({
+		id: "private-host",
+		title: "Personal note",
+		body: "",
+		scopeKind: "user",
+		scopeId: member,
+		format: "markdown",
+		status: "active",
+		updatedBy: member,
+		createdAt: NOW,
+		updatedAt: NOW,
+	});
+	const hosts = [
+		["d-factory", "factory", "factory"],
+		["c-document", "document", "private-host"],
+		["b-team", "team", "search-team"],
+		["a-direct", "user", member],
+		["0-content", "user", member],
+	] as const;
+	for (const [id, hostKind, hostId] of hosts) {
+		await db.insert(threads).values({
+			id,
+			hostKind,
+			hostId,
+			title: id === "0-content" ? null : "Launch 100%_ready #42",
+			initiatorId: member,
+			participants: JSON.stringify([member]),
+			lastActiveAt: NOW,
+			createdAt: NOW,
+		});
+	}
+	const entries = [
+		...Array.from({ length: 155 }, (_, index) => ({
+			id: `repeat-${index}`,
+			payload: '{"text":"Follow-up #42"}',
+		})),
+		...Array.from({ length: 51 }, (_, index) => ({
+			id: `code-${index}`,
+			payload: JSON.stringify({
+				format: "html",
+				text: "<title>Other app</title><script>Release(); Readiness()</script>",
+			}),
+			createdAt: "2025-01-02T00:00:00Z",
+		})),
+		{
+			id: "first",
+			payload: '{"text":"First live message 20%_ready"}',
+			createdAt: "2024-12-31T00:00:00Z",
+		},
+		{
+			id: "app",
+			payload: JSON.stringify({
+				format: "html",
+				text: '<title>Release &amp; Notes</title><meta name="description" content="Readiness review"><script>codeonly()</script>',
+			}),
+		},
+		{ id: "malformed", payload: '{"format":"html","text":"brokenonly"' },
+		{ id: "redacted", payload: '{"text":"removedonly"}', redactedAt: NOW },
+		{ id: "marker", payload: '{"text":"removedonly","redacted":true}' },
+		{ id: "deleted", payload: '{"text":"removedonly"}', deletedAt: NOW },
+	];
+	await db.insert(messages).values(
+		entries.map((entry) => ({
+			senderId: member,
+			threadId: "0-content",
+			type: "plain",
+			clientKey: entry.id,
+			createdAt: "2025-01-01T00:00:00Z",
+			...entry,
+		})),
+	);
+	async function find(query: string) {
+		const response = await app.request(`/api/search?q=${encodeURIComponent(query)}`, {
+			headers: authHeaders(),
+		});
+		expect(response.status).toBe(200);
+		return (await response.json()) as {
+			conversations: Array<{ id: string; title: string; snippet: string }>;
+			apps: Array<{ id: string; title: string; snippet: string }>;
+		};
+	}
+	await asPerson(member);
+	const titled = ["a-direct", "b-team", "c-document", "d-factory"];
+	expect((await find("Launch 100%_ready")).conversations.map((hit) => hit.id)).toEqual(titled);
+	expect((await find("Follow-up")).conversations.map((hit) => hit.id)).toEqual(["0-content"]);
+	expect((await find("#42")).conversations.map((hit) => hit.id)).toEqual(["0-content", ...titled]);
+	expect((await find("Readiness review")).conversations).toMatchObject([
+		{ id: "0-content", title: "First live message 20%_ready", snippet: "Readiness review" },
+	]);
+	expect((await find("20%_ready")).conversations).toMatchObject([{ id: "0-content" }]);
+	expect((await find("Release & Notes")).apps).toMatchObject([
+		{ id: "app", title: "Release & Notes", snippet: "Release & Notes" },
+	]);
+	for (const query of ["format", "codeonly", "brokenonly", "removedonly", "100__ready"]) {
+		expect(await find(query)).toMatchObject({ conversations: [], apps: [] });
+	}
+	await asPerson(outsider);
+	for (const query of ["Launch 100%_ready", "Readiness review"]) {
+		expect(await find(query)).toMatchObject({ conversations: [], apps: [] });
+	}
+	vi.unstubAllEnvs();
+});

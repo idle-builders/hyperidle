@@ -1181,6 +1181,72 @@ describe("adjust_thread", () => {
 });
 
 describe("search_threads", () => {
+	test("title search treats percent, underscore and backslash as literal text", async ({ db }) => {
+		const actions = createThreadActions(threadDeps());
+		const eventBus = new EventBus();
+		for (const [id, title] of [
+			["literal", "50%_off\\today"],
+			["similar", "500-offtoday"],
+		] as const) {
+			await seedThreadRow(db, id, {
+				hostKind: "user",
+				hostId: FOUNDER_ID,
+				initiatorId: FOUNDER_ID,
+				members: [FOUNDER_ID],
+				title,
+			});
+		}
+		for (const text of ["50%", "_off", "\\today"]) {
+			const res = await call<Array<{ id: string }>>(actions, db, eventBus, "search_threads", {
+				text,
+			});
+			expect(res.body.data?.map((row) => row.id)).toEqual(["literal"]);
+		}
+	});
+
+	test("text search orders combined title and message hits by lastActive and honors limit", async ({
+		db,
+	}) => {
+		const actions = createThreadActions(threadDeps());
+		const eventBus = new EventBus();
+		await seedTeam(db, "st-ord");
+		await seedHuman(db, "st-ord-other", "st-ord");
+		for (const [id, owner, title, day] of [
+			["st-ord-hidden", "st-ord-other", "Beacon hidden", "05"],
+			["st-ord-old-title", FOUNDER_ID, "Beacon old", "01"],
+			["st-ord-mid-msg", FOUNDER_ID, null, "03"],
+			["st-ord-new-title", FOUNDER_ID, "Beacon new", "04"],
+		] as const) {
+			await seedThreadRow(db, id, {
+				hostKind: "user",
+				hostId: owner,
+				initiatorId: owner,
+				members: [owner],
+				title,
+				lastActiveAt: `2026-01-${day}T00:00:00.000Z`,
+			});
+		}
+		await db.insert(messages).values({
+			id: "st-ord-m1",
+			threadId: "st-ord-mid-msg",
+			senderId: FOUNDER_ID,
+			type: "plain",
+			payload: JSON.stringify({ text: "Beacon in message" }),
+			clientKey: "st-ord-m1",
+			createdAt: "2026-01-03T00:00:00.000Z",
+		});
+
+		for (const limit of [1, 2]) {
+			const res = await call<Array<{ id: string }>>(actions, db, eventBus, "search_threads", {
+				text: "Beacon",
+				limit,
+			});
+			expect(res.body.data?.map((row) => row.id)).toEqual(
+				["st-ord-new-title", "st-ord-mid-msg"].slice(0, limit),
+			);
+		}
+	});
+
 	test("mine returns only threads the actor is in, each saying what it waits on from the actor and whether its newest message names them", async ({
 		db,
 	}) => {
@@ -1498,15 +1564,7 @@ describe("search_threads", () => {
 	}) => {
 		const eventBus = new EventBus();
 		const actions = createThreadActions(threadDeps());
-		// `searchConversations` (message-content matches) is already gated by a
-		// participant-probe in its own SQL, so it can only ever return threads
-		// the actor is in. `searchThreadsByTitle` carries no such probe — it is
-		// the `readable = rows.filter(canReadThread...)` step afterwards that
-		// does the actual access control, and this proves it: a stored-title
-		// match on a host-scoped thread the actor never joined still comes
-		// back (any signed-in principal may read a team-hosted thread), while
-		// the same match on a user-hosted DM the actor is not a member of does
-		// not.
+		// A title can match an unjoined host thread, but a private DM still requires membership.
 		await seedTeam(db, "st-4");
 		await seedHuman(db, "st-text-outsider", "st-4");
 		await seedThreadRow(db, "st-text-mine", {

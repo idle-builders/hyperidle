@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { call } from "./api";
+import { loadNotificationTitles, notificationKey, readNotificationTitles } from "./attached-reads";
 import { UNTITLED } from "./doc-page";
 import { FindOrAsk } from "./Find";
 import { useFocus } from "./focus";
@@ -438,26 +439,11 @@ function Notifications({
 }) {
 	const navigate = useNavigate();
 	const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map());
-	const about = (object: string): string[] => [
-		...new Set(inbox.filter((r) => r.change.object === object).map((r) => r.change.objectId)),
-	];
-	// Compared by value, so a re-render with the same rows does not ask again.
-	const wanted = JSON.stringify([about("task"), about("document"), about("thread")]);
-	useEffect(() => {
-		const [tasks, docs, threads] = JSON.parse(wanted) as [string[], string[], string[]];
-		void Promise.all([
-			tasks.length ? call("search_tasks", { ids: tasks }) : null,
-			docs.length ? call("search_documents", { ids: docs }) : null,
-			threads.length ? call("search_threads", { ids: threads }) : null,
-		]).then(([t, d, th]) => {
-			const pairs: [string, string][] = [
-				...(t?.ok ? t.data.map((x): [string, string] => [x.id, x.title]) : []),
-				...(d?.ok ? d.data.map((x): [string, string] => [x.id, x.title]) : []),
-				...(th?.ok ? th.data.map((x): [string, string] => [x.id, x.computedTitle]) : []),
-			];
-			setTitles(new Map(pairs));
-		});
-	}, [wanted]);
+	const wanted = notificationKey(inbox);
+	useEffect(
+		() => readNotificationTitles(wanted, (ids) => loadNotificationTitles(ids, call), setTitles),
+		[wanted],
+	);
 
 	const unread = inbox.filter((r) => r.readAt === null).map((r) => r.id);
 	const markRead = async (ids: string[]) => {

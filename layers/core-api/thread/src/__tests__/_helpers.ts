@@ -126,6 +126,7 @@ export async function seedThreadRow(
 		resolvedAt?: string | null;
 		deletedAt?: string | null;
 		title?: string | null;
+		lastActiveAt?: string;
 	},
 ): Promise<void> {
 	const now = new Date().toISOString();
@@ -139,7 +140,7 @@ export async function seedThreadRow(
 		resolvedAt: opts.resolvedAt ?? null,
 		deletedAt: opts.deletedAt ?? null,
 		title: opts.title ?? null,
-		lastActiveAt: now,
+		lastActiveAt: opts.lastActiveAt ?? now,
 		createdAt: now,
 	});
 }
