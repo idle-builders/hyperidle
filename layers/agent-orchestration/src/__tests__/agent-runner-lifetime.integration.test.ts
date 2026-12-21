@@ -262,3 +262,35 @@ test("overlapping automatic and manual takes release both subscriptions", async 
 	await runner.stop();
 	expect(dispose).toHaveBeenCalledTimes(2);
 });
+
+for (const mode of ["reentrant stop during rotation", "throwing listener"] as const) {
+	test(`releases each subscription once despite ${mode}`, async ({ runnerDb, eventBus }) => {
+		const off = vi.fn();
+		const second = vi.fn();
+		const runner = createAgentRunner({
+			db: runnerDb,
+			eventBus,
+			personKey: () => "person",
+			subscribeInbox: (id) => (id === "one" ? off : second),
+			door: {
+				async call<O>(_key: string, action: string) {
+					if (action === "edit_user") return { ok: true, data: { key: "new" } as O };
+					return { ok: false, problems: [] };
+				},
+			},
+		});
+		await runner.takeAgent("one");
+		await runner.takeAgent("two");
+		if (mode === "throwing listener") {
+			off.mockImplementationOnce(() => {
+				throw new Error("listener failed");
+			});
+		} else {
+			off.mockImplementationOnce(() => runner.stop());
+			await runner.takeAgent("one");
+		}
+		await runner.stop();
+		expect(off).toHaveBeenCalledTimes(1);
+		expect(second).toHaveBeenCalledTimes(1);
+	});
+}

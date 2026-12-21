@@ -167,10 +167,16 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 
 	function dropAgent(agentId: string): void {
 		keys.delete(agentId);
-		const off = unsubscribers.get(agentId);
-		if (off) {
-			off();
-			unsubscribers.delete(agentId);
+		detach(agentId);
+	}
+
+	function detach(id: string): void {
+		const off = unsubscribers.get(id);
+		unsubscribers.delete(id);
+		try {
+			off?.();
+		} catch (error) {
+			logger.warn("runner unsubscribe failed", { id, error: String(error) });
 		}
 	}
 
@@ -205,7 +211,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 			kind: "ai",
 			runs: true,
 		});
-		if (stopped || !agents.ok) return;
+		if (!agents.ok) return;
 		for (const agent of agents.data) {
 			if (stopped) return;
 			// Already held by this runner.
@@ -450,17 +456,14 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 		stop() {
 			if (stopping) return stopping;
 			stopped = true;
-			if (timer) {
-				clearInterval(timer);
-				timer = undefined;
-			}
+			clearInterval(timer);
+			timer = undefined;
 			stopping = Promise.resolve().then(async () => {
 				while (pending.size > 0 || draining.size > 0 || taking) {
 					await Promise.allSettled([...pending, ...draining.values(), ...(taking ? [taking] : [])]);
 				}
 			});
-			for (const unsubscribe of unsubscribers.values()) unsubscribe();
-			unsubscribers.clear();
+			for (const id of unsubscribers.keys()) detach(id);
 			return stopping;
 		},
 	};
