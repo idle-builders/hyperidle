@@ -24,8 +24,7 @@ export function createActionsRouter(
 			`/${action.declaration.name}`,
 			validateBody(action.declaration.input),
 			async (c) => {
-				// @lore: @hono/zod-validator typechecks against its own deduped zod; server schemas are a different instance; this cast is required
-				const input = c.req.valid("json" as never);
+				const input = c.req.valid("json");
 				const actor = c.get("userId");
 				// Nobody may only ask who it is — the answer, no one yet, is what sends the app to first start.
 				if (actor === NOBODY && action.declaration.name !== openUser.name)

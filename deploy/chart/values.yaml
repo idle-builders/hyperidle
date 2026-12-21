@@ -37,7 +37,7 @@ signIn:
   clientId: ""
 
 # Drizzle table migrations run as an init-container on every deploy (additive
-# only — old pods keep serving during rollout). drizzle-kit reads DATABASE_URL
+# only — old pods keep serving during rollout). migrate-pg.ts reads DATABASE_URL
 # and applies framework/db/drizzle/*.sql against the tenant schema.
 migration:
   enabled: true

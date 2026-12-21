@@ -12,7 +12,8 @@ import {
 	registerCoreDomainServices,
 } from "@hyperidle/core-api";
 import { disposeApp, registerAppDisposers } from "@hyperidle/core-api/app";
-import { bootCoreApi, type CoreApiBoot, type SignIn } from "@hyperidle/core-api/boot";
+import { bootCoreApi, type CoreApiBoot } from "@hyperidle/core-api/boot";
+import { createJoinRoutes, type SignIn } from "@hyperidle/core-api/join";
 import {
 	createPgliteDb,
 	createPostgresDb,
@@ -156,7 +157,7 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 		...(pluginsBaseDir ? { pluginsBaseDir } : {}),
 		bundledPluginsDir: resolveBundledPluginsDir(deps),
 		sharedServer: profile.profile !== "laptop",
-		...(deps.signIn ? { signIn: deps.signIn } : {}),
+		...(deps.signIn ? { joinRoutes: createJoinRoutes.bind(null, deps.signIn) } : {}),
 		serviceBootstrap: (ctx) => registerCoreDomainServices(ctx),
 		serverVersion: SERVER_VERSION,
 	});

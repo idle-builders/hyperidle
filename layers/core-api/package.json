@@ -7,7 +7,8 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./app": "./src/app.ts",
-		"./boot": "./src/boot.ts"
+		"./boot": "./src/boot.ts",
+		"./join": "./src/routes/join.ts"
 	},
 	"scripts": {
 		"check": "tsc --noEmit",
