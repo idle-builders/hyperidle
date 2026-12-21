@@ -126,7 +126,8 @@ export interface TaskActionsDeps {
 	readonly listAsksForThreads: (
 		db: WriteExecutor,
 		threadIds: readonly string[],
-		actor: string,
+		/** Only asks this person may read; null reads every ask, for decisions that are never shown. */
+		actor: string | null,
 	) => Promise<
 		ReadonlyArray<{
 			readonly threadId: string;
@@ -604,7 +605,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			await deps.listAsksForThreads(
 				tx,
 				leaves.map((t) => t.threadId),
-				ctx.actor,
+				// A part waits on its open question even when the person resuming cannot read it.
+				null,
 			),
 		);
 		for (const leaf of leaves) {

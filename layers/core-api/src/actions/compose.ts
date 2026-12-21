@@ -284,10 +284,10 @@ function buildTaskActionsDeps(
 				...(wsPush ? { wsPush } : {}),
 			}),
 		listAsksForThreads: async (db, threadIds, actor) => {
-			const visible = await visibleThreads(db, actor, threadIds);
-			if (!visible.size) return [];
+			const ids = actor === null ? threadIds : [...(await visibleThreads(db, actor, threadIds))];
+			if (ids.length === 0) return [];
 			return listMessages(db, {
-				threadIds: [...visible],
+				threadIds: [...ids],
 				types: ["review", "questionnaire"],
 			});
 		},

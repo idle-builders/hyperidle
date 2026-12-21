@@ -50,7 +50,11 @@ async function edit(
 	return (await res.json()) as Envelope;
 }
 
-async function seedTree(db: HyperIdleDb, asPerson?: (id: string) => Promise<void>): Promise<void> {
+async function seedTree(
+	db: HyperIdleDb,
+	asPerson?: (id: string) => Promise<void>,
+	askingHost: "team" | "agent" = "team",
+): Promise<void> {
 	const now = new Date().toISOString();
 	await db.insert(teams).values({ id: TEAM, name: TEAM, createdAt: now });
 	await db.insert(users).values([
@@ -84,8 +88,9 @@ async function seedTree(db: HyperIdleDb, asPerson?: (id: string) => Promise<void
 	await db.insert(threads).values(
 		parts.map((p) => ({
 			id: `thr-${p.id}`,
-			hostKind: "team",
-			hostId: TEAM,
+			...(p.id === ASKING && askingHost === "agent"
+				? { hostKind: "agent", hostId: AGENT }
+				: { hostKind: "team", hostId: TEAM }),
 			initiatorId: AGENT,
 			participants: JSON.stringify([AGENT]),
 			lastActiveAt: now,
@@ -194,6 +199,19 @@ describe("stop and start again", () => {
 		// WORKING restart + WAITING retry each create a task_run inbox row.
 		expect(inboxRows.filter((r) => r.reason === "task_run")).toHaveLength(2);
 	});
+});
+
+test("a part waiting in a conversation the resumer cannot read is not restarted", async ({
+	db,
+	app,
+	asPerson,
+}) => {
+	await seedTree(db, asPerson, "agent");
+	expect((await edit(app, { id: ROOT, paused: "stopped" })).ok).toBe(true);
+	expect((await edit(app, { id: ROOT, paused: null })).ok).toBe(true);
+
+	const restarted = await attemptsOn(db, [WORKING, ASKING]);
+	expect(restarted.map((a) => a.taskId)).toEqual([WORKING]);
 });
 
 describe("hold", () => {
