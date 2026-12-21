@@ -41,7 +41,7 @@ import {
 	USER_ACTIONS,
 	versionFits,
 } from "@hyperidle/domain-model";
-import { type AgentRunAdmissionFailureCode, EventBus } from "@hyperidle/event-bus";
+import { type AgentRunAdmissionFailureCode, EventBus, PendingWork } from "@hyperidle/event-bus";
 import { applyRunnerMigrations, createPgliteRunnerDb, type RunnerDb } from "@hyperidle/runner-db";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
@@ -176,6 +176,7 @@ function createRunnerSocket(serverUrl: string) {
 					);
 					ws = sock;
 					sock.on("open", () => {
+						if (disposed) return;
 						// Connected — reset backoff.
 						retryDelayMs = 1_000;
 						if (agentId) sock.send(JSON.stringify({ type: "subscribe", topic: `user:${agentId}` }));
@@ -188,6 +189,7 @@ function createRunnerSocket(serverUrl: string) {
 						onNudge?.();
 					});
 					sock.on("message", (data) => {
+						if (disposed) return;
 						try {
 							const msg = JSON.parse(String(data)) as {
 								type?: string;
@@ -350,6 +352,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 	// Run orchestration runtime: the session-request poller that runs agent sessions.
 	// Uses runner-db only — no core DB needed here.
 	const eventBus = new EventBus();
+	const notices = new PendingWork();
 
 	/** What a person reads when a run could not start, by failure code. */
 	const ADMISSION_FAILURE_REASON: Record<AgentRunAdmissionFailureCode, string> = {
@@ -360,38 +363,40 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 
 	// When a run permanently fails (retries exhausted or won't-fix-itself), the agent
 	// posts a short note in the conversation or task so the person knows what happened.
-	eventBus.on("run_failed_permanently", (event) => {
+	const offPermanentFailure = eventBus.on("run_failed_permanently", (event) => {
 		const { agentId, sourceId, sourceKind, taskId, failureReason, threadId } = event;
 		const key = runner?.keyFor(agentId);
 		if (!key) return;
 
-		void (async () => {
-			try {
-				const selfResult = await door.call<UserView>(key, "open_user", {});
-				const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
-				const text = `${displayName} could not finish. ${failureReason}`;
+		notices.track(
+			(async () => {
+				try {
+					const selfResult = await door.call<UserView>(key, "open_user", {});
+					const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
+					const text = `${displayName} could not finish. ${failureReason}`;
 
-				if (sourceKind === "assistant" && threadId !== null) {
-					await door.call(key, "send_message", {
+					if (sourceKind === "assistant" && threadId !== null) {
+						await door.call(key, "send_message", {
+							threadId,
+							clientKey: `rfp:${sourceId}:${agentId}`,
+							text,
+						});
+					} else if (sourceKind === "task" && taskId !== null) {
+						logger.warn("run permanently failed for task", { agentId, taskId, failureReason });
+					}
+				} catch (err) {
+					logger.warn("could not post run-failed-permanently notice", {
+						agentId,
+						sourceKind,
 						threadId,
-						clientKey: `rfp:${sourceId}:${agentId}`,
-						text,
+						error: err instanceof Error ? err.message : String(err),
 					});
-				} else if (sourceKind === "task" && taskId !== null) {
-					logger.warn("run permanently failed for task", { agentId, taskId, failureReason });
 				}
-			} catch (err) {
-				logger.warn("could not post run-failed-permanently notice", {
-					agentId,
-					sourceKind,
-					threadId,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
-		})();
+			})(),
+		);
 	});
 
-	eventBus.on("agent_run_admission_failed", (event) => {
+	const offAdmissionFailure = eventBus.on("agent_run_admission_failed", (event) => {
 		const { agentId, threadId, taskId, sourceKind, failureCode, sourceId, errorMessage } = event;
 		const key = runner?.keyFor(agentId);
 		if (!key) return;
@@ -408,27 +413,29 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		if (threadId !== null && sourceKind === "assistant") {
 			// Post a notice only when the thread has at least one human member;
 			// an agent-only thread has nobody to tell and posting would wake other agents.
-			void (async () => {
-				try {
-					const threadResult = await door.call<ThreadView>(key, "open_thread", { id: threadId });
-					if (!threadResult.ok) return;
-					const hasHumans = threadResult.data.members.some((m) => !m.isAgent);
-					if (!hasHumans) return;
-					const selfResult = await door.call<UserView>(key, "open_user", {});
-					const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
-					await door.call(key, "send_message", {
-						threadId,
-						clientKey: `raf:${sourceId}:${agentId}`,
-						text: `${displayName} could not start. ${failureCode === "PROVISIONING_FAILED" && errorMessage ? errorMessage : ADMISSION_FAILURE_REASON[failureCode]}`,
-					});
-				} catch (err) {
-					logger.warn("could not post admission-failed notice", {
-						agentId,
-						threadId,
-						error: err instanceof Error ? err.message : String(err),
-					});
-				}
-			})();
+			notices.track(
+				(async () => {
+					try {
+						const threadResult = await door.call<ThreadView>(key, "open_thread", { id: threadId });
+						if (!threadResult.ok) return;
+						const hasHumans = threadResult.data.members.some((m) => !m.isAgent);
+						if (!hasHumans) return;
+						const selfResult = await door.call<UserView>(key, "open_user", {});
+						const displayName = selfResult.ok ? (selfResult.data.user?.name ?? agentId) : agentId;
+						await door.call(key, "send_message", {
+							threadId,
+							clientKey: `raf:${sourceId}:${agentId}`,
+							text: `${displayName} could not start. ${failureCode === "PROVISIONING_FAILED" && errorMessage ? errorMessage : ADMISSION_FAILURE_REASON[failureCode]}`,
+						});
+					} catch (err) {
+						logger.warn("could not post admission-failed notice", {
+							agentId,
+							threadId,
+							error: err instanceof Error ? err.message : String(err),
+						});
+					}
+				})(),
+			);
 			return;
 		}
 
@@ -551,19 +558,19 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		return false;
 	}
 
-	let started = false;
+	const startup = new AbortController();
+	let startPromise: Promise<void> | undefined;
 	let stopPromise: Promise<void> | undefined;
 
 	async function doStart(): Promise<void> {
-		if (started || stopPromise) return;
-		started = true;
 		// @lore: version check before connecting — mismatch sends a plain notice and aborts cleanly instead of crashing with confusing validation errors.
 		if (deps.clientVersion) {
 			try {
 				const healthUrl = `${deps.serverUrl.replace(/\/$/, "")}/api/health`;
-				const res = await fetch(healthUrl);
+				const res = await fetch(healthUrl, { signal: startup.signal });
 				if (res.ok) {
 					const body = (await res.json()) as { version?: string };
+					if (startup.signal.aborted) return;
 					if (body.version && !versionFits(deps.clientVersion, body.version)) {
 						const msg = `Please update HyperIdle to work with this server. (runner: ${deps.clientVersion}, server: ${body.version})`;
 						deps.notifyDesktop?.(msg);
@@ -571,6 +578,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 					}
 				}
 			} catch (err) {
+				if (startup.signal.aborted) return;
 				if (err instanceof Error && err.message.startsWith("Please update")) throw err;
 				// Health check failed — proceed; a later action will surface the error naturally.
 				logger.warn("version pre-check skipped: health unreachable", {
@@ -578,36 +586,53 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				});
 			}
 		}
-		if (stopPromise) return;
+		if (startup.signal.aborted) return;
 		await runner?.start();
-		if (stopPromise) return;
+		if (startup.signal.aborted) return;
 		disconnectPresence = connectRunnerSocket(deps.personKey);
 		await retrier.start();
 	}
 
 	async function shutdown() {
+		startup.abort();
+		offPermanentFailure();
+		offAdmissionFailure();
 		const drainReports = retrier.stop();
 		disconnectPresence?.();
 		await runner?.stop();
 		await runRuntime.dispose();
-		await drainReports;
+		await Promise.all([drainReports, notices.drain(), startPromise?.catch(() => undefined)]);
+		disconnectPresence?.();
+		disconnectPresence = undefined;
 		// agentExecution is caller-owned; the caller disposes it after stop().
 		for (const off of unsubscribers.values()) off();
 		unsubscribers.clear();
 		await new Promise<void>((resolve, reject) => {
 			bridgeServer.close((err) => (err ? reject(err) : resolve()));
+			if (
+				"closeIdleConnections" in bridgeServer &&
+				typeof bridgeServer.closeIdleConnections === "function"
+			) {
+				bridgeServer.closeIdleConnections();
+			}
 		});
 		await ownedRunnerDbHandle?.close();
 	}
 
 	return {
 		takeAgent: async (agentId) => {
+			if (stopPromise || startup.signal.aborted) return;
 			await runner?.takeAgent(agentId);
+			if (stopPromise || startup.signal.aborted) return;
 			await retrier.trigger();
 		},
 		heldAgentIds: () => runner?.heldAgentIds() ?? [],
 		movedAwayAgentIds: () => runner?.movedAwayAgentIds() ?? [],
-		start: doStart,
+		start() {
+			if (startup.signal.aborted) return Promise.resolve();
+			startPromise ??= doStart();
+			return startPromise;
+		},
 		stop() {
 			stopPromise ??= shutdown();
 			return stopPromise;

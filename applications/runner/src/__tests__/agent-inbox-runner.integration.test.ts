@@ -13,6 +13,7 @@ import {
 	users,
 	userTeams,
 } from "@hyperidle/db";
+import { EventBus } from "@hyperidle/event-bus";
 import {
 	agentSessionRequests,
 	applyRunnerMigrations,
@@ -23,6 +24,7 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	bootRunnerWorld,
+	deferred,
 	makeCorePgDb,
 	type RunnerWorld,
 	waitFor,
@@ -168,6 +170,77 @@ describe("an agent acts on its inbox", () => {
 			await stored.close();
 		}
 	}, 25_000);
+
+	test.each(["raf", "rfp"])(
+		"shutdown drains the %s notice and ignores late failures",
+		async (prefix) => {
+			await withWorld(async (world, db) => {
+				await world.runner.start();
+				const noticeStarted = deferred<void>();
+				const releaseNotice = deferred<void>();
+				let emitAgain: (() => void) | undefined;
+				const originalEmit = EventBus.prototype.emit;
+				const emitSpy = vi.spyOn(EventBus.prototype, "emit").mockImplementation(function (
+					this: EventBus,
+					event,
+				) {
+					if (event.type !== "agent_run_admission_failed") return originalEmit.call(this, event);
+					// Drive both notice subscriptions from the same real failed admission.
+					const failure =
+						prefix === "raf"
+							? event
+							: {
+									...event,
+									type: "run_failed_permanently" as const,
+									failureReason: "synthetic exhaustion",
+								};
+					emitAgain = () => originalEmit.call(this, { ...failure, sourceId: "late" });
+					originalEmit.call(this, failure);
+				});
+				const fetchOriginal = globalThis.fetch;
+				const heldFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+					if (input instanceof Request && input.url.endsWith("/actions/send_message")) {
+						const body = (await input.clone().json()) as { clientKey?: string };
+						if (body.clientKey?.startsWith(prefix + ":")) {
+							noticeStarted.resolve();
+							await releaseNotice.promise;
+						}
+					}
+					return fetchOriginal(input, init);
+				});
+				try {
+					await asPerson(world, "send_message", { recipients: [BUILDER], text: "hello" });
+					await noticeStarted.promise;
+					const stopping = world.runner.stop();
+					try {
+						expect(world.runner.stop()).toBe(stopping);
+						if (!emitAgain) throw new Error("runner never emitted an admission failure");
+						const callsBeforeLateEvent = heldFetch.mock.calls.length;
+						emitAgain();
+						expect(heldFetch).toHaveBeenCalledTimes(callsBeforeLateEvent);
+						expect(
+							await Promise.race([
+								stopping.then(() => "stopped"),
+								new Promise((resolve) => setTimeout(() => resolve("posting"), 250)),
+							]),
+						).toBe("posting");
+					} finally {
+						releaseNotice.resolve();
+						await stopping;
+					}
+					const posted = await db.select().from(messages).where(eq(messages.senderId, BUILDER));
+					expect(posted.map((row) => row.clientKey)).toEqual([
+						expect.stringMatching(new RegExp("^" + prefix + ":")),
+					]);
+				} finally {
+					releaseNotice.resolve();
+					heldFetch.mockRestore();
+					emitSpy.mockRestore();
+				}
+			});
+		},
+		20_000,
+	);
 
 	test("a failed admission posts one notice in the person's thread across a runner restart", async () => {
 		await withWorld(async (world, db) => {

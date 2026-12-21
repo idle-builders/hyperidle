@@ -65,7 +65,7 @@ describe("registerTaskLiveUpdates — hold-lift nudge", () => {
 
 		// Give the async get() call time to resolve.
 		await new Promise((r) => setTimeout(r, 50));
-		stop();
+		await stop();
 
 		expect(pushed).toContain("user:agent-1");
 	});
@@ -90,7 +90,7 @@ describe("registerTaskLiveUpdates — hold-lift nudge", () => {
 		);
 
 		await new Promise((r) => setTimeout(r, 50));
-		stop();
+		await stop();
 
 		expect(pushed).not.toContain("user:agent-1");
 	});

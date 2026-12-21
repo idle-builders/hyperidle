@@ -1,6 +1,4 @@
-import * as fs from "node:fs";
 import * as net from "node:net";
-import * as path from "node:path";
 import { type ServerType, serve, upgradeWebSocket } from "@hono/node-server";
 import {
 	composeApiApplication,
@@ -8,8 +6,13 @@ import {
 	installedPluginsDir,
 	registerCoreDomainServices,
 } from "@hyperidle/core-api";
-import { disposeApp, registerAppDisposers } from "@hyperidle/core-api/app";
 import { bootCoreApi } from "@hyperidle/core-api/boot";
+import {
+	resolvePglitePath,
+	serverDisposer,
+	serverFetch,
+	waitForListening,
+} from "@hyperidle/core-api/server";
 import { createPgliteDb, type HyperIdleDb, startDatabaseBackups } from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
 import { WebSocketServer } from "ws";
@@ -32,52 +35,6 @@ export interface CreateServerDeps {
 export interface ServerHandle {
 	readonly httpServer: ServerType;
 	readonly dispose: () => Promise<void>;
-}
-
-const MIME_TYPES: Record<string, string> = {
-	".html": "text/html",
-	".js": "application/javascript",
-	".css": "text/css",
-	".json": "application/json",
-	".png": "image/png",
-	".jpg": "image/jpeg",
-	".svg": "image/svg+xml",
-	".ico": "image/x-icon",
-	".woff2": "font/woff2",
-	".woff": "font/woff",
-};
-
-function createStaticHandler(
-	dir: string,
-	appFetch: (req: Request, env?: unknown) => Response | Promise<Response>,
-): (req: Request, env?: unknown) => Response | Promise<Response> {
-	const indexPath = path.join(dir, "index.html");
-
-	return (req: Request, env?: unknown): Response | Promise<Response> => {
-		const url = new URL(req.url);
-		if (url.pathname.startsWith("/api")) {
-			return appFetch(req, env);
-		}
-		const filePath = path.join(dir, url.pathname);
-		if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-			const ext = path.extname(filePath);
-			return new Response(fs.readFileSync(filePath), {
-				headers: { "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream" },
-			});
-		}
-		return new Response(fs.readFileSync(indexPath), {
-			headers: { "Content-Type": "text/html" },
-		});
-	};
-}
-
-// @lore: resolvePglitePath — CWD differs between npm run dev and direct Node; resolve relative paths against repo root, not process.cwd()
-function resolvePglitePath(rawPath: string): string {
-	if (rawPath === ":memory:" || path.isAbsolute(rawPath)) {
-		return rawPath;
-	}
-	const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
-	return path.resolve(repoRoot, rawPath);
 }
 
 /**
@@ -144,51 +101,16 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 	// Backward-compat: /health without auth, outside the /api tree.
 	app.route("/", health);
 
-	registerAppDisposers(app, [...coreApi.disposers]);
-
-	const staticDir = process.env.HYPERIDLE_STATIC_DIR;
-	let resolvedStaticDir: string | null = null;
-	if (staticDir) {
-		resolvedStaticDir = path.resolve(staticDir);
-		if (!fs.existsSync(path.join(resolvedStaticDir, "index.html"))) {
-			resolvedStaticDir = null;
-		}
-	}
-
-	const staticFetch = resolvedStaticDir
-		? createStaticHandler(resolvedStaticDir, app.fetch)
-		: app.fetch;
-
 	const wss = new WebSocketServer({ noServer: true });
 
+	const requests = serverFetch(app, coreApi);
 	const httpServer = serve({
-		fetch: staticFetch,
+		fetch: requests.fetch,
 		port: listenPort,
 		...(deps.hostname === undefined ? {} : { hostname: deps.hostname }),
 		websocket: { server: wss },
 	});
-
-	await new Promise<void>((resolve, reject) => {
-		if (httpServer.listening) {
-			resolve();
-			return;
-		}
-		function settle(error?: Error): void {
-			httpServer.removeListener("listening", onListening);
-			httpServer.removeListener("error", onFailure);
-			if (error) reject(error);
-			else resolve();
-		}
-		function onListening(): void {
-			settle();
-		}
-		function onFailure(error: Error): void {
-			settle(error);
-		}
-		httpServer.once("listening", onListening);
-		httpServer.once("error", onFailure);
-	});
-
+	await waitForListening(httpServer);
 	const stopBackups =
 		dbHandle && dbPath
 			? startDatabaseBackups(dbPath, dbHandle.runExclusive, (err) => {
@@ -196,47 +118,14 @@ export async function createServer(port: number, deps: CreateServerDeps): Promis
 				})
 			: undefined;
 
-	let disposePromise: Promise<void> | null = null;
-	const dispose = (): Promise<void> => {
-		if (disposePromise) return disposePromise;
-		disposePromise = (async () => {
-			const failures: Array<{ phase: string; cause: unknown }> = [];
-			const runPhase = async (phase: string, cleanup: () => void | Promise<void>) => {
-				try {
-					await cleanup();
-				} catch (cause) {
-					failures.push({ phase, cause });
-				}
-			};
-
-			if (stopBackups) await runPhase("backup", stopBackups);
-			await runPhase("app-domain", () => disposeApp(app));
-			await runPhase("websocket", () => {
-				coreApi.disposeWebSocket();
-				// An open live connection would keep the HTTP server from ever closing.
-				for (const client of wss.clients) client.terminate();
-				wss.close();
-			});
-			await runPhase(
-				"http",
-				() =>
-					new Promise<void>((resolve, reject) => {
-						httpServer.close((error?: Error) => {
-							if (error) reject(error);
-							else resolve();
-						});
-					}),
-			);
-			if (dbHandle) {
-				await runPhase("owned-db", () => dbHandle.close());
-			}
-
-			if (failures.length > 0) {
-				throw new AggregateError(failures, "Server disposal failed");
-			}
-		})();
-		return disposePromise;
-	};
-
+	const dispose = serverDisposer({
+		requests,
+		app,
+		coreApi,
+		wss,
+		httpServer,
+		stopBackups,
+		dbHandle,
+	});
 	return { httpServer, dispose };
 }

@@ -3,6 +3,7 @@ import { createLogger } from "@hyperidle/diagnostics";
 import type { Problem, StepWho, WorkflowFilter } from "@hyperidle/domain-model";
 import { OBJECT_EVENTS, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
+import { PendingWork } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
 import { findUser } from "./user-store.js";
 import {
@@ -270,7 +271,7 @@ async function fireForEvent(
 }
 
 /** Unsubscribe every registered listener. */
-export type WorkflowFireDisposer = () => void;
+export type WorkflowFireDisposer = () => Promise<void>;
 
 /**
  * Register the workflow fire mechanism on the nine object events.
@@ -280,18 +281,22 @@ export function registerWorkflowFire(
 	eventBus: EventBus,
 	deps: WorkflowFireDeps,
 ): WorkflowFireDisposer {
+	const pending = new PendingWork();
 	const unsubscribers = OBJECT_EVENTS.map((eventType) =>
 		eventBus.on(eventType, (event) => {
-			void fireForEvent(db, eventBus, event, deps).catch((error) => {
-				logger.error("workflow fire failed", {
-					eventType,
-					changeId: event.change.id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			});
+			pending.track(
+				fireForEvent(db, eventBus, event, deps).catch((error) => {
+					logger.error("workflow fire failed", {
+						eventType,
+						changeId: event.change.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}),
+			);
 		}),
 	);
 	return () => {
 		for (const unsubscribe of unsubscribers) unsubscribe();
+		return pending.drain();
 	};
 }

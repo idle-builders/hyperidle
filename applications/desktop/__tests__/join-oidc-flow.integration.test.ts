@@ -207,6 +207,6 @@ test("a second person joins the existing team through desktop OIDC sign-in", asy
 			});
 		}
 	} finally {
-		disposeApp(app);
+		await disposeApp(app);
 	}
 }, 10_000);

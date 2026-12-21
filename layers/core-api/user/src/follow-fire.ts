@@ -3,6 +3,7 @@ import { createLogger } from "@hyperidle/diagnostics";
 import type { ChangeRow, PersonReason, Problem } from "@hyperidle/domain-model";
 import { OBJECT_EVENTS } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
+import { PendingWork } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
 import { insertFollow, listFollows } from "./follows-store.js";
 import { type InboxNudge, tellUser } from "./inbox-tell.js";
@@ -265,7 +266,7 @@ async function followWhatTheyStart(db: HyperIdleDb, event: ObjectChangeEvent): P
 }
 
 /** Unsubscribe every registered listener — the app's own disposer shape. */
-export type FollowFireDisposer = () => void;
+export type FollowFireDisposer = () => Promise<void>;
 
 /**
  * Register the follow-fire mechanism on the nine object events.
@@ -276,28 +277,34 @@ export function registerFollowFire(
 	eventBus: EventBus,
 	deps: FollowFireDeps,
 ): FollowFireDisposer {
+	const pending = new PendingWork();
 	const unsubscribers = OBJECT_EVENTS.map((eventType) =>
 		eventBus.on(eventType, (event) => {
-			void fireForEvent(db, eventBus, event, deps).catch((error) => {
-				logger.error("follow fire failed", {
-					eventType,
-					changeId: event.change.id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			});
+			pending.track(
+				fireForEvent(db, eventBus, event, deps).catch((error) => {
+					logger.error("follow fire failed", {
+						eventType,
+						changeId: event.change.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}),
+			);
 		}),
 	);
 	unsubscribers.push(
 		eventBus.on("task.created", (event) => {
-			void followWhatTheyStart(db, event).catch((error) => {
-				logger.error("follow on start failed", {
-					changeId: event.change.id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			});
+			pending.track(
+				followWhatTheyStart(db, event).catch((error) => {
+					logger.error("follow on start failed", {
+						changeId: event.change.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}),
+			);
 		}),
 	);
 	return () => {
 		for (const unsubscribe of unsubscribers) unsubscribe();
+		return pending.drain();
 	};
 }

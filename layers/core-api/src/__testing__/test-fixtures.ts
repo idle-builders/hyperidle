@@ -78,7 +78,7 @@ export const test = dbTest.extend<Omit<IntegrationFixtures, keyof DbFixtures>>({
 	app: async ({ db, eventBus }, use) => {
 		const { app } = await createServiceTestApp(db, eventBus);
 		await use(app);
-		disposeApp(app);
+		await disposeApp(app);
 	},
 	requestWithoutAuth: async ({ app }, use) => {
 		await use((input, requestInit, env, executionCtx) => {
@@ -105,7 +105,7 @@ export const test = dbTest.extend<Omit<IntegrationFixtures, keyof DbFixtures>>({
 		mkdirSync(pluginsBaseDir, { recursive: true });
 		const { app } = await createServiceTestApp(db, eventBus, pluginsBaseDir);
 		await use(app);
-		disposeApp(app);
+		await disposeApp(app);
 		try {
 			rmSync(pluginsBaseDir, { recursive: true, force: true });
 		} catch {}

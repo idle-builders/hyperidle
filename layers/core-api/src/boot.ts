@@ -45,9 +45,9 @@ export interface CoreApiBoot {
 	/** A single instance — the rate limiter's buckets live in its closure. */
 	readonly middleware: ApiMiddlewareStack;
 	/** As a flat list — NOT a nested `disposeApp` thunk (see `takeAppDisposers`). */
-	readonly disposers: ReadonlyArray<() => void>;
+	readonly disposers: ReadonlyArray<() => void | Promise<void>>;
 	/** Kept separate from `disposers` so the Application runs it as its own named, awaited shutdown phase. */
-	readonly disposeWebSocket: () => void;
+	readonly disposeWebSocket: () => Promise<void>;
 	readonly wsHub: WsConnectionHub;
 	/** Present whenever WS support is being wired. */
 	readonly upgradeTokenStore: UpgradeTokenStore | null;
@@ -90,7 +90,7 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 	const wsHub =
 		options?.wsHub instanceof WsConnectionHub ? options.wsHub : new WsConnectionHub(authorizer);
 
-	let wsRouteDispose: (() => void) | null = null;
+	let wsRouteDispose: (() => Promise<void>) | null = null;
 	const upgradeWebSocket = options?.upgradeWebSocket;
 
 	// Deferred: set after createCoreApiApp returns; captured by closure.
@@ -121,25 +121,24 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 			: null;
 
 	const onIdentityDisconnect = db
-		? (identity: string): void => {
-				// The socket is gone, so nobody waits on the result; a failure is only logged.
-				findLiveHuddlesForPerson(db as HyperIdleDb, identity)
-					.then((huddles) =>
-						Promise.all(
-							huddles.map((huddle) =>
-								callActionAsDeferred?.(
-									"adjust_thread",
-									{ id: huddle.threadId, message: { id: huddle.id, huddle: "leave" } },
-									identity,
-								),
+		? async (identity: string): Promise<void> => {
+				try {
+					const huddles = await findLiveHuddlesForPerson(db as HyperIdleDb, identity);
+					await Promise.allSettled(
+						huddles.map((huddle) =>
+							callActionAsDeferred?.(
+								"adjust_thread",
+								{ id: huddle.threadId, message: { id: huddle.id, huddle: "leave" } },
+								identity,
 							),
 						),
-					)
-					.catch((err: unknown) => {
-						createLogger({ pkg: "server" }).error(
-							`Leaving huddles after a dropped connection failed: ${err instanceof Error ? err.message : String(err)}`,
-						);
-					});
+					);
+				} catch (err) {
+					createLogger({ pkg: "server" }).error(
+						"Leaving huddles after a dropped connection failed",
+						{ error: String(err) },
+					);
+				}
 			}
 		: null;
 
@@ -179,11 +178,11 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 		...(tokenStore ? { upgradeTokenStore: tokenStore } : {}),
 	});
 
-	const disposeWebSocket = (): void => {
-		wsRouteDispose?.();
+	const disposeWebSocket = async (): Promise<void> => {
+		await wsRouteDispose?.();
 	};
 
-	const disposers: Array<() => void> = [...takeAppDisposers(app)];
+	const disposers: Array<() => void | Promise<void>> = [...takeAppDisposers(app)];
 	const rawActions = takeAppActions(app);
 
 	const callActionEventBus = options?.eventBus ?? new EventBus();

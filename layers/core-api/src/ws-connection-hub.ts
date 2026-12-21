@@ -35,7 +35,6 @@ export class WsConnectionHub {
 	/** Remove a client. */
 	removeClient(client: WsClient): void {
 		this.clients.delete(client);
-		this.deliveries.delete(client);
 		this.clientIdentities.delete(client);
 		this.runnerClients.delete(client);
 	}

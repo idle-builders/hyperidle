@@ -42,7 +42,7 @@ test("each service app owns a distinct API key", async ({ db }) => {
 		expect((await requestWithKey(first.app, first.authApiKey)).status).toBe(404);
 		expect((await requestWithKey(second.app, first.authApiKey)).status).toBe(401);
 	} finally {
-		disposeApp(first.app);
-		disposeApp(second.app);
+		await disposeApp(first.app);
+		await disposeApp(second.app);
 	}
 });
