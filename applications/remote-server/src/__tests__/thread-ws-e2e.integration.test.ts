@@ -30,6 +30,7 @@ import {
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import { afterEach, vi } from "vitest";
 import { createServer, type ServerHandle } from "../create-server.js";
+import { connect, waitForFrame, waitForOpen } from "./_helpers.js";
 
 const FOUNDER_ID = "e2e-founder";
 
@@ -69,54 +70,6 @@ async function callAction(
 
 function wsTokenFor(handle: Booted, actorId: string): string {
 	return handle.server.mintWsTokenFor(actorId);
-}
-
-function connect(handle: Booted, token: string): WebSocket {
-	return new WebSocket(`ws://127.0.0.1:${handle.port}/api/ws?token=${encodeURIComponent(token)}`);
-}
-
-function waitForOpen(ws: WebSocket): Promise<void> {
-	return new Promise((resolve, reject) => {
-		ws.addEventListener("open", () => resolve(), { once: true });
-		ws.addEventListener(
-			"error",
-			(evt) => {
-				const e = evt as ErrorEvent;
-				const underlying = e.error instanceof Error ? e.error.message : String(e.error ?? "");
-				const detail = underlying ? ` (${underlying})` : "";
-				reject(new Error(`ws error: ${e.message ?? "unknown"}${detail}`));
-			},
-			{ once: true },
-		);
-	});
-}
-
-function waitForFrame(
-	ws: WebSocket,
-	predicate: (msg: Record<string, unknown>) => boolean,
-	timeoutMs = 5000,
-): Promise<Record<string, unknown>> {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			ws.removeEventListener("message", onMessage);
-			reject(new Error("timed out waiting for the expected websocket frame"));
-		}, timeoutMs);
-		function onMessage(evt: MessageEvent): void {
-			if (typeof evt.data !== "string") return;
-			let msg: Record<string, unknown>;
-			try {
-				msg = JSON.parse(evt.data);
-			} catch {
-				return;
-			}
-			if (predicate(msg)) {
-				clearTimeout(timer);
-				ws.removeEventListener("message", onMessage);
-				resolve(msg);
-			}
-		}
-		ws.addEventListener("message", onMessage);
-	});
 }
 
 async function seedTeam(db: HyperIdleDb, teamId: string): Promise<void> {

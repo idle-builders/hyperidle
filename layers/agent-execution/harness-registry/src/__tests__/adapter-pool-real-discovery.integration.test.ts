@@ -38,14 +38,6 @@ describe("[harness:claude] createLocalAdapterPool — real PATH discovery", () =
 		expect(entry?.meta.type).toBe("claude-code");
 	});
 
-	// from X3-adapter-pool-type.test.ts > X3 AC-18
-	test("createLocalAdapterPool registers with type 'claude-code'", async () => {
-		const pool = await createLocalAdapterPool();
-		const entry = pool.select({ harnessType: "claude-code" });
-		expect(entry).not.toBeNull();
-		expect(entry?.meta.type).toBe("claude-code");
-	});
-
 	// from aq1-adapter-pool-host-only.test.ts > AQ1 host-only
 	test("the claude-code adapter is registered on a host that has the binary", async () => {
 		const pool = await createLocalAdapterPool();

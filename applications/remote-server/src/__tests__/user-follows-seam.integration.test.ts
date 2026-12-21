@@ -10,6 +10,7 @@ import { type HyperIdleDb, inbox, tasks, teams, threads, users, userTeams } from
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import { afterEach, vi } from "vitest";
 import { createServer, type ServerHandle } from "../create-server.js";
+import { assertNoFrame, connect, waitForFrame, waitForOpen } from "./_helpers.js";
 
 interface Booted {
 	readonly server: ServerHandle;
@@ -54,77 +55,6 @@ function mintWsToken(handle: Booted, actorId: string): string {
 	return handle.server.mintWsTokenFor(actorId);
 }
 
-function connect(handle: Booted, token: string): WebSocket {
-	return new WebSocket(`ws://127.0.0.1:${handle.port}/api/ws?token=${encodeURIComponent(token)}`);
-}
-
-function waitForOpen(ws: WebSocket): Promise<void> {
-	return new Promise((resolve, reject) => {
-		ws.addEventListener("open", () => resolve(), { once: true });
-		ws.addEventListener("error", (evt) => reject(new Error(`ws error: ${String(evt)}`)), {
-			once: true,
-		});
-	});
-}
-
-function waitForFrame(
-	ws: WebSocket,
-	predicate: (msg: Record<string, unknown>) => boolean,
-	timeoutMs = 5000,
-): Promise<Record<string, unknown>> {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			ws.removeEventListener("message", onMessage);
-			reject(new Error("timed out waiting for the expected websocket frame"));
-		}, timeoutMs);
-		function onMessage(evt: MessageEvent): void {
-			if (typeof evt.data !== "string") return;
-			let msg: Record<string, unknown>;
-			try {
-				msg = JSON.parse(evt.data);
-			} catch {
-				return;
-			}
-			if (predicate(msg)) {
-				clearTimeout(timer);
-				ws.removeEventListener("message", onMessage);
-				resolve(msg);
-			}
-		}
-		ws.addEventListener("message", onMessage);
-	});
-}
-
-/** Resolves once `timeoutMs` elapses with no matching frame; rejects the instant one arrives. */
-function assertNoFrame(
-	ws: WebSocket,
-	predicate: (msg: Record<string, unknown>) => boolean,
-	timeoutMs = 800,
-): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			ws.removeEventListener("message", onMessage);
-			resolve();
-		}, timeoutMs);
-		function onMessage(evt: MessageEvent): void {
-			if (typeof evt.data !== "string") return;
-			let msg: Record<string, unknown>;
-			try {
-				msg = JSON.parse(evt.data);
-			} catch {
-				return;
-			}
-			if (predicate(msg)) {
-				clearTimeout(timer);
-				ws.removeEventListener("message", onMessage);
-				reject(new Error(`unexpected second frame arrived: ${JSON.stringify(msg)}`));
-			}
-		}
-		ws.addEventListener("message", onMessage);
-	});
-}
-
-/** Polls until `check` returns true or the timeout elapses. */
 async function waitUntil(check: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
 	const start = Date.now();
 	for (;;) {

@@ -9,6 +9,7 @@ import { type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import { afterEach, vi } from "vitest";
 import { createServer, type ServerHandle } from "../create-server.js";
+import { connect, waitForFrame, waitForOpen } from "./_helpers.js";
 
 const FOUNDER_ID = "task-ws-founder";
 const TEAM_ID = "task-ws-team";
@@ -30,55 +31,6 @@ async function boot(db: HyperIdleDb): Promise<Booted> {
 		throw new Error("server not listening on TCP");
 	}
 	return { server, port: addr.port };
-}
-
-function connect(handle: Booted): WebSocket {
-	const token = handle.server.mintWsTokenFor(FOUNDER_ID);
-	return new WebSocket(`ws://127.0.0.1:${handle.port}/api/ws?token=${encodeURIComponent(token)}`);
-}
-
-function waitForOpen(ws: WebSocket): Promise<void> {
-	return new Promise((resolve, reject) => {
-		ws.addEventListener("open", () => resolve(), { once: true });
-		ws.addEventListener(
-			"error",
-			(evt) => {
-				const e = evt as ErrorEvent;
-				const underlying = e.error instanceof Error ? e.error.message : String(e.error ?? "");
-				const detail = underlying ? ` (${underlying})` : "";
-				reject(new Error(`ws error: ${e.message ?? "unknown"}${detail}`));
-			},
-			{ once: true },
-		);
-	});
-}
-
-function waitForFrame(
-	ws: WebSocket,
-	predicate: (msg: Record<string, unknown>) => boolean,
-	timeoutMs = 5000,
-): Promise<Record<string, unknown>> {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			ws.removeEventListener("message", onMessage);
-			reject(new Error("timed out waiting for expected websocket frame"));
-		}, timeoutMs);
-		function onMessage(evt: MessageEvent): void {
-			if (typeof evt.data !== "string") return;
-			let msg: Record<string, unknown>;
-			try {
-				msg = JSON.parse(evt.data);
-			} catch {
-				return;
-			}
-			if (predicate(msg)) {
-				clearTimeout(timer);
-				ws.removeEventListener("message", onMessage);
-				resolve(msg);
-			}
-		}
-		ws.addEventListener("message", onMessage);
-	});
 }
 
 async function seedActor(db: HyperIdleDb): Promise<void> {
@@ -123,7 +75,7 @@ describe("task websocket nudge — real server, both topics", () => {
 			if (!created.ok) return;
 			const taskId = (created.data as { task: { id: string } }).task.id;
 
-			const ws = connect(handle);
+			const ws = connect(handle, handle.server.mintWsTokenFor(FOUNDER_ID));
 			try {
 				await waitForOpen(ws);
 

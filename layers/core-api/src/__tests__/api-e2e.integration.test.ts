@@ -271,6 +271,7 @@ describe("E2E API integration", () => {
 		test("returns 404 text for unknown non-/api routes", async ({ app }) => {
 			const res = await app.request("/nonexistent");
 			expect(res.status).toBe(404);
+			expect(await res.text()).toBe("404 Not Found");
 		});
 	});
 });

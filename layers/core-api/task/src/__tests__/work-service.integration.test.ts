@@ -38,33 +38,41 @@ async function seedTaskThread(db: HyperIdleDb, id: string): Promise<void> {
 	});
 }
 
+async function seedChild(
+	db: HyperIdleDb,
+	title: string,
+	state: "proposed" | "accepted",
+): Promise<void> {
+	await seedTeamAndAgent(db);
+	await seedTaskThread(db, "thr-bet-1");
+	await work.create(db, "task", {
+		id: "bet-1",
+		threadId: "thr-bet-1",
+		parentTaskId: null,
+		teamId: "team-1",
+		title: "Root task",
+		state: "in_progress",
+		createdAt: new Date().toISOString(),
+		updatedAt: new Date().toISOString(),
+	});
+
+	await seedTaskThread(db, "thr-task-1");
+	await work.create(db, "task", {
+		id: "task-1",
+		threadId: "thr-task-1",
+		parentTaskId: "bet-1",
+		teamId: "team-1",
+		title,
+		state,
+		createdAt: new Date().toISOString(),
+		updatedAt: new Date().toISOString(),
+	});
+}
+
 describe("work-service", () => {
 	describe("createTask / updateTaskById", () => {
 		test("createTask inserts a readable row", async ({ db }) => {
-			await seedTeamAndAgent(db);
-			await seedTaskThread(db, "thr-bet-1");
-			await work.create(db, "task", {
-				id: "bet-1",
-				threadId: "thr-bet-1",
-				parentTaskId: null,
-				teamId: "team-1",
-				title: "Root task",
-				state: "in_progress",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
-
-			await seedTaskThread(db, "thr-task-1");
-			await work.create(db, "task", {
-				id: "task-1",
-				threadId: "thr-task-1",
-				parentTaskId: "bet-1",
-				teamId: "team-1",
-				title: "Do the thing",
-				state: "proposed",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
+			await seedChild(db, "Do the thing", "proposed");
 
 			const [row] = await db.select().from(tasks).where(eq(tasks.id, "task-1")).limit(1);
 			expect(row?.title).toBe("Do the thing");
@@ -72,35 +80,15 @@ describe("work-service", () => {
 		});
 
 		test("updateTaskById patches only the addressed row", async ({ db }) => {
-			await seedTeamAndAgent(db);
-			await seedTaskThread(db, "thr-bet-1");
-			await work.create(db, "task", {
-				id: "bet-1",
-				threadId: "thr-bet-1",
-				parentTaskId: null,
-				teamId: "team-1",
-				title: "Root task",
-				state: "in_progress",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
-			await seedTaskThread(db, "thr-task-1");
-			await work.create(db, "task", {
-				id: "task-1",
-				threadId: "thr-task-1",
-				parentTaskId: "bet-1",
-				teamId: "team-1",
-				title: "Original",
-				state: "proposed",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
+			await seedChild(db, "Original", "proposed");
 
 			await work.update(db, "task", "task-1", { notes: "hello" });
 
 			const [row] = await db.select().from(tasks).where(eq(tasks.id, "task-1")).limit(1);
 			expect(row?.notes).toBe("hello");
 			expect(row?.title).toBe("Original");
+			const [parent] = await db.select().from(tasks).where(eq(tasks.id, "bet-1"));
+			expect(parent?.notes).toBeNull();
 		});
 	});
 
@@ -108,29 +96,7 @@ describe("work-service", () => {
 		test("applies the CAS update and returns applied:true when state matches fromState", async ({
 			db,
 		}) => {
-			await seedTeamAndAgent(db);
-			await seedTaskThread(db, "thr-bet-1");
-			await work.create(db, "task", {
-				id: "bet-1",
-				threadId: "thr-bet-1",
-				parentTaskId: null,
-				teamId: "team-1",
-				title: "Root task",
-				state: "in_progress",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
-			await seedTaskThread(db, "thr-task-1");
-			await work.create(db, "task", {
-				id: "task-1",
-				threadId: "thr-task-1",
-				parentTaskId: "bet-1",
-				teamId: "team-1",
-				title: "t",
-				state: "proposed",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
+			await seedChild(db, "t", "proposed");
 
 			const result = await work.transition(db, "task", {
 				id: "task-1",
@@ -144,29 +110,7 @@ describe("work-service", () => {
 		});
 
 		test("returns applied:false when state does not match fromState", async ({ db }) => {
-			await seedTeamAndAgent(db);
-			await seedTaskThread(db, "thr-bet-1");
-			await work.create(db, "task", {
-				id: "bet-1",
-				threadId: "thr-bet-1",
-				parentTaskId: null,
-				teamId: "team-1",
-				title: "Root task",
-				state: "in_progress",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
-			await seedTaskThread(db, "thr-task-1");
-			await work.create(db, "task", {
-				id: "task-1",
-				threadId: "thr-task-1",
-				parentTaskId: "bet-1",
-				teamId: "team-1",
-				title: "t",
-				state: "accepted",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
+			await seedChild(db, "t", "accepted");
 
 			const result = await work.transition(db, "task", {
 				id: "task-1",
@@ -182,29 +126,7 @@ describe("work-service", () => {
 
 	describe("getTaskById", () => {
 		test("returns the full row for an existing task", async ({ db }) => {
-			await seedTeamAndAgent(db);
-			await seedTaskThread(db, "thr-bet-1");
-			await work.create(db, "task", {
-				id: "bet-1",
-				threadId: "thr-bet-1",
-				parentTaskId: null,
-				teamId: "team-1",
-				title: "Root task",
-				state: "in_progress",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
-			await seedTaskThread(db, "thr-task-1");
-			await work.create(db, "task", {
-				id: "task-1",
-				threadId: "thr-task-1",
-				parentTaskId: "bet-1",
-				teamId: "team-1",
-				title: "Do it",
-				state: "proposed",
-				createdAt: new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-			});
+			await seedChild(db, "Do it", "proposed");
 
 			const row = await work.get(db, "task", "task-1");
 			expect(row?.title).toBe("Do it");
