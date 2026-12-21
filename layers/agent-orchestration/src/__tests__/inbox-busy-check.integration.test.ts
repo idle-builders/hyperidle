@@ -432,7 +432,7 @@ test("a task handed away stops its run's held process", async ({ runnerDb, event
 		tokenUsage: { byTier: {} },
 	}));
 	const aborts: string[] = [];
-	sessionRunRegistry.register("session-held", {
+	const release = sessionRunRegistry.register("session-held", {
 		signalAbort: (reason) => aborts.push(reason),
 		handle: { sessionId: "session-held" },
 		adapter: { stopSession } as unknown as HarnessAdapter,
@@ -441,7 +441,7 @@ test("a task handed away stops its run's held process", async ({ runnerDb, event
 	try {
 		await actOnInboxRow({ db: runnerDb, eventBus, door: makeDoor() }, makeAgent(), taskStopRow);
 	} finally {
-		sessionRunRegistry.deregister("session-held");
+		release();
 	}
 
 	expect(stopSession).toHaveBeenCalledOnce();

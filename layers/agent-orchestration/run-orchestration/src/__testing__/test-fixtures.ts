@@ -64,7 +64,6 @@ export function buildNeverCalledPorts(
 			transitionSessionRequest: neverCalled("sessionRequests.transitionSessionRequest"),
 			abortSessionRun: neverCalled("sessionRequests.abortSessionRun"),
 			registerSessionRun: neverCalled("sessionRequests.registerSessionRun"),
-			deregisterSessionRun: neverCalled("sessionRequests.deregisterSessionRun"),
 		},
 		observability: {
 			summarizeToolArgs: () => "",
@@ -113,8 +112,7 @@ export function buildRunningHarnessPorts(
 			listSessionRequests: neverCalled("sessionRequests.listSessionRequests"),
 			transitionSessionRequest: neverCalled("sessionRequests.transitionSessionRequest"),
 			abortSessionRun: neverCalled("sessionRequests.abortSessionRun"),
-			registerSessionRun: vi.fn(),
-			deregisterSessionRun: vi.fn(),
+			registerSessionRun: vi.fn(() => () => {}),
 		},
 		observability: {
 			summarizeToolArgs: () => "",

@@ -29,36 +29,22 @@ interface SessionRunEntry {
 	 * when the adapter doesn't support in-flight delivery.
 	 */
 	readonly deliver?: (text: string, isAnswer: boolean) => Promise<"delivered" | "unsupported">;
-	/** Agent id — used as the secondary index key for deliverToConversation. */
+	/** Agent id — used for deliverToConversation. */
 	readonly agentId?: string;
-	/** Thread id — used as the secondary index key for deliverToConversation. */
+	/** Thread id — used for deliverToConversation. */
 	readonly threadId?: string;
 }
 
 const entries = new Map<string, SessionRunEntry>();
 
-/**
- * Secondary index: `${agentId}:${threadId}` → sessionId.
- * Populated when both agentId and threadId are provided at register time.
- */
-const conversationIndex = new Map<string, string>();
-
-/** Register a live session's runtime entry. Replaces any prior entry. */
-function register(sessionId: string, entry: SessionRunEntry): void {
-	entries.set(sessionId, entry);
-	if (entry.agentId !== undefined && entry.threadId !== undefined) {
-		conversationIndex.set(`${entry.agentId}:${entry.threadId}`, sessionId);
-	}
-}
-
-/** Remove a session's runtime entry (called at teardown). No-op if absent. */
-function deregister(sessionId: string): void {
-	const entry = entries.get(sessionId);
-	if (entry?.agentId !== undefined && entry?.threadId !== undefined) {
-		const key = `${entry.agentId}:${entry.threadId}`;
-		if (conversationIndex.get(key) === sessionId) conversationIndex.delete(key);
-	}
+/** Release only this registration, even if a newer run reuses the id. */
+function register(sessionId: string, entry: SessionRunEntry): () => void {
+	const owned = { ...entry };
 	entries.delete(sessionId);
+	entries.set(sessionId, owned);
+	return () => {
+		if (entries.get(sessionId) === owned) entries.delete(sessionId);
+	};
 }
 
 /** Whether a live runtime entry exists for this session. */
@@ -113,21 +99,22 @@ async function deliverToSession(
 
 /**
  * Deliver a message to the live session for a given (agentId, threadId) pair.
- * Returns "not_found" when no entry exists in the secondary index.
+ * Returns "not_found" when no live entry matches.
  */
 async function deliverToConversation(
 	agentId: string,
 	threadId: string,
 	text: string,
 ): Promise<"delivered" | "unsupported" | "not_found"> {
-	const sessionId = conversationIndex.get(`${agentId}:${threadId}`);
-	if (sessionId === undefined) return "not_found";
-	return await deliverToSession(sessionId, text, false);
+	let latest: string | undefined;
+	for (const [id, entry] of entries) {
+		if (entry.agentId === agentId && entry.threadId === threadId) latest = id;
+	}
+	return latest === undefined ? "not_found" : await deliverToSession(latest, text, false);
 }
 
 export const sessionRunRegistry = {
 	register,
-	deregister,
 	has,
 	abort,
 	deliverToSession,

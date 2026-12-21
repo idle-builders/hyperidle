@@ -430,8 +430,7 @@ interface SessionLifecyclePorts {
 				agentId?: string;
 				threadId?: string;
 			},
-		): void;
-		deregisterSessionRun(sessionId: string): void;
+		): () => void;
 	};
 	readonly observability: SessionLifecycleObservability;
 	readonly harnessRuntime: SessionLifecycleHarnessRuntime;
@@ -1544,6 +1543,7 @@ async function runAdmittedSession(
 	}
 
 	let harnessHandle: SessionHandle | null = null;
+	let releaseRegistration: (() => void) | undefined;
 	let metrics: SessionMetrics | undefined;
 	const resumeConfig = {
 		sandboxPath,
@@ -1599,7 +1599,7 @@ async function runAdmittedSession(
 			// Capture handle as a const — harnessHandle is non-null here (just set above)
 			// but TypeScript sees it as SessionHandle | null since it's a `let`; consts narrow cleanly.
 			const registeredHandle = harnessHandle as SessionHandle;
-			ports.sessionRequests.registerSessionRun(sessionId, {
+			releaseRegistration = ports.sessionRequests.registerSessionRun(sessionId, {
 				signalAbort: (reason) => {
 					aborted = true;
 					if (reason === "stop") stopRequested = true;
@@ -1709,7 +1709,7 @@ async function runAdmittedSession(
 			metrics = (await harness.stopSession(harnessHandle))?.metrics;
 		}
 	} finally {
-		ports.sessionRequests.deregisterSessionRun(sessionId);
+		releaseRegistration?.();
 		// Another run can start while this one writes its results.
 		admitted.releaseSlot();
 		if (mcpBridgeToken) {

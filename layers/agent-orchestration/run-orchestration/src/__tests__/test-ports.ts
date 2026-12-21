@@ -38,8 +38,7 @@ const realSessionLifecyclePort: RunOrchestrationSessionLifecycleRuntime = {
 						abortSessionRun: () => {
 							throw new Error("abortSessionRun: not exercised by transitionAgentRunLifecycle");
 						},
-						registerSessionRun: () => undefined,
-						deregisterSessionRun: () => undefined,
+						registerSessionRun: () => () => undefined,
 					},
 				},
 			},
