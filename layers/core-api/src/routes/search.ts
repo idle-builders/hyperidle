@@ -61,6 +61,7 @@ export function createSearchRoutes(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	searchDocuments: SearchDocumentsRunFn,
+	readableDocumentIds: import("@hyperidle/thread").ThreadActionsDeps["readableDocumentIds"],
 ): Hono<HyperIdleEnv> {
 	const router = new Hono<HyperIdleEnv>();
 
@@ -98,7 +99,12 @@ export function createSearchRoutes(
 		// HTML candidates are matched using the same decoded metadata shown in results.
 		// Page through candidates so filtered pages cannot push real hits out of the cap.
 		const batchSize = MAX_PER_CATEGORY * 10;
-		let after: Hit | undefined;
+		async function visibility(rows: readonly { hostKind: string; hostId: string }[]) {
+			const ids = rows.filter((row) => row.hostKind === "document").map((row) => row.hostId);
+			const allowed = await readableDocumentIds(db, userId, ids);
+			return (row: (typeof rows)[number]) => row.hostKind !== "document" || allowed.has(row.hostId);
+		}
+		let after: Pick<Hit, "at" | "id"> | undefined;
 		let conversationOffset = 0;
 		while (conversations.size < MAX_PER_CATEGORY) {
 			const rows = await searchParticipantContent(
@@ -111,7 +117,9 @@ export function createSearchRoutes(
 				batchSize,
 				after,
 			);
+			const visible = await visibility(rows);
 			for (const row of rows) {
+				if (!visible(row)) continue;
 				if (conversations.has(row.id)) continue;
 				const text = row.html && row.text ? appSummary(row.text) : row.text;
 				const appName = row.html && row.text ? appTitle(row.text) : null;
@@ -129,9 +137,8 @@ export function createSearchRoutes(
 			if (rows.length < batchSize) break;
 			// Skip the rest of a matched thread. Unverified HTML may still hide a hit.
 			const last = rows.at(-1);
-			const hit = last && conversations.get(last.id);
-			if (hit) {
-				after = hit;
+			if (last && (!visible(last) || conversations.has(last.id))) {
+				after = { at: last.lastActiveAt, id: last.id };
 				conversationOffset = 0;
 			} else conversationOffset += batchSize;
 		}
@@ -157,7 +164,9 @@ export function createSearchRoutes(
 				offset,
 				batchSize,
 			);
+			const visible = await visibility(rows);
 			for (const row of rows) {
+				if (!visible(row)) continue;
 				if (!(row.messageId && row.messageAt && row.text)) continue;
 				const title = appTitle(row.text);
 				const snippet = firstExcerpt([appSummary(row.text), title], query);

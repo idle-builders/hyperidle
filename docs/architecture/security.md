@@ -22,18 +22,19 @@ A deployment is single-founder: one human owns the deployment's connections, and
 
 ## Thread access
 
-`canReadThread` / `canWriteThread` (`framework/domain-model/src/actions/thread.ts`) — pure predicates, no DB round-trip beyond the thread row. One rule: a thread's visibility inherits from its host.
+`canReadThread` / `canWriteThread` (`framework/domain-model/src/actions/thread.ts`) — use the current visibility of the host. Document access is resolved before applying the predicate.
 
 | Scope | Host kinds | Visible iff |
 |---|---|---|
 | participant-scope | `user`, `agent` | actor is in `thread.members[]` |
-| host-scope | `team`, `document`, `factory` | any signed-in principal |
+| host-scope | `team`, `factory` | any signed-in principal |
+| document | `document` | the actor can currently open the host document, even if already a participant |
 
 A task's own thread is `team`-hosted. Posting to a host-scoped thread joins the actor to it in the same transaction. A `user`/`agent`-hosted thread refuses a non-member outright.
 
 ## Document access
 
-`canReadDocument` (`framework/domain-model/src/actions/document.ts`) — checks the document's `scope` (factory / team / user) and the viewer's team membership.
+`canReadDocument` (`framework/domain-model/src/actions/document.ts`) — uses the viewer and their owned agents as subjects. Ordinary user-scoped documents are private to those subjects. Team and factory documents are shared. Task and thread attachments and special slots follow the exceptions in this predicate.
 
 ## WS subscribe authorization
 
@@ -48,6 +49,8 @@ All WebSocket subscribes route through `createDbSubscribeAuthorizer` (`layers/co
 | `user:<id>` | the subscriber's own id matches the topic id |
 | `task:<id>` | any signed-in identity, no table read (tasks have no per-row ACL) |
 | anything else | denied |
+
+Delivery to an existing thread or document subscription rechecks access before sending each update. A failed check removes the subscription. Huddle signaling checks both peers. Existing peer-to-peer audio can continue after access changes.
 
 ## Secrets
 

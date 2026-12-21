@@ -2,9 +2,10 @@ import type { HyperIdleDb } from "@hyperidle/db";
 import { canReadDocument, canReadThread, type HostKind } from "@hyperidle/domain-model";
 import type { SubscribeAuthorizer } from "./ws-connection-hub.js";
 
-// @lore: thread subscribe uses canReadThread not plain membership — team/document/factory threads admit any signed-in; plain membership silently refuses them
 interface RealtimeThreadRow {
 	readonly hostKind: string;
+	readonly hostId: string;
+	readonly deletedAt: string | null;
 	readonly participants: string;
 }
 
@@ -42,7 +43,7 @@ export interface SubscribeAuthorizerDeps {
 /**
  * Build an authorizer:
  *  - global topics (`conversations`, `documents`, `tasks`, `users`): any authenticated identity
- *  - `thread:<id>`: exactly who `canReadThread` admits (host-scoped threads admit any signed-in identity; direct threads admit only members)
+ *  - `thread:<id>`: exactly who `canReadThread` admits, including the document host ACL
  *  - `document:<id>`: exactly who `canReadDocument`/`open_document` would admit
  *  - everything else: denied
  */
@@ -60,7 +61,8 @@ export function createDbSubscribeAuthorizer(
 	]);
 	async function senderInThread(senderId: string, threadId: string): Promise<boolean> {
 		const row = await deps.conversation.getThreadById(db, threadId);
-		if (!row) return false;
+		if (!row || row.deletedAt !== null) return false;
+		if (row.hostKind === "document") return senderCanReadDocument(senderId, row.hostId);
 		try {
 			const parts = JSON.parse(row.participants);
 			if (!Array.isArray(parts)) return false;
@@ -77,6 +79,25 @@ export function createDbSubscribeAuthorizer(
 		return canReadDocument([senderId, ...owned.map((u) => u.id)], row);
 	}
 	return {
+		deliveryCheck(topic, data) {
+			if (topic !== "conversations" && !topic.startsWith("task:")) return;
+			let change: { object?: string; objectId?: string } | undefined;
+			try {
+				change = JSON.parse(data)?.data;
+			} catch {
+				return async () => false;
+			}
+			if (change?.object !== "thread") return;
+			const id = change.objectId;
+			let thread: Promise<RealtimeThreadRow | undefined> | undefined;
+			return async (sender) => {
+				if (!id) return false;
+				thread ??= deps.conversation.getThreadById(db, id);
+				const row = await thread;
+				if (!row) return false;
+				return row.hostKind !== "document" || senderCanReadDocument(sender, row.hostId);
+			};
+		},
 		canSubscribe(senderId: string, topic: string): Promise<boolean> {
 			if (GLOBAL_TOPICS.has(topic)) return Promise.resolve(true);
 			if (topic.startsWith("thread:")) {

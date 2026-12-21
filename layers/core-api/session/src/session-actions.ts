@@ -28,6 +28,7 @@ import * as sessionDb from "./session-service.js";
 
 /** Injected task-side operations — session may not import @hyperidle/task (service→service crossing). */
 export interface SessionActionsDeps {
+	visibleThreads(db: HyperIdleDb, actor: string, ids: string[]): Promise<ReadonlySet<string>>;
 	readonly task: {
 		/** Move task to in_progress only if currently in a legal from-state; no-ops otherwise. */
 		transitionToInProgress(exec: WriteExecutor, taskId: string, now: string): Promise<void>;
@@ -157,7 +158,9 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 			withHandoverNotes: input.withHandoverNotes,
 			limit: input.limit,
 		});
-		return { ok: true, data: rows };
+		const ids = rows.flatMap((r) => (r.threadId ? [r.threadId] : []));
+		const visible = await deps.visibleThreads(ctx.db, ctx.actor, ids);
+		return { ok: true, data: rows.filter((r) => !r.threadId || visible.has(r.threadId)) };
 	}
 
 	async function stopSessionRun(

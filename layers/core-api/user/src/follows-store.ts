@@ -91,6 +91,7 @@ export async function deleteFollow(db: HyperIdleDb, id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export interface InboxRowFilter {
+	readonly offset?: number;
 	readonly userId: string;
 	readonly limit?: number;
 	/** Only the rows not yet read — task_stop rows first, then oldest — what an agent's runner works through. */
@@ -118,7 +119,7 @@ export function listInboxRows(
 				.from(inbox)
 				.where(eq(inbox.userId, filter.userId))
 				.orderBy(desc(inbox.createdAt), desc(inbox.id));
-	return filter.limit !== undefined ? q.limit(filter.limit) : q;
+	return filter.limit !== undefined ? q.limit(filter.limit).offset(filter.offset ?? 0) : q;
 }
 
 /** Idempotent on `(userId, key)` — the same wake is one row. */

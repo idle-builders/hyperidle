@@ -150,6 +150,7 @@ describe("conversation-store reads", () => {
 		expect(rows.map((r) => r.id)).toEqual(["t2", "t1"]);
 		// projected shape only
 		expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
+			"hostId",
 			"hostKind",
 			"id",
 			"lastActiveAt",

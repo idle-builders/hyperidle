@@ -238,6 +238,18 @@ export async function narrowDescendantScope(
 // Reads — get, the ancestor walk, `resolveParentChain`.
 // ---------------------------------------------------------------------------
 
+export async function listReadableDocumentIds(
+	exec: WriteExecutor,
+	ids: readonly string[],
+	subjects: readonly string[],
+): Promise<ReadonlySet<string>> {
+	const rows = await exec
+		.select({ id: documents.id })
+		.from(documents)
+		.where(and(inArray(documents.id, [...new Set(ids)]), visibilityPredicate(subjects)));
+	return new Set(rows.map((row) => row.id));
+}
+
 /** Raw, unfiltered read by id — the upsert probe's first step. */
 export async function getDocument(exec: WriteExecutor, id: string): Promise<DocumentRow | null> {
 	const [row] = await exec.select().from(documents).where(eq(documents.id, id)).limit(1);

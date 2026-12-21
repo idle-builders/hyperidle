@@ -80,7 +80,11 @@ import {
 export interface UserActionsDeps {
 	readonly changes: {
 		readonly appendChange: (exec: WriteExecutor, row: NewChange) => Promise<Change>;
-		readonly listByIds: (db: HyperIdleDb, ids: readonly string[]) => Promise<readonly Change[]>;
+		readonly listByIds: (
+			db: HyperIdleDb,
+			ids: readonly string[],
+			actor: string,
+		) => Promise<readonly Change[]>;
 	};
 	readonly searchDocuments: SearchDocumentsRunFn;
 	readonly editDocument: EditDocumentRunFn;
@@ -327,22 +331,38 @@ async function buildUserView(
 
 	let inbox: UserView["inbox"] = null;
 	if (isSelf) {
-		const inboxRows = await listInboxRows(ctx.db, { userId: userRow.id, limit: 50, unread });
-		const changeRows = await deps.changes.listByIds(
-			ctx.db,
-			inboxRows.flatMap((r) => (r.changeId ? [r.changeId] : [])),
-		);
-		const changeById = new Map(changeRows.map((c) => [c.id, objectEvent(c).change] as const));
-		inbox = inboxRows.map((r) => ({
-			id: r.id,
-			reason: r.reason as InboxReason,
-			change: r.changeId ? (changeById.get(r.changeId) ?? null) : null,
-			followId: r.followId,
-			objectId: r.objectId,
-			createdAt: r.createdAt,
-			seenAt: r.seenAt,
-			readAt: r.readAt,
-		}));
+		const visible: NonNullable<UserView["inbox"]>[number][] = [];
+		for (let offset = 0; visible.length < 50; offset += 50) {
+			const inboxRows = await listInboxRows(ctx.db, {
+				userId: userRow.id,
+				limit: 50,
+				unread,
+				offset,
+			});
+			if (!inboxRows.length) break;
+			const changeRows = await deps.changes.listByIds(
+				ctx.db,
+				inboxRows.flatMap((r) => (r.changeId ? [r.changeId] : [])),
+				ctx.actor,
+			);
+			const changeById = new Map(changeRows.map((c) => [c.id, objectEvent(c).change] as const));
+			visible.push(
+				...inboxRows
+					.filter((r) => !r.changeId || changeById.has(r.changeId))
+					.map((r) => ({
+						id: r.id,
+						reason: r.reason as InboxReason,
+						change: r.changeId ? (changeById.get(r.changeId) ?? null) : null,
+						followId: r.followId,
+						objectId: r.objectId,
+						createdAt: r.createdAt,
+						seenAt: r.seenAt,
+						readAt: r.readAt,
+					})),
+			);
+			if (inboxRows.length < 50) break;
+		}
+		inbox = visible.slice(0, 50);
 	}
 
 	return {

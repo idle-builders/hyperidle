@@ -10,7 +10,7 @@ Source: `framework/domain-model/src/thread.ts`, `framework/domain-model/src/acti
 
 There is no `task` host kind. A task's thread is `team`-hosted; the task holds a `threadId` column pointing to it. One thread can belong to many tasks (e.g. all tasks created inside that team conversation share it); a task has exactly one thread.
 
-- **document** — thread on a document, visible to anyone who can read the document.
+- **document** — thread on a document, visible only to current document readers. Joining the conversation grants no lasting access. Losing access to the document also ends access to the conversation.
 - **agent** — thread between a person and an agent (direct message shape).
 - **user** — thread between two people.
 - **team** — team-wide conversation, visible to the whole team.

@@ -323,6 +323,7 @@ export function listLastMessagePerThread(
 export interface ThreadSearchRow {
 	readonly id: string;
 	readonly hostKind: string;
+	readonly hostId: string;
 	readonly lastActiveAt: string;
 	readonly participants: string;
 	readonly title: string | null;
@@ -344,6 +345,7 @@ export function searchConversations(
 		.select({
 			id: threads.id,
 			hostKind: threads.hostKind,
+			hostId: threads.hostId,
 			lastActiveAt: threads.lastActiveAt,
 			participants: threads.participants,
 			title: threads.title,
@@ -399,6 +401,8 @@ export function searchParticipantContent(
 	return exec
 		.select({
 			id: threads.id,
+			hostId: threads.hostId,
+			hostKind: threads.hostKind,
 			title: threads.title,
 			lastActiveAt: threads.lastActiveAt,
 			messageId: sql<string | null>`${messages.id}`,

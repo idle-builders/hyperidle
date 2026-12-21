@@ -192,6 +192,7 @@ export function readChanges(db: HyperIdleDb, threadId: string) {
  */
 export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadActionsDeps {
 	return {
+		readableDocumentIds: async () => new Set(),
 		changes: {
 			appendChange: async (exec, row) => {
 				await exec.insert(changes).values(row as NewChange);

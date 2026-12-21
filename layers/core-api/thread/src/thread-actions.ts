@@ -75,6 +75,11 @@ export interface AgentInboxTell {
 }
 
 export interface ThreadActionsDeps {
+	readableDocumentIds(
+		exec: WriteExecutor,
+		actor: string,
+		ids: readonly string[],
+	): Promise<ReadonlySet<string>>;
 	readonly changes: {
 		appendChange(exec: WriteExecutor, row: NewChange): Promise<unknown>;
 	};
@@ -401,6 +406,11 @@ function redactMessageSideForConversations(
  * A no-op when `deps.wsPush` is absent (tests that don't need WS pushes,
  * per `app.ts`'s `WsPushTarget` doc comment).
  */
+function redactThreadTitle(side: Record<string, unknown>): Record<string, unknown> {
+	const { title: _title, ...rest } = side;
+	return rest;
+}
+
 function pushChanges(
 	deps: Pick<ThreadActionsDeps, "wsPush">,
 	rows: readonly PushableChange[],
@@ -427,11 +437,11 @@ function pushChanges(
 		const conversationsAfter =
 			kind === "thread.message"
 				? redactMessageSideForConversations(row.after, row.objectId, row.actor)
-				: row.after;
+				: redactThreadTitle(row.after);
 		const conversationsBefore =
 			kind === "thread.message" && row.before !== null
 				? redactMessageSideForConversations(row.before, row.objectId, row.actor)
-				: row.before;
+				: row.before && redactThreadTitle(row.before);
 		deps.wsPush("conversations", {
 			type: "update",
 			topic: "conversations",
@@ -478,20 +488,42 @@ function emitObjectEvents(
 	}
 }
 
+async function canReadDocumentHost(
+	deps: Pick<ThreadActionsDeps, "readableDocumentIds">,
+	exec: WriteExecutor,
+	actor: string,
+	hostKind: string,
+	hostId: string,
+): Promise<boolean> {
+	return (
+		hostKind !== "document" ||
+		(actor !== SYSTEM_ACTOR_ID &&
+			(await deps.readableDocumentIds(exec, actor, [hostId])).has(hostId))
+	);
+}
+
+function threadNotFound(id: string): Problem {
+	return { code: "not_found", message: `Thread ${id} not found` };
+}
+
 /** Join the run in the task transaction and publish the change after it commits. */
 export async function addRunToThread(
 	exec: WriteExecutor,
 	ctx: Pick<ActionContext, "actor" | "now" | "eventBus">,
 	threadId: string,
 	runId: string,
-	deps: Pick<ThreadActionsDeps, "changes" | "wsPush">,
+	deps: Pick<ThreadActionsDeps, "changes" | "wsPush" | "readableDocumentIds">,
 ): Promise<ActionResult<() => void>> {
 	const row = await store.findThreadForUpdate(exec, { id: threadId });
 	const members = row ? parseParticipants(row.participants) : [];
 	if (
 		!row ||
 		row.deletedAt !== null ||
-		!canWriteThread(ctx.actor, { hostKind: row.hostKind as HostKind, members })
+		!canWriteThread(ctx.actor, {
+			hostKind: row.hostKind as HostKind,
+			members,
+			documentReadable: await canReadDocumentHost(deps, exec, ctx.actor, row.hostKind, row.hostId),
+		})
 	) {
 		return {
 			ok: false,
@@ -526,6 +558,7 @@ export async function addRunToThread(
 
 class VerdictRaceConflict extends Error {}
 class HuddleAlreadyLive extends Error {}
+class ThreadAccessRevoked extends Error {}
 /** A refusal found inside a transaction, after a re-read under lock. */
 class AdjustRefused extends Error {
 	constructor(readonly problems: Problem[]) {
@@ -592,7 +625,17 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		if (
 			!row ||
 			row.deletedAt !== null ||
-			!canReadThread(ctx.actor, { hostKind: row.hostKind as HostKind, members })
+			!canReadThread(ctx.actor, {
+				hostKind: row.hostKind as HostKind,
+				members,
+				documentReadable: await canReadDocumentHost(
+					deps,
+					ctx.db,
+					ctx.actor,
+					row.hostKind,
+					row.hostId,
+				),
+			})
 		) {
 			return {
 				ok: false,
@@ -703,11 +746,22 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		ctx: ActionContext,
 		input: SearchThreadsInput,
 	): Promise<{ ok: true; data: ThreadListRow[] } | { ok: false; problems: readonly Problem[] }> {
-		const canRead = (row: { hostKind: string; participants: string }) =>
-			canReadThread(ctx.actor, {
-				hostKind: row.hostKind as HostKind,
-				members: parseParticipants(row.participants),
-			});
+		async function readableRows<
+			T extends { hostKind: string; hostId: string; participants: string },
+		>(page: readonly T[]): Promise<T[]> {
+			const ids = page.filter((r) => r.hostKind === "document").map((r) => r.hostId);
+			const docs =
+				ids.length && ctx.actor !== SYSTEM_ACTOR_ID
+					? await deps.readableDocumentIds(ctx.db, ctx.actor, ids)
+					: new Set<string>();
+			return page.filter((row) =>
+				canReadThread(ctx.actor, {
+					hostKind: row.hostKind as HostKind,
+					members: parseParticipants(row.participants),
+					documentReadable: docs.has(row.hostId),
+				}),
+			);
+		}
 		let rows: Awaited<ReturnType<typeof store.listThreads>>;
 		if (input.ids !== undefined) {
 			rows =
@@ -734,8 +788,8 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					batch,
 					offset,
 				);
-				for (const row of candidates) {
-					if (canRead(row)) ids.push(row.id);
+				for (const row of await readableRows(candidates)) {
+					if (!ids.includes(row.id)) ids.push(row.id);
 					if (ids.length === limit) break;
 				}
 				if (candidates.length < batch) break;
@@ -749,7 +803,6 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				participantProbe: probe,
 				order: "lastActive",
 				includeDeleted: false,
-				...(input.limit !== undefined ? { limit: input.limit } : {}),
 			});
 			const member = input.member;
 			rows = raw.filter((r) => parseParticipants(r.participants).includes(member));
@@ -763,14 +816,17 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				participantProbe: probe,
 				order: "lastActive",
 				includeDeleted: false,
-				...(input.limit !== undefined ? { limit: input.limit } : {}),
 			});
 			rows = raw.filter((r) => parseParticipants(r.participants).includes(ctx.actor));
 		} else {
 			rows = [];
 		}
 
-		const readable = rows.filter(canRead);
+		const allowed = await readableRows(rows);
+		const readable =
+			input.ids || input.host || input.limit === undefined
+				? allowed
+				: allowed.slice(0, input.limit);
 		if (readable.length === 0) return { ok: true, data: [] };
 
 		const threadIds = readable.map((r) => r.id);
@@ -1019,10 +1075,50 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		}
 		let effectiveThreadId = resolvedThreadId;
 
+		// Authorize before looking up a previous send.
+		if (threadId !== undefined) {
+			threadRow = await store.findThread(ctx.db, { id: threadId });
+			if (!threadRow)
+				return {
+					ok: false,
+					problems: [{ code: "not_found", message: `Thread ${threadId} not found` }],
+				};
+			currentMembers = parseParticipants(threadRow.participants);
+			const documentReadable = await canReadDocumentHost(
+				deps,
+				ctx.db,
+				ctx.actor,
+				threadRow.hostKind,
+				threadRow.hostId,
+			);
+			if (
+				!canPostToThread(ctx.actor, {
+					hostKind: threadRow.hostKind as HostKind,
+					members: currentMembers,
+					documentReadable,
+				})
+			) {
+				return {
+					ok: false,
+					problems: [
+						threadRow.hostKind === "document"
+							? threadNotFound(threadId)
+							: { code: "not_a_member", message: "You are not a member of this thread." },
+					],
+				};
+			}
+			if (threadRow.deletedAt !== null) {
+				return {
+					ok: false,
+					problems: [{ code: "thread_deleted", message: "This thread was deleted." }],
+				};
+			}
+		}
+
 		// -- 3. idempotency (create only) ------------------------------------
-		if (input.messageId === undefined && input.clientKey !== undefined && threadId !== undefined) {
+		if (input.messageId === undefined && input.clientKey !== undefined && threadRow) {
 			const existing = await store.findMessage(ctx.db, {
-				threadId,
+				threadId: threadRow.id,
 				senderId: ctx.actor,
 				clientKey: input.clientKey,
 			});
@@ -1046,15 +1142,12 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				}
 				const samePayload = storedPayloadStr === JSON.stringify(candidatePayload.payload);
 				if (sameType && samePayload) {
-					const idempotentThreadRow = await store.findThread(ctx.db, { id: threadId });
-					if (!idempotentThreadRow)
-						return { ok: false, problems: [{ code: "not_found", message: "Thread not found" }] };
-					const computedTitle = await computeComputedTitle(ctx, idempotentThreadRow, deps);
+					const computedTitle = await computeComputedTitle(ctx, threadRow, deps);
 					return {
 						ok: true,
 						data: {
 							message: rowToMessage(existing),
-							thread: rowToThread(idempotentThreadRow, computedTitle),
+							thread: rowToThread(threadRow, computedTitle),
 						},
 					};
 				}
@@ -1071,32 +1164,6 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		}
 
 		// -- 4. server invariants ---------------------------------------------
-		if (threadId !== undefined) {
-			threadRow = await store.findThread(ctx.db, { id: threadId });
-			if (!threadRow)
-				return {
-					ok: false,
-					problems: [{ code: "not_found", message: `Thread ${threadId} not found` }],
-				};
-			if (threadRow.deletedAt !== null) {
-				return {
-					ok: false,
-					problems: [{ code: "thread_deleted", message: "This thread was deleted." }],
-				};
-			}
-			currentMembers = parseParticipants(threadRow.participants);
-			if (
-				!canPostToThread(ctx.actor, {
-					hostKind: threadRow.hostKind as HostKind,
-					members: currentMembers,
-				})
-			) {
-				return {
-					ok: false,
-					problems: [{ code: "not_a_member", message: "You are not a member of this thread." }],
-				};
-			}
-		}
 
 		if (input.messageId !== undefined) {
 			existingMessageRow = await store.findMessage(ctx.db, { id: input.messageId });
@@ -1295,7 +1362,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					const lockedRow = await store.findThreadForUpdate(tx as HyperIdleDb, {
 						id: effectiveThreadId,
 					});
-					if (lockedRow) finalMembers = parseParticipants(lockedRow.participants);
+					if (!lockedRow || lockedRow.deletedAt !== null) throw new ThreadAccessRevoked();
+					threadRow = lockedRow;
+					finalMembers = parseParticipants(lockedRow.participants);
 					// Under the thread's lock, so two people pressing Huddle at once start one.
 					if (
 						body.type === "huddle" &&
@@ -1308,9 +1377,15 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				// join the sender on a host-scoped thread it is not yet a member of.
 				const hostKind = (creatingThread?.hostKind ?? threadRow?.hostKind) as HostKind;
 				const hostId = creatingThread?.hostId ?? threadRow?.hostId;
+				const documentReadable =
+					hostId !== undefined &&
+					(await canReadDocumentHost(deps, tx, ctx.actor, hostKind, hostId));
+				const access = { hostKind, members: finalMembers, documentReadable };
+				if (threadRow && !canPostToThread(ctx.actor, access)) throw new ThreadAccessRevoked();
 				if (
 					!finalMembers.includes(ctx.actor) &&
-					canReadThread(ctx.actor, { hostKind, members: finalMembers })
+					ctx.actor !== SYSTEM_ACTOR_ID &&
+					canReadThread(ctx.actor, access)
 				) {
 					finalMembers = [...finalMembers, ctx.actor];
 					membersChanged = true;
@@ -1513,6 +1588,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				}
 			});
 		} catch (e) {
+			if (e instanceof ThreadAccessRevoked) {
+				return { ok: false, problems: [threadNotFound(effectiveThreadId)] };
+			}
 			if (e instanceof VerdictRaceConflict) {
 				return {
 					ok: false,
@@ -1550,7 +1628,20 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				isAgent,
 			});
 		}
-		const woke = resolvesMessageRow ? [...new Set([...woken, resolvesMessageRow.senderId])] : woken;
+		let asker = resolvesMessageRow?.senderId ?? null;
+		if (threadRow?.hostKind === "document") {
+			const hostId = threadRow.hostId;
+			const checks = await Promise.all(
+				[...new Set(asker === null ? woken : [...woken, asker])].map(
+					async (id) =>
+						[id, await canReadDocumentHost(deps, ctx.db, id, "document", hostId)] as const,
+				),
+			);
+			const eligible = new Set(checks.filter(([, allowed]) => allowed).map(([id]) => id));
+			woken = woken.filter((id) => eligible.has(id));
+			if (asker !== null && !eligible.has(asker)) asker = null;
+		}
+		const woke = asker === null ? woken : [...new Set([...woken, asker])];
 
 		// Every row this call appended is one object event;
 		// `pushRows` already carries them all: the message,
@@ -1578,7 +1669,6 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		// this thread or starts one. The agent whose review or question this answers gets the answer
 		// as its own reason, and no second row for the same message.
 		const messageChangeId = pushRows.find((r) => r.kind === "message")?.id;
-		const asker = resolvesMessageRow?.senderId ?? null;
 		const askerIsAgent =
 			asker !== null &&
 			replyOf(input) !== undefined &&
@@ -1813,7 +1903,8 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				position: values.position,
 				createdAt: now,
 			};
-			await ctx.db.transaction(async (tx) => {
+			const created = await ctx.db.transaction(async (tx) => {
+				if (!(await canReadDocumentHost(deps, tx, ctx.actor, host.kind, host.id))) return false;
 				await store.insertThread(tx as HyperIdleDb, values);
 				await deps.changes.appendChange(tx, {
 					id: createdChangeId,
@@ -1828,7 +1919,10 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				if (input.title !== undefined && input.title !== null) {
 					await store.updateThread(tx as HyperIdleDb, threadId, { title: input.title });
 				}
+				return true;
 			});
+			if (!created)
+				return { ok: false, problems: [{ code: "not_found", message: "Document not found" }] };
 			const createdRow: PushableChange = {
 				id: createdChangeId,
 				objectId: threadId,
@@ -1850,7 +1944,17 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				problems: [{ code: "not_found", message: `Thread ${input.id} not found` }],
 			};
 		const members = parseParticipants(row.participants);
-		if (!canWriteThread(ctx.actor, { hostKind: row.hostKind as HostKind, members })) {
+		const documentReadable = await canReadDocumentHost(
+			deps,
+			ctx.db,
+			ctx.actor,
+			row.hostKind,
+			row.hostId,
+		);
+		if (!documentReadable) return { ok: false, problems: [threadNotFound(row.id)] };
+		if (
+			!canWriteThread(ctx.actor, { hostKind: row.hostKind as HostKind, members, documentReadable })
+		) {
 			return {
 				ok: false,
 				problems: [{ code: "not_a_member", message: "You are not a member of this thread." }],
@@ -1917,6 +2021,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			let changeAfter: Record<string, unknown> = { id: input.id, ...after };
 			try {
 				await ctx.db.transaction(async (tx) => {
+					if (!(await canReadDocumentHost(deps, tx, ctx.actor, row.hostKind, row.hostId))) {
+						throw new AdjustRefused([threadNotFound(row.id)]);
+					}
 					let messagePatch = message?.ok ? message.patch : undefined;
 					// Join and leave rewrite the whole huddle, so read it again under the thread's lock: two
 					// people leaving at once must not undo each other.

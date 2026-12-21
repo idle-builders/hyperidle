@@ -347,11 +347,20 @@ describe("adjustThreadInvariants", () => {
 });
 
 describe("canReadThread / canWriteThread — the read/write/join predicate", () => {
-	it("team/document/factory hosts are readable and writable by anyone", () => {
-		for (const hostKind of ["team", "document", "factory"] as const) {
+	it("team/factory hosts are readable and writable by anyone", () => {
+		for (const hostKind of ["team", "factory"] as const) {
 			expect(canReadThread("a-stranger", { hostKind, members: [] })).toBe(true);
 			expect(canWriteThread("a-stranger", { hostKind, members: [] })).toBe(true);
 		}
+	});
+
+	it("document hosts require current access even for members", () => {
+		const thread = { hostKind: "document", members: ["u1"] } as const;
+		expect(canReadThread("u1", thread)).toBe(false);
+		expect(canPostToThread("u1", thread)).toBe(false);
+		expect(canPostToThread(SYSTEM_ACTOR_ID, thread)).toBe(true);
+		const readable = { ...thread, documentReadable: true };
+		expect(canWriteThread("u2", readable)).toBe(true);
 	});
 
 	it("user/agent hosts are members-only for read and write", () => {

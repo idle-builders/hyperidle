@@ -128,6 +128,7 @@ export interface TaskActionsDeps {
 	readonly listAsksForThreads: (
 		db: HyperIdleDb,
 		threadIds: readonly string[],
+		actor: string,
 	) => Promise<
 		ReadonlyArray<{
 			readonly threadId: string;
@@ -370,7 +371,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const allThreadIds = [
 			...new Set([...ancestorTasks.map((t) => t.threadId), ...subtreeTasks.map((t) => t.threadId)]),
 		];
-		const asks = allThreadIds.length > 0 ? await deps.listAsksForThreads(ctx.db, allThreadIds) : [];
+		const asks =
+			allThreadIds.length > 0 ? await deps.listAsksForThreads(ctx.db, allThreadIds, ctx.actor) : [];
 		const msgsByThread = groupByThread(asks);
 
 		// Compute need for every task in scope.
@@ -418,10 +420,10 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 	}
 
 	/** Annotate a list of domain tasks with their computed `need` via one batched message query. */
-	async function withNeed(db: HyperIdleDb, domainTasks: DomainTask[]): Promise<DomainTask[]> {
+	async function withNeed(ctx: ActionContext, domainTasks: DomainTask[]): Promise<DomainTask[]> {
 		if (domainTasks.length === 0) return domainTasks;
 		const threadIds = [...new Set(domainTasks.map((t) => t.threadId))];
-		const asks = await deps.listAsksForThreads(db, threadIds);
+		const asks = await deps.listAsksForThreads(ctx.db, threadIds, ctx.actor);
 		const msgsByThread = groupByThread(asks);
 		return domainTasks.map((t) => ({
 			...t,
@@ -441,7 +443,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			const excluded = new Set(input.excludeIds ?? []);
 			return {
 				ok: true,
-				data: await withNeed(ctx.db, rows.filter((r) => !excluded.has(r.id)).map(toTask)),
+				data: await withNeed(ctx, rows.filter((r) => !excluded.has(r.id)).map(toTask)),
 			};
 		}
 		if (input.text !== undefined) {
@@ -454,7 +456,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			const excluded = new Set(input.excludeIds ?? []);
 			return {
 				ok: true,
-				data: await withNeed(ctx.db, rows.filter((r) => !excluded.has(r.id)).map(toTask)),
+				data: await withNeed(ctx, rows.filter((r) => !excluded.has(r.id)).map(toTask)),
 			};
 		}
 		const rows = await taskDb.list(ctx.db, "task", {
@@ -469,7 +471,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const excluded = new Set(input.excludeIds ?? []);
 		return {
 			ok: true,
-			data: await withNeed(ctx.db, rows.filter((r) => !excluded.has(r.id)).map(toTask)),
+			data: await withNeed(ctx, rows.filter((r) => !excluded.has(r.id)).map(toTask)),
 		};
 	}
 
@@ -900,14 +902,14 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		// -- 3b. resolve the task's thread -------------------------------------
 		const existingThreadId = prev?.threadId ?? input.threadId ?? "";
 		let threadId = existingThreadId;
-		if (threadId && next.ownerAgentId && !prev && !runId) {
+		if (threadId && !prev) {
 			// @lore: adjust_thread.members is full replacement (locked) not union — owner appended; other members dropped; read first, skip if already member
 			const opened = await deps.openThread(ctx, { id: threadId });
 			if (!opened.ok) {
 				return { ok: false, problems: opened.problems };
 			}
 			const currentMemberIds = opened.data.members.map((m) => m.id);
-			if (!currentMemberIds.includes(next.ownerAgentId)) {
+			if (next.ownerAgentId && !runId && !currentMemberIds.includes(next.ownerAgentId)) {
 				const addOwner = await deps.adjustThread(ctx, {
 					id: threadId,
 					members: [...currentMemberIds, next.ownerAgentId],

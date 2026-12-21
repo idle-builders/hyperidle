@@ -2,7 +2,19 @@
  * Search backend integration tests.
  */
 
-import { documents, type HyperIdleDb, messages, tasks, teams, threads, users } from "@hyperidle/db";
+import {
+	agentSessions,
+	changes,
+	documents,
+	type HyperIdleDb,
+	inbox,
+	messages,
+	tasks,
+	teams,
+	threads,
+	users,
+} from "@hyperidle/db";
+import { eq } from "drizzle-orm";
 import { describe, expect, vi } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
 
@@ -722,4 +734,128 @@ test("finds participant titles and app metadata with literal matching and stable
 		expect(await find(query)).toMatchObject({ conversations: [], apps: [] });
 	}
 	vi.unstubAllEnvs();
+});
+
+test("document access controls joined conversation hits, saved inbox payloads and task links", async ({
+	app,
+	db,
+	asPerson,
+}) => {
+	const reader = "former-reader";
+	const owner = "doc-owner";
+	await seedUser(db, reader);
+	await seedUser(db, owner);
+	await seedTeam(db, "test-team", "Test");
+	await asPerson(reader);
+	await db.insert(documents).values({
+		id: "host",
+		title: "Host",
+		body: "",
+		scopeKind: "factory",
+		scopeId: null,
+		format: "markdown",
+		status: "active",
+		updatedBy: owner,
+		createdAt: NOW,
+		updatedAt: NOW,
+	});
+	const threadId = "joined";
+	await seedThread(db, {
+		threadId,
+		senderId: owner,
+		hostKind: "document",
+		hostId: "host",
+		participants: JSON.stringify([reader, owner]),
+		firstMessageText: "Secretword",
+	});
+	await db.insert(messages).values({
+		id: "app-hit",
+		threadId,
+		senderId: owner,
+		type: "plain",
+		clientKey: "app-hit",
+		createdAt: NOW,
+		payload: JSON.stringify({ format: "html", text: "<title>Secretword</title>" }),
+	});
+	await db.insert(changes).values({
+		id: "saved",
+		object: "thread",
+		objectId: threadId,
+		kind: "message",
+		actor: owner,
+		after: JSON.stringify({ payload: { text: "Secretword" } }),
+		at: NOW,
+	});
+	await db.insert(inbox).values({
+		id: "notice",
+		userId: reader,
+		reason: "message",
+		changeId: "saved",
+		key: "notice",
+		objectId: threadId,
+		createdAt: NOW,
+	});
+	const post = (action: string, input: object) =>
+		app.request(`/api/actions/${action}`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(input),
+		});
+	await db
+		.insert(agentSessions)
+		.values({ id: "work", agentId: owner, threadId, state: "ended", handoverNotes: "Secretword" });
+	const sessions = async () => (await post("search_sessions", { threadId })).json();
+	expect(await sessions()).toMatchObject({ ok: true, data: [{ handoverNotes: "Secretword" }] });
+	const find = async () => (await app.request("/api/search?q=Secretword")).json();
+	expect(await find()).toMatchObject({
+		conversations: [{ id: threadId }],
+		apps: [{ id: "app-hit" }],
+	});
+	expect(await (await post("open_user", {})).text()).toContain("Secretword");
+	expect((await post("open_thread", { id: threadId })).status).toBe(200);
+	await db
+		.update(documents)
+		.set({ scopeKind: "user", scopeId: owner })
+		.where(eq(documents.id, "host"));
+	expect.soft(await find()).toMatchObject({ conversations: [], apps: [] });
+	expect(await sessions()).toMatchObject({ ok: true, data: [] });
+	await db.insert(inbox).values(
+		Array.from({ length: 51 }, (_, i) => ({
+			id: `older-${i}`,
+			key: `older-${i}`,
+			userId: reader,
+			reason: "message",
+			changeId: i === 0 ? null : "saved",
+			objectId: i === 0 ? "accessible" : threadId,
+			createdAt: i === 0 ? "2000-01-01T00:00:00.000Z" : NOW,
+		})),
+	);
+	const self = await post("open_user", {});
+	expect(self.status).toBe(200);
+	const body = await self.text();
+	expect.soft(body).not.toContain("Secretword");
+	expect.soft(body).toContain("accessible");
+	expect.soft((await post("open_thread", { id: threadId })).status).toBe(422);
+	expect
+		.soft((await post("edit_task", { teamId: "test-team", title: "Unrelated", threadId })).status)
+		.toBe(422);
+	expect(await db.select().from(tasks)).toEqual([]);
+	await asPerson(owner);
+	expect((await post("open_thread", { id: threadId })).status).toBe(200);
+	await db.insert(users).values({
+		id: "owned",
+		kind: "ai",
+		role: "assistant",
+		agentCategory: "individual",
+		ownerUserId: owner,
+		name: "Owned",
+		status: "active",
+		createdAt: NOW,
+	});
+	await db.update(documents).set({ scopeId: "owned" }).where(eq(documents.id, "host"));
+	expect((await post("open_thread", { id: threadId })).status).toBe(200);
+	expect(await find()).toMatchObject({
+		conversations: [{ id: threadId }],
+		apps: [{ id: "app-hit" }],
+	});
 });
