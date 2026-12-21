@@ -271,11 +271,18 @@ describe("WsConnectionHub — document subscribe authorization", () => {
 		hub.broadcast("document:host", "document after");
 		hub.broadcast("documents", "global after");
 		await hub.flush();
-		expect(client.messages).toEqual(["thread before", "document before", "global after"]);
+		const readAgain = (topic: string) => JSON.stringify({ type: "update", topic });
+		expect(client.messages).toEqual([
+			"thread before",
+			"document before",
+			"global after",
+			readAgain("thread:doc-thread"),
+			readAgain("document:host"),
+		]);
 		await db.update(documentsTable).set({ scopeId: "viewer" }).where(eq(documentsTable.id, "host"));
 		for (const topic of ["conversations", "task:linked"]) hub.broadcast(topic, nudge);
 		await hub.flush();
-		expect(client.messages.slice(3)).toEqual([nudge, nudge]);
+		expect(client.messages.slice(5)).toEqual([nudge, nudge]);
 		await db.update(documentsTable).set({ scopeId: "owner" }).where(eq(documentsTable.id, "host"));
 		expect(await hub.subscribe(client, "thread:doc-thread")).toBe("forbidden");
 		expect(await hub.subscribe(client, "document:host")).toBe("forbidden");

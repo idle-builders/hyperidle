@@ -46,12 +46,8 @@ export class WsConnectionHub {
 	): Promise<boolean> {
 		const sender = this.clientIdentities.get(client);
 		if (!(sender && this.authorizer)) return false;
-		try {
-			if (check) return await check(sender);
-			return await this.authorizer.canSubscribe(sender, topic);
-		} catch {
-			return false;
-		}
+		if (check) return await check(sender);
+		return await this.authorizer.canSubscribe(sender, topic);
 	}
 
 	async subscribe(client: WsClient, topic: string): Promise<SubscribeResult> {
@@ -59,7 +55,7 @@ export class WsConnectionHub {
 		if (!topics) return "unknown_client";
 		const subscription = topics.get(topic) ?? { ready: false };
 		topics.set(topic, subscription);
-		const allowed = !this.authorizer || (await this.authorized(client, topic));
+		const allowed = !this.authorizer || (await this.authorized(client, topic).catch(() => false));
 		if (this.clients.get(client) !== topics) return "unknown_client";
 		if (topics.get(topic) !== subscription) return "forbidden";
 		if (!allowed) {
@@ -103,10 +99,17 @@ export class WsConnectionHub {
 			const pending = (this.deliveries.get(client) ?? Promise.resolve())
 				.then(async () => {
 					if (!stillSubscribed()) return;
-					const allowed = await this.authorized(client, topic, check);
+					const allowed = await this.authorized(client, topic, check).catch(() => undefined);
 					if (!stillSubscribed()) return;
-					if (allowed) this.send(client, data);
-					else if (recheck) topics.delete(topic);
+					if (allowed) {
+						this.send(client, data);
+						return;
+					}
+					// A failed check says nothing about access, so only a refusal ends the subscription.
+					if (!recheck) return;
+					if (allowed === false) topics.delete(topic);
+					// Without the content: the client reads again and the action decides what it may see.
+					this.send(client, JSON.stringify({ type: "update", topic }));
 				})
 				.finally(() => {
 					if (this.deliveries.get(client) === pending) this.deliveries.delete(client);
