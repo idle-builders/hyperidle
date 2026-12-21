@@ -41,7 +41,7 @@ export {
 } from "./follows-store.js";
 // -- inbox rows (a reason for a person or an agent to look) --
 export type { InboxNudge, InboxTell } from "./inbox-tell.js";
-export { tellUser } from "./inbox-tell.js";
+export { stageInboxTell, tellUser } from "./inbox-tell.js";
 // -- org edges --
 export type { UpsertOrgEdgeInput } from "./org-edges.js";
 export { deleteOrgEdge, listOrgEdges, upsertOrgEdge } from "./org-edges.js";

@@ -3,7 +3,14 @@
  * A follow is one row per `user · event · objectId? · paused`; an inbox row is
  * one reason for a person to be notified.
  */
-import { follows, type HyperIdleDb, inbox, type NewFollow, type NewInboxRow } from "@hyperidle/db";
+import {
+	follows,
+	type HyperIdleDb,
+	inbox,
+	type NewFollow,
+	type NewInboxRow,
+	type WriteExecutor,
+} from "@hyperidle/db";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
 export type NewFollowRow = NewFollow;
@@ -124,7 +131,7 @@ export function listInboxRows(
 
 /** Idempotent on `(userId, key)` — the same wake is one row. */
 export async function insertInboxRow(
-	db: HyperIdleDb,
+	db: WriteExecutor,
 	values: NewInboxRow,
 ): Promise<typeof inbox.$inferSelect | undefined> {
 	const [row] = await db.insert(inbox).values(values).onConflictDoNothing().returning();

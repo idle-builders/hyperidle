@@ -496,8 +496,8 @@ describe("send_message — verdict trio and races", () => {
 describe("send_message — answering a question, approving or rejecting a review", () => {
 	/** An agent asks in a task thread from its session; the founder is the other member. */
 	async function seedAsk(db: HyperIdleDb, suffix: string) {
-		const tellAgent = vi.fn(async () => true);
-		const actions = createThreadActions(threadDeps({ inbox: { tellAgent } }));
+		const stageMessage = vi.fn(async () => undefined);
+		const actions = createThreadActions(threadDeps({ stageMessage }));
 		const eventBus = new EventBus();
 		const teamId = `sm-ans-${suffix}`;
 		const agentId = `sm-agent-ans-${suffix}`;
@@ -530,7 +530,7 @@ describe("send_message — answering a question, approving or rejecting a review
 			ask,
 			reply,
 			resolvedAt,
-			tellAgent,
+			stageMessage,
 			agentId,
 		};
 	}
@@ -541,26 +541,40 @@ describe("send_message — answering a question, approving or rejecting a review
 		options: ["Monthly", "Yearly"],
 	};
 
+	test("a failed answer wake leaves the question open for retry", async ({ db }) => {
+		const { ask, reply, resolvedAt, stageMessage } = await seedAsk(db, "retry");
+		const questionId = await ask({ questionnaire: billing });
+		stageMessage.mockRejectedValueOnce(new Error("wake failed"));
+		const answer = () =>
+			reply({ clientKey: "retry", answer: { resolvesMessageId: questionId, option: "Yearly" } });
+		await expect(answer()).rejects.toThrow("wake failed");
+		expect(await resolvedAt(questionId)).toBeNull();
+		expect((await answer()).status).toBe(200);
+		expect(await resolvedAt(questionId)).not.toBeNull();
+	});
+
 	test("picking one of the question's options resolves it and hands the pick to the agent's session", async ({
 		db,
 	}) => {
-		const { ask, reply, resolvedAt, tellAgent, agentId } = await seedAsk(db, "1");
+		const { ask, reply, resolvedAt, stageMessage, agentId } = await seedAsk(db, "1");
 		const questionId = await ask({ questionnaire: billing });
 
 		const answered = await reply({ answer: { resolvesMessageId: questionId, option: "Yearly" } });
 
 		expect(answered.status).toBe(200);
 		expect(await resolvedAt(questionId)).not.toBeNull();
-		expect(tellAgent).toHaveBeenCalledWith(
+		expect(stageMessage).toHaveBeenCalledWith(
 			expect.any(Object),
 			expect.objectContaining({ reason: "review_answered", objectId: questionId, userId: agentId }),
+			expect.any(String),
+			undefined,
 		);
 	});
 
 	test("a reject the asking session takes back does not also start a second run of that agent", async ({
 		db,
 	}) => {
-		const { ask, reply, tellAgent } = await seedAsk(db, "w");
+		const { ask, reply, stageMessage } = await seedAsk(db, "w");
 		const reviewId = await ask({ review: { title: "Ship it?", reasoning: ["tests pass"] } });
 
 		const rejected = await reply({
@@ -569,10 +583,12 @@ describe("send_message — answering a question, approving or rejecting a review
 
 		expect(rejected.status).toBe(200);
 		// The asker gets exactly one review_answered tell; no extra message tell for the asker.
-		expect(tellAgent).toHaveBeenCalledOnce();
-		expect(tellAgent).toHaveBeenCalledWith(
+		expect(stageMessage).toHaveBeenCalledOnce();
+		expect(stageMessage).toHaveBeenCalledWith(
 			expect.any(Object),
 			expect.objectContaining({ reason: "review_answered" }),
+			expect.any(String),
+			expect.any(String),
 		);
 	});
 
@@ -603,7 +619,7 @@ describe("send_message — answering a question, approving or rejecting a review
 	test("a reject with a reason resolves the review and hands the reason to the agent's session", async ({
 		db,
 	}) => {
-		const { ask, reply, resolvedAt, tellAgent } = await seedAsk(db, "4");
+		const { ask, reply, resolvedAt, stageMessage } = await seedAsk(db, "4");
 		const reviewId = await ask({ review: { title: "Ship it?", reasoning: ["tests pass"] } });
 
 		const rejected = await reply({
@@ -612,9 +628,11 @@ describe("send_message — answering a question, approving or rejecting a review
 
 		expect(rejected.status).toBe(200);
 		expect(await resolvedAt(reviewId)).not.toBeNull();
-		expect(tellAgent).toHaveBeenCalledWith(
+		expect(stageMessage).toHaveBeenCalledWith(
 			expect.any(Object),
 			expect.objectContaining({ reason: "review_answered", objectId: reviewId }),
+			expect.any(String),
+			expect.any(String),
 		);
 	});
 
@@ -1739,11 +1757,8 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 	let readable = true;
 	let agentReadable = false;
 	const wsPush = vi.fn();
-	const tellAgent = vi.fn(async () => true);
-	const settleTaskAfterVerdict = vi.fn(
-		async (_taskId: string, _decision: "approve" | "reject", tellAsker: () => Promise<boolean>) =>
-			tellAsker(),
-	);
+	const stageMessage = vi.fn(async () => undefined);
+	const settleTaskAfterVerdict = vi.fn(async () => undefined);
 	const actions = createThreadActions(
 		threadDeps({
 			readableDocumentIds: async (_exec: unknown, actor: string, ids: readonly string[]) =>
@@ -1753,7 +1768,7 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 						: [],
 				),
 			wsPush,
-			inbox: { tellAgent },
+			stageMessage,
 			settleTaskAfterVerdict,
 		}),
 	);
@@ -1781,12 +1796,13 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 	);
 	const post = { threadId: id, text: "@doc-thread-agent hello", clientKey: "doc-retry" };
 	expect((await run("send_message", post)).body.ok).toBe(true);
-	expect(tellAgent).not.toHaveBeenCalled();
+	expect(stageMessage).not.toHaveBeenCalled();
 	agentReadable = true;
 	expect((await run("send_message", { ...post, clientKey: "second" })).body.ok).toBe(true);
-	expect(tellAgent).toHaveBeenCalledWith(
-		db,
+	expect(stageMessage).toHaveBeenCalledWith(
+		expect.anything(),
 		expect.objectContaining({ userId: "doc-thread-agent" }),
+		expect.any(String),
 	);
 	const review = await run(
 		"send_message",
@@ -1796,7 +1812,7 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 	const reviewId = (review.body.data as unknown as { message: { id: string } } | undefined)?.message
 		.id;
 	agentReadable = false;
-	tellAgent.mockClear();
+	stageMessage.mockClear();
 	expect(
 		(
 			await run("send_message", {
@@ -1808,11 +1824,11 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 	expect(settleTaskAfterVerdict).toHaveBeenCalledWith(
 		"doc-task",
 		"approve",
-		expect.any(Function),
+		false,
 		expect.anything(),
 		reviewId,
 	);
-	expect(tellAgent).not.toHaveBeenCalled();
+	expect(stageMessage).not.toHaveBeenCalled();
 	expect(
 		(await run("adjust_thread", { host: { ...host, id: "missing-doc" } })).body.problems?.[0]?.code,
 	).toBe("not_found");

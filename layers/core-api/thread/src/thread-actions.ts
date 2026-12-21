@@ -42,7 +42,6 @@ import {
 	type SearchThreadsInput,
 	type SendMessageInput,
 	type SendMessageOutput,
-	type SessionResumeReply,
 	SYSTEM_ACTOR_ID,
 	searchThreads as searchThreadsDeclaration,
 	sendMessage as sendMessageDeclaration,
@@ -122,10 +121,13 @@ export interface ThreadActionsDeps {
 		exec: WriteExecutor,
 		threadIds: readonly string[],
 	) => Promise<ReadonlyMap<string, string>>;
-	/** An agent's inbox: each message for it, and each answer to its review or question. False → the agent cannot run, so nobody was told. */
-	readonly inbox: {
-		tellAgent(db: HyperIdleDb, tell: AgentInboxTell): Promise<boolean>;
-	};
+	/** False if the agent can't run or the task no longer waits on this review. */
+	readonly stageMessage: (
+		exec: WriteExecutor,
+		tell: AgentInboxTell,
+		now: string,
+		reviewTaskId?: string,
+	) => Promise<false | (() => void) | undefined>;
 	/** Move a task to `review` after a review card is filed for it, once the message is committed; `reviewId` is the card it now waits on. */
 	readonly moveTaskToReview: (
 		taskId: string,
@@ -134,15 +136,15 @@ export interface ThreadActionsDeps {
 	) => Promise<void>;
 	/** A card turned back into a plain message: its task, if it waited on it, goes back to work. */
 	readonly withdrawReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>;
-	/** Settle the current review and tell its asker. Returns whether the agent was told. */
+	/** Settle the current review after the answer commits. */
 	readonly settleTaskAfterVerdict: (
 		taskId: string,
 		decision: "approve" | "reject",
-		tellAsker: () => Promise<boolean>,
+		agentResumes: boolean,
 		ctx: ActionContext,
 		/** The card decided: only the one the task waits on moves it. */
 		reviewId: string,
-	) => Promise<boolean>;
+	) => Promise<void>;
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 }
 
@@ -193,7 +195,7 @@ function rowToThread(
 }
 
 /** Everyone whose latest message in the thread mentions `senderId` — those waiting on its reply. */
-async function askedBy(db: HyperIdleDb, threadId: string, senderId: string): Promise<string[]> {
+async function askedBy(db: WriteExecutor, threadId: string, senderId: string): Promise<string[]> {
 	const rows = await store.listMessages(db, {
 		threadId,
 		order: "createdAt",
@@ -492,7 +494,7 @@ function emitObjectEvents(
 export async function readableThreadRows<
 	T extends { hostKind: string; hostId: string; participants: string },
 >(
-	ctx: Pick<ActionContext, "db" | "actor">,
+	ctx: { db: WriteExecutor; actor: string },
 	readableDocumentIds: ThreadActionsDeps["readableDocumentIds"],
 	page: readonly T[],
 ): Promise<T[]> {
@@ -1088,6 +1090,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		let resolvedAtBefore: string | null = null;
 		let resolvedAtAfter: string | null = null;
 		const pushRows: PushableChange[] = [];
+		const nudges: (() => void)[] = [];
+		let woken: readonly string[] = [];
+		let asker: string | null = null;
 
 		// Recomputed once: `creatingThread` is either a group-thread create
 		// (no `directKey`, no dedup) or a direct-thread create, whose `INSERT
@@ -1310,6 +1315,17 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			});
 			if (resolveProblems.length > 0) return { ok: false, problems: resolveProblems };
 		}
+
+		const reviewTask =
+			input.verdict && resolvesMessageRow?.type === "review"
+				? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
+				: undefined;
+		let agentResumes = false;
+		const decision = input.verdict?.decision;
+		const settleReview =
+			typeof reviewTask === "string" &&
+			resolvesMessageRow &&
+			(decision === "approve" || decision === "reject");
 
 		// -- 5. inside one transaction -----------------------------------------
 		mentionedIds = [];
@@ -1615,6 +1631,63 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						at: now,
 					});
 				}
+				// Huddle messages never wake agents — they are not work requests.
+				if (finalMembers.length > 0 && body.type !== "huddle") {
+					const identityRows = await deps.users.listByIds(tx, finalMembers);
+					const isAgent = (id: string) => identityRows.some((u) => u.id === id && u.kind === "ai");
+					woken = agentsToWake({
+						members: finalMembers,
+						senderId: ctx.actor,
+						mentionedIds,
+						askedByIds: await askedBy(tx, effectiveThreadId, ctx.actor),
+						isAgent,
+					});
+				}
+				asker = resolvesMessageRow?.senderId ?? null;
+				if (threadRow?.hostKind === "document") {
+					const hostId = threadRow.hostId;
+					const checks = await Promise.all(
+						[...new Set(asker === null ? woken : [...woken, asker])].map(
+							async (id) =>
+								[id, await canReadDocumentHost(deps, tx, id, "document", hostId)] as const,
+						),
+					);
+					const eligible = new Set(checks.filter(([, allowed]) => allowed).map(([id]) => id));
+					woken = woken.filter((id) => eligible.has(id));
+					if (asker !== null && !eligible.has(asker)) asker = null;
+				}
+				if (asker !== null && resolvesMessageRow) {
+					const nudge = await deps.stageMessage(
+						tx,
+						{
+							userId: asker,
+							reason: "review_answered",
+							key: `review:${resolvesMessageRow.id}`,
+							objectId: resolvesMessageRow.id,
+							changeId: messageChangeId,
+						},
+						now,
+						settleReview ? reviewTask : undefined,
+					);
+					agentResumes = nudge !== false;
+					if (nudge) nudges.push(nudge);
+				}
+				for (const agentId of woken) {
+					// A stale review still follows the normal message wake rule.
+					if (agentId === asker && agentResumes) continue;
+					const nudge = await deps.stageMessage(
+						tx,
+						{
+							userId: agentId,
+							reason: "message",
+							key: `message:${messageId}`,
+							objectId: effectiveThreadId,
+							changeId: messageChangeId,
+						},
+						now,
+					);
+					if (nudge) nudges.push(nudge);
+				}
 			});
 		} catch (e) {
 			if (e instanceof ThreadAccessRevoked) {
@@ -1641,41 +1714,14 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		}
 
 		// -- 6. after commit -----------------------------------------------------
-		// The agents this send itself starts work for: the thread turns below,
-		// and on a verdict the review's sender, whom the verdict brings back.
-		// Resolved before the events go out so every event names them.
-		let woken: readonly string[] = [];
-		// Huddle messages never wake agents — they are not work requests.
-		if (finalMembers.length > 0 && body.type !== "huddle") {
-			const identityRows = await deps.users.listByIds(ctx.db, finalMembers);
-			const isAgent = (id: string) => identityRows.some((u) => u.id === id && u.kind === "ai");
-			woken = agentsToWake({
-				members: finalMembers,
-				senderId: ctx.actor,
-				mentionedIds,
-				askedByIds: await askedBy(ctx.db, effectiveThreadId, ctx.actor),
-				isAgent,
-			});
-		}
-		let asker = resolvesMessageRow?.senderId ?? null;
-		if (threadRow?.hostKind === "document") {
-			const hostId = threadRow.hostId;
-			const checks = await Promise.all(
-				[...new Set(asker === null ? woken : [...woken, asker])].map(
-					async (id) =>
-						[id, await canReadDocumentHost(deps, ctx.db, id, "document", hostId)] as const,
-				),
-			);
-			const eligible = new Set(checks.filter(([, allowed]) => allowed).map(([id]) => id));
-			woken = woken.filter((id) => eligible.has(id));
-			if (asker !== null && !eligible.has(asker)) asker = null;
-		}
+
 		const woke = asker === null ? woken : [...new Set([...woken, asker])];
 
 		// Every row this call appended is one object event;
 		// `pushRows` already carries them all: the message,
 		// the create (if any) and the resolve/reopen (if any).
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
+		for (const nudge of nudges) nudge();
 
 		// A new card (or a message turned into one) is what its task waits on; editing a card leaves that as it is.
 		if (
@@ -1694,51 +1740,14 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			}
 		}
 
-		// Every agent this message is for gets it in its inbox; its runner hands it to a live run in
-		// this thread or starts one. The agent whose review or question this answers gets the answer
-		// as its own reason, and no second row for the same message.
-		const messageChangeId = pushRows.find((r) => r.kind === "message")?.id;
-		const askerIsAgent =
-			asker !== null &&
-			replyOf(input) !== undefined &&
-			(await deps.users.getUserById(ctx.db, asker))?.kind === "ai";
-		const tellAsker = async () =>
-			askerIsAgent && asker !== null && resolvesMessageRow
-				? await deps.inbox.tellAgent(ctx.db, {
-						userId: asker,
-						reason: "review_answered",
-						key: `review:${resolvesMessageRow.id}`,
-						objectId: resolvesMessageRow.id,
-						...(messageChangeId ? { changeId: messageChangeId } : {}),
-					})
-				: false;
-		const reviewTask =
-			input.verdict && resolvesMessageRow?.type === "review"
-				? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
-				: undefined;
-		const decision = input.verdict?.decision;
-		const askerTold =
-			typeof reviewTask === "string" &&
-			resolvesMessageRow &&
-			(decision === "approve" || decision === "reject")
-				? await deps.settleTaskAfterVerdict(
-						reviewTask,
-						decision,
-						tellAsker,
-						ctx,
-						resolvesMessageRow.id,
-					)
-				: await tellAsker();
-		const resumed = askerTold ? asker : null;
-
-		for (const agentId of woken.filter((id) => id !== resumed)) {
-			await deps.inbox.tellAgent(ctx.db, {
-				userId: agentId,
-				reason: "message",
-				key: `message:${messageId}`,
-				objectId: effectiveThreadId,
-				...(messageChangeId ? { changeId: messageChangeId } : {}),
-			});
+		if (settleReview && resolvesMessageRow) {
+			await deps.settleTaskAfterVerdict(
+				reviewTask,
+				decision,
+				agentResumes,
+				ctx,
+				resolvesMessageRow.id,
+			);
 		}
 
 		pushChanges(deps, pushRows);
@@ -2158,23 +2167,6 @@ async function reviewLinkProblems(
 			},
 		];
 	return [];
-}
-
-/** What a verdict or an answer tells the agent whose review or question it resolves. */
-function replyOf(input: SendMessageInput): SessionResumeReply | undefined {
-	if (input.verdict !== undefined) {
-		const { decision, note } = input.verdict;
-		return {
-			decision: decision === "approve" ? "approve" : "decline",
-			...(note !== undefined ? { note } : {}),
-		};
-	}
-	if (input.answer !== undefined) {
-		const { option, text } = input.answer;
-		const answer = option !== undefined ? { option } : text !== undefined ? { text } : undefined;
-		return { decision: "answer", ...(answer !== undefined ? { answer } : {}) };
-	}
-	return undefined;
 }
 
 /** The one non-null body out of the five `send_message` may carry. */

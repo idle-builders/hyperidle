@@ -154,7 +154,7 @@ export async function findThreadForUpdate(
 	return row;
 }
 
-export function listThreads(exec: HyperIdleDb, f: ThreadFilter): Promise<Thread[]> {
+export function listThreads(exec: WriteExecutor, f: ThreadFilter): Promise<Thread[]> {
 	const w = buildWhere(buildThreadConds(f));
 	let q = exec.select().from(threads).$dynamic();
 	if (w !== undefined) q = q.where(w);
@@ -184,7 +184,7 @@ export async function findMessage(
 	return row;
 }
 
-export function listMessages(exec: HyperIdleDb, f: MessageFilter): Promise<Message[]> {
+export function listMessages(exec: WriteExecutor, f: MessageFilter): Promise<Message[]> {
 	const conds: SQL[] = [];
 	if (f.id !== undefined) conds.push(eq(messages.id, f.id));
 	if (f.clientKey !== undefined) conds.push(eq(messages.clientKey, f.clientKey));

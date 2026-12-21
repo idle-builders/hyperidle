@@ -238,11 +238,11 @@ export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadAc
 			getTeam: async (exec, q) => (await exec.select().from(teams).where(eq(teams.id, q.id)))[0],
 		},
 		taskTitles: async () => new Map(),
-		inbox: { tellAgent: vi.fn(async () => true) },
+		stageMessage: vi.fn(async () => undefined),
 		// @lore: no-op here; cross-module task-state effect is tested in layers/core-api/src/__tests__/
 		moveTaskToReview: async () => undefined,
 		withdrawReview: async () => undefined,
-		settleTaskAfterVerdict: async (_taskId, _decision, tellAsker) => tellAsker(),
+		settleTaskAfterVerdict: async () => undefined,
 		...overrides,
 	};
 }

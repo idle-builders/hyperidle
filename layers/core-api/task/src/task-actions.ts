@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Change, HyperIdleDb, NewChange, NewTask, User, WriteExecutor } from "@hyperidle/db";
+import type { Change, NewChange, NewTask, User, WriteExecutor } from "@hyperidle/db";
 import {
 	type ActionResult,
 	type AdjustThreadInput,
@@ -74,13 +74,11 @@ export interface TaskActionsDeps {
 	readonly changes: {
 		appendChange(exec: WriteExecutor, row: NewChange): Promise<Change>;
 	};
-	/** An agent's inbox: a task to work, or a run on a task to stop. */
-	readonly inbox: {
-		/** Only for runnable agents — returns false when the agent is not runnable. */
-		tellAgent(db: HyperIdleDb, tell: TaskInboxTell): Promise<boolean>;
-		/** Unconditional stop for any ai owner, regardless of runnable status. */
-		tellAgentAlways(db: HyperIdleDb, tell: TaskInboxTell): Promise<void>;
-	};
+	stageInboxTell(
+		exec: WriteExecutor,
+		tell: TaskInboxTell,
+		now: string,
+	): Promise<(() => void) | undefined>;
 	readonly users: {
 		getUserById(exec: WriteExecutor, id: string): Promise<User | undefined>;
 		/** Create the user row for one session of an agent program. */
@@ -126,7 +124,7 @@ export interface TaskActionsDeps {
 	) => Promise<ActionResult<() => void>>;
 	/** Batch-fetch the review and question messages, answered ones too, for multiple threads — needed to compute `need` without N+1 queries. Injected from `@hyperidle/thread` via the composition root. */
 	readonly listAsksForThreads: (
-		db: HyperIdleDb,
+		db: WriteExecutor,
 		threadIds: readonly string[],
 		actor: string,
 	) => Promise<
@@ -577,87 +575,84 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		return rows;
 	}
 
-	/**
-	 * After a pause is lifted: every part that waited only for finished parts starts, and after a
-	 * stop each agent goes back to its part — a leaf under way, or accepted and not yet begun (the
-	 * stop cancelled its queued run), that waits on nobody's answer or review.
-	 */
-	async function resumeSubtree(
-		ctx: ActionContext,
-		rootTaskId: string,
-		wasStopped: boolean,
-	): Promise<void> {
+	/** After commit, release held parts whose dependencies finished during the pause. */
+	async function resumeSubtree(ctx: ActionContext, rootTaskId: string): Promise<void> {
 		const ids = await taskDb.listSubtreeIds(ctx.db, rootTaskId);
-		const waiting = (await taskDb.list(ctx.db, "task", { ids })).filter((t) => t.state === "hold");
-		// A part freed here starts on its own; it is not sent back as well.
-		const freed = new Set<string>();
-		for (const t of waiting) {
+		for (const t of await taskDb.list(ctx.db, "task", { ids })) {
+			if (t.state !== "hold") continue;
 			const waitsFor = parseDependencyIds(t.dependencies);
 			if (waitsFor.length > 0 && !(await taskDb.hasUnfinishedDependency(ctx.db, waitsFor))) {
 				await editTaskRun(ctx, { id: t.id, state: "accepted" });
-				freed.add(t.id);
 			}
 		}
-		function isRestartable(n: {
-			readonly id: string;
-			readonly state: string;
-			readonly need: unknown;
-			readonly ownerAgentId: string | null;
-		}): boolean {
-			return (
-				!freed.has(n.id) &&
-				(n.state === "in_progress" || n.state === "accepted") &&
-				n.need === null &&
-				n.ownerAgentId !== null
-			);
-		}
-		if (!wasStopped) return;
-		const view = await openTaskRun(ctx, { id: rootTaskId });
-		if (!view.ok) return;
-		const working = (nodes: readonly TaskNode[]): TaskNode[] =>
-			nodes.flatMap((n) =>
-				n.children.length > 0 ? working(n.children) : isRestartable(n) ? [n] : [],
-			);
-		const top = view.data.task;
-		const leaves =
-			view.data.children.length > 0 ? working(view.data.children) : isRestartable(top) ? [top] : [];
-		for (const leaf of leaves) await restart(ctx, leaf.id, leaf.ownerAgentId ?? "");
 	}
 
-	/** Send the owner back to a part a stop cut off; one restart per stop, so it is not one-per-occasion. */
-	async function restart(ctx: ActionContext, taskId: string, agentId: string): Promise<void> {
-		const inserted = await ctx.db.transaction((tx) =>
-			taskDispatchAttemptStore.insertAttempt(tx, {
-				taskId,
-				occasion: "restart",
-				agentId,
-				now: ctx.now,
-			}),
-		);
-		if (!inserted.id) return;
-		await deps.inbox.tellAgent(ctx.db, {
-			userId: agentId,
-			reason: "task_run",
-			key: `task-run:${inserted.id}`,
-			objectId: taskId,
-		});
-	}
-
-	/** Each ai owner of these tasks is told to stop — even a non-runnable one, so a runner that switched off mid-run still receives the stop. */
-	async function tellOwnersToStop(
+	/** Restart interrupted leaves before committing the unpause. A retry can't see a lifted stop. */
+	async function stageRestarts(
+		tx: WriteExecutor,
 		ctx: ActionContext,
+		rootTaskId: string,
+		nudges: (() => void)[],
+	): Promise<void> {
+		const ids = await taskDb.listSubtreeIds(tx, rootTaskId);
+		const parts = await taskDb.list(tx, "task", { ids });
+		const parents = new Set(parts.map((t) => t.parentTaskId));
+		const leaves = parts.filter(
+			(t) => !parents.has(t.id) && (t.state === "in_progress" || t.state === "accepted"),
+		);
+		const asks = groupByThread(
+			await deps.listAsksForThreads(
+				tx,
+				leaves.map((t) => t.threadId),
+				ctx.actor,
+			),
+		);
+		for (const leaf of leaves) {
+			if (!leaf.ownerAgentId || computeTaskNeed(leaf.state, asks.get(leaf.threadId) ?? []) !== null)
+				continue;
+			const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
+				taskId: leaf.id,
+				occasion: "restart",
+				agentId: leaf.ownerAgentId,
+				now: ctx.now,
+			});
+			if (!inserted.id) continue;
+			const nudge = await deps.stageInboxTell(
+				tx,
+				{
+					userId: leaf.ownerAgentId,
+					reason: "task_run",
+					key: `task-run:${inserted.id}`,
+					objectId: leaf.id,
+				},
+				ctx.now,
+			);
+			if (nudge) nudges.push(nudge);
+		}
+	}
+
+	/** Stop each AI owner, including one whose runner has switched off. */
+	async function stageOwnerStops(
+		exec: WriteExecutor,
+		nudges: (() => void)[],
+		now: string,
 		taskIds: readonly string[],
 		why: string,
 	): Promise<void> {
 		if (taskIds.length === 0) return;
-		for (const t of await taskDb.list(ctx.db, "task", { ids: [...taskIds] })) {
+		for (const t of await taskDb.list(exec, "task", { ids: [...taskIds] })) {
 			if (!t.ownerAgentId) continue;
-			await deps.inbox.tellAgentAlways(ctx.db, {
-				userId: t.ownerAgentId,
-				reason: "task_stop",
-				key: `task-stop:${t.id}:${why}`,
-				objectId: t.id,
-			});
+			const nudge = await deps.stageInboxTell(
+				exec,
+				{
+					userId: t.ownerAgentId,
+					reason: "task_stop",
+					key: `task-stop:${t.id}:${why}`,
+					objectId: t.id,
+				},
+				now,
+			);
+			if (nudge) nudges.push(nudge);
 		}
 	}
 
@@ -940,7 +935,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		let dispatch: (TaskDispatch & { attemptId: string }) | undefined;
 		const pauseMoved = prev !== null && input.paused !== undefined && input.paused !== prev.paused;
 		let pausedParts: readonly Change[] = [];
-		let retiredOwner = false;
+		const nudges: (() => void)[] = [];
 
 		let publishThreadChange: (() => void) | undefined;
 		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
@@ -987,9 +982,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				prev?.ownerAgentId &&
 				(next.ownerAgentId !== prev.ownerAgentId ||
 					(resolvedState === "done" && prev.state !== "done"));
-			if (handedOver && prev.ownerAgentId) {
-				retiredOwner = await deps.users.retireRun(tx, prev.ownerAgentId);
-			}
+			const retiredOwner =
+				handedOver && prev.ownerAgentId ? await deps.users.retireRun(tx, prev.ownerAgentId) : false;
 
 			const patch: Record<string, unknown> = {
 				parentTaskId: next.parentTaskId,
@@ -1087,6 +1081,9 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			}
 			if (pauseMoved && prev) {
 				pausedParts = await pauseSubtreeInTx(tx, taskId, next.paused, ctx.actor, now);
+				if (prev.paused === "stopped" && next.paused === null) {
+					await stageRestarts(tx, ctx, taskId, nudges);
+				}
 			}
 
 			const decision = decideTaskDispatch({
@@ -1105,26 +1102,55 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				});
 				if (inserted.id) dispatch = { ...decision, attemptId: inserted.id };
 			}
+			await stageOwnerStops(
+				tx,
+				nudges,
+				now,
+				killedTasks.map((task) => task.id),
+				"killed",
+			);
+			if (prev?.ownerAgentId && (retiredOwner || dispatch?.occasion === "owner_handoff")) {
+				const nudge = await deps.stageInboxTell(
+					tx,
+					{
+						userId: prev.ownerAgentId,
+						reason: "task_stop",
+						key: `task-stop:${prev.id}:${dispatch?.attemptId ?? now}`,
+						objectId: prev.id,
+					},
+					now,
+				);
+				if (nudge) nudges.push(nudge);
+			}
+			if (prev && pauseMoved && next.paused === "stopped") {
+				await stageOwnerStops(
+					tx,
+					nudges,
+					now,
+					await taskDb.listSubtreeIds(tx, prev.id),
+					`stopped:${now}`,
+				);
+			}
+			if (dispatch) {
+				const nudge = await deps.stageInboxTell(
+					tx,
+					{
+						userId: dispatch.ownerAgentId,
+						reason: "task_run",
+						key: `task-run:${dispatch.attemptId}`,
+						objectId: taskId,
+						changeId: mainChangeRow.id,
+					},
+					now,
+				);
+				if (nudge) nudges.push(nudge);
+			}
 			return undefined;
 		});
 		if (refusal) return { ok: false, problems: refusal };
 
 		// -- 5. after commit --------------------------------------------------------
 		publishThreadChange?.();
-		await tellOwnersToStop(
-			ctx,
-			killedTasks.map((k) => k.id),
-			"killed",
-		);
-		// Wake the old owner to release its process, including when no new run is dispatched.
-		if (prev?.ownerAgentId && (retiredOwner || dispatch?.occasion === "owner_handoff")) {
-			await deps.inbox.tellAgentAlways(ctx.db, {
-				userId: prev.ownerAgentId,
-				reason: "task_stop",
-				key: `task-stop:${prev.id}:${dispatch?.attemptId ?? now}`,
-				objectId: prev.id,
-			});
-		}
 		// Every change row this call appended is one object event, post
 		// commit — the main row always (a
 		// state move or any other field edit alike), each killed
@@ -1145,22 +1171,9 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			}
 		}
 		for (const row of pausedParts) ctx.eventBus.emit(objectEvent(row));
-		if (prev && pauseMoved && next.paused === "stopped") {
-			await tellOwnersToStop(ctx, await taskDb.listSubtreeIds(ctx.db, prev.id), `stopped:${now}`);
-		}
+		for (const nudge of nudges) nudge();
 		if (prev && pauseMoved && next.paused === null) {
-			await resumeSubtree(ctx, prev.id, prev.paused === "stopped");
-		}
-		if (dispatch) {
-			// Assigned inside the transaction callback, so the compiler cannot see it set.
-			const dispatchChange = mainChangeRow as Change | null;
-			await deps.inbox.tellAgent(ctx.db, {
-				userId: dispatch.ownerAgentId,
-				reason: "task_run",
-				key: `task-run:${dispatch.attemptId}`,
-				objectId: prev?.id ?? next.id,
-				...(dispatchChange ? { changeId: dispatchChange.id } : {}),
-			});
+			await resumeSubtree(ctx, prev.id);
 		}
 		for (const killed of killedTasks) {
 			await handleDependencyKilled(

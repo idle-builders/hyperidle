@@ -32,6 +32,7 @@ import { createPlatformActions, markDetached, type PlatformActionsDeps } from "@
 import {
 	addTaskTokens,
 	createTaskActions,
+	get as getTask,
 	list as listTasks,
 	type TaskActionsDeps,
 	taskDispatchAttemptStore,
@@ -69,6 +70,7 @@ import {
 	setAgentsStatus,
 	setUserTeams,
 	setWorkflowsPaused,
+	stageInboxTell,
 	tellUser,
 	updateUser,
 	updateWorkflow,
@@ -130,26 +132,14 @@ async function soleHumanForAgent(exec: WriteExecutor, agentId: string): Promise<
 	return [...anyHumans].sort(byCreated)[0];
 }
 
-/** An agent's inbox row, written only for an agent that can run; its runner is nudged. False → nobody was told. */
-function agentInbox(
-	wsPush: ((topic: string, envelope: unknown) => void) | undefined,
-): (db: HyperIdleDb, tell: InboxTell) => Promise<boolean> {
-	return async (db, tell) => {
-		const agent = await findUser(db, { id: tell.userId });
-		if (!(agent && isRunnableAgent(agent))) return false;
-		await tellUser(db, tell, new Date().toISOString(), wsPush);
-		return true;
-	};
-}
-
-/** Unconditional stop row for any ai owner — skips the runnable check so a runner that switched off mid-run still receives the stop. */
-function agentInboxAlways(
-	wsPush: ((topic: string, envelope: unknown) => void) | undefined,
-): (db: HyperIdleDb, tell: InboxTell) => Promise<void> {
-	return async (db, tell) => {
-		const agent = await findUser(db, { id: tell.userId });
-		if (agent?.kind !== "ai") return;
-		await tellUser(db, tell, new Date().toISOString(), wsPush);
+/** Stops still reach AI owners whose runners have switched off. */
+function agentInbox(wsPush: ((topic: string, envelope: unknown) => void) | undefined) {
+	return async (exec: WriteExecutor, tell: InboxTell, now: string) => {
+		const agent = await findUser(exec, { id: tell.userId });
+		if (!(agent && (tell.reason === "task_stop" ? agent.kind === "ai" : isRunnableAgent(agent)))) {
+			return false as const;
+		}
+		return stageInboxTell(exec, tell, now, wsPush);
 	};
 }
 
@@ -225,7 +215,7 @@ export async function readableDocumentIds(
 	return listReadableDocumentIds(exec, ids, [actor, ...owned.map((u) => u.id)]);
 }
 
-async function visibleThreads(db: HyperIdleDb, actor: string, ids: readonly string[]) {
+async function visibleThreads(db: WriteExecutor, actor: string, ids: readonly string[]) {
 	if (!ids.length) return new Set<string>();
 	const rows = await listThreads(db, { ids: [...ids], includeDeleted: false });
 	const allowed = await readableThreadRows({ db, actor }, readableDocumentIds, rows);
@@ -239,6 +229,7 @@ function buildThreadActionsDeps(
 	withdrawReview: ThreadActionsDeps["withdrawReview"],
 	settleTaskAfterVerdict: SettleTaskAfterVerdict,
 ): ThreadActionsDeps {
+	const stageAgentInbox = agentInbox(bindings.wsPush);
 	return {
 		readableDocumentIds,
 		changes: { appendChange },
@@ -253,7 +244,13 @@ function buildThreadActionsDeps(
 		searchDocuments,
 		org: { getTeam: (exec, q) => getTeam(exec, q) },
 		taskTitles: taskTitlesByThread,
-		inbox: { tellAgent: agentInbox(bindings.wsPush) },
+		stageMessage: async (exec, tell, now, reviewTaskId) => {
+			if (reviewTaskId !== undefined) {
+				const task = await getTask(exec, "task", reviewTaskId);
+				if (task?.state !== "review" || task.reviewMessageId !== tell.objectId) return false;
+			}
+			return stageAgentInbox(exec, tell, now);
+		},
 		moveTaskToReview,
 		withdrawReview,
 		settleTaskAfterVerdict,
@@ -267,9 +264,11 @@ function buildTaskActionsDeps(
 	openThread: (ctx: ActionContext, input: OpenThreadInput) => Promise<ActionResult<ThreadView>>,
 	searchDocuments: SearchDocumentsRunFn,
 ): TaskActionsDeps {
+	const stageAgentInbox = agentInbox(wsPush);
 	return {
 		changes: { appendChange },
-		inbox: { tellAgent: agentInbox(wsPush), tellAgentAlways: agentInboxAlways(wsPush) },
+		stageInboxTell: async (exec, tell, now) =>
+			(await stageAgentInbox(exec, tell, now)) || undefined,
 		users: {
 			getUserById: (exec, id) => findUser(exec, { id }),
 			createRun: createProgramRun,
@@ -352,13 +351,7 @@ function lazyWithdrawReview(
 	};
 }
 
-type SettleTaskAfterVerdict = (
-	taskId: string,
-	decision: "approve" | "reject",
-	tellAsker: () => Promise<boolean>,
-	ctx: ActionContext,
-	reviewId: string,
-) => Promise<boolean>;
+type SettleTaskAfterVerdict = ThreadActionsDeps["settleTaskAfterVerdict"];
 
 /**
  * A person's verdict on a task in review settles the task on its own, so nothing waits on an agent to move it.
@@ -368,7 +361,7 @@ type SettleTaskAfterVerdict = (
 function lazySettleTaskAfterVerdict(
 	getTaskActions: () => readonly Action[],
 ): SettleTaskAfterVerdict {
-	return async (taskId, decision, tellAsker, ctx, reviewId) => {
+	return async (taskId, decision, agentResumes, ctx, reviewId) => {
 		const taskActions = getTaskActions();
 		const openTask = runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task");
 		const editTask = runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task");
@@ -380,11 +373,10 @@ function lazySettleTaskAfterVerdict(
 			opened.data.task.state !== "review" ||
 			opened.data.task.reviewMessageId !== reviewId
 		)
-			return false;
-		const agentResumes = await tellAsker();
+			return;
 		if (decision === "reject") {
 			await editTask({ ...ctx, internal: true }, { id: taskId, state: "in_progress" });
-			return agentResumes;
+			return;
 		}
 		const doneWhen = opened.data.task.doneWhen.map((l) =>
 			l.by === "review" && l.state === "open" ? { ...l, state: "met" as const } : l,
@@ -397,7 +389,6 @@ function lazySettleTaskAfterVerdict(
 				state: !agentResumes && doneWhen.every((l) => l.state === "met") ? "done" : "in_progress",
 			},
 		);
-		return agentResumes;
 	};
 }
 

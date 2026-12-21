@@ -1,3 +1,4 @@
+import { withInboxFault } from "./inbox-fault.js";
 /**
  * A person pauses a task: on hold, the agents finish what they are doing and then wait; stopped,
  * the running sessions stop at once. Either way every part not done says so, nothing is undone,
@@ -15,7 +16,7 @@ import {
 	userTeams,
 } from "@hyperidle/db";
 import { listInboxRows } from "@hyperidle/user";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
 
@@ -139,6 +140,35 @@ describe("stop and start again", () => {
 		const refused = await edit(app, { id: WAITING, state: "accepted" });
 		expect(refused.problems?.map((p) => p.code)).toEqual(["paused"]);
 		expect(await attemptsOn(db, [WAITING])).toEqual([]);
+	});
+
+	test("a failed restart wake keeps the subtree stopped and retryable", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seedTree(db, asPerson);
+		expect((await edit(app, { id: ROOT, paused: "stopped" })).ok).toBe(true);
+		const before = await pausedOf(db);
+		const resume = () => edit(app, { id: ROOT, paused: null });
+		await withInboxFault(
+			db,
+			sql`NEW.object_id = 'pause-ready' AND NEW.reason = 'task_run'`,
+			async () => {
+				expect((await resume()).ok).toBeFalsy();
+				expect(await pausedOf(db)).toEqual(before);
+				expect(await attemptsOn(db, [WORKING, READY])).toEqual([]);
+				expect(
+					(await listInboxRows(db, { userId: AGENT })).filter((r) => r.reason === "task_run"),
+				).toEqual([]);
+			},
+		);
+		expect((await resume()).ok).toBe(true);
+		expect((await resume()).ok).toBe(true);
+		expect(await attemptsOn(db, [WORKING, READY])).toHaveLength(2);
+		expect(
+			(await listInboxRows(db, { userId: AGENT })).filter((r) => r.reason === "task_run"),
+		).toHaveLength(2);
 	});
 
 	test("starting again sends the agents back to the parts they were working on and frees what no longer waits", async ({

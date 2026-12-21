@@ -98,7 +98,7 @@ function selectUsersWithTeams(exec: WriteExecutor, filter: UserFilter) {
  * Return the first user matching `filter` (LIMIT 1), or `undefined`.
  */
 export async function findUser(
-	exec: HyperIdleDb,
+	exec: WriteExecutor,
 	filter: UserFilter,
 ): Promise<UserWithTeams | undefined> {
 	const [row] = await selectUsersWithTeams(exec, filter).limit(1);
