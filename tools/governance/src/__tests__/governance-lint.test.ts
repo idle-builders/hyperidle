@@ -43,7 +43,7 @@ describe("classifyFile — the settled production/development rule", () => {
 		["layers/core-ui/src/flows/checkout.spec.ts", "spec-suffix"],
 		["framework/design-system/src/Button.stories.tsx", "stories-suffix"],
 		["tools/eval/src/cli.ts", "development-root:tools"],
-		["tools/eslint-plugin-authz/src/index.ts", "development-root:tools"],
+		["tools/trace/src/index.ts", "development-root:tools"],
 		["tools/eslint-plugin-design/src/rules/x.ts", "development-root:tools"],
 		[".github/workflows/ci.yml", "outside-production-roots"],
 		["docs/index.md", "outside-production-roots"],

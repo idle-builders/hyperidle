@@ -208,52 +208,11 @@ function runLive(): number {
 		);
 		return 1;
 	}
-	const ruleInput = {
-		architecture,
-		crossings: detected.crossings,
-		kinds: CROSSING_KINDS,
-	};
-
-	const RULES: readonly Rule[] = [
-		classificationTotal,
-		noProductionImportsDevelopment,
-		registriesHonest(architecture, loadTableOwners(), detected.db.tables),
-		frameworkSurfacesDeclared(architecture),
-		noStaleBuildArtifacts(presentToolingFiles()),
-		noLaunderedReExports({
-			architecture,
-			db: detected.db,
-			frameworkSurfaces: detected.frameworkSurfaces,
-			locate: buildPackageLocator(census.packages),
-			readFile: readRepoFile,
-		}),
-		noPerFileAllowances({ readFile: readRepoFile }),
-		dbSymbolsAllPlaced({
-			packages: architecture.databasePackages.map((pkg) => ({
-				dbSourceRoot: pkg.sourceRoot,
-				dbBarrel: pkg.barrel,
-				unplacedDbSymbols: detected.unplacedDbSymbolsByPackage.get(pkg.packageName) ?? new Map(),
-			})),
-		}),
-		layerExportsResolveInsideTheLayer({
-			locate: buildPackageLocator(census.packages),
-			readFile: readRepoFile,
-		}),
-		serviceValuesDoNotEscapeTheFace({
-			locate: buildPackageLocator(census.packages),
-			readFile: readRepoFile,
-		}),
-		deepImportsDieWithTheirEntries({ readFile: readRepoFile }),
-		oneWorkPrimitive({ readFile: readRepoFile }),
-		artifactIsNotAStorageConcept({ readFile: readRepoFile }),
-		retiredSurfacesAbsent({ readFile: readRepoFile }),
-		actionsProjected({ readFile: readRepoFile }),
-		...crossingRules(ruleInput),
-	];
+	const rules = buildRules(architecture, census, detected, readRepoFile);
 
 	let result: ReturnType<typeof runRules>;
 	try {
-		result = runRules(RULES, census);
+		result = runRules(rules, census);
 	} catch (error) {
 		if (error instanceof DeadRuleError) {
 			console.error(`governance-lint: FAIL — ${error.message}`);
@@ -280,7 +239,7 @@ function runLive(): number {
 	const development = census.files.length - production;
 	const summary =
 		`${census.files.length} tracked files (${production} production, ${development} development), ` +
-		`${census.packages.length} packages, ${detected.crossings.length} crossings, ${RULES.length} rules`;
+		`${census.packages.length} packages, ${detected.crossings.length} crossings, ${rules.length} rules`;
 
 	if (hasErrors(result.findings)) {
 		console.error(`\ngovernance-lint: FAIL — ${errors.length} error(s). ${summary}.`);

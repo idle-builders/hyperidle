@@ -164,11 +164,7 @@ const CLASSIFICATION_CASES: readonly FixtureCase[] = [
 	expectClassification("layers/app/src/Widget.spec.tsx", "development", "spec-suffix"),
 	// --- the development role root: everything under `tools/` ------------------
 	expectClassification("tools/eval/src/smoke/index.ts", "development", "development-root:tools"),
-	expectClassification(
-		"tools/eslint-plugin-authz/src/x.ts",
-		"development",
-		"development-root:tools",
-	),
+	expectClassification("tools/trace/src/x.ts", "development", "development-root:tools"),
 	expectClassification(
 		"tools/eslint-plugin-design/src/x.ts",
 		"development",

@@ -25,7 +25,7 @@ Individual legs: `npm run lint:biome`, `npm run lint:eslint`, `npm run lint:desi
 
 - React Hooks rules (`react-hooks/rules-of-hooks`, `react-hooks/exhaustive-deps`) and React Compiler safety (`react-compiler/react-compiler`) on `layers/core-ui/src/**`
 - Drizzle ORM safety on `framework/db/src/**` and `layers/core-api/src/**`: `drizzle/enforce-delete-with-where` and `drizzle/enforce-update-with-where` with `drizzleObjectName: "db"`
-- The repo's own rule plugins, `tools/eslint-plugin-design` and `tools/eslint-plugin-authz`
+- The repo's own rule plugin, `tools/eslint-plugin-design`
 - Playwright rules on every `*.spec.ts`
 
 `eslint . --max-warnings=0` **prints every warning and fails on any of them.** Every rule is `error` or `off` — none are left at `warn`.
