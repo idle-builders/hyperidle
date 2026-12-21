@@ -162,14 +162,44 @@ async function endSession(
 ): Promise<void> {
 	context.ingestion.dispose();
 
+	await writeTerminalSession(db, eventBus, context, terminalOutcome, tokensByTier);
+}
+
+function crashSession(
+	db: RunnerDb,
+	eventBus: EventBus,
+	context: SessionContext,
+	tokensByTier?: Partial<Record<ModelTier, { prompt: number; completion: number }>>,
+	errorMessage?: string,
+): Promise<boolean> {
+	try {
+		context.ingestion.dispose();
+	} catch {
+		// Crash teardown may leave ingestion in a bad state.
+	}
+	return writeTerminalSession(db, eventBus, context, "crashed", tokensByTier, errorMessage);
+}
+
+async function writeTerminalSession(
+	db: RunnerDb,
+	eventBus: EventBus,
+	context: SessionContext,
+	terminalOutcome: "completed" | "not_returned" | "stopped" | "crashed",
+	tokensByTier?: Partial<Record<ModelTier, { prompt: number; completion: number }>>,
+	errorMessage?: string,
+): Promise<boolean> {
 	const now = new Date().toISOString();
-	// CAS terminal write — SET only WHERE state='active'; duplicate teardown or a session a different writer already finalized affects ZERO rows (no-op).
 	// @lore: stopped session — state is "stopped" not "done"; terminalOutcome:"stopped" keeps lifecycle-propagation.ts (acts only on outcome==="completed") inert
-	const state = terminalOutcome === "stopped" ? "stopped" : "done";
-	const updated = await updateSessionRow(db, context.sessionId, state, terminalOutcome, now);
+	const state =
+		terminalOutcome === "stopped" || terminalOutcome === "crashed" ? terminalOutcome : "done";
+	const updated = await db
+		.update(sessions)
+		.set({ state, outcome: terminalOutcome, endedAt: now })
+		.where(and(eq(sessions.id, context.sessionId), eq(sessions.state, "active")))
+		.returning({ id: sessions.id });
 
 	// Gate emit on rowCount, not merely on "the UPDATE ran" — a handoff-ended session (already 'done') whose detached tail calls endSession must not emit a spurious session_ended.
-	if (updated) {
+	if (updated.length > 0) {
 		eventBus.emit({
 			type: "session_ended",
 			streamId: context.sessionId,
@@ -187,62 +217,11 @@ async function endSession(
 			timestamp: Date.now(),
 			outcome: terminalOutcome,
 			...(context.harnessType ? { harnessType: context.harnessType } : {}),
-			...(tokensByTier && Object.keys(tokensByTier).length > 0 ? { tokensByTier } : {}),
-		});
-	}
-}
-
-/**
- * Crash a session: same as end but state=crashed, outcome=crashed,
- * with try-catch around ingestion.dispose().
- */
-async function crashSession(
-	db: RunnerDb,
-	eventBus: EventBus,
-	context: SessionContext,
-	tokensByTier?: Partial<Record<ModelTier, { prompt: number; completion: number }>>,
-	errorMessage?: string,
-): Promise<boolean> {
-	// 1. Try to dispose ingestion handle (may be in a bad state during crash).
-	// Port contract guarantees dispose() does not throw; try/catch is defensive for crash-path teardown.
-	try {
-		context.ingestion.dispose();
-	} catch {
-		// Ingestion handle may already be in a bad state during crash — swallow.
-	}
-
-	// 2. Update session row.
-	const now = new Date().toISOString();
-	// CAS terminal write — crashing an already-terminal session affects zero rows and emits nothing.
-	const updated = await updateSessionRow(db, context.sessionId, "crashed", "crashed", now);
-
-	// 3. Emit session_ended IFF the CAS UPDATE transitioned a row.
-	if (updated) {
-		eventBus.emit({
-			type: "session_ended",
-			streamId: context.sessionId,
-			sessionId: context.sessionId,
-			agentId: context.agentId,
-			taskId: context.taskId,
-			...(context.requestContext
-				? {
-						requestId: context.requestContext.requestId,
-						sourceKind: context.requestContext.sourceKind,
-						sourceId: context.requestContext.sourceId,
-						sourceCorrelation: context.requestContext.sourceCorrelation,
-					}
-				: {}),
-			timestamp: Date.now(),
-			outcome: "crashed",
-			...(context.harnessType ? { harnessType: context.harnessType } : {}),
 			...(errorMessage ? { errorMessage } : {}),
 			...(tokensByTier && Object.keys(tokensByTier).length > 0 ? { tokensByTier } : {}),
 		});
 	}
-
-	// Note: Do NOT delete workspace on crash -- knowledge is preserved in DB
-	// and workspace may be needed for debugging
-	return updated;
+	return updated.length > 0;
 }
 
 /** Single public transition operation for durable requests and admitted sessions. */
@@ -298,23 +277,4 @@ export function transitionRun(
 	return spec.disposition === "end"
 		? endSession(deps.db, deps.eventBus, spec.context, spec.terminalOutcome, spec.tokensByTier)
 		: crashSession(deps.db, deps.eventBus, spec.context, spec.tokensByTier, spec.errorMessage);
-}
-
-// ---------------------------------------------------------------------------
-// `sessions` table — this Service owns the table; local helper keeps endSession/crashSession import-clean.
-// ---------------------------------------------------------------------------
-
-async function updateSessionRow(
-	db: RunnerDb,
-	sessionId: string,
-	state: "done" | "crashed" | "stopped",
-	outcome: "completed" | "not_returned" | "crashed" | "stopped",
-	endedAt: string,
-): Promise<boolean> {
-	const updated = await db
-		.update(sessions)
-		.set({ state, outcome, endedAt })
-		.where(and(eq(sessions.id, sessionId), eq(sessions.state, "active")))
-		.returning({ id: sessions.id });
-	return updated.length > 0;
 }

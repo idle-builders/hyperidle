@@ -1,6 +1,6 @@
 import type { ToolRegistry } from "@hyperidle/harness-protocol";
 import { describe, expect, it } from "vitest";
-import { createMcpToolBridge } from "../mcp-tool-bridge.js";
+import { createMcpToolBridge } from "../mcp/index.js";
 import { createReturnEnforcement } from "../return-enforcement.js";
 
 const registry: ToolRegistry = {
@@ -18,19 +18,25 @@ describe("MCP public route", () => {
 		}
 	});
 
-	it("delegates a live token and revokes it on close", async () => {
+	it("delegates distinct path tokens and only revokes the one closed", async () => {
 		const bridge = createMcpToolBridge();
-		const { token } = await bridge.open({ sessionId: "route-session", registry });
-		const live = await bridge.router.request(`/mcp/${token}`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: "{}",
-		});
-		expect(live.status).not.toBe(401);
+		const one = await bridge.open({ sessionId: "one", registry });
+		const two = await bridge.open({ sessionId: "two", registry });
+		expect(one.token).toMatch(/^[a-f0-9]{64}$/);
+		expect(two.token).toMatch(/^[a-f0-9]{64}$/);
+		expect(one.token).not.toBe(two.token);
 
-		await bridge.close(token);
-		const revoked = await bridge.router.request(`/mcp/${token}`, { method: "POST" });
-		expect(revoked.status).toBe(401);
+		const request = (token: string) =>
+			bridge.router.request(`/mcp/${token}`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: "{}",
+			});
+		expect((await request(one.token)).status).not.toBe(401);
+		await bridge.close(one.token);
+		expect((await request(one.token)).status).toBe(401);
+		expect((await request(two.token)).status).not.toBe(401);
+		await bridge.close(two.token);
 	});
 
 	it("requires an exact bearer credential for return-status", async () => {
@@ -70,7 +76,9 @@ describe("MCP public route", () => {
 	it("revokes return-status authorization before idempotent close completes", async () => {
 		const enforcement = createReturnEnforcement();
 		const bridge = createMcpToolBridge({ enforcement });
-		const { token } = await bridge.open({ sessionId: "lifecycle-session", registry });
+		const sessionId = "lifecycle-session";
+		const { token } = await bridge.open({ sessionId, registry });
+		enforcement.register(sessionId, { gate: { returned: false }, forceCount: 0, exempt: false });
 
 		await bridge.close(token);
 		await expect(bridge.close(token)).resolves.toBeUndefined();
@@ -80,6 +88,8 @@ describe("MCP public route", () => {
 			headers: { authorization: `Bearer ${token}` },
 		});
 		expect(response.status).toBe(401);
+		expect(await response.text()).toBe("Unauthorized");
+		expect(enforcement.get(sessionId)?.forceCount).toBe(0);
 	});
 
 	// ── requiredReturnActions-aware return-status ──

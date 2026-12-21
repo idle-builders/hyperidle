@@ -15,7 +15,7 @@ import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import z from "zod";
 import type { EnforcementRegistry } from "../enforcement-registry.js";
-import { createMcpToolBridge, type McpToolBridge } from "../mcp-tool-bridge.js";
+import { createMcpToolBridge, type McpToolBridge } from "../mcp/index.js";
 import { createReturnEnforcement } from "../return-enforcement.js";
 
 const createEnforcementRegistry = () => createReturnEnforcement();

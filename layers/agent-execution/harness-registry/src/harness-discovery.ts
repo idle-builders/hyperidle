@@ -312,137 +312,105 @@ async function readCodexModelsFromDisk(): Promise<string | null> {
 	}
 }
 
-/**
- * Per-harness config for the table-driven CLI probe.
- * Each entry carries the auth command, login descriptor, and per-harness
- * auth-output interpretation — the config that MUST differ per harness, not
- * four hand-written probe function bodies.
- *
-
- */
-interface CliProbeConfig {
-	readonly cli: string;
-	readonly loginLabel: string;
-	readonly loginCmd: readonly string[];
-	readonly authCmd: readonly string[];
-	/** Interprets auth command output → final HarnessDiscoveryInput (version already known). */
-	readonly interpretAuth: (
-		stdout: string,
-		stderr: string,
-		exitCode: number,
-		d: HarnessProbeDeps | undefined,
-		version: string,
-		authAction: HarnessAuthActionDescriptor,
-	) => Promise<HarnessDiscoveryInput>;
-}
-
-const CLI_PROBE_CONFIGS: readonly [CliProbeConfig, CliProbeConfig] = [
-	{
+const CLI_PROBE_CONFIGS = {
+	codex: {
 		cli: "codex",
-		loginLabel: "Log in to Codex",
-		loginCmd: ["codex", "login"],
-		authCmd: ["codex", "login", "status"],
-		async interpretAuth(stdout, stderr, exitCode, _d, version, authAction) {
-			const authText = stdout.trim() || stderr.trim();
-			if (authText.startsWith("Logged in using")) {
-				const raw = await (_d?.readCodexModelCache ?? readCodexModelsFromDisk)();
-				const models = raw === null ? [] : parseCodexModelCache(raw);
-				return { state: "ready", version, models, authAction };
-			}
-			if (authText.startsWith("Not logged in") || exitCode !== 0) {
-				return {
-					state: "unauthenticated",
-					version,
-					reason: "codex CLI is installed but not authenticated. Run `codex login`.",
-					authAction,
-				};
-			}
-			return {
-				state: "installed",
-				version,
-				reason: `codex auth state could not be parsed. Observed stdout: ${authText.slice(0, 120)}`,
-				authAction,
-			};
-		},
+		label: "Log in to Codex",
+		command: ["codex", "login"],
+		authCommand: ["codex", "login", "status"],
+		folder: ".codex",
+		envKey: "CODEX_HOME",
 	},
-	{
+	"claude-code": {
 		cli: "claude",
-		loginLabel: "Log in to Claude Code",
-		loginCmd: ["claude", "auth", "login"],
-		authCmd: ["claude", "auth", "status"],
-		async interpretAuth(stdout, _stderr, exitCode, d, version, authAction) {
-			if (exitCode !== 0) {
-				return {
-					state: "installed",
-					version,
-					reason: "claude CLI is installed but `claude auth status` failed.",
-					authAction,
-				};
-			}
-			try {
-				const parsed = JSON.parse(stdout) as { loggedIn?: boolean };
-				if (parsed.loggedIn === true) {
-					// Ask claude itself what it accepts. `/model` is answered locally —
-					// no tokens, no cost, no key — see `parseClaudeModelCommand`.
-					let models: readonly HarnessModelDescriptor[] = [];
-					try {
-						const modelsResult = await runCommand(
-							["claude", "-p", "/model", "--output-format", "json"],
-							d,
-						);
-						if (modelsResult.exitCode === 0 && modelsResult.stdout.trim()) {
-							models = parseClaudeModelCommand(modelsResult.stdout);
-						}
-					} catch {
-						// degraded gracefully — models stays []
-					}
-					return { state: "ready", version, models, authAction };
-				}
-				if (parsed.loggedIn === false) {
-					return {
-						state: "unauthenticated",
-						version,
-						reason: "claude CLI is installed but not authenticated. Run `claude auth login`.",
-						authAction,
-					};
-				}
-			} catch {
-				// fall through
-			}
-			return {
-				state: "installed",
-				version,
-				reason: "claude auth status returned unparsable output.",
-				authAction,
-			};
-		},
+		label: "Log in to Claude Code",
+		command: ["claude", "auth", "login"],
+		authCommand: ["claude", "auth", "status"],
+		folder: ".claude",
+		envKey: "CLAUDE_CONFIG_DIR",
 	},
-];
+} as const;
 
-/** Single driver for all CLI harness probes — config table above carries per-harness logic. */
+type CliHarness = keyof typeof CLI_PROBE_CONFIGS;
+type CliProbeResult = {
+	readonly state: HarnessReadinessState;
+	readonly version?: string;
+	readonly reason?: string;
+};
+
 async function probeCli(
-	config: CliProbeConfig,
+	harness: CliHarness,
 	d?: HarnessProbeDeps,
-): Promise<HarnessDiscoveryInput> {
-	const versionResult = await runCommand([config.cli, "--version"], d);
+	loginDir?: string,
+): Promise<CliProbeResult> {
+	const { cli, authCommand, command, envKey } = CLI_PROBE_CONFIGS[harness];
+	const versionResult = await runCommand([cli, "--version"], d);
 	if (versionResult.exitCode !== 0) {
-		return { state: "missing", reason: `${config.cli} CLI is not installed or not on PATH.` };
+		return { state: "missing", reason: `${cli} CLI is not installed or not on PATH.` };
 	}
 	const version = versionResult.stdout.trim().split("\n")[0]?.trim() ?? "";
-	const authAction: HarnessAuthActionDescriptor = {
-		kind: "native_cli_login",
-		label: config.loginLabel,
-		command: config.loginCmd,
-	};
-	const authResult = await runCommand(config.authCmd, d);
-	return config.interpretAuth(
-		authResult.stdout,
-		authResult.stderr,
-		authResult.exitCode,
-		d,
+	const { stdout, stderr, exitCode } = await runCommand(authCommand, d);
+	const unauthenticated = {
+		state: "unauthenticated",
 		version,
-		authAction,
-	);
+		reason: loginDir
+			? `Not logged in. Run: ${envKey}="${loginDir}" ${command.join(" ")}`
+			: `${cli} CLI is installed but not authenticated. Run \`${command.join(" ")}\`.`,
+	} as const;
+	if (harness === "codex") {
+		const authText = stdout.trim() || stderr.trim();
+		if (authText.startsWith("Logged in using")) return { state: "ready", version };
+		if (authText.startsWith("Not logged in") || exitCode !== 0) return unauthenticated;
+		return {
+			state: "installed",
+			version,
+			reason: `codex auth state could not be parsed. ${loginDir ? "Observed" : "Observed stdout"}: ${authText.slice(0, 120)}`,
+		};
+	}
+	if (exitCode !== 0) {
+		return {
+			state: "installed",
+			version,
+			reason: loginDir
+				? "claude CLI is installed but auth status check failed."
+				: "claude CLI is installed but `claude auth status` failed.",
+		};
+	}
+	try {
+		const parsed = JSON.parse(stdout) as { loggedIn?: boolean };
+		if (parsed.loggedIn === true) return { state: "ready", version };
+		if (parsed.loggedIn === false) return unauthenticated;
+	} catch {
+		// Treat malformed status as installed with an unknown login.
+	}
+	return { state: "installed", version, reason: "claude auth status returned unparsable output." };
+}
+
+async function discoverCli(
+	harness: CliHarness,
+	d?: HarnessProbeDeps,
+): Promise<HarnessDiscoveryInput> {
+	const result = await probeCli(harness, d);
+	if (result.state === "missing") return result;
+	const { label, command } = CLI_PROBE_CONFIGS[harness];
+	const authAction: HarnessAuthActionDescriptor = { kind: "native_cli_login", label, command };
+	if (result.state !== "ready") return { ...result, authAction };
+	let models: readonly HarnessModelDescriptor[] = [];
+	if (harness === "codex") {
+		const raw = await (d?.readCodexModelCache ?? readCodexModelsFromDisk)();
+		if (raw !== null) models = parseCodexModelCache(raw);
+	} else {
+		// Claude answers /model locally, without a model call.
+		try {
+			const probe = await runCommand(["claude", "-p", "/model", "--output-format", "json"], d);
+			if (probe.exitCode === 0 && probe.stdout.trim()) {
+				models = parseClaudeModelCommand(probe.stdout);
+			}
+		} catch {
+			// Keep readiness when model discovery fails.
+		}
+	}
+	return { ...result, models, authAction };
 }
 
 /**
@@ -455,8 +423,8 @@ export async function discoverLocalHarnesses(
 ): Promise<HarnessDiscoveryResult> {
 	// Run probes concurrently — they are independent filesystem probes.
 	const [codex, claudeCode] = await Promise.all([
-		probeCli(CLI_PROBE_CONFIGS[0], d), // codex
-		probeCli(CLI_PROBE_CONFIGS[1], d), // claude-code
+		discoverCli("codex", d),
+		discoverCli("claude-code", d),
 	]);
 
 	return {
@@ -483,57 +451,9 @@ export async function probeLoginForHarness(
 	agentSpacePath: string,
 	d?: HarnessProbeDeps,
 ): Promise<{ readonly state: HarnessReadinessState; readonly reason?: string }> {
-	const baseEnv = d?.env ?? process.env;
-	const loginDir =
-		harnessType === "claude-code"
-			? resolve(agentSpacePath, ".claude")
-			: resolve(agentSpacePath, ".codex");
-	const envKey = harnessType === "claude-code" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
-	const loginDeps: HarnessProbeDeps = { ...d, env: { ...baseEnv, [envKey]: loginDir } };
-
-	if (harnessType === "claude-code") {
-		const versionResult = await runCommand(["claude", "--version"], loginDeps);
-		if (versionResult.exitCode !== 0) {
-			return { state: "missing", reason: "claude CLI is not installed or not on PATH." };
-		}
-		const authResult = await runCommand(["claude", "auth", "status"], loginDeps);
-		if (authResult.exitCode !== 0) {
-			return {
-				state: "installed",
-				reason: "claude CLI is installed but auth status check failed.",
-			};
-		}
-		try {
-			const parsed = JSON.parse(authResult.stdout) as { loggedIn?: boolean };
-			if (parsed.loggedIn === true) return { state: "ready" };
-			if (parsed.loggedIn === false) {
-				return {
-					state: "unauthenticated",
-					reason: `Not logged in. Run: CLAUDE_CONFIG_DIR="${loginDir}" claude auth login`,
-				};
-			}
-		} catch {
-			// fall through
-		}
-		return { state: "installed", reason: "claude auth status returned unparsable output." };
-	}
-
-	// codex
-	const versionResult = await runCommand(["codex", "--version"], loginDeps);
-	if (versionResult.exitCode !== 0) {
-		return { state: "missing", reason: "codex CLI is not installed or not on PATH." };
-	}
-	const authResult = await runCommand(["codex", "login", "status"], loginDeps);
-	const authText = authResult.stdout.trim() || authResult.stderr.trim();
-	if (authText.startsWith("Logged in using")) return { state: "ready" };
-	if (authText.startsWith("Not logged in") || authResult.exitCode !== 0) {
-		return {
-			state: "unauthenticated",
-			reason: `Not logged in. Run: CODEX_HOME="${loginDir}" codex login`,
-		};
-	}
-	return {
-		state: "installed",
-		reason: `codex auth state could not be parsed. Observed: ${authText.slice(0, 120)}`,
-	};
+	const { folder, envKey } = CLI_PROBE_CONFIGS[harnessType];
+	const loginDir = resolve(agentSpacePath, folder);
+	const loginDeps = { ...d, env: { ...(d?.env ?? process.env), [envKey]: loginDir } };
+	const { state, reason } = await probeCli(harnessType, loginDeps, loginDir);
+	return reason === undefined ? { state } : { state, reason };
 }
