@@ -279,9 +279,9 @@ fn select_visible_body(rt: &mut Runtime<State>, skip: Option<usize>) -> (usize, 
 }
 
 fn deliver(rt: &mut Runtime<State>, snapshot: Snapshot) {
-    let (tx, rx) = mpsc::channel();
-    rt.state.updates = Some(rx);
-    tx.send(snapshot).unwrap();
+    let tx = Arc::new(Mutex::new(None));
+    rt.state.updates = Some(Arc::downgrade(&tx));
+    publish(&tx, snapshot);
     rt.update(|s, tx| {
         poll(s, 0., tx);
     });
@@ -351,8 +351,8 @@ fn clears_protected_content_and_selection_on_errors_redaction_and_deletion() {
     // Worker disconnect and queued revocation ahead of recovery both clear protected state.
     let mut rt = reader();
     let _ = select_visible_body(&mut rt, None);
-    let (tx, rx) = mpsc::channel();
-    rt.state.updates = Some(rx);
+    let tx = Arc::new(Mutex::new(None));
+    rt.state.updates = Some(Arc::downgrade(&tx));
     drop(tx);
     rt.update(|s, tx| {
         poll(s, 0., tx);
@@ -363,10 +363,13 @@ fn clears_protected_content_and_selection_on_errors_redaction_and_deletion() {
 
     let mut rt = reader();
     let _ = select_visible_body(&mut rt, None);
-    let (tx, rx) = mpsc::channel();
-    rt.state.updates = Some(rx);
-    tx.send(Err(UNAVAILABLE)).unwrap();
-    tx.send(decode(&captured_thread(), CAPTURED_ID)).unwrap();
+    let tx = Arc::new(Mutex::new(None));
+    rt.state.updates = Some(Arc::downgrade(&tx));
+    for _ in 0..5 {
+        publish(&tx, rt.state.page.clone());
+    }
+    publish(&tx, Err(UNAVAILABLE));
+    publish(&tx, decode(&captured_thread(), CAPTURED_ID));
     rt.update(|s, tx| {
         poll(s, 0., tx);
     });
@@ -395,4 +398,22 @@ fn clears_protected_content_and_selection_on_errors_redaction_and_deletion() {
     assert_eq!(rt.selected_text(), None);
     assert!(rt.find(&format!("body-{del_idx}")).is_none());
     assert!(!format!("{:?}", rt.accessibility_tree()).contains(&del_sentinel));
+}
+
+#[test]
+fn rejects_ambiguous_rows_and_uses_the_server_title() {
+    let sample = captured_thread();
+    for (from, to) in [
+        (r#""type":"plain""#, r#""type":null"#),
+        (r#""format":"markdown""#, r#""format":"other""#),
+        (
+            "81915ce8-5d6d-49e8-ad1c-059759dfe581",
+            "d5a838bd-5153-4e74-adfe-01f63dd4a7c6",
+        ),
+    ] {
+        assert!(sample.contains(from));
+        assert_eq!(decode(&sample.replace(from, to), CAPTURED_ID), Err(INVALID));
+    }
+    let blank = fixture().replace(r#""title":null"#, r#""title":" ""#);
+    assert_eq!(decode(&blank, "t").unwrap().title, "Plan");
 }

@@ -2,7 +2,13 @@
 use rune::{AppSpec, Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_http::{Client, ClientConfig, ProxyConfig, Request};
 use rune_json::Value;
-use std::{collections::HashMap, env, sync::mpsc, thread, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    sync::{Arc, Mutex, Weak},
+    thread,
+    time::Duration,
+};
 
 #[cfg(test)]
 mod tests;
@@ -41,9 +47,10 @@ fn decode(input: &str, expected: &str) -> Snapshot {
         return Err(UNAVAILABLE);
     }
     let title = thread
-        .get("title")
+        .get("computedTitle")
         .and_then(Value::as_str)
-        .or_else(|| thread.get("computedTitle").and_then(Value::as_str))
+        .or_else(|| thread.get("title").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or("Conversation");
     let mut people = HashMap::new();
     for member in data
@@ -63,6 +70,7 @@ fn decode(input: &str, expected: &str) -> Snapshot {
     }
     people.insert("system:propagation", ("HyperIdle", false));
     let mut rows = Vec::new();
+    let mut seen = HashSet::new();
     for m in data
         .get("messages")
         .and_then(Value::as_array)
@@ -70,30 +78,42 @@ fn decode(input: &str, expected: &str) -> Snapshot {
         .iter()
         .rev()
     {
-        if !m.get("deletedAt").ok_or(INVALID)?.is_null() {
-            continue;
-        }
         if m.get("threadId").and_then(Value::as_str) != Some(expected) {
             return Err(INVALID);
         }
+        if !m.get("deletedAt").ok_or(INVALID)?.is_null() {
+            continue;
+        }
         let id = m.get("id").and_then(Value::as_str).ok_or(INVALID)?;
+        if !seen.insert(id) {
+            return Err(INVALID);
+        }
         let sender = m.get("senderId").and_then(Value::as_str).ok_or(INVALID)?;
         let (name, agent) = people.get(sender).copied().unwrap_or(("Someone", false));
         let payload = m.get("payload").ok_or(INVALID)?;
+        payload.as_object().ok_or(INVALID)?;
+        let kind = m.get("type").and_then(Value::as_str).ok_or(INVALID)?;
         let body = if !m.get("redactedAt").ok_or(INVALID)?.is_null()
             || payload.get("redacted").and_then(Value::as_bool) == Some(true)
         {
             "This message was removed."
         } else {
-            match m.get("type").and_then(Value::as_str) {
-                Some("plain") if payload.get("format").and_then(Value::as_str) == Some("html") => {
+            match kind {
+                "plain" if payload.get("format").and_then(Value::as_str) == Some("html") => {
                     "Embedded app · unavailable in reader"
                 }
-                Some("plain") => payload.get("text").and_then(Value::as_str).ok_or(INVALID)?,
-                Some("review") => "Review · unavailable in reader",
-                Some("questionnaire") => "Questions · unavailable in reader",
-                Some("huddle") => "Huddle · unavailable in reader",
-                Some("answer" | "verdict") => "Response · unavailable in reader",
+                "plain"
+                    if payload
+                        .get("format")
+                        .is_some_and(|f| f.as_str() != Some("markdown")) =>
+                {
+                    return Err(INVALID);
+                }
+                "plain" => payload.get("text").and_then(Value::as_str).ok_or(INVALID)?,
+                "review" => "Review · unavailable in reader",
+                "questionnaire" => "Questions · unavailable in reader",
+                "huddle" => "Huddle · unavailable in reader",
+                "answer" | "verdict" => "Response · unavailable in reader",
                 _ => "Unsupported message",
             }
         };
@@ -123,9 +143,20 @@ fn load(client: &Client, request: &Request, id: &str) -> Snapshot {
     decode(std::str::from_utf8(&bytes).map_err(|_| INVALID)?, id)
 }
 
+type Mailbox = Mutex<Option<Snapshot>>;
+
+// Keep only the latest snapshot while the window sleeps. A denial must be
+// displayed before a successful refresh can restore the conversation.
+fn publish(mailbox: &Mailbox, next: Snapshot) {
+    let mut slot = mailbox.lock().unwrap();
+    if !matches!(*slot, Some(Err(_))) {
+        *slot = Some(next);
+    }
+}
+
 struct State {
     page: Snapshot,
-    updates: Option<mpsc::Receiver<Snapshot>>,
+    updates: Option<Weak<Mailbox>>,
 }
 
 fn open_request(port: u16, id: &str, key: &str) -> Request {
@@ -140,21 +171,27 @@ fn open_request(port: u16, id: &str, key: &str) -> Request {
 fn setup(s: &mut State, wake: rune::Waker) {
     let port = env::var("HYPERIDLE_PORT")
         .ok()
-        .and_then(|v| v.parse::<u16>().ok());
-    let (Some(port), Ok(id), Ok(key)) = (
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p != 0);
+    let (Some(port), Some(id), Some(key)) = (
         port,
-        env::var("HYPERIDLE_THREAD_ID"),
-        env::var("HYPERIDLE_API_KEY"),
+        env::var("HYPERIDLE_THREAD_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty()),
+        env::var("HYPERIDLE_API_KEY")
+            .ok()
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())),
     ) else {
         s.page = Err("Set the local port, thread ID and API key before opening the reader.");
         return;
     };
-    let (tx, rx) = mpsc::sync_channel(2);
-    s.updates = Some(rx);
+    let mailbox = Arc::new(Mutex::new(None));
+    s.updates = Some(Arc::downgrade(&mailbox));
     thread::spawn(move || {
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
         let request = open_request(port, &id, &key);
-        while tx.send(load(&client, &request, &id)).is_ok() {
+        while Arc::weak_count(&mailbox) > 0 {
+            publish(&mailbox, load(&client, &request, &id));
             wake();
             thread::sleep(Duration::from_secs(2));
         }
@@ -165,18 +202,12 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     let Some(rx) = &s.updates else {
         return false;
     };
-    // A refresh failure must clear selection even if a recovery is queued.
-    let mut latest = None;
-    let next = loop {
-        match rx.try_recv() {
-            Ok(Ok(page)) => latest = Some(page),
-            Ok(Err(reason)) => break Err(reason),
-            Err(mpsc::TryRecvError::Disconnected) => break Err(UNAVAILABLE),
-            Err(mpsc::TryRecvError::Empty) => match latest {
-                Some(page) => break Ok(page),
-                None => return false,
-            },
-        }
+    let next = match rx.upgrade() {
+        Some(mailbox) => match mailbox.lock().unwrap().take() {
+            Some(page) => page,
+            None => return false,
+        },
+        None => Err(UNAVAILABLE),
     };
     if s.page == next {
         return false;
