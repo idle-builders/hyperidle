@@ -24,10 +24,10 @@ const Dirname =
 	typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
 import { latestBackupPath } from "@hyperidle/db";
-import { versionFits } from "@hyperidle/domain-model";
+import { agentSpaceSlug } from "@hyperidle/domain-model";
 import { buildAppMenuTemplate } from "./app-menu.js";
 import { startAutoUpdater } from "./auto-update.js";
-import { getPort, startServer, waitForHealth } from "./boot-server.js";
+import { getPort, startServer, waitForHealth, waitForRemoteHealth } from "./boot-server.js";
 import type { ClientConfig } from "./client-config.js";
 import { loadClientConfig, migrateWindowState, saveClientConfig } from "./client-config.js";
 import {
@@ -76,45 +76,6 @@ function windowArguments(apiKey: string): string[] {
 
 export function resolveDataDir(userDataDir: string): string {
 	return path.join(userDataDir, "hyperidle-pg");
-}
-
-export async function waitForRemoteHealth(
-	serverUrl: string,
-	timeoutMs = 30_000,
-	clientVersion?: string,
-): Promise<void> {
-	const url = `${serverUrl.replace(/\/$/, "")}/api/health`;
-	const deadline = Date.now() + timeoutMs;
-
-	while (Date.now() < deadline) {
-		try {
-			const response = await fetch(url);
-			if (response.ok) {
-				if (clientVersion) {
-					const body = (await response.json()) as { version?: string };
-					if (body.version && !versionFits(clientVersion, body.version)) {
-						throw new Error(
-							`Please update HyperIdle to work with this server. (desktop: ${clientVersion}, server: ${body.version})`,
-						);
-					}
-				}
-				return;
-			}
-		} catch (err) {
-			// Re-throw version mismatch immediately — no retry.
-			if (err instanceof Error && err.message.startsWith("Please update")) throw err;
-			// Server not ready yet; retry after a short delay.
-		}
-		if (Date.now() + 100 < deadline) {
-			await new Promise<void>((resolve) => setTimeout(resolve, 100));
-		} else {
-			break;
-		}
-	}
-
-	throw new Error(
-		`Remote health check failed: server at ${url} did not respond within ${timeoutMs}ms`,
-	);
 }
 
 // @lore: the Paper canvas in core-ui's tokens.css, light or dark like the computer, painted before the page loads.
@@ -317,24 +278,6 @@ let signedIn: { serverUrl: string; idToken: string } | null = null;
 
 // ---- folder management (desktop-only feature) ----
 
-/** Sanitize an agent name to a directory component, matching agent-space.ts logic. */
-function sanitizeAgentName(name: string): string {
-	return (
-		name
-			.trim()
-			.replace(/[/\\<>:"|?*]/g, "")
-			.replace(/\p{Cc}/gu, "")
-			.replace(/\s+/g, "-")
-			.replace(/^-+|-+$/g, "")
-			.slice(0, 64) || "agent"
-	);
-}
-
-function computeAgentSpacePath(agentName: string): string {
-	const root = process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), ".hyperidle", "spaces");
-	return path.join(root, sanitizeAgentName(agentName));
-}
-
 async function fetchAgentSpacePath(
 	serverUrl: string,
 	personKey: string,
@@ -350,10 +293,9 @@ async function fetchAgentSpacePath(
 		const body = (await res.json()) as { data?: { user?: { name?: string; run?: boolean } } };
 		const name = body.data?.user?.name;
 		if (!name) return null;
-		// @lore: All runs for one owner share one space: "Codex for Pat" normalises to "Claude for Pat" (inbox-work.ts pattern).
-		const run = body.data?.user?.run;
-		const spaceName = run ? name.replace(/^[^ ]+ for /, "Claude for ") : name;
-		return computeAgentSpacePath(spaceName);
+		const root =
+			process.env.HYPERIDLE_SPACES_DIR ?? path.join(os.homedir(), ".hyperidle", "spaces");
+		return path.join(root, agentSpaceSlug(name, body.data?.user?.run));
 	} catch {
 		return null;
 	}
@@ -713,6 +655,135 @@ function forkRunner(
 	);
 }
 
+function createDesktopWindow(
+	ctx: BootContext,
+	appUrl: string,
+	apiKey: string,
+	local: boolean,
+): BrowserWindow {
+	const state = loadClientConfig(ctx.configPath).windowState;
+	const win = new BrowserWindow({
+		x: state.x,
+		y: state.y,
+		width: state.width,
+		height: state.height,
+		titleBarStyle: "hiddenInset",
+		trafficLightPosition: { x: 12, y: 11 },
+		backgroundColor: paperCanvas(),
+		webPreferences: {
+			preload: PRELOAD_PATH,
+			contextIsolation: true,
+			sandbox: true,
+			additionalArguments: windowArguments(apiKey),
+		},
+		show: false,
+	});
+	guardContents(win.webContents, appUrl, (url) => void shell.openExternal(url));
+	win.show();
+	if (state.isMaximized) win.maximize();
+	if (state.isFullScreen) win.setFullScreen(true);
+	if (local) {
+		if (IS_DEV) win.webContents.openDevTools({ mode: "detach" });
+		win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
+			log("renderer did-fail-load", { errorCode, errorDescription, validatedURL });
+		});
+		win.webContents.on("render-process-gone", (_event, details) => {
+			log("renderer process gone", { reason: details.reason, exitCode: details.exitCode });
+		});
+		win.webContents.on("console-message", (_event, level, message, line, sourceId) => {
+			if (level >= 2) {
+				log("renderer console", { level: level === 2 ? "warn" : "error", message, line, sourceId });
+			}
+		});
+	}
+	bindWindowStatePersistence(win, ctx.configPath);
+	return win;
+}
+
+function openSplash(newWindow: () => BrowserWindow, status: string): BrowserWindow {
+	const win = newWindow();
+	win.loadFile(path.join(Dirname, "splash.html"));
+	void win.webContents.executeJavaScript(
+		`window.updateStatus && window.updateStatus(${JSON.stringify(status)})`,
+	);
+	return win;
+}
+
+function registerAppUi(
+	ctx: BootContext,
+	folders: Parameters<typeof registerFolderHandlers>[0],
+): void {
+	registerCommonIpcHandlers(ctx);
+	registerFolderHandlers(folders);
+
+	const menuTemplate = buildAppMenuTemplate({
+		isDev: IS_DEV,
+		logDir: ctx.logDir,
+		dataDir: ctx.userDataDir,
+		version: app.getVersion(),
+		platform: process.platform,
+	});
+	Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
+}
+
+function installTrayLifecycle(createAppWindow: () => void, dispose: () => Promise<void>): void {
+	// Tray icon stays visible the whole time the server runs.
+	const trayIcon = createTrayIcon();
+	const tray = new Tray(trayIcon);
+	tray.setToolTip("HyperIdle");
+
+	const reopen = makeReopenWindowHandler(createAppWindow);
+	reopenHandler = reopen;
+
+	let stopping = false;
+	const stop = (): void => {
+		if (stopping) return;
+		stopping = true;
+		void dispose();
+	};
+
+	tray.setContextMenu(
+		Menu.buildFromTemplate([
+			{ label: "HyperIdle is running", enabled: false },
+			{ label: "Open HyperIdle", click: reopen },
+			{ type: "separator" },
+			{ label: "Stop HyperIdle", click: stop },
+		]),
+	);
+	tray.on("double-click", reopen);
+
+	// Cmd+Q hides the dock and closes windows; process keeps running.
+	let systemShuttingDown = false;
+	app.on(
+		"before-quit",
+		makeLocalBeforeQuitHandler(
+			(): void => {
+				for (const win of BrowserWindow.getAllWindows()) win.close();
+				app.dock?.hide();
+			},
+			() => systemShuttingDown,
+		),
+	);
+
+	app.on("activate", reopen);
+
+	// Electron turns SIGTERM into a quit, which the handler above keeps from ending the server.
+	process.on("SIGTERM", stop);
+
+	// Logout or shutdown: let the quit through so macOS does not cancel it.
+	powerMonitor.on("shutdown", (): void => {
+		systemShuttingDown = true;
+	});
+}
+
+function registerLoginItem(ctx: BootContext, clientConfig: ClientConfig): void {
+	// Register as a login item the first time this packaged build starts.
+	if (shouldRegisterLoginItem(clientConfig, app.isPackaged)) {
+		app.setLoginItemSettings({ openAtLogin: true });
+		saveClientConfig(ctx.configPath, { loginItemSet: true });
+	}
+}
+
 async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	log("boot:local start", { userDataDir: ctx.userDataDir, isDev: IS_DEV });
 
@@ -783,57 +854,14 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	log("boot:local server listening", { port });
 
 	log("boot:local preload", { preloadPath: PRELOAD_PATH, exists: fs.existsSync(PRELOAD_PATH) });
-	const appUrl = IS_DEV ? "http://localhost:5173" : `http://127.0.0.1:${port}`;
+	const serverUrl = `http://127.0.0.1:${port}`;
+	const appUrl = IS_DEV ? "http://localhost:5173" : serverUrl;
 
 	// Opened at Mac login: the server starts with no window; the menu bar icon opens one.
 	const startedAtLogin = app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin;
 
-	const newWindow = (): BrowserWindow => {
-		const state = loadClientConfig(ctx.configPath).windowState;
-		const win = new BrowserWindow({
-			x: state.x,
-			y: state.y,
-			width: state.width,
-			height: state.height,
-			titleBarStyle: "hiddenInset",
-			trafficLightPosition: { x: 12, y: 11 },
-			backgroundColor: paperCanvas(),
-			webPreferences: {
-				preload: PRELOAD_PATH,
-				contextIsolation: true,
-				sandbox: true,
-				additionalArguments: windowArguments(apiKey),
-			},
-			show: false,
-		});
-		guardContents(win.webContents, appUrl, (url) => void shell.openExternal(url));
-		win.show();
-		if (state.isMaximized) win.maximize();
-		if (state.isFullScreen) win.setFullScreen(true);
-		if (IS_DEV) win.webContents.openDevTools({ mode: "detach" });
-		win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
-			log("renderer did-fail-load", { errorCode, errorDescription, validatedURL });
-		});
-		win.webContents.on("render-process-gone", (_event, details) => {
-			log("renderer process gone", { reason: details.reason, exitCode: details.exitCode });
-		});
-		win.webContents.on("console-message", (_event, level, message, line, sourceId) => {
-			if (level >= 2) {
-				log("renderer console", { level: level === 2 ? "warn" : "error", message, line, sourceId });
-			}
-		});
-		bindWindowStatePersistence(win, ctx.configPath);
-		return win;
-	};
-
-	// The splash shows while the server warms up, then the same window loads the app.
-	const bootWindow = startedAtLogin ? null : newWindow();
-	if (bootWindow) {
-		bootWindow.loadFile(path.join(Dirname, "splash.html"));
-		void bootWindow.webContents.executeJavaScript(
-			'window.updateStatus && window.updateStatus("Starting server...")',
-		);
-	}
+	const newWindow = () => createDesktopWindow(ctx, appUrl, apiKey, true);
+	const bootWindow = startedAtLogin ? null : openSplash(newWindow, "Starting server...");
 
 	log("boot:local waiting for health check", { port, timeoutMs: 30_000 });
 	try {
@@ -849,7 +877,7 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	}
 	log("boot:local health check passed");
 
-	const stopRunner = forkRunner(`http://127.0.0.1:${port}`, apiKey, ctx.userDataDir, ctx.logDir);
+	const stopRunner = forkRunner(serverUrl, apiKey, ctx.userDataDir, ctx.logDir);
 
 	if (bootWindow && !bootWindow.isDestroyed()) {
 		log("boot:local loading app", { appUrl });
@@ -857,78 +885,15 @@ async function bootLocalMode(ctx: BootContext, apiKey: string): Promise<void> {
 	}
 	if (startedAtLogin) app.dock?.hide();
 
-	const createAppWindow = (): void => {
-		newWindow().loadURL(appUrl);
-	};
-
-	registerCommonIpcHandlers(ctx);
-	registerFolderHandlers({
-		serverUrl: `http://127.0.0.1:${port}`,
-		personKey: apiKey,
-	});
-
-	const menuTemplate = buildAppMenuTemplate({
-		isDev: IS_DEV,
-		logDir: ctx.logDir,
-		dataDir: ctx.userDataDir,
-		version: app.getVersion(),
-		platform: process.platform,
-	});
-	Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
-
-	// Tray icon stays visible the whole time the server runs.
-	const trayIcon = createTrayIcon();
-	const tray = new Tray(trayIcon);
-	tray.setToolTip("HyperIdle");
-
-	const reopen = makeReopenWindowHandler(createAppWindow);
-	reopenHandler = reopen;
-
-	let stopping = false;
-	const stopServer = (): void => {
-		if (stopping) return;
-		stopping = true;
-		void Promise.resolve(stopRunner?.()).then(() => stopLocalServer(handle, logRotator));
-	};
-
-	tray.setContextMenu(
-		Menu.buildFromTemplate([
-			{ label: "HyperIdle is running", enabled: false },
-			{ label: "Open HyperIdle", click: reopen },
-			{ type: "separator" },
-			{ label: "Stop HyperIdle", click: stopServer },
-		]),
+	registerAppUi(ctx, { serverUrl, personKey: apiKey });
+	installTrayLifecycle(
+		() => newWindow().loadURL(appUrl),
+		async () => {
+			await stopRunner?.();
+			await stopLocalServer(handle, logRotator);
+		},
 	);
-	tray.on("double-click", reopen);
-
-	// Cmd+Q hides the dock and closes windows; process keeps running.
-	let systemShuttingDown = false;
-	app.on(
-		"before-quit",
-		makeLocalBeforeQuitHandler(
-			(): void => {
-				for (const win of BrowserWindow.getAllWindows()) win.close();
-				app.dock?.hide();
-			},
-			() => systemShuttingDown,
-		),
-	);
-
-	app.on("activate", reopen);
-
-	// Electron turns SIGTERM into a quit, which the handler above keeps from ending the server.
-	process.on("SIGTERM", stopServer);
-
-	// Logout or shutdown: let the quit through so macOS does not cancel it.
-	powerMonitor.on("shutdown", (): void => {
-		systemShuttingDown = true;
-	});
-
-	// Register as a login item the first time this packaged build starts.
-	if (shouldRegisterLoginItem(clientConfig, app.isPackaged)) {
-		app.setLoginItemSettings({ openAtLogin: true });
-		saveClientConfig(ctx.configPath, { loginItemSet: true });
-	}
+	registerLoginItem(ctx, clientConfig);
 
 	log("boot:local complete", { port, appUrl });
 }
@@ -937,44 +902,13 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 	const clientConfig = loadClientConfig(ctx.configPath);
 	const startedAtLogin = app.isPackaged && app.getLoginItemSettings().wasOpenedAtLogin;
 
-	const newWindow = (): BrowserWindow => {
-		const state = loadClientConfig(ctx.configPath).windowState;
-		const win = new BrowserWindow({
-			x: state.x,
-			y: state.y,
-			width: state.width,
-			height: state.height,
-			titleBarStyle: "hiddenInset",
-			trafficLightPosition: { x: 12, y: 11 },
-			backgroundColor: paperCanvas(),
-			webPreferences: {
-				preload: PRELOAD_PATH,
-				contextIsolation: true,
-				sandbox: true,
-				// The person's own key, handed back at joining: every request is them.
-				additionalArguments: windowArguments(readPersonKey(ctx.credentialsPath) ?? ""),
-			},
-			show: false,
-		});
-		guardContents(win.webContents, serverUrl, (url) => void shell.openExternal(url));
-		win.show();
-		if (state.isMaximized) win.maximize();
-		if (state.isFullScreen) win.setFullScreen(true);
-		bindWindowStatePersistence(win, ctx.configPath);
-		return win;
-	};
-
-	let bootWindow: BrowserWindow | null = null;
-	if (!startedAtLogin) {
-		bootWindow = newWindow();
-		const splashPath = path.join(Dirname, "splash.html");
-		bootWindow.loadFile(splashPath);
-		void bootWindow.webContents.executeJavaScript(
-			'window.updateStatus && window.updateStatus("Connecting to remote server...")',
-		);
-	} else {
-		app.dock?.hide();
-	}
+	// The person's own key can change while the app is running.
+	const newWindow = () =>
+		createDesktopWindow(ctx, serverUrl, readPersonKey(ctx.credentialsPath) ?? "", false);
+	const bootWindow = startedAtLogin
+		? null
+		: openSplash(newWindow, "Connecting to remote server...");
+	if (startedAtLogin) app.dock?.hide();
 
 	try {
 		await waitForRemoteHealth(serverUrl, 30_000, app.getVersion());
@@ -995,70 +929,16 @@ async function bootSharedMode(ctx: BootContext, serverUrl: string): Promise<void
 		? forkRunner(serverUrl, sharedPersonKey, ctx.userDataDir, ctx.logDir)
 		: null;
 
-	const createAppWindow = (): void => {
-		newWindow().loadURL(serverUrl);
-	};
-	const reopen = makeReopenWindowHandler(createAppWindow);
-	reopenHandler = reopen;
-
-	// Tray icon stays visible the whole time the runner runs.
-	const trayIcon = createTrayIcon();
-	const tray = new Tray(trayIcon);
-	tray.setToolTip("HyperIdle");
-
-	let stopping = false;
-	const stopAll = (): void => {
-		if (stopping) return;
-		stopping = true;
-		void Promise.resolve(stopRunner?.()).then(() => {
+	installTrayLifecycle(
+		() => newWindow().loadURL(serverUrl),
+		async () => {
+			await stopRunner?.();
 			logRotator?.detach();
 			app.exit(0);
-		});
-	};
-
-	tray.setContextMenu(
-		Menu.buildFromTemplate([
-			{ label: "HyperIdle is running", enabled: false },
-			{ label: "Open HyperIdle", click: reopen },
-			{ type: "separator" },
-			{ label: "Stop HyperIdle", click: stopAll },
-		]),
+		},
 	);
-	tray.on("double-click", reopen);
-
-	let systemShuttingDown = false;
-	app.on(
-		"before-quit",
-		makeLocalBeforeQuitHandler(
-			(): void => {
-				for (const win of BrowserWindow.getAllWindows()) win.close();
-				app.dock?.hide();
-			},
-			() => systemShuttingDown,
-		),
-	);
-	app.on("activate", reopen);
-	process.on("SIGTERM", stopAll);
-	powerMonitor.on("shutdown", (): void => {
-		systemShuttingDown = true;
-	});
-
-	registerCommonIpcHandlers(ctx);
-	registerFolderHandlers({ serverUrl, credentialsPath: ctx.credentialsPath });
-
-	const menuTemplate = buildAppMenuTemplate({
-		isDev: IS_DEV,
-		logDir: ctx.logDir,
-		dataDir: ctx.userDataDir,
-		version: app.getVersion(),
-		platform: process.platform,
-	});
-	Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
-
-	if (shouldRegisterLoginItem(clientConfig, app.isPackaged)) {
-		app.setLoginItemSettings({ openAtLogin: true });
-		saveClientConfig(ctx.configPath, { loginItemSet: true });
-	}
+	registerAppUi(ctx, { serverUrl, credentialsPath: ctx.credentialsPath });
+	registerLoginItem(ctx, clientConfig);
 
 	log("boot:shared complete", { serverUrl });
 }

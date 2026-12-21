@@ -99,13 +99,11 @@ async function agentConfigOf(
 ): Promise<BakedAgentRunnableConfig> {
 	const me = selfRow(agent);
 	if (me.run && !(await readAgentRunConfig(deps.db, me.id)).harnessType) {
-		// @lore: Every program shares the owner's "Claude for Pat" folder; renaming it strands linked repos and breaks Claude resume (keyed on path).
-		const ownerSpaceName = me.name.replace(/^[^ ]+ for /, "Claude for ");
 		const program = me.program as RunProgram | null;
 		await writeAgentRunConfig(deps.db, me.id, {
 			harnessType:
 				program && Object.hasOwn(RUN_PROGRAMS, program) ? RUN_PROGRAMS[program] : "claude-code",
-			spacePath: runSpacePath(ownerSpaceName),
+			spacePath: runSpacePath(me.name),
 		});
 	}
 	const identity = await deps.door.call<DocumentRow[]>(agent.key, "search_documents", {

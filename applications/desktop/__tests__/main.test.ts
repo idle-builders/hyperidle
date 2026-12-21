@@ -102,7 +102,8 @@ vi.mock("electron", () => ({
 	},
 }));
 
-vi.mock("../src/boot-server.js", () => ({
+vi.mock("../src/boot-server.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../src/boot-server.js")>()),
 	startServer: vi.fn(() => ({
 		httpServer: { address: () => ({ port: 3456 }), close: vi.fn() },
 		dispose: vi.fn(),
@@ -160,7 +161,8 @@ vi.mock("../src/client-config.js", () => ({
 	},
 }));
 
-import { app, utilityProcess } from "electron";
+import { app, BrowserWindow, utilityProcess } from "electron";
+import { waitForRemoteHealth } from "../src/boot-server.js";
 import { loadClientConfig } from "../src/client-config.js";
 // ---------------------------------------------------------------------------
 // Import functions under test
@@ -174,7 +176,6 @@ import {
 	resolveDataDir,
 	shouldRegisterLoginItem,
 	startApp,
-	waitForRemoteHealth,
 } from "../src/main.js";
 import { readPersonKey } from "../src/safe-credentials.js";
 import { resolveShellPath } from "../src/shell-path.js";
@@ -217,6 +218,9 @@ describe("desktop startup", () => {
 		try {
 			await startApp();
 
+			const window = vi.mocked(BrowserWindow).mock.results[0]?.value as BrowserWindow;
+			expect(window.loadFile).toHaveBeenCalledWith(expect.stringMatching(/splash\.html$/));
+			expect(window.loadURL).toHaveBeenCalledWith(config.serverUrl);
 			expect(resolveShellPath).toHaveBeenCalledOnce();
 			expect(utilityProcess.fork).toHaveBeenCalledExactlyOnceWith(
 				expect.any(String),
@@ -349,6 +353,19 @@ describe("waitForRemoteHealth", () => {
 			"Remote health check failed",
 		);
 		vi.unstubAllGlobals();
+	});
+
+	it("reports a version mismatch without waiting for another poll", async () => {
+		const mockFetch = vi.fn().mockResolvedValue(Response.json({ version: "2.0.0" }));
+		vi.stubGlobal("fetch", mockFetch);
+		try {
+			await expect(waitForRemoteHealth("http://remote-server:3001", 5000, "1.0.0")).rejects.toThrow(
+				"Please update HyperIdle to work with this server.",
+			);
+			expect(mockFetch).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("strips trailing slash from serverUrl before appending /api/health", async () => {

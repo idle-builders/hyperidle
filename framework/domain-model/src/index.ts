@@ -230,6 +230,7 @@ export {
 	WorkflowFilterSchema,
 	WorkflowViewSchema,
 } from "./actions/workflow.js";
+export { agentSpaceSlug } from "./agent-space-name.js";
 export type { ApiErrorResponse } from "./api-types.js";
 export { API_ERROR_CODES } from "./api-types.js";
 export type { Format } from "./app-page.js";
