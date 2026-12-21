@@ -169,31 +169,6 @@ export interface ServerHandleLike {
 	readonly dispose: () => Promise<void> | void;
 }
 
-export function getBeforeQuitHandler(
-	serverHandle: ServerHandleLike | null,
-	logRotator: LogRotator | null,
-): (event?: { preventDefault(): void }) => void {
-	let shutdownPromise: Promise<void> | null = null;
-	let shutdownComplete = false;
-	return (event?: { preventDefault(): void }): void => {
-		if (shutdownComplete) return;
-		event?.preventDefault();
-		if (shutdownPromise) return;
-
-		logRotator?.detach();
-		shutdownPromise = Promise.resolve(serverHandle?.dispose())
-			.catch((error: unknown) => {
-				log("server shutdown failed", {
-					error: error instanceof Error ? error.message : String(error),
-				});
-			})
-			.finally(() => {
-				shutdownComplete = true;
-				app.quit();
-			});
-	};
-}
-
 async function showStartupError(
 	message: string,
 	detail: string,

@@ -167,7 +167,6 @@ import { loadClientConfig } from "../src/client-config.js";
 // ---------------------------------------------------------------------------
 import {
 	checkSingleInstanceLock,
-	getBeforeQuitHandler,
 	makeLocalBeforeQuitHandler,
 	makeReopenWindowHandler,
 	nameTheApp,
@@ -327,74 +326,6 @@ describe("checkSingleInstanceLock", () => {
 
 		const result = checkSingleInstanceLock();
 		expect(result).toBe(true);
-	});
-});
-
-describe("getBeforeQuitHandler", () => {
-	it("calls dispose on the server handle when invoked", () => {
-		const mockDispose = vi.fn();
-		const mockDetach = vi.fn();
-		const mockHandle = {
-			httpServer: { address: (): { port: number } => ({ port: 3456 }), close: vi.fn() },
-			dispose: mockDispose,
-		};
-		const mockRotator = {
-			logPath: "/tmp/server.log",
-			attach: vi.fn(),
-			detach: mockDetach,
-			writeSync: vi.fn(),
-		};
-
-		const handler = getBeforeQuitHandler(mockHandle, mockRotator);
-		handler();
-
-		expect(mockDispose).toHaveBeenCalledOnce();
-	});
-
-	it("calls detach on the log rotator when invoked", () => {
-		const mockDispose = vi.fn();
-		const mockDetach = vi.fn();
-		const mockHandle = {
-			httpServer: { address: (): { port: number } => ({ port: 3456 }), close: vi.fn() },
-			dispose: mockDispose,
-		};
-		const mockRotator = {
-			logPath: "/tmp/server.log",
-			attach: vi.fn(),
-			detach: mockDetach,
-			writeSync: vi.fn(),
-		};
-
-		const handler = getBeforeQuitHandler(mockHandle, mockRotator);
-		handler();
-
-		expect(mockDetach).toHaveBeenCalledOnce();
-	});
-
-	it("handles null server handle gracefully without throwing", () => {
-		const mockDetach = vi.fn();
-		const mockRotator = {
-			logPath: "/tmp/server.log",
-			attach: vi.fn(),
-			detach: mockDetach,
-			writeSync: vi.fn(),
-		};
-
-		const handler = getBeforeQuitHandler(null, mockRotator);
-		expect(() => handler()).not.toThrow();
-		expect(mockDetach).toHaveBeenCalled();
-	});
-
-	it("handles null log rotator gracefully without throwing", () => {
-		const mockDispose = vi.fn();
-		const mockHandle = {
-			httpServer: { address: (): { port: number } => ({ port: 3456 }), close: vi.fn() },
-			dispose: mockDispose,
-		};
-
-		const handler = getBeforeQuitHandler(mockHandle, null);
-		expect(() => handler()).not.toThrow();
-		expect(mockDispose).toHaveBeenCalled();
 	});
 });
 
