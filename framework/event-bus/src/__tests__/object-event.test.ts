@@ -72,6 +72,25 @@ describe("objectEvent — builds an object-change event from a changes row", () 
 		expect(event.cascade).toBe(true);
 	});
 
+	it("carries non-empty woke agent ids and omits an empty woke list", () => {
+		const baseRow = {
+			id: "chg-4",
+			object: "task",
+			objectId: "task-3",
+			kind: "changed",
+			actor: "u-1",
+			before: JSON.stringify({ state: "hold" }),
+			after: JSON.stringify({ state: "in_progress" }),
+			at: "2026-01-01T00:00:00.000Z",
+		};
+
+		const withWoke = objectEvent(baseRow, { woke: ["agent-1"] });
+		const withEmptyWoke = objectEvent(baseRow, { woke: [] });
+
+		expect(withWoke.woke).toEqual(["agent-1"]);
+		expect(withEmptyWoke.woke).toBeUndefined();
+	});
+
 	it("every one of the nine object events round-trips through a real EventBus listener", () => {
 		const bus = new EventBus();
 		const objectsAndKinds: ReadonlyArray<{
