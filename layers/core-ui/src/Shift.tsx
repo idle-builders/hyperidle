@@ -1,7 +1,6 @@
 import {
 	appSummary,
 	type DocumentRow,
-	type Message,
 	type QuestionnairePayload,
 	type ReviewPayload,
 	type ServerSession,
@@ -13,6 +12,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { AppCard, useOpenApp } from "./Apps";
 import { call, type InputOf } from "./api";
+import { type Ask, readAsks } from "./attached-reads";
 import { Composer } from "./Composer";
 import { Failed } from "./Failed";
 import { Closes, Reasons, toClose, toReason } from "./Loop";
@@ -31,7 +31,6 @@ import {
 	headWords,
 	indexTree,
 	needsBelow,
-	onePerAsk,
 	ownerName,
 	type Run,
 	rootNode,
@@ -60,12 +59,6 @@ import { TaskWorkflow } from "./Workflows";
  * graph; a recurring task has one part per run.
  */
 
-/** A question or review still open somewhere in the tree, with the part whose thread holds it. */
-interface Ask {
-	readonly task: string;
-	readonly message: Message;
-}
-
 /** A row in the box: a question, review or document. `on` names the part it hangs on, when not this one. */
 interface Thing {
 	readonly key: string;
@@ -75,11 +68,6 @@ interface Thing {
 	readonly on?: string;
 	readonly needs?: Need;
 	readonly open: () => void;
-}
-
-/** A review hangs on the task it names; one that names none hangs on its thread's task. */
-function reviewIsFor(m: Message, taskId: string): boolean {
-	return m.type === "review" && ((m.payload as ReviewPayload).taskId ?? taskId) === taskId;
 }
 
 /** What hangs around the tree: live sessions, documents, open questions and reviews. Asked again whenever the tree changes. */
@@ -93,24 +81,14 @@ function useAround(view: TaskView) {
 		const needy = [...tree.byId.values()].filter((n) => n.need !== null);
 		void Promise.all([
 			call("search_documents", { parent: { kind: "task", ids }, limit: 500 }),
-			Promise.all(
-				needy.map(async (n) => {
-					const thread = await call("open_thread", { id: n.threadId });
-					if (!thread.ok) return [];
-					return thread.data.messages
-						.filter(
-							(m) =>
-								m.resolvedAt === null &&
-								m.deletedAt === null &&
-								(m.type === "questionnaire" || reviewIsFor(m, n.id)),
-						)
-						.map((message): Ask => ({ task: n.id, message }));
-				}),
-			),
+			readAsks(needy, async (id) => {
+				const thread = await call("open_thread", { id });
+				return thread.ok ? thread.data.messages : [];
+			}),
 		]).then(([found, open]) => {
 			if (!current) return;
 			setDocs(found.ok ? found.data : []);
-			setAsks(onePerAsk(open.flat()));
+			setAsks(open);
 		});
 		return () => {
 			current = false;
