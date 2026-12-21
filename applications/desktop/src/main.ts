@@ -732,13 +732,21 @@ function installTrayLifecycle(createAppWindow: () => void, dispose: () => Promis
 	const tray = new Tray(trayIcon);
 	tray.setToolTip("HyperIdle");
 
-	const reopen = makeReopenWindowHandler(createAppWindow);
+	let stopping = false;
+	const openWindow = makeReopenWindowHandler(createAppWindow);
+	const reopen = (): void => {
+		if (!stopping) openWindow();
+	};
 	reopenHandler = reopen;
 
-	let stopping = false;
+	const closeWindows = (): void => {
+		for (const win of BrowserWindow.getAllWindows()) win.close();
+		app.dock?.hide();
+	};
 	const stop = (): void => {
 		if (stopping) return;
 		stopping = true;
+		closeWindows();
 		void dispose();
 	};
 
@@ -756,13 +764,7 @@ function installTrayLifecycle(createAppWindow: () => void, dispose: () => Promis
 	let systemShuttingDown = false;
 	app.on(
 		"before-quit",
-		makeLocalBeforeQuitHandler(
-			(): void => {
-				for (const win of BrowserWindow.getAllWindows()) win.close();
-				app.dock?.hide();
-			},
-			() => systemShuttingDown,
-		),
+		makeLocalBeforeQuitHandler(closeWindows, () => systemShuttingDown),
 	);
 
 	app.on("activate", reopen);
