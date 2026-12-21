@@ -4,7 +4,6 @@ import type { Problem, StepWho, WorkflowFilter } from "@hyperidle/domain-model";
 import { OBJECT_EVENTS, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
-import type { SearchThreadsReachFn } from "./follow-fire.js";
 import { findUser } from "./user-store.js";
 import {
 	listLiveStepsOn,
@@ -66,7 +65,10 @@ export type SearchTasksFireFn = (
 export interface WorkflowFireDeps {
 	readonly editTask: EditTaskFn;
 	readonly searchTasks: SearchTasksFireFn;
-	readonly searchThreads: SearchThreadsReachFn;
+	threadHost(
+		db: HyperIdleDb,
+		id: string,
+	): Promise<{ hostKind: string; hostId: string } | undefined>;
 	readonly searchDocuments: SearchDocumentsRunFn;
 	/** Tell a person a step's task is theirs, in the task's own conversation. */
 	readonly askPerson: (ctx: ActionContext, taskId: string, userId: string) => Promise<void>;
@@ -131,8 +133,7 @@ async function changeReach(
 	if (change.object === "task") return taskTeamId ? new Set([taskTeamId]) : none;
 	if (change.object === "document") return documentReach(change.objectId);
 	if (change.object === "thread") {
-		const found = await deps.searchThreads(ctx, { ids: [change.objectId] });
-		const thread = found.ok ? found.data[0] : undefined;
+		const thread = await deps.threadHost(db, change.objectId);
 		if (thread?.hostKind === "team") return new Set([thread.hostId]);
 		if (thread?.hostKind === "factory") return "all";
 		if (thread?.hostKind === "document") return documentReach(thread.hostId);

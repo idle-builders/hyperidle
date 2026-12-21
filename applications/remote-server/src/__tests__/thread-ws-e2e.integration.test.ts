@@ -18,7 +18,15 @@
  *
  */
 
-import { type HyperIdleDb, teams, threads, users, userTeams } from "@hyperidle/db";
+import {
+	documents,
+	type HyperIdleDb,
+	messages,
+	teams,
+	threads,
+	users,
+	userTeams,
+} from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import { afterEach, vi } from "vitest";
 import { createServer, type ServerHandle } from "../create-server.js";
@@ -221,6 +229,93 @@ describe("thread websocket nudge — real server, real socket, both doors", () =
 				expect(JSON.stringify(conversationsData.after)).not.toContain("secret e2e http-door text");
 			} finally {
 				ws.close();
+			}
+		} finally {
+			await handle.server.dispose();
+		}
+	}, 30_000);
+
+	test("huddle signals stop reaching a participant who loses access to the host document", async ({
+		db,
+	}) => {
+		const handle = await boot(db);
+		const other = "e2e-huddle-peer";
+		const now = new Date().toISOString();
+		try {
+			await seedTeam(db, "huddle-team");
+			await seedHuman(db, FOUNDER_ID, "huddle-team");
+			await seedHuman(db, other, "huddle-team");
+			await db.insert(documents).values({
+				id: "huddle-doc",
+				title: "Huddle",
+				body: "",
+				format: "markdown",
+				status: "active",
+				updatedBy: FOUNDER_ID,
+				createdAt: now,
+				updatedAt: now,
+			});
+			await seedThread(db, "huddle-thread", {
+				hostKind: "document",
+				hostId: "huddle-doc",
+				initiatorId: FOUNDER_ID,
+				members: [FOUNDER_ID, other],
+			});
+			await db.insert(messages).values({
+				id: "huddle",
+				threadId: "huddle-thread",
+				senderId: FOUNDER_ID,
+				type: "huddle",
+				clientKey: "huddle",
+				createdAt: now,
+				payload: JSON.stringify({
+					startedAt: now,
+					endedAt: null,
+					people: [FOUNDER_ID, other].map((id) => ({ id, joinedAt: now, leftAt: null })),
+				}),
+			});
+			const owner = connect(handle, wsTokenFor(handle, FOUNDER_ID));
+			const peer = connect(handle, wsTokenFor(handle, other));
+			try {
+				await Promise.all([waitForOpen(owner), waitForOpen(peer)]);
+				const signal = JSON.stringify({
+					type: "signal",
+					huddleId: "huddle",
+					to: other,
+					data: "offer",
+				});
+				const delivered = waitForFrame(peer, (msg) => msg.type === "signal");
+				owner.send(signal);
+				expect((await delivered).data).toBe("offer");
+
+				const ack = waitForFrame(
+					peer,
+					(m) => m.type === "subscribed" && m.topic === "conversations",
+				);
+				peer.send(JSON.stringify({ type: "subscribe", topic: "conversations" }));
+				await ack;
+				const activity = waitForFrame(
+					peer,
+					(m) => m.topic === "conversations" && m.kind === "thread.message",
+				);
+				expect(
+					(
+						await handle.server.callActionAs(
+							"send_message",
+							{ threadId: "huddle-thread", text: "Private detail" },
+							FOUNDER_ID,
+						)
+					).ok,
+				).toBe(true);
+				expect(JSON.stringify(await activity)).not.toContain("Private detail");
+				const edit = { id: "huddle-doc", scopeKind: "user" };
+				expect((await handle.server.callActionAs("edit_document", edit, FOUNDER_ID)).ok).toBe(true);
+				const denied = waitForFrame(owner, (msg) => msg.type === "signal_denied");
+				owner.send(signal);
+				expect((await denied).huddleId).toBe("huddle");
+			} finally {
+				owner.close();
+				peer.close();
 			}
 		} finally {
 			await handle.server.dispose();

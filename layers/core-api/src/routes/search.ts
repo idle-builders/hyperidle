@@ -75,6 +75,7 @@ export function createSearchRoutes(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	searchDocuments: SearchDocumentsRunFn,
+	readableDocumentIds: import("@hyperidle/thread").ThreadActionsDeps["readableDocumentIds"],
 ): Hono<HyperIdleEnv> {
 	const router = new Hono<HyperIdleEnv>();
 
@@ -113,16 +114,27 @@ export function createSearchRoutes(
 			MAX_PER_CATEGORY * 10, // over-fetch so we can JS-filter then cap
 		);
 
+		const appRows = await searchAppMessages(db, participantPattern, pattern, MAX_PER_CATEGORY * 10);
+		const allowed = await readableDocumentIds(
+			db,
+			userId,
+			[...matchingThreadRows, ...appRows]
+				.filter((row) => row.hostKind === "document")
+				.map((row) => row.hostId),
+		);
+		function visible(row: { hostKind: string; hostId: string; participants: string }): boolean {
+			if (row.hostKind === "document" && !allowed.has(row.hostId)) return false;
+			try {
+				const members: unknown = JSON.parse(row.participants);
+				return Array.isArray(members) && members.includes(userId);
+			} catch {
+				return false;
+			}
+		}
 		// JS-verify exact participant membership and deduplicate threads
 		const verified = new Map<string, (typeof matchingThreadRows)[number]>();
 		for (const row of matchingThreadRows) {
-			if (verified.has(row.id)) continue;
-			try {
-				const parts = JSON.parse(row.participants) as unknown;
-				if (Array.isArray(parts) && parts.includes(userId)) verified.set(row.id, row);
-			} catch {
-				// Malformed participants JSON — skip this thread
-			}
+			if (!verified.has(row.id) && visible(row)) verified.set(row.id, row);
 			if (verified.size >= MAX_PER_CATEGORY) break;
 		}
 
@@ -149,18 +161,7 @@ export function createSearchRoutes(
 		});
 
 		// ── Apps in conversations ──────────────────────────────────────────────
-		const appMessageRows = (
-			await searchAppMessages(db, participantPattern, pattern, MAX_PER_CATEGORY * 10)
-		)
-			.filter((row) => {
-				try {
-					const parts = JSON.parse(row.participants) as unknown;
-					return Array.isArray(parts) && parts.includes(userId);
-				} catch {
-					return false;
-				}
-			})
-			.slice(0, MAX_PER_CATEGORY);
+		const appMessageRows = appRows.filter(visible).slice(0, MAX_PER_CATEGORY);
 		const appMessageHits: AppHit[] = appMessageRows.map((row) => {
 			const page = (JSON.parse(row.payload) as { text: string }).text;
 			const title = appTitle(page) ?? "An app";

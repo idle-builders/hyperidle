@@ -101,3 +101,26 @@ describe("WsConnectionHub — pure transport", () => {
 		expect(b.messages).toHaveLength(0);
 	});
 });
+
+it("drops queued frames from an old subscription and preserves the order of new frames", async () => {
+	let release!: (allowed: boolean) => void;
+	const check = new Promise<boolean>((resolve) => {
+		release = resolve;
+	});
+	let next = Promise.resolve(true);
+	const hub = new WsConnectionHub({ canSubscribe: () => next });
+	const client = createMockClient();
+	hub.addClient(client, "viewer");
+	await hub.subscribe(client, "thread:example");
+	next = check;
+	hub.broadcast("thread:example", "old");
+	await Promise.resolve();
+	hub.unsubscribe(client, "thread:example");
+	next = Promise.resolve(true);
+	await hub.subscribe(client, "thread:example");
+	hub.broadcast("thread:example", "first");
+	hub.broadcast("thread:example", "second");
+	release(true);
+	await hub.flush();
+	expect(client.messages).toEqual(["first", "second"]);
+});

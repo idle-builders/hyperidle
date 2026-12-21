@@ -86,6 +86,7 @@ function makeCtx(db: HyperIdleDb, actor: string) {
 
 function makeDeps(_db: HyperIdleDb) {
 	return {
+		visibleThreads: async () => new Set<string>(),
 		task: {
 			transitionToInProgress: (exec: HyperIdleDb, taskId: string, now: string) =>
 				transitionTaskToInProgress(exec, taskId, now),
@@ -493,6 +494,8 @@ describe("search_sessions action", () => {
 		});
 		await sessionDb.upsertSession(db, {
 			id: "s-r",
+			threadId: THREAD_ID,
+			handoverNotes: "Private",
 			agentId: AGENT_ID,
 			taskId: TASK_ID,
 			state: "running",
@@ -500,7 +503,8 @@ describe("search_sessions action", () => {
 
 		const actions = createSessionActions(makeDeps(db));
 		const searchFn = actions.find((a) => a.declaration.name === "search_sessions");
-		expect(searchFn).toBeDefined();
+		const hidden = await searchFn!.run(makeCtx(db, OTHER_ID), { threadId: THREAD_ID });
+		expect(hidden).toMatchObject({ ok: true, data: [] });
 
 		const result = await searchFn!.run(makeCtx(db, AGENT_ID), { taskId: TASK_ID, state: "queued" });
 		expect(result.ok).toBe(true);

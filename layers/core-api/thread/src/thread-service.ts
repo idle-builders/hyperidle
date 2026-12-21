@@ -323,6 +323,7 @@ export function listLastMessagePerThread(
 export interface ThreadSearchRow {
 	readonly id: string;
 	readonly hostKind: string;
+	readonly hostId: string;
 	readonly lastActiveAt: string;
 	readonly participants: string;
 	readonly title: string | null;
@@ -344,6 +345,7 @@ export function searchConversations(
 		.select({
 			id: threads.id,
 			hostKind: threads.hostKind,
+			hostId: threads.hostId,
 			lastActiveAt: threads.lastActiveAt,
 			participants: threads.participants,
 			title: threads.title,
@@ -365,6 +367,8 @@ export function searchConversations(
 export interface AppMessageRow {
 	readonly id: string;
 	readonly threadId: string;
+	readonly hostKind: string;
+	readonly hostId: string;
 	readonly payload: string;
 	readonly createdAt: string;
 	readonly participants: string;
@@ -384,6 +388,8 @@ export function searchAppMessages(
 		.select({
 			id: messages.id,
 			threadId: messages.threadId,
+			hostKind: threads.hostKind,
+			hostId: threads.hostId,
 			payload: messages.payload,
 			createdAt: messages.createdAt,
 			participants: threads.participants,
@@ -413,6 +419,7 @@ export function searchThreadsByTitle(
 		.select({
 			id: threads.id,
 			hostKind: threads.hostKind,
+			hostId: threads.hostId,
 			lastActiveAt: threads.lastActiveAt,
 			participants: threads.participants,
 			title: threads.title,

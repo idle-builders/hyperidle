@@ -8,7 +8,12 @@
 import { appendChange, listChanges } from "@hyperidle/changes";
 import type { HyperIdleDb, User, WriteExecutor } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
-import { createDocumentActions, type DocumentActionsDeps, getDocument } from "@hyperidle/document";
+import {
+	createDocumentActions,
+	type DocumentActionsDeps,
+	getDocument,
+	listReadableDocumentIds,
+} from "@hyperidle/document";
 import type {
 	ActionResult,
 	AdjustThreadInput,
@@ -36,6 +41,7 @@ import {
 	addRunToThread,
 	createThreadActions,
 	listMessages,
+	listThreads,
 	type ThreadActionsDeps,
 } from "@hyperidle/thread";
 import {
@@ -208,6 +214,29 @@ async function retireRun(exec: WriteExecutor, id: string): Promise<boolean> {
 	return true;
 }
 
+export async function readableDocumentIds(
+	exec: WriteExecutor,
+	actor: string,
+	ids: readonly string[],
+): Promise<ReadonlySet<string>> {
+	if (!ids.length) return new Set();
+	const owned = await listUsers(exec, { ownerUserId: actor });
+	return listReadableDocumentIds(exec, ids, [actor, ...owned.map((u) => u.id)]);
+}
+
+async function visibleThreads(db: HyperIdleDb, actor: string, ids: readonly string[]) {
+	if (!ids.length) return new Set<string>();
+	const rows = await listThreads(db, { ids: [...ids], includeDeleted: false });
+	const allowed = await readableDocumentIds(
+		db,
+		actor,
+		rows.filter((r) => r.hostKind === "document").map((r) => r.hostId),
+	);
+	return new Set(
+		rows.filter((r) => r.hostKind !== "document" || allowed.has(r.hostId)).map((r) => r.id),
+	);
+}
+
 function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
@@ -216,6 +245,7 @@ function buildThreadActionsDeps(
 	settleTaskAfterVerdict: SettleTaskAfterVerdict,
 ): ThreadActionsDeps {
 	return {
+		readableDocumentIds,
 		changes: { appendChange },
 		users: {
 			getUserById: (exec, id) => findUser(exec, { id }),
@@ -255,13 +285,15 @@ function buildTaskActionsDeps(
 		openThread,
 		addRunToThread: (exec, ctx, threadId, runId) =>
 			addRunToThread(exec, ctx, threadId, runId, {
+				readableDocumentIds,
 				changes: { appendChange },
 				...(wsPush ? { wsPush } : {}),
 			}),
-		listAsksForThreads: (db, threadIds) => {
-			if (threadIds.length === 0) return Promise.resolve([]);
+		listAsksForThreads: async (db, threadIds, actor) => {
+			const visible = await visibleThreads(db, actor, threadIds);
+			if (!visible.size) return [];
 			return listMessages(db, {
-				threadIds: [...threadIds],
+				threadIds: [...visible],
 				types: ["review", "questionnaire"],
 			});
 		},
@@ -555,7 +587,15 @@ function buildUserActionsDeps(
 	return {
 		changes: {
 			appendChange,
-			listByIds: (db, ids) => listChanges(db, { ids }),
+			listByIds: async (db, ids, actor) => {
+				const rows = await listChanges(db, { ids });
+				const visible = await visibleThreads(
+					db,
+					actor,
+					rows.filter((r) => r.object === "thread").map((r) => r.objectId),
+				);
+				return rows.filter((r) => r.object !== "thread" || visible.has(r.objectId));
+			},
 		},
 		editDocument: runnerFor<EditDocumentInput, DocumentView>(documentActions, "edit_document"),
 		searchDocuments: runnerFor<SearchDocumentsInput, DocumentRow[]>(
@@ -650,6 +690,7 @@ export function buildCoreActions(bindings: {
 		},
 	}) as readonly Action[];
 	const sessionDeps: SessionActionsDeps = {
+		visibleThreads,
 		task: {
 			transitionToInProgress: (exec, taskId, now) => transitionTaskToInProgress(exec, taskId, now),
 			mergeTokens: (exec, taskId, tokensJson, now) => addTaskTokens(exec, taskId, tokensJson, now),

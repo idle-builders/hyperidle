@@ -1,7 +1,7 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { getDocument } from "@hyperidle/document";
 import { EventBus } from "@hyperidle/event-bus";
-import { findThread } from "@hyperidle/thread";
+import { findThread, listMessages } from "@hyperidle/thread";
 import { createUpgradeTokenStore, listUsers, type UpgradeTokenStore } from "@hyperidle/user";
 import type { Hono } from "hono";
 import type { UpgradeWebSocket } from "hono/ws";
@@ -75,22 +75,19 @@ export interface CoreApiBoot {
 export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApiBoot> {
 	const db = options?.db;
 
+	const authorizer = db
+		? createDbSubscribeAuthorizer(db, {
+				conversation: { getThreadById: (execDb, id) => findThread(execDb, { id }) },
+				document: {
+					getForSubscribe: async (execDb, id) => (await getDocument(execDb, id)) ?? undefined,
+				},
+				users: {
+					listOwnedBy: (execDb, ownerId) => listUsers(execDb, { ownerUserId: ownerId }),
+				},
+			})
+		: undefined;
 	const wsHub =
-		options?.wsHub instanceof WsConnectionHub
-			? options.wsHub
-			: db
-				? new WsConnectionHub(
-						createDbSubscribeAuthorizer(db, {
-							conversation: { getThreadById: (execDb, id) => findThread(execDb, { id }) },
-							document: {
-								getForSubscribe: async (execDb, id) => (await getDocument(execDb, id)) ?? undefined,
-							},
-							users: {
-								listOwnedBy: (execDb, ownerId) => listUsers(execDb, { ownerUserId: ownerId }),
-							},
-						}),
-					)
-				: new WsConnectionHub();
+		options?.wsHub instanceof WsConnectionHub ? options.wsHub : new WsConnectionHub(authorizer);
 
 	let wsRouteDispose: (() => void) | null = null;
 	const upgradeWebSocket = options?.upgradeWebSocket;
@@ -105,13 +102,22 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 		  ) => Promise<{ ok: boolean; data?: unknown; problems?: ReadonlyArray<{ code: string }> }>)
 		| undefined;
 
-	const relaySignal = db
-		? async (from: string, huddleId: string, to: string, data: unknown): Promise<boolean> => {
-				if (!(await canRelayHuddleSignal(db as HyperIdleDb, huddleId, from, to))) return false;
-				wsHub.sendToIdentity(to, JSON.stringify({ type: "signal", from, huddleId, data }));
-				return true;
-			}
-		: null;
+	const relaySignal =
+		db && authorizer
+			? async (from: string, huddleId: string, to: string, data: unknown): Promise<boolean> => {
+					if (!(await canRelayHuddleSignal(db, huddleId, from, to))) return false;
+					const [huddle] = await listMessages(db, { id: huddleId, limit: 1 });
+					if (!huddle) return false;
+					const topic = `thread:${huddle.threadId}`;
+					const [fromAllowed, toAllowed] = await Promise.all([
+						authorizer.canSubscribe(from, topic),
+						authorizer.canSubscribe(to, topic),
+					]);
+					if (!(fromAllowed && toAllowed)) return false;
+					wsHub.sendToIdentity(to, JSON.stringify({ type: "signal", from, huddleId, data }));
+					return true;
+				}
+			: null;
 
 	const onIdentityDisconnect = db
 		? (identity: string): void => {

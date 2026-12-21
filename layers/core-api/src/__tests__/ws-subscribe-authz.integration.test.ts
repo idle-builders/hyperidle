@@ -14,6 +14,7 @@ import {
 import { getDocument } from "@hyperidle/document";
 import { findThread } from "@hyperidle/thread";
 import { listUsers } from "@hyperidle/user";
+import { eq } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
 import { type WsClient, WsConnectionHub } from "../ws-connection-hub.js";
@@ -100,7 +101,7 @@ describe("WsConnectionHub — subscribe authorization", () => {
 	});
 
 	/**
-	 * `canReadThread`'s host-scoped bypass (`team`/`document`/`factory` hosts
+	 * `canReadThread`'s host-scoped bypass (`team`/`factory` hosts
 	 * admit any signed-in identity, not just listed `participants`) is
 	 * mirrored by the WS authorizer — a team-hosted thread relies on this for
 	 * every team member who never explicitly posted to it.
@@ -228,6 +229,57 @@ describe("WsConnectionHub — document subscribe authorization", () => {
 			...overrides,
 		});
 	}
+
+	test("stops delivering document and conversation updates after access is revoked", async ({
+		db,
+	}) => {
+		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));
+		await seedUser(db, "owner");
+		await seedUser(db, "viewer");
+		await db.insert(documentsTable).values(docValues({ id: "host" }));
+		await db.insert(threadsTable).values({
+			id: "doc-thread",
+			hostKind: "document",
+			hostId: "host",
+			initiatorId: "owner",
+			participants: JSON.stringify(["owner", "viewer"]),
+			lastActiveAt: now,
+			createdAt: now,
+		});
+		const client = createMockClient();
+		hub.addClient(client, "viewer");
+		expect(await hub.subscribe(client, "thread:doc-thread")).toBe("ok");
+		expect(await hub.subscribe(client, "document:host")).toBe("ok");
+		expect(await hub.subscribe(client, "documents")).toBe("ok");
+		hub.broadcast("thread:doc-thread", "thread before");
+		hub.broadcast("document:host", "document before");
+		await hub.flush();
+		expect(client.messages).toEqual(["thread before", "document before"]);
+
+		await db
+			.update(documentsTable)
+			.set({ scopeKind: "user", scopeId: "owner" })
+			.where(eq(documentsTable.id, "host"));
+		const nudge = JSON.stringify({
+			data: { object: "thread", objectId: "doc-thread", actor: "owner" },
+		});
+		for (const topic of ["conversations", "task:linked"]) {
+			expect(await hub.subscribe(client, topic)).toBe("ok");
+			hub.broadcast(topic, nudge);
+		}
+		hub.broadcast("thread:doc-thread", "thread after");
+		hub.broadcast("document:host", "document after");
+		hub.broadcast("documents", "global after");
+		await hub.flush();
+		expect(client.messages).toEqual(["thread before", "document before", "global after"]);
+		await db.update(documentsTable).set({ scopeId: "viewer" }).where(eq(documentsTable.id, "host"));
+		for (const topic of ["conversations", "task:linked"]) hub.broadcast(topic, nudge);
+		await hub.flush();
+		expect(client.messages.slice(3)).toEqual([nudge, nudge]);
+		await db.update(documentsTable).set({ scopeId: "owner" }).where(eq(documentsTable.id, "host"));
+		expect(await hub.subscribe(client, "thread:doc-thread")).toBe("forbidden");
+		expect(await hub.subscribe(client, "document:host")).toBe("forbidden");
+	});
 
 	test("an artifact (task-parented) document admits any signed-in identity", async ({ db }) => {
 		const hub = new WsConnectionHub(createDbSubscribeAuthorizer(db, REALTIME_DEPS));

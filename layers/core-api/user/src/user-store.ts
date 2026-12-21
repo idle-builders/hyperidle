@@ -84,7 +84,7 @@ function buildWhere(filter: UserFilter): SQL | undefined {
 // ===========================================================================
 
 // A correlated subquery, not a join: no GROUP BY, so rows keep the order callers already rely on.
-function selectUsersWithTeams(exec: HyperIdleDb, filter: UserFilter) {
+function selectUsersWithTeams(exec: WriteExecutor, filter: UserFilter) {
 	const teamIds = sql<
 		string[]
 	>`(SELECT COALESCE(ARRAY_AGG(${userTeams.teamId} ORDER BY ${userTeams.teamId}), '{}') FROM ${userTeams} WHERE ${userTeams.userId} = ${users.id})`;
@@ -109,7 +109,7 @@ export async function findUser(
  * Return all users matching `filter` (no LIMIT).
  * Pass no filter (or `{}`) to list every user row.
  */
-export function listUsers(exec: HyperIdleDb, filter: UserFilter = {}): Promise<UserWithTeams[]> {
+export function listUsers(exec: WriteExecutor, filter: UserFilter = {}): Promise<UserWithTeams[]> {
 	// Fast-path: an empty ids/teamIds array can never match any row.
 	if (filter.ids !== undefined && filter.ids.length === 0) return Promise.resolve([]);
 	if (filter.teamIds !== undefined && filter.teamIds.length === 0) return Promise.resolve([]);

@@ -3,6 +3,7 @@ import { createLogger } from "@hyperidle/diagnostics";
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { EventBus } from "@hyperidle/event-bus";
 import { checkAndUnblockDependents, registerTaskLiveUpdates } from "@hyperidle/task";
+import { findThread } from "@hyperidle/thread";
 import {
 	createUpgradeTokenStore,
 	registerFollowFire,
@@ -14,7 +15,12 @@ import {
 import { Hono } from "hono";
 import type { Action, ActionContext } from "./actions/action.js";
 import { createActionsRouter } from "./actions/actions-router.js";
-import { askPersonFor, buildCoreActions, runnerFor } from "./actions/compose.js";
+import {
+	askPersonFor,
+	buildCoreActions,
+	readableDocumentIds,
+	runnerFor,
+} from "./actions/compose.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { authHealth } from "./routes/health.js";
 import { createSearchRoutes } from "./routes/search.js";
@@ -226,7 +232,10 @@ function registerWorkflowServices(
 	const unsubWorkflowFire = registerWorkflowFire(db, eventBus, {
 		editTask: runners.editTaskRun,
 		searchTasks: runners.searchTasksRun,
-		searchThreads: runners.searchThreadsRun,
+		threadHost: async (exec, id) => {
+			const row = await findThread(exec, { id });
+			return row?.deletedAt === null ? { hostKind: row.hostKind, hostId: row.hostId } : undefined;
+		},
 		searchDocuments: runners.searchDocumentsRun,
 		askPerson: runners.askPerson,
 	});
@@ -338,7 +347,10 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 			}[]
 		>(actions, "search_threads");
 		// user module: search_users/open_user/edit_user under /api/actions/<name>
-		api.route("/search", createSearchRoutes(options.db, eventBus, searchDocumentsRun));
+		api.route(
+			"/search",
+			createSearchRoutes(options.db, eventBus, searchDocumentsRun, readableDocumentIds),
+		);
 		api.route("/start", createStartRoutes(options.db, eventBus, actions));
 		// Plugin management: `search_plugins`/`edit_plugin`, mounted generically by
 		// `createActionsRouter` above (`compose.ts`'s fourth action group).
