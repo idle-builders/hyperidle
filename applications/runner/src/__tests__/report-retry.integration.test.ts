@@ -1,10 +1,22 @@
 /** A session report the runner could not deliver before it stopped is delivered when it starts again. */
 
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
+import { createServer, request } from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentSessions, type HyperIdleDb, teams, users, userTeams } from "@hyperidle/db";
+import { persistPendingReport } from "@hyperidle/agent-orchestration";
+import {
+	agentSessions,
+	type HyperIdleDb,
+	tasks,
+	teams,
+	threads,
+	users,
+	userTeams,
+} from "@hyperidle/db";
 import {
 	agentRunnerKeys,
 	applyRunnerMigrations,
@@ -154,3 +166,205 @@ describe("report retry", () => {
 		}
 	}, 20_000);
 });
+
+// Forward the real runner's HTTP and WebSocket traffic, withholding the first report's
+// acknowledgement so the process can die after the commit but before dequeue.
+async function holdFirstAck(url: string) {
+	const deliveries: { reportId: string; status: number }[] = [];
+	const proxy = createServer((req, res) => {
+		const report = req.url === "/api/actions/edit_session";
+		const chunks: Buffer[] = [];
+		if (report) req.on("data", (chunk) => chunks.push(chunk));
+		const target = request(
+			url + req.url,
+			{ method: req.method, headers: req.headers },
+			(upstream) => {
+				if (report) {
+					deliveries.push({
+						reportId: JSON.parse(Buffer.concat(chunks).toString()).reportId,
+						status: upstream.statusCode ?? 0,
+					});
+					if (deliveries.length === 1) {
+						upstream.resume();
+						return;
+					}
+				}
+				upstream.on("error", () => res.destroy());
+				res.writeHead(upstream.statusCode ?? 502, upstream.headers);
+				upstream.pipe(res);
+			},
+		);
+		req.on("error", () => target.destroy());
+		target.on("error", () => res.destroy());
+		req.pipe(target);
+	});
+	proxy.on("upgrade", (req, socket, head) => {
+		const target = request(url + req.url, { headers: req.headers });
+		const onPreUpgradeError = () => target.destroy();
+		socket.on("error", onPreUpgradeError);
+		target.on("error", () => socket.destroy());
+		target.on("upgrade", (reply, peer, rest) => {
+			socket.off("error", onPreUpgradeError);
+			peer.on("error", () => socket.destroy());
+			socket.on("error", () => peer.destroy());
+			socket.write(
+				[
+					"HTTP/1.1 101 Switching Protocols",
+					...Object.entries(reply.headers).map(([k, v]) => `${k}: ${v}`),
+					"",
+					"",
+				].join("\r\n"),
+			);
+			socket.write(rest);
+			peer.write(head);
+			socket.pipe(peer).pipe(socket);
+		});
+		target.end();
+	});
+	proxy.listen(0, "127.0.0.1");
+	await once(proxy, "listening");
+	const address = proxy.address();
+	if (!address || typeof address === "string") throw Error("missing proxy port");
+	return { proxy, deliveries, url: `http://127.0.0.1:${address.port}` };
+}
+
+async function sendAndStop(
+	url: string,
+	deliveries: readonly { reportId: string; status: number }[],
+	signal: "SIGKILL" | "SIGTERM",
+) {
+	const child = spawn(
+		process.execPath,
+		["--import", "tsx", fileURLToPath(new URL("../runner-entry.ts", import.meta.url))],
+		{
+			env: {
+				HOME: tempDataDir,
+				PATH: process.env.PATH,
+				HYPERIDLE_SERVER_URL: url,
+				HYPERIDLE_API_KEY: PERSON_KEY,
+				HYPERIDLE_DATA_DIR: tempDataDir,
+				HYPERIDLE_SPACES_DIR: tempSpacesDir,
+			},
+			stdio: ["ignore", "pipe", "inherit"],
+		},
+	);
+	// Standalone signal handlers are installed only after startup drains the retry queue.
+	let output = "";
+	child.stdout.on("data", (chunk) => {
+		output += chunk;
+	});
+	const exited = once(child, "exit");
+	const stopped = () => child.exitCode !== null || child.signalCode !== null;
+	try {
+		await waitFor(
+			"committed report",
+			async () => {
+				if (stopped()) throw Error("runner exited before sending report");
+				return signal === "SIGKILL"
+					? deliveries.length === 1
+					: deliveries.length === 2 && output.includes("runner started");
+			},
+			25000,
+		);
+		child.kill(signal);
+		await waitFor("runner exit", async () => stopped());
+		expect(await exited).toEqual(signal === "SIGKILL" ? [null, "SIGKILL"] : [0, null]);
+	} finally {
+		if (!stopped()) child.kill("SIGKILL");
+		await exited;
+	}
+}
+
+test("SIGKILL after the server commits replays the same report and charges the task once", async () => {
+	const sessionId = "kill-session",
+		taskId = "kill-task",
+		threadId = "kill-thread";
+	const now = new Date().toISOString();
+	const dir = path.join(tempDataDir, "runner-pg");
+	await applyRunnerMigrations(dir, RUNNER_MIGRATIONS_FOLDER);
+	const local = await createPgliteRunnerDb(dir);
+	let reportId: string;
+
+	try {
+		await local.db.insert(agentRunnerKeys).values({
+			agentId: AGENT,
+			agentKey: AGENT_KEY,
+			movedAway: 0,
+			createdAt: now,
+			updatedAt: now,
+		});
+		await persistPendingReport(
+			local.db,
+			sessionId,
+			AGENT,
+			JSON.stringify({
+				state: "queued",
+				taskId,
+				threadId,
+				tokensJson: JSON.stringify({ input: 17 }),
+			}),
+		);
+		const [report] = await local.db.select().from(pendingSessionReports);
+		if (!report) throw Error("report not enqueued");
+		reportId = report.reportId;
+	} finally {
+		await local.close();
+	}
+
+	const core = await makeCorePgDb(tempDataDir);
+	const db = core.db;
+	try {
+		await seedPeople(db);
+		await giveUserKey(db, AGENT, AGENT_KEY);
+		await db.insert(threads).values({
+			id: threadId,
+			hostKind: "team",
+			hostId: TEAM,
+			initiatorId: PERSON,
+			participants: JSON.stringify([PERSON, AGENT]),
+			createdAt: now,
+			lastActiveAt: now,
+		});
+		await db.insert(tasks).values({
+			id: taskId,
+			teamId: TEAM,
+			title: "One charge",
+			threadId,
+			ownerAgentId: AGENT,
+			state: "accepted",
+			createdAt: now,
+			updatedAt: now,
+		});
+		const server = await startTestServer(db);
+		try {
+			const { proxy, deliveries, url } = await holdFirstAck(server.url);
+			try {
+				const taskTokens = async () => {
+					const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+					return JSON.parse(task?.tokensActualJson ?? "null");
+				};
+				await sendAndStop(url, deliveries, "SIGKILL");
+				expect(await taskTokens()).toEqual({ input: 17 });
+				await sendAndStop(url, deliveries, "SIGTERM");
+				expect(await taskTokens()).toEqual({ input: 17 });
+				expect(deliveries).toEqual([
+					{ reportId, status: 200 },
+					{ reportId, status: 200 },
+				]);
+				const reopened = await createPgliteRunnerDb(dir);
+				try {
+					expect(await reopened.db.select().from(pendingSessionReports)).toEqual([]);
+				} finally {
+					await reopened.close();
+				}
+			} finally {
+				proxy.close();
+				proxy.closeAllConnections();
+			}
+		} finally {
+			await server.dispose();
+		}
+	} finally {
+		await core.close();
+	}
+}, 90000);
