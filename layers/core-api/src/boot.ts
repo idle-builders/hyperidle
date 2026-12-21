@@ -1,17 +1,17 @@
 import type { HyperIdleDb } from "@hyperidle/db";
+import { createLogger } from "@hyperidle/diagnostics";
 import { getDocument } from "@hyperidle/document";
 import { EventBus } from "@hyperidle/event-bus";
-import { findThread } from "@hyperidle/thread";
+import {
+	canRelayHuddleSignal,
+	endLiveHuddles,
+	findLiveHuddlesForPerson,
+	findThread,
+} from "@hyperidle/thread";
 import { createUpgradeTokenStore, listUsers, type UpgradeTokenStore } from "@hyperidle/user";
 import type { Hono } from "hono";
 import type { UpgradeWebSocket } from "hono/ws";
-import type { ActionContext } from "./actions/action.js";
-import { createJoinRoutes, type SignIn } from "./routes/join.js";
-
-export type { SignIn };
-
-import { createLogger } from "@hyperidle/diagnostics";
-import { canRelayHuddleSignal, endLiveHuddles, findLiveHuddlesForPerson } from "@hyperidle/thread";
+import type { Action, ActionContext } from "./actions/action.js";
 import { type ApiMiddlewareStack, createApiMiddlewareStack } from "./api-middleware-stack.js";
 import {
 	type AppOptions,
@@ -35,7 +35,7 @@ export interface CoreApiBootOptions extends AppOptions {
 	 */
 	readonly upgradeWebSocket?: UpgradeWebSocket;
 	/** Where people sign in to join a shared backend. Without it nobody can join. */
-	readonly signIn?: SignIn;
+	readonly joinRoutes?: (db: HyperIdleDb, events: EventBus, actions: readonly Action[]) => Hono;
 }
 
 export interface CoreApiBoot {
@@ -210,10 +210,10 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 		registerPreAuthRoutes: (apiRouter) => {
 			registerCoreApiPreAuthRoutes(apiRouter, layerOptions, tokenStore);
 			// Before auth: a joiner has no key yet, only the sign-in's ID token.
-			if (db && rawActions && options?.signIn)
+			if (db && rawActions && options?.joinRoutes)
 				apiRouter.route(
 					"/join",
-					createJoinRoutes(db as HyperIdleDb, callActionEventBus, rawActions, options.signIn),
+					options.joinRoutes(db as HyperIdleDb, callActionEventBus, rawActions),
 				);
 		},
 		middleware: createApiMiddlewareStack({
