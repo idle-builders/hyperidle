@@ -1072,31 +1072,43 @@ describe("CliHarnessAdapter — stdin delivery (json-stream)", () => {
 		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps stdin open past a result while the run waits on an answer, then closes it", async () => {
-		const spawnSpy = vi.fn();
-		const fakeChild = makeFakeChildWithStdin();
-		spawnSpy.mockReturnValue(fakeChild.proc);
-		const adapter = new CliHarnessAdapter(
-			makeConfig({ stdinDelivery: "json-stream", eventDialect: "claude-stream-json" }),
-			{ spawnFn: spawnSpy, killFn: vi.fn() },
-		);
-		let waiting = true;
-		const handle = await adapter.startSession(makeSessionConfig({ holdOpen: () => waiting }));
-		const events = adapter.streamEvents(handle)[Symbol.asyncIterator]();
-		const result = JSON.stringify({ type: "result", subtype: "success", result: "asked" });
+	it.each(["start", "resume"])(
+		"%s keeps stdin open until the answer is processed",
+		async (method) => {
+			const spawnSpy = vi.fn();
+			const fakeChild = makeFakeChildWithStdin();
+			spawnSpy.mockReturnValue(fakeChild.proc);
+			const adapter = new CliHarnessAdapter(
+				makeConfig({
+					binary: method === "resume" ? "claude" : "fake-tool",
+					stdinDelivery: "json-stream",
+					eventDialect: "claude-stream-json",
+				}),
+				{ spawnFn: spawnSpy, killFn: vi.fn() },
+			);
+			let waiting = true;
+			const config = makeSessionConfig({ holdOpen: () => waiting });
+			const handle =
+				method === "start"
+					? await adapter.startSession(config)
+					: await adapter.resumeSession("native-id", "first answer", config);
+			const events = adapter.streamEvents(handle)[Symbol.asyncIterator]();
+			const result = JSON.stringify({ type: "result", subtype: "success", result: "asked" });
 
-		fakeChild.emitStdout(result);
-		await events.next();
-		expect(fakeChild.stdinEndSpy).not.toHaveBeenCalled();
-		expect(await adapter.deliver!(handle, "approved")).toBe("delivered");
+			fakeChild.emitStdout(result);
+			await events.next();
+			expect(fakeChild.stdinEndSpy).not.toHaveBeenCalled();
+			expect(await adapter.deliver!(handle, "approved")).toBe("delivered");
 
-		waiting = false;
-		fakeChild.emitStdout(result);
-		await events.next();
-		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
-	});
+			waiting = false;
+			fakeChild.emitStdout(result);
+			await events.next();
+			expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
+			fakeChild.emitExit(0, null);
+		},
+	);
 
-	it("keeps a resumed Claude process open for another answer", async () => {
+	it("keeps a resumed Claude process open for another answer and closes stdin on exit", async () => {
 		const spawnSpy = vi.fn();
 		const fakeChild = makeFakeChildWithStdin();
 		spawnSpy.mockReturnValue(fakeChild.proc);
@@ -1108,26 +1120,39 @@ describe("CliHarnessAdapter — stdin delivery (json-stream)", () => {
 			}),
 			{ spawnFn: spawnSpy, killFn: vi.fn() },
 		);
-		let waiting = true;
 		const handle = await adapter.resumeSession("native-id", "first answer", {
 			sandboxPath: "/workspace/test-123",
 			modelTier: "workhorse",
-			holdOpen: () => waiting,
+			holdOpen: () => true,
 		});
 		expect(spawnSpy.mock.calls[0]?.[1]).toContain("stream-json");
 		expect(fakeChild.stdinWriteSpy).toHaveBeenCalledWith(expect.stringContaining("first answer"));
 		const events = adapter.streamEvents(handle)[Symbol.asyncIterator]();
-		const result = JSON.stringify({ type: "result", subtype: "success", result: "asked" });
+		const result = JSON.stringify({
+			type: "result",
+			subtype: "success",
+			result: "asked",
+			usage: { input_tokens: 10, output_tokens: 49 },
+		});
 
 		fakeChild.emitStdout(result);
-		await events.next();
+		expect((await events.next()).value).toMatchObject({ type: "completion", text: "asked" });
 		expect(fakeChild.stdinEndSpy).not.toHaveBeenCalled();
 		expect(await adapter.deliver!(handle, "approved")).toBe("delivered");
 
-		waiting = false;
-		fakeChild.emitStdout(result);
-		await events.next();
+		fakeChild.emitStderr("child warning");
+		expect((await events.next()).value).toMatchObject({ type: "error", message: "child warning" });
+		fakeChild.emitExit(0, null);
+		expect((await events.next()).value).toMatchObject({
+			type: "token_usage",
+			inputTokens: 10,
+			outputTokens: 49,
+		});
 		expect(fakeChild.stdinEndSpy).toHaveBeenCalledTimes(1);
+		expect(await adapter.deliver!(handle, "late answer")).toBe("unsupported");
+		const stopped = await adapter.stopSession(handle);
+		expect(stopped.tokenUsage.byTier.workhorse).toMatchObject({ prompt: 10, completion: 49 });
+		expect(adapter.getNativeSessionId(handle)).toBe("native-id");
 	});
 
 	it("deliver() does not leak EPIPE as uncaught exception when child stdin is closed", async () => {

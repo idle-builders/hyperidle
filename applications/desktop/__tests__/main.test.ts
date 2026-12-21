@@ -102,7 +102,8 @@ vi.mock("electron", () => ({
 	},
 }));
 
-vi.mock("../src/boot-server.js", () => ({
+vi.mock("../src/boot-server.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../src/boot-server.js")>()),
 	startServer: vi.fn(() => ({
 		httpServer: { address: () => ({ port: 3456 }), close: vi.fn() },
 		dispose: vi.fn(),
@@ -160,14 +161,14 @@ vi.mock("../src/client-config.js", () => ({
 	},
 }));
 
-import { app, utilityProcess } from "electron";
+import { app, BrowserWindow, utilityProcess } from "electron";
+import { waitForRemoteHealth } from "../src/boot-server.js";
 import { loadClientConfig } from "../src/client-config.js";
 // ---------------------------------------------------------------------------
 // Import functions under test
 // ---------------------------------------------------------------------------
 import {
 	checkSingleInstanceLock,
-	getBeforeQuitHandler,
 	makeLocalBeforeQuitHandler,
 	makeReopenWindowHandler,
 	nameTheApp,
@@ -175,7 +176,6 @@ import {
 	resolveDataDir,
 	shouldRegisterLoginItem,
 	startApp,
-	waitForRemoteHealth,
 } from "../src/main.js";
 import { readPersonKey } from "../src/safe-credentials.js";
 import { resolveShellPath } from "../src/shell-path.js";
@@ -218,6 +218,9 @@ describe("desktop startup", () => {
 		try {
 			await startApp();
 
+			const window = vi.mocked(BrowserWindow).mock.results[0]?.value as BrowserWindow;
+			expect(window.loadFile).toHaveBeenCalledWith(expect.stringMatching(/splash\.html$/));
+			expect(window.loadURL).toHaveBeenCalledWith(config.serverUrl);
 			expect(resolveShellPath).toHaveBeenCalledOnce();
 			expect(utilityProcess.fork).toHaveBeenCalledExactlyOnceWith(
 				expect.any(String),
@@ -330,74 +333,6 @@ describe("checkSingleInstanceLock", () => {
 	});
 });
 
-describe("getBeforeQuitHandler", () => {
-	it("calls dispose on the server handle when invoked", () => {
-		const mockDispose = vi.fn();
-		const mockDetach = vi.fn();
-		const mockHandle = {
-			httpServer: { address: (): { port: number } => ({ port: 3456 }), close: vi.fn() },
-			dispose: mockDispose,
-		};
-		const mockRotator = {
-			logPath: "/tmp/server.log",
-			attach: vi.fn(),
-			detach: mockDetach,
-			writeSync: vi.fn(),
-		};
-
-		const handler = getBeforeQuitHandler(mockHandle, mockRotator);
-		handler();
-
-		expect(mockDispose).toHaveBeenCalledOnce();
-	});
-
-	it("calls detach on the log rotator when invoked", () => {
-		const mockDispose = vi.fn();
-		const mockDetach = vi.fn();
-		const mockHandle = {
-			httpServer: { address: (): { port: number } => ({ port: 3456 }), close: vi.fn() },
-			dispose: mockDispose,
-		};
-		const mockRotator = {
-			logPath: "/tmp/server.log",
-			attach: vi.fn(),
-			detach: mockDetach,
-			writeSync: vi.fn(),
-		};
-
-		const handler = getBeforeQuitHandler(mockHandle, mockRotator);
-		handler();
-
-		expect(mockDetach).toHaveBeenCalledOnce();
-	});
-
-	it("handles null server handle gracefully without throwing", () => {
-		const mockDetach = vi.fn();
-		const mockRotator = {
-			logPath: "/tmp/server.log",
-			attach: vi.fn(),
-			detach: mockDetach,
-			writeSync: vi.fn(),
-		};
-
-		const handler = getBeforeQuitHandler(null, mockRotator);
-		expect(() => handler()).not.toThrow();
-		expect(mockDetach).toHaveBeenCalled();
-	});
-
-	it("handles null log rotator gracefully without throwing", () => {
-		const mockDispose = vi.fn();
-		const mockHandle = {
-			httpServer: { address: (): { port: number } => ({ port: 3456 }), close: vi.fn() },
-			dispose: mockDispose,
-		};
-
-		const handler = getBeforeQuitHandler(mockHandle, null);
-		expect(() => handler()).not.toThrow();
-		expect(mockDispose).toHaveBeenCalled();
-	});
-});
-
 describe("waitForRemoteHealth", () => {
 	it("resolves when the remote server responds 200", async () => {
 		// Use a real HTTP server to verify
@@ -418,6 +353,19 @@ describe("waitForRemoteHealth", () => {
 			"Remote health check failed",
 		);
 		vi.unstubAllGlobals();
+	});
+
+	it("reports a version mismatch without waiting for another poll", async () => {
+		const mockFetch = vi.fn().mockResolvedValue(Response.json({ version: "2.0.0" }));
+		vi.stubGlobal("fetch", mockFetch);
+		try {
+			await expect(waitForRemoteHealth("http://remote-server:3001", 5000, "1.0.0")).rejects.toThrow(
+				"Please update HyperIdle to work with this server.",
+			);
+			expect(mockFetch).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("strips trailing slash from serverUrl before appending /api/health", async () => {

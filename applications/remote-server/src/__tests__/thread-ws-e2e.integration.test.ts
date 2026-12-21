@@ -18,10 +18,19 @@
  *
  */
 
-import { type HyperIdleDb, teams, threads, users, userTeams } from "@hyperidle/db";
+import {
+	documents,
+	type HyperIdleDb,
+	messages,
+	teams,
+	threads,
+	users,
+	userTeams,
+} from "@hyperidle/db";
 import { describe, expect, test } from "@hyperidle/db/test-fixtures";
 import { afterEach, vi } from "vitest";
 import { createServer, type ServerHandle } from "../create-server.js";
+import { connect, waitForFrame, waitForOpen } from "./_helpers.js";
 
 const FOUNDER_ID = "e2e-founder";
 
@@ -61,54 +70,6 @@ async function callAction(
 
 function wsTokenFor(handle: Booted, actorId: string): string {
 	return handle.server.mintWsTokenFor(actorId);
-}
-
-function connect(handle: Booted, token: string): WebSocket {
-	return new WebSocket(`ws://127.0.0.1:${handle.port}/api/ws?token=${encodeURIComponent(token)}`);
-}
-
-function waitForOpen(ws: WebSocket): Promise<void> {
-	return new Promise((resolve, reject) => {
-		ws.addEventListener("open", () => resolve(), { once: true });
-		ws.addEventListener(
-			"error",
-			(evt) => {
-				const e = evt as ErrorEvent;
-				const underlying = e.error instanceof Error ? e.error.message : String(e.error ?? "");
-				const detail = underlying ? ` (${underlying})` : "";
-				reject(new Error(`ws error: ${e.message ?? "unknown"}${detail}`));
-			},
-			{ once: true },
-		);
-	});
-}
-
-function waitForFrame(
-	ws: WebSocket,
-	predicate: (msg: Record<string, unknown>) => boolean,
-	timeoutMs = 5000,
-): Promise<Record<string, unknown>> {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			ws.removeEventListener("message", onMessage);
-			reject(new Error("timed out waiting for the expected websocket frame"));
-		}, timeoutMs);
-		function onMessage(evt: MessageEvent): void {
-			if (typeof evt.data !== "string") return;
-			let msg: Record<string, unknown>;
-			try {
-				msg = JSON.parse(evt.data);
-			} catch {
-				return;
-			}
-			if (predicate(msg)) {
-				clearTimeout(timer);
-				ws.removeEventListener("message", onMessage);
-				resolve(msg);
-			}
-		}
-		ws.addEventListener("message", onMessage);
-	});
 }
 
 async function seedTeam(db: HyperIdleDb, teamId: string): Promise<void> {
@@ -221,6 +182,93 @@ describe("thread websocket nudge — real server, real socket, both doors", () =
 				expect(JSON.stringify(conversationsData.after)).not.toContain("secret e2e http-door text");
 			} finally {
 				ws.close();
+			}
+		} finally {
+			await handle.server.dispose();
+		}
+	}, 30_000);
+
+	test("huddle signals stop reaching a participant who loses access to the host document", async ({
+		db,
+	}) => {
+		const handle = await boot(db);
+		const other = "e2e-huddle-peer";
+		const now = new Date().toISOString();
+		try {
+			await seedTeam(db, "huddle-team");
+			await seedHuman(db, FOUNDER_ID, "huddle-team");
+			await seedHuman(db, other, "huddle-team");
+			await db.insert(documents).values({
+				id: "huddle-doc",
+				title: "Huddle",
+				body: "",
+				format: "markdown",
+				status: "active",
+				updatedBy: FOUNDER_ID,
+				createdAt: now,
+				updatedAt: now,
+			});
+			await seedThread(db, "huddle-thread", {
+				hostKind: "document",
+				hostId: "huddle-doc",
+				initiatorId: FOUNDER_ID,
+				members: [FOUNDER_ID, other],
+			});
+			await db.insert(messages).values({
+				id: "huddle",
+				threadId: "huddle-thread",
+				senderId: FOUNDER_ID,
+				type: "huddle",
+				clientKey: "huddle",
+				createdAt: now,
+				payload: JSON.stringify({
+					startedAt: now,
+					endedAt: null,
+					people: [FOUNDER_ID, other].map((id) => ({ id, joinedAt: now, leftAt: null })),
+				}),
+			});
+			const owner = connect(handle, wsTokenFor(handle, FOUNDER_ID));
+			const peer = connect(handle, wsTokenFor(handle, other));
+			try {
+				await Promise.all([waitForOpen(owner), waitForOpen(peer)]);
+				const signal = JSON.stringify({
+					type: "signal",
+					huddleId: "huddle",
+					to: other,
+					data: "offer",
+				});
+				const delivered = waitForFrame(peer, (msg) => msg.type === "signal");
+				owner.send(signal);
+				expect((await delivered).data).toBe("offer");
+
+				const ack = waitForFrame(
+					peer,
+					(m) => m.type === "subscribed" && m.topic === "conversations",
+				);
+				peer.send(JSON.stringify({ type: "subscribe", topic: "conversations" }));
+				await ack;
+				const activity = waitForFrame(
+					peer,
+					(m) => m.topic === "conversations" && m.kind === "thread.message",
+				);
+				expect(
+					(
+						await handle.server.callActionAs(
+							"send_message",
+							{ threadId: "huddle-thread", text: "Private detail" },
+							FOUNDER_ID,
+						)
+					).ok,
+				).toBe(true);
+				expect(JSON.stringify(await activity)).not.toContain("Private detail");
+				const edit = { id: "huddle-doc", scopeKind: "user" };
+				expect((await handle.server.callActionAs("edit_document", edit, FOUNDER_ID)).ok).toBe(true);
+				const denied = waitForFrame(owner, (msg) => msg.type === "signal_denied");
+				owner.send(signal);
+				expect((await denied).huddleId).toBe("huddle");
+			} finally {
+				owner.close();
+				peer.close();
 			}
 		} finally {
 			await handle.server.dispose();

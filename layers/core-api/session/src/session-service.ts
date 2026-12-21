@@ -6,11 +6,12 @@
 import type { WriteExecutor } from "@hyperidle/db";
 import { agentSessions } from "@hyperidle/db";
 import type {
+	SearchSessionsInput,
 	ServerSession,
 	ServerSessionOutcome,
 	ServerSessionState,
 } from "@hyperidle/domain-model";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 
 export type SessionRow = typeof agentSessions.$inferSelect;
 
@@ -120,20 +121,14 @@ export async function upsertSession(
 
 export async function searchSessions(
 	exec: WriteExecutor,
-	filter: {
-		readonly taskId?: string;
-		readonly threadId?: string;
-		readonly agentId?: string;
-		readonly state?: string;
-		readonly withHandoverNotes?: boolean;
-		readonly limit?: number;
-	},
+	filter: SearchSessionsInput,
+	offset = 0,
 ): Promise<ServerSession[]> {
 	const conds = [];
-	if (filter.taskId) conds.push(eq(agentSessions.taskId, filter.taskId));
-	if (filter.threadId) conds.push(eq(agentSessions.threadId, filter.threadId));
-	if (filter.agentId) conds.push(eq(agentSessions.agentId, filter.agentId));
-	if (filter.state) conds.push(eq(agentSessions.state, filter.state));
+	if (filter.taskId !== undefined) conds.push(eq(agentSessions.taskId, filter.taskId));
+	if (filter.threadId !== undefined) conds.push(eq(agentSessions.threadId, filter.threadId));
+	if (filter.agentId !== undefined) conds.push(eq(agentSessions.agentId, filter.agentId));
+	if (filter.state !== undefined) conds.push(eq(agentSessions.state, filter.state));
 	if (filter.withHandoverNotes)
 		conds.push(
 			eq(agentSessions.state, "ended"),
@@ -141,12 +136,14 @@ export async function searchSessions(
 			isNotNull(agentSessions.handoverNotes),
 		);
 
+	const timestamp = filter.withHandoverNotes ? agentSessions.endedAt : agentSessions.queuedAt;
 	const rows = await exec
 		.select()
 		.from(agentSessions)
 		.where(conds.length > 0 ? and(...conds) : undefined)
-		.orderBy(desc(filter.withHandoverNotes ? agentSessions.endedAt : agentSessions.queuedAt))
-		.limit(filter.limit ?? 50);
+		.orderBy(sql`${timestamp} DESC NULLS LAST`, desc(agentSessions.id))
+		.limit(filter.limit ?? 50)
+		.offset(offset);
 
 	return rows.map(toServerSession);
 }

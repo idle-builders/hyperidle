@@ -15,7 +15,7 @@ export type { EnforcementEntry, EnforcementRegistry } from "./enforcement-regist
 export type { HarnessProbeDeps } from "./harness-discovery.js";
 export { probeLoginForHarness } from "./harness-discovery.js";
 export { normalizeHarnessEvent, preMapClaudeEvent } from "./harness-event-normalization.js";
-export type { McpToolBridge } from "./mcp-tool-bridge.js";
+export type { McpToolBridge } from "./mcp/index.js";
 export {
 	type ProvisionOptions,
 	provisionHarnessEnvironment,

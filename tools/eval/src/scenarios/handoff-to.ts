@@ -7,7 +7,7 @@
  * and the `send_message` escalation path.
  */
 
-import { messages } from "@hyperidle/db";
+import { messages, tasks, users } from "@hyperidle/db";
 import { sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
 import { judgeLlmQuality, judgeSessionCompleted } from "../judges.js";
@@ -17,11 +17,48 @@ import type {
 	DimensionScore,
 	EvalScenario,
 	JudgeContext,
+	RubricDimension,
 	ScenarioSeedResult,
 	SeedContext,
 	TriggerContext,
 	TriggerResult,
 } from "../types.js";
+
+const handoffCalled: RubricDimension = {
+	id: "handoff_called",
+	label: "Task Ownership Transferred",
+	judge: async (ctx) => {
+		const [session] = await ctx.runnerDb
+			.select({ outcome: sessions.outcome })
+			.from(sessions)
+			.where(eq(sessions.id, ctx.triggerResult.sessionId))
+			.limit(1);
+		if (!session || session.outcome === null) {
+			return { score: 0, note: "Session has no recorded outcome" };
+		}
+
+		const [task] = await ctx.db
+			.select({ ownerAgentId: tasks.ownerAgentId, ownerKind: users.kind })
+			.from(tasks)
+			.leftJoin(users, eq(tasks.ownerAgentId, users.id))
+			.where(eq(tasks.id, ctx.seedResult.taskId))
+			.limit(1);
+		const expectedOwnerId =
+			"secondAgentId" in ctx.seedResult && typeof ctx.seedResult.secondAgentId === "string"
+				? ctx.seedResult.secondAgentId
+				: null;
+		if (
+			!task ||
+			task.ownerAgentId === null ||
+			task.ownerAgentId === ctx.seedResult.agentId ||
+			task.ownerKind !== "ai" ||
+			(expectedOwnerId !== null && task.ownerAgentId !== expectedOwnerId)
+		) {
+			return { score: 0, note: "Task ownership was not transferred to another agent" };
+		}
+		return { score: 1 };
+	},
+};
 
 // ---------------------------------------------------------------------------
 // ht-to-agent-builder-devops
@@ -81,22 +118,7 @@ Use edit_task with:
 	rubric: {
 		dimensions: [
 			judgeSessionCompleted(),
-			{
-				id: "handoff_called",
-				label: "Handoff Called (Session Ended)",
-				judge: async (ctx: JudgeContext): Promise<DimensionScore> => {
-					const [session] = await ctx.runnerDb
-						.select({ outcome: sessions.outcome, endedAt: sessions.endedAt })
-						.from(sessions)
-						.where(eq(sessions.id, ctx.triggerResult.sessionId))
-						.limit(1);
-					const ended = session?.outcome !== null;
-					return {
-						score: ended ? 1.0 : 0.0,
-						note: ended ? undefined : "Session not ended (handoff may not have been called)",
-					};
-				},
-			},
+			handoffCalled,
 			{
 				id: "status_correct",
 				label: "Handoff Status Correct (in_progress)",
@@ -187,24 +209,7 @@ Hand off to the team product manager for stakeholder communication using edit_ta
 	rubric: {
 		dimensions: [
 			judgeSessionCompleted(),
-			{
-				id: "handoff_called",
-				label: "Handoff Called",
-				judge: async (ctx: JudgeContext): Promise<DimensionScore> => {
-					const [session] = await ctx.runnerDb
-						.select({ outcome: sessions.outcome })
-						.from(sessions)
-						.where(eq(sessions.id, ctx.triggerResult.sessionId))
-						.limit(1);
-					return {
-						score: session?.outcome === "completed" ? 1.0 : 0.0,
-						note:
-							session?.outcome !== "completed"
-								? `Session outcome: ${session?.outcome ?? "null"}`
-								: undefined,
-					};
-				},
-			},
+			handoffCalled,
 			judgeLlmQuality({
 				id: "context_quality",
 				label: "Handoff Includes Analysis Context",
@@ -387,24 +392,7 @@ Use edit_task with:
 	rubric: {
 		dimensions: [
 			judgeSessionCompleted(),
-			{
-				id: "handoff_called",
-				label: "Handoff Called",
-				judge: async (ctx: JudgeContext): Promise<DimensionScore> => {
-					const [session] = await ctx.runnerDb
-						.select({ outcome: sessions.outcome })
-						.from(sessions)
-						.where(eq(sessions.id, ctx.triggerResult.sessionId))
-						.limit(1);
-					return {
-						score: session?.outcome === "completed" ? 1.0 : 0.0,
-						note:
-							session?.outcome !== "completed"
-								? `Session outcome: ${session?.outcome ?? "null"}`
-								: undefined,
-					};
-				},
-			},
+			handoffCalled,
 			judgeLlmQuality({
 				id: "remaining_work_present",
 				label: "Remaining Work Specified",
@@ -496,22 +484,7 @@ Hand off using edit_task:
 	rubric: {
 		dimensions: [
 			judgeSessionCompleted(),
-			{
-				id: "handoff_called",
-				label: "Handoff Called (Session Ended)",
-				judge: async (ctx: JudgeContext): Promise<DimensionScore> => {
-					const [session] = await ctx.runnerDb
-						.select({ outcome: sessions.outcome, endedAt: sessions.endedAt })
-						.from(sessions)
-						.where(eq(sessions.id, ctx.triggerResult.sessionId))
-						.limit(1);
-					const ended = session?.outcome !== null;
-					return {
-						score: ended ? 1.0 : 0.0,
-						note: ended ? undefined : "Session not ended (handoff may not have been called)",
-					};
-				},
-			},
+			handoffCalled,
 			judgeLlmQuality({
 				id: "context_quality",
 				label: "Handoff Includes Design Context for Builder",
@@ -592,22 +565,7 @@ Hand off to the builder using edit_task:
 	rubric: {
 		dimensions: [
 			judgeSessionCompleted(),
-			{
-				id: "handoff_called",
-				label: "Handoff Called (Session Ended)",
-				judge: async (ctx: JudgeContext): Promise<DimensionScore> => {
-					const [session] = await ctx.runnerDb
-						.select({ outcome: sessions.outcome })
-						.from(sessions)
-						.where(eq(sessions.id, ctx.triggerResult.sessionId))
-						.limit(1);
-					const ended = session?.outcome !== null;
-					return {
-						score: ended ? 1.0 : 0.0,
-						note: ended ? undefined : "Session not ended (handoff may not have been called)",
-					};
-				},
-			},
+			handoffCalled,
 			{
 				id: "status_correct",
 				label: "Handoff Status Indicates Blocked (ops cannot fix code)",

@@ -164,8 +164,8 @@ function buildArgs(config: SpawnConfig): string[] {
 		cArgs.push("-c", 'mcp_servers.hyperidle.default_tools_approval_mode="approve"');
 	}
 
-	// Trust -c flag for sandbox path
-	cArgs.push("-c", `projects."${escapeTomlString(config.sandboxPath)}".trust_level="trusted"`);
+	// Codex splits -c keys on dots, even inside quotes. Keep the path in the TOML value.
+	cArgs.push("-c", `projects={"${escapeTomlString(config.sandboxPath)}"={trust_level="trusted"}}`);
 
 	// Additional -c args from connection provisioning (held connection MCP servers)
 	for (const arg of config.cliConfigArgs ?? []) {

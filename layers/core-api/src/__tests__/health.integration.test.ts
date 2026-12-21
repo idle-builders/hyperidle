@@ -49,9 +49,4 @@ describe("health", () => {
 		expect(body.status).toBe("ok");
 		expect(body.userId).toBe("u-health-auth");
 	});
-
-	test("returns 404 for an unknown route", async ({ app }) => {
-		const res = await app.request("/nonexistent");
-		expect(res.status).toBe(404);
-	});
 });

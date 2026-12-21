@@ -1,4 +1,10 @@
-import type { ServerSession, Task, TaskNode, TaskView } from "@hyperidle/domain-model";
+import {
+	parseTaskDependencies,
+	type ServerSession,
+	type Task,
+	type TaskNode,
+	type TaskView,
+} from "@hyperidle/domain-model";
 import { NEED_WORDS, PAUSE_WORDS } from "./sidebar-lists";
 
 /**
@@ -61,10 +67,9 @@ export function runningTaskIds(
 }
 
 /** The parts this one waits for. */
-export function waitsFor(t: Task): string[] {
-	if (!t.dependencies) return [];
-	const ids: unknown = JSON.parse(t.dependencies);
-	return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+export function waitsFor(t: Task): readonly string[] {
+	const parsed = parseTaskDependencies(t.dependencies);
+	return parsed.ok ? parsed.ids : [];
 }
 
 const NUMBER_WORDS = [

@@ -47,7 +47,7 @@ The server reports its version in the `version` field of `GET /api/health`. The 
 
 ## Artifacts (this repo)
 
-- `Dockerfile.deploy` — the server image (web SPA built in, server via tsx, non-root, read-only-rootfs safe), published per commit on `main`.
+- `Dockerfile.deploy` — the server image (web SPA built separately, server and migrations via tsx with server-only production dependencies, non-root, read-only-rootfs safe), published per commit on `main`.
 - `deploy/chart/` — Helm chart (deployment + service + ingress, migrate init-container). It requires `image.tag`; everything that names one deployment comes from that deployment's values.
 
 ## Reference

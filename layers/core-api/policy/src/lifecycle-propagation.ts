@@ -1,3 +1,4 @@
+import { PendingWork } from "@hyperidle/event-bus";
 /** Reactive lifecycle propagation. */
 
 import type { HyperIdleDb } from "@hyperidle/db";
@@ -235,7 +236,8 @@ export function registerLifecyclePropagation(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	deps: LifecyclePropagationDeps,
-): () => void {
+): () => Promise<void> {
+	const pending = new PendingWork();
 	// task.changed -> evaluate parent transition (recursive rollup).
 	// Fires for every terminal state so that a kill also propagates upward.
 	// `change.after.state` is present only when the edit moved the state (the
@@ -246,11 +248,16 @@ export function registerLifecyclePropagation(
 		if (event.cascade === true) return;
 		const state = event.change.after.state;
 		if (state === "done" || state === "killed") {
-			void (async () => {
-				await propagateTaskToParent(db, eventBus, event.change.objectId, deps);
-			})();
+			pending.track(
+				propagateTaskToParent(db, eventBus, event.change.objectId, deps).catch((error) => {
+					logger.error("parent propagation failed", { error: String(error) });
+				}),
+			);
 		}
 	});
 
-	return unsubTaskChanged;
+	return () => {
+		unsubTaskChanged();
+		return pending.drain();
+	};
 }

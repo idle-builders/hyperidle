@@ -18,7 +18,7 @@ import {
 import { toClaudeToolSpec, toRegistered } from "@hyperidle/tool-handlers";
 import { Hono } from "hono";
 import z from "zod";
-import { createMcpToolBridge } from "../mcp-tool-bridge.js";
+import { createMcpToolBridge } from "../mcp/index.js";
 
 export interface WaitingRunObservations {
 	/** Stream still open some seconds after the first turn finished. */

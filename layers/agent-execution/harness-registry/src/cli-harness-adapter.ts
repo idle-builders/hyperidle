@@ -358,10 +358,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		this.config = config;
 		this.spawnFn = deps?.spawnFn ?? spawn;
 		this.killFn = deps?.killFn ?? ((pid, signal) => process.kill(pid, signal));
-		// Every instance registers itself with the single shared 'exit'
-		// backstop above — see registerExitHandlerOnce for why this is shared,
-		// not per-instance.
-		liveAdapters.add(this);
 		registerExitHandlerOnce();
 	}
 
@@ -475,17 +471,45 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			detached: true,
 		});
 
+		const stdinOpen = this.config.stdinDelivery === "json-stream";
+		const { sessionId, spawnResult } = this.registerSession(
+			child,
+			config,
+			stdinOpen,
+			claudeAssignedSessionId,
+		);
+
 		// @lore: cli-adapter-stdin — json-stream: stdin stays open for delivers; codex: stdin closes at spawn, prompt via argv
-		if (this.config.stdinDelivery !== "json-stream") {
+		if (!stdinOpen) {
 			child.stdin?.end();
 		}
 
+		// For json-stream delivery: write the first user message as a JSON line now that
+		// the session is registered. Stdin stays open for subsequent deliver() calls.
+		if (stdinOpen) {
+			const promptText = config.instruction?.trim() ?? "proceed";
+			const line = JSON.stringify({
+				type: "user",
+				message: { role: "user", content: [{ type: "text", text: promptText }] },
+			});
+			child.stdin?.write(`${line}\n`);
+		}
+
+		if (spawnResult) await spawnResult;
+		return { sessionId };
+	}
+
+	private registerSession(
+		child: ChildProcess,
+		config: Pick<SessionConfig, "modelTier" | "holdOpen">,
+		stdinOpen: boolean,
+		nativeSessionId: string | undefined,
+	): { sessionId: string; spawnResult: Promise<void> | undefined } {
 		const sessionId = `cli-session-${nextId++}`;
 
 		const session: CliSession = {
 			child,
 			sessionId,
-			// store real config sessionId for registry lookup
 			done: false,
 			exitCode: null,
 			exitSignal: null,
@@ -511,35 +535,23 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			toolCalls: 0,
 			completionEvents: 0,
 			modelTier: config.modelTier,
-			// for claude, we assigned this at start time; for all other harnesses
-			// it is captured from the event stream (set in parseStdoutLine).
-			nativeSessionId: claudeAssignedSessionId,
-			stdinOpen: this.config.stdinDelivery === "json-stream",
+			nativeSessionId,
+			stdinOpen,
 			...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
 		};
 
 		this.sessions.set(sessionId, session);
+		liveAdapters.add(this);
 
 		// @lore: stdin-epipe — without this listener, a stdin write to a fast-exit child escapes as an uncaught exception; clear stdinOpen so deliver() stops sending.
 		child.stdin?.on("error", () => {
 			session.stdinOpen = false;
 		});
 
-		// For json-stream delivery: write the first user message as a JSON line now that
-		// the session is registered. Stdin stays open for subsequent deliver() calls.
-		if (this.config.stdinDelivery === "json-stream") {
-			const promptText = config.instruction?.trim() ?? "proceed";
-			const line = JSON.stringify({
-				type: "user",
-				message: { role: "user", content: [{ type: "text", text: promptText }] },
-			});
-			child.stdin?.write(`${line}\n`);
-		}
-
-		// for claude, persist the assigned id immediately so getNativeSessionId
+		// Persist the assigned or resumed ID immediately so getNativeSessionId
 		// works even after stopSession removes the session from `sessions`.
-		if (claudeAssignedSessionId !== undefined) {
-			this.nativeSessionIds.set(sessionId, claudeAssignedSessionId);
+		if (nativeSessionId !== undefined) {
+			this.nativeSessionIds.set(sessionId, nativeSessionId);
 		}
 
 		// Wire stdout line reader
@@ -563,6 +575,7 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.exitCode = code;
 			session.exitSignal = signal;
 			session.done = true;
+			this.releaseAdapterIfIdle();
 			if (session.killTimer) {
 				clearTimeout(session.killTimer);
 				session.killTimer = null;
@@ -572,35 +585,45 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			session.resolveStop?.(result);
 		});
 
-		// Catch ENOENT from spawn and produce a clear "binary not found" error.
-		// @lore: ENOENT handling — when spawn fails, child.pid is undefined and 'error' fires on next tick; waiting avoids timer heuristics under vi.useFakeTimers()
-		if (child.pid === undefined) {
-			// pid is undefined — spawn failed; wait for the error event to arrive.
-			await new Promise<void>((resolve, reject) => {
-				const onError = (err: NodeJS.ErrnoException) => {
-					child.off("exit", onExit);
-					if (err.code === "ENOENT") {
-						reject(
-							new Error(
-								`CliHarnessAdapter: binary not found — '${this.config.binary}' is not installed or not on PATH`,
-							),
-						);
-					} else {
-						reject(err);
-					}
-				};
-				// Guard: if exit fires before error (e.g. tests), resolve cleanly
-				const onExit = () => {
-					child.off("error", onError);
-					resolve();
-				};
-				child.once("error", onError);
-				child.once("exit", onExit);
-			});
-		}
-		// pid is defined — process spawned successfully. Resolve immediately.
+		return {
+			sessionId,
+			spawnResult: child.pid === undefined ? this.waitForSpawnResult(session) : undefined,
+		};
+	}
 
-		return { sessionId };
+	private releaseAdapterIfIdle(): void {
+		for (const session of this.sessions.values()) {
+			if (!session.done) return;
+		}
+		liveAdapters.delete(this);
+	}
+
+	// @lore: ENOENT handling — when spawn fails, child.pid is undefined and 'error' fires on next tick; waiting avoids timer heuristics under vi.useFakeTimers()
+	private waitForSpawnResult(session: CliSession): Promise<void> {
+		const { child, sessionId } = session;
+		return new Promise((resolve, reject) => {
+			const onError = (err: NodeJS.ErrnoException) => {
+				child.off("exit", onExit);
+				this.sessions.delete(sessionId);
+				this.nativeSessionIds.delete(sessionId);
+				this.releaseAdapterIfIdle();
+				if (err.code === "ENOENT") {
+					reject(
+						new Error(
+							`CliHarnessAdapter: binary not found — '${this.config.binary}' is not installed or not on PATH`,
+						),
+					);
+				} else {
+					reject(err);
+				}
+			};
+			const onExit = () => {
+				child.off("error", onError);
+				resolve();
+			};
+			child.once("error", onError);
+			child.once("exit", onExit);
+		});
 	}
 
 	streamEvents(handle: SessionHandle): AsyncIterable<HarnessEvent> {
@@ -782,7 +805,6 @@ export class CliHarnessAdapter implements HarnessAdapter {
 		);
 	}
 
-	// biome-ignore lint/suspicious/useAwait: throws synchronously for an unsupported binary below; async is what turns that throw into a rejected promise for callers.
 	async resumeSession(
 		nativeSessionId: string,
 		message: string,
@@ -876,74 +898,19 @@ export class CliHarnessAdapter implements HarnessAdapter {
 			detached: true,
 		});
 
-		const sessionId = `cli-session-${nextId++}`;
-		const session: CliSession = {
+		const { sessionId, spawnResult } = this.registerSession(
 			child,
-			sessionId,
-			done: false,
-			exitCode: null,
-			exitSignal: null,
-			stdoutLines: [],
-			stderrLines: [],
-			notifyStream: null,
-			resolveStop: null,
-			stopping: null,
-			killTimer: null,
-			metricsProcessedLineCount: 0,
-			inputTokens: 0,
-			outputTokens: 0,
-			cachedInputTokens: 0,
-			cacheCreationInputTokens: 0,
-			reasoningOutputTokens: 0,
-			pendingInputTokens: 0,
-			pendingOutputTokens: 0,
-			pendingCachedInputTokens: 0,
-			pendingCacheCreationInputTokens: 0,
-			pendingReasoningOutputTokens: 0,
-			modelTurns: 0,
-			processStarts: 1,
-			toolCalls: 0,
-			completionEvents: 0,
-			modelTier: config.modelTier,
-			// Resume sessions use the same native id we resumed into.
+			config,
+			streamInput,
 			nativeSessionId,
-			stdinOpen: streamInput,
-			...(config.holdOpen ? { holdOpen: config.holdOpen } : {}),
-		};
-
-		this.sessions.set(sessionId, session);
-		// Persist the native id so getNativeSessionId works after stopSession.
-		this.nativeSessionIds.set(sessionId, nativeSessionId);
-		this.wireStdout(session);
-		this.wireStderr(session);
-		child.stdin?.on("error", () => {
-			session.stdinOpen = false;
-		});
+		);
 		if (streamInput) {
 			void this.deliver({ sessionId }, message);
 		} else {
 			child.stdin?.end();
 		}
 
-		child.on("exit", (code, signal) => {
-			for (let i = 0; i < session.stdoutLines.length; i++) {
-				const bufferedLine = session.stdoutLines[i];
-				if (bufferedLine !== undefined) {
-					this.parseStdoutLine(bufferedLine, session, i);
-				}
-			}
-			session.exitCode = code;
-			session.exitSignal = signal;
-			session.done = true;
-			if (session.killTimer) {
-				clearTimeout(session.killTimer);
-				session.killTimer = null;
-			}
-			session.notifyStream?.();
-			const result = this.buildResult(session, code, signal);
-			session.resolveStop?.(result);
-		});
-
+		if (spawnResult) await spawnResult;
 		return { sessionId };
 	}
 

@@ -1,17 +1,18 @@
 import type { HyperIdleDb } from "@hyperidle/db";
+import { createLogger } from "@hyperidle/diagnostics";
 import { getDocument } from "@hyperidle/document";
 import { EventBus } from "@hyperidle/event-bus";
-import { findThread } from "@hyperidle/thread";
+import {
+	canRelayHuddleSignal,
+	endLiveHuddles,
+	findLiveHuddlesForPerson,
+	findThread,
+	listMessages,
+} from "@hyperidle/thread";
 import { createUpgradeTokenStore, listUsers, type UpgradeTokenStore } from "@hyperidle/user";
 import type { Hono } from "hono";
 import type { UpgradeWebSocket } from "hono/ws";
-import type { ActionContext } from "./actions/action.js";
-import { createJoinRoutes, type SignIn } from "./routes/join.js";
-
-export type { SignIn };
-
-import { createLogger } from "@hyperidle/diagnostics";
-import { canRelayHuddleSignal, endLiveHuddles, findLiveHuddlesForPerson } from "@hyperidle/thread";
+import type { Action, ActionContext } from "./actions/action.js";
 import { type ApiMiddlewareStack, createApiMiddlewareStack } from "./api-middleware-stack.js";
 import {
 	type AppOptions,
@@ -35,7 +36,7 @@ export interface CoreApiBootOptions extends AppOptions {
 	 */
 	readonly upgradeWebSocket?: UpgradeWebSocket;
 	/** Where people sign in to join a shared backend. Without it nobody can join. */
-	readonly signIn?: SignIn;
+	readonly joinRoutes?: (db: HyperIdleDb, events: EventBus, actions: readonly Action[]) => Hono;
 }
 
 export interface CoreApiBoot {
@@ -44,9 +45,9 @@ export interface CoreApiBoot {
 	/** A single instance — the rate limiter's buckets live in its closure. */
 	readonly middleware: ApiMiddlewareStack;
 	/** As a flat list — NOT a nested `disposeApp` thunk (see `takeAppDisposers`). */
-	readonly disposers: ReadonlyArray<() => void>;
+	readonly disposers: ReadonlyArray<() => void | Promise<void>>;
 	/** Kept separate from `disposers` so the Application runs it as its own named, awaited shutdown phase. */
-	readonly disposeWebSocket: () => void;
+	readonly disposeWebSocket: () => Promise<void>;
 	readonly wsHub: WsConnectionHub;
 	/** Present whenever WS support is being wired. */
 	readonly upgradeTokenStore: UpgradeTokenStore | null;
@@ -75,24 +76,21 @@ export interface CoreApiBoot {
 export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApiBoot> {
 	const db = options?.db;
 
+	const authorizer = db
+		? createDbSubscribeAuthorizer(db, {
+				conversation: { getThreadById: (execDb, id) => findThread(execDb, { id }) },
+				document: {
+					getForSubscribe: async (execDb, id) => (await getDocument(execDb, id)) ?? undefined,
+				},
+				users: {
+					listOwnedBy: (execDb, ownerId) => listUsers(execDb, { ownerUserId: ownerId }),
+				},
+			})
+		: undefined;
 	const wsHub =
-		options?.wsHub instanceof WsConnectionHub
-			? options.wsHub
-			: db
-				? new WsConnectionHub(
-						createDbSubscribeAuthorizer(db, {
-							conversation: { getThreadById: (execDb, id) => findThread(execDb, { id }) },
-							document: {
-								getForSubscribe: async (execDb, id) => (await getDocument(execDb, id)) ?? undefined,
-							},
-							users: {
-								listOwnedBy: (execDb, ownerId) => listUsers(execDb, { ownerUserId: ownerId }),
-							},
-						}),
-					)
-				: new WsConnectionHub();
+		options?.wsHub instanceof WsConnectionHub ? options.wsHub : new WsConnectionHub(authorizer);
 
-	let wsRouteDispose: (() => void) | null = null;
+	let wsRouteDispose: (() => Promise<void>) | null = null;
 	const upgradeWebSocket = options?.upgradeWebSocket;
 
 	// Deferred: set after createCoreApiApp returns; captured by closure.
@@ -105,34 +103,42 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 		  ) => Promise<{ ok: boolean; data?: unknown; problems?: ReadonlyArray<{ code: string }> }>)
 		| undefined;
 
-	const relaySignal = db
-		? async (from: string, huddleId: string, to: string, data: unknown): Promise<boolean> => {
-				if (!(await canRelayHuddleSignal(db as HyperIdleDb, huddleId, from, to))) return false;
-				wsHub.sendToIdentity(to, JSON.stringify({ type: "signal", from, huddleId, data }));
-				return true;
-			}
-		: null;
+	const relaySignal =
+		db && authorizer
+			? async (from: string, huddleId: string, to: string, data: unknown): Promise<boolean> => {
+					if (!(await canRelayHuddleSignal(db, huddleId, from, to))) return false;
+					const [huddle] = await listMessages(db, { id: huddleId, limit: 1 });
+					if (!huddle) return false;
+					const topic = `thread:${huddle.threadId}`;
+					const [fromAllowed, toAllowed] = await Promise.all([
+						authorizer.canSubscribe(from, topic),
+						authorizer.canSubscribe(to, topic),
+					]);
+					if (!(fromAllowed && toAllowed)) return false;
+					wsHub.sendToIdentity(to, JSON.stringify({ type: "signal", from, huddleId, data }));
+					return true;
+				}
+			: null;
 
 	const onIdentityDisconnect = db
-		? (identity: string): void => {
-				// The socket is gone, so nobody waits on the result; a failure is only logged.
-				findLiveHuddlesForPerson(db as HyperIdleDb, identity)
-					.then((huddles) =>
-						Promise.all(
-							huddles.map((huddle) =>
-								callActionAsDeferred?.(
-									"adjust_thread",
-									{ id: huddle.threadId, message: { id: huddle.id, huddle: "leave" } },
-									identity,
-								),
+		? async (identity: string): Promise<void> => {
+				try {
+					const huddles = await findLiveHuddlesForPerson(db as HyperIdleDb, identity);
+					await Promise.allSettled(
+						huddles.map((huddle) =>
+							callActionAsDeferred?.(
+								"adjust_thread",
+								{ id: huddle.threadId, message: { id: huddle.id, huddle: "leave" } },
+								identity,
 							),
 						),
-					)
-					.catch((err: unknown) => {
-						createLogger({ pkg: "server" }).error(
-							`Leaving huddles after a dropped connection failed: ${err instanceof Error ? err.message : String(err)}`,
-						);
-					});
+					);
+				} catch (err) {
+					createLogger({ pkg: "server" }).error(
+						"Leaving huddles after a dropped connection failed",
+						{ error: String(err) },
+					);
+				}
 			}
 		: null;
 
@@ -172,11 +178,11 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 		...(tokenStore ? { upgradeTokenStore: tokenStore } : {}),
 	});
 
-	const disposeWebSocket = (): void => {
-		wsRouteDispose?.();
+	const disposeWebSocket = async (): Promise<void> => {
+		await wsRouteDispose?.();
 	};
 
-	const disposers: Array<() => void> = [...takeAppDisposers(app)];
+	const disposers: Array<() => void | Promise<void>> = [...takeAppDisposers(app)];
 	const rawActions = takeAppActions(app);
 
 	const callActionEventBus = options?.eventBus ?? new EventBus();
@@ -210,10 +216,10 @@ export async function bootCoreApi(options?: CoreApiBootOptions): Promise<CoreApi
 		registerPreAuthRoutes: (apiRouter) => {
 			registerCoreApiPreAuthRoutes(apiRouter, layerOptions, tokenStore);
 			// Before auth: a joiner has no key yet, only the sign-in's ID token.
-			if (db && rawActions && options?.signIn)
+			if (db && rawActions && options?.joinRoutes)
 				apiRouter.route(
 					"/join",
-					createJoinRoutes(db as HyperIdleDb, callActionEventBus, rawActions, options.signIn),
+					options.joinRoutes(db as HyperIdleDb, callActionEventBus, rawActions),
 				);
 		},
 		middleware: createApiMiddlewareStack({

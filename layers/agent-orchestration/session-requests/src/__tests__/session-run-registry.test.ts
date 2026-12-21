@@ -22,7 +22,7 @@ describe("sessionRunRegistry — abort", () => {
 			handle: { sessionId: "original" },
 			adapter: { ...unusedAdapter, stopSession: firstStop },
 		});
-		sessionRunRegistry.register(sessionId, {
+		const release = sessionRunRegistry.register(sessionId, {
 			signalAbort: secondSignal,
 			handle: secondHandle,
 			adapter: { ...unusedAdapter, stopSession: secondStop },
@@ -34,7 +34,7 @@ describe("sessionRunRegistry — abort", () => {
 			expect(secondSignal).toHaveBeenCalledExactlyOnceWith("stop");
 			expect(secondStop).toHaveBeenCalledExactlyOnceWith(secondHandle);
 		} finally {
-			sessionRunRegistry.deregister(sessionId);
+			release();
 		}
 		expect(await sessionRunRegistry.abort(sessionId, "stop")).toBe(false);
 	});
@@ -43,7 +43,7 @@ describe("sessionRunRegistry — abort", () => {
 describe("sessionRunRegistry — deliver", () => {
 	it("calls the session's deliver fn and returns its result", async () => {
 		const deliverFn = async (_text: string) => "delivered" as const;
-		sessionRunRegistry.register("s1", {
+		const release = sessionRunRegistry.register("s1", {
 			signalAbort: () => {},
 			handle: { sessionId: "s1" },
 			adapter: unusedAdapter,
@@ -52,7 +52,7 @@ describe("sessionRunRegistry — deliver", () => {
 
 		const result = await sessionRunRegistry.deliverToSession("s1", "hello");
 		expect(result).toBe("delivered");
-		sessionRunRegistry.deregister("s1");
+		release();
 	});
 
 	it("returns not_found for missing session", async () => {
@@ -61,7 +61,7 @@ describe("sessionRunRegistry — deliver", () => {
 	});
 
 	it("returns unsupported when session has no deliver fn", async () => {
-		sessionRunRegistry.register("s2", {
+		const release = sessionRunRegistry.register("s2", {
 			signalAbort: () => {},
 			handle: { sessionId: "s2" },
 			adapter: unusedAdapter,
@@ -69,14 +69,14 @@ describe("sessionRunRegistry — deliver", () => {
 
 		const result = await sessionRunRegistry.deliverToSession("s2", "hello");
 		expect(result).toBe("unsupported");
-		sessionRunRegistry.deregister("s2");
+		release();
 	});
 });
 
 describe("sessionRunRegistry — deliverToConversation", () => {
 	it("resolves via secondary index and delivers", async () => {
 		const deliverFn = async (_text: string) => "delivered" as const;
-		sessionRunRegistry.register("s3", {
+		const release = sessionRunRegistry.register("s3", {
 			signalAbort: () => {},
 			handle: { sessionId: "s3" },
 			adapter: unusedAdapter,
@@ -87,7 +87,7 @@ describe("sessionRunRegistry — deliverToConversation", () => {
 
 		const result = await sessionRunRegistry.deliverToConversation("agent-1", "thread-1", "ping");
 		expect(result).toBe("delivered");
-		sessionRunRegistry.deregister("s3");
+		release();
 	});
 
 	it("delivers a plain message to the replacement when the older session ends", async () => {
@@ -100,16 +100,16 @@ describe("sessionRunRegistry — deliverToConversation", () => {
 			agentId: "agent-replacement",
 			threadId: "thread-replacement",
 		};
-		sessionRunRegistry.register("older-run", entry);
-		sessionRunRegistry.register("newer-run", entry);
-		sessionRunRegistry.deregister("older-run");
+		const older = sessionRunRegistry.register("older-run", entry);
+		const newer = sessionRunRegistry.register("newer-run", entry);
+		older();
 		try {
 			expect(
 				await sessionRunRegistry.deliverToConversation(entry.agentId, entry.threadId, "hello"),
 			).toBe("delivered");
 			expect(deliver).toHaveBeenCalledExactlyOnceWith("hello", false);
 		} finally {
-			sessionRunRegistry.deregister("newer-run");
+			newer();
 		}
 	});
 
@@ -118,9 +118,9 @@ describe("sessionRunRegistry — deliverToConversation", () => {
 		expect(result).toBe("not_found");
 	});
 
-	it("cleans up secondary index on deregister", async () => {
+	it("stops routing after release", async () => {
 		const deliverFn = async (_text: string) => "delivered" as const;
-		sessionRunRegistry.register("s4", {
+		const release = sessionRunRegistry.register("s4", {
 			signalAbort: () => {},
 			handle: { sessionId: "s4" },
 			adapter: unusedAdapter,
@@ -128,9 +128,40 @@ describe("sessionRunRegistry — deliverToConversation", () => {
 			agentId: "agent-2",
 			threadId: "thread-2",
 		});
-		sessionRunRegistry.deregister("s4");
+		release();
 
 		const result = await sessionRunRegistry.deliverToConversation("agent-2", "thread-2", "ping");
 		expect(result).toBe("not_found");
 	});
+});
+
+it("routes only to the newest live registration for an exact conversation", async () => {
+	const registry = sessionRunRegistry;
+	const entry = {
+		adapter: unusedAdapter,
+		handle: { sessionId: "id" },
+		signalAbort: () => {},
+		agentId: "a:b",
+		threadId: "c",
+		deliver: vi.fn(async () => "delivered" as const),
+	};
+	const first = registry.register("id", entry);
+	const current = registry.register("id", { ...entry, threadId: "d" });
+	const temporary = registry.register("temporary", {
+		...entry,
+		threadId: "d",
+		deliver: async () => "unsupported" as const,
+	});
+	try {
+		expect(await registry.deliverToConversation("a:b", "c", "old")).toBe("not_found");
+		first();
+		expect(await registry.deliverToConversation("a:b", "d", "busy")).toBe("unsupported");
+		temporary();
+		expect(await registry.deliverToConversation("a", "b:d", "wrong")).toBe("not_found");
+		expect(await registry.deliverToConversation("a:b", "d", "back")).toBe("delivered");
+		expect(entry.deliver).toHaveBeenCalledExactlyOnceWith("back", false);
+	} finally {
+		temporary();
+		current();
+	}
 });

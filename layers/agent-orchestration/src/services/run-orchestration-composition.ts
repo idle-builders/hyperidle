@@ -180,7 +180,6 @@ const sessionRequestsPort: SessionLifecyclePorts["sessionRequests"] = {
 	},
 	abortSessionRun: (sessionId, reason) => sessionRunRegistry.abort(sessionId, reason),
 	registerSessionRun: (sessionId, control) => sessionRunRegistry.register(sessionId, control),
-	deregisterSessionRun: (sessionId) => sessionRunRegistry.deregister(sessionId),
 };
 
 // Build per-composition SessionLifecyclePorts — depends on execution content and action tools.

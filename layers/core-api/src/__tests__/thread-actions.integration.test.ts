@@ -1,3 +1,4 @@
+import { withInboxFault } from "./inbox-fault.js";
 /**
  * The layer's cross-module proof for `send_message`/`adjust_thread`: the
  * cases whose real effect belongs to ANOTHER module composed in here
@@ -25,7 +26,7 @@ import {
 } from "@hyperidle/db";
 import type { ActionResult, SendMessageInput, ThreadView } from "@hyperidle/domain-model";
 import type { EventBus } from "@hyperidle/event-bus";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { listInboxRows } from "../../user/src/follows-store.js";
 import { test } from "../__testing__/test-fixtures.js";
@@ -933,6 +934,60 @@ describe("send_message — the wake rule", () => {
 		await call(app, "send_message", { threadId: "wk-dm-2", text: "no mention needed" });
 		const inboxRows = await listInboxRows(db, { userId: "wk-agent-dm" });
 		expect(inboxRows.filter((r) => r.reason === "message")).toHaveLength(1);
+	});
+
+	test("a failed message wake rolls back and replay delivers one wake", async ({
+		db,
+		eventBus,
+	}) => {
+		await seedTeam(db, "wk-fault");
+		await seedAgent(db, "wk-fault-agent", "wk-fault");
+		const threadId = "wk-fault-thread";
+		await seedThreadRow(db, threadId, {
+			hostKind: "agent",
+			hostId: "wk-fault-agent",
+			initiatorId: FOUNDER_ID,
+			members: [FOUNDER_ID, "wk-fault-agent"],
+		});
+		const nudged: string[] = [];
+		const events: unknown[] = [];
+		const offEvents = eventBus.on("*", (event) => events.push(event));
+		let rejectNudges = false;
+		const sendMessage = buildCoreActions({
+			wsPush: (topic) => {
+				if (topic === "user:wk-fault-agent") {
+					nudged.push(topic);
+					if (rejectNudges) throw new Error("test nudge unavailable");
+				}
+			},
+		}).find((action) => action.declaration.name === "send_message");
+		const ctx: ActionContext = { actor: FOUNDER_ID, db, eventBus, now: new Date().toISOString() };
+		const send = () => sendMessage!.run(ctx, { threadId, text: "Please look", clientKey: "retry" });
+		const posted = () => db.select().from(messages).where(eq(messages.threadId, threadId));
+		try {
+			await withInboxFault(
+				db,
+				sql`NEW.object_id = 'wk-fault-thread' AND NEW.reason = 'message'`,
+				async () => {
+					await expect(send()).rejects.toThrow();
+					expect(await posted()).toEqual([]);
+					expect(await listInboxRows(db, { userId: "wk-fault-agent" })).toEqual([]);
+					expect(events).toEqual([]);
+					expect(nudged).toEqual([]);
+				},
+			);
+			rejectNudges = true;
+			expect(await send()).toMatchObject({ ok: true });
+			expect(await send()).toMatchObject({ ok: true });
+			const rows = await posted();
+			expect(rows).toHaveLength(1);
+			expect(await listInboxRows(db, { userId: "wk-fault-agent" })).toMatchObject([
+				{ reason: "message", key: `message:${rows[0]?.id}`, objectId: threadId },
+			]);
+			expect(nudged).toEqual(["user:wk-fault-agent"]);
+		} finally {
+			offEvents();
+		}
 	});
 
 	test("a stranger posting into a two-member team thread does not wake the agent sitting in it", async ({
@@ -1876,6 +1931,7 @@ describe("send_message — review requires a task for agents", () => {
 				{ actor: FOUNDER_ID, db, eventBus, now: new Date().toISOString() },
 				{
 					threadId,
+					clientKey: reviewId,
 					verdict: {
 						resolvesMessageId: reviewId,
 						decision,
@@ -1885,6 +1941,23 @@ describe("send_message — review requires a task for agents", () => {
 			);
 
 		const ok = await review("vrd-ok-task");
+		await withInboxFault(
+			db,
+			sql`NEW.user_id = 'vrd-agent' AND NEW.reason = 'review_answered'`,
+			async () => {
+				await expect(decide(ok.threadId, ok.reviewId, "approve")).rejects.toThrow(
+					/insert into "inbox"/i,
+				);
+				const [card] = await db.select().from(messages).where(eq(messages.id, ok.reviewId));
+				expect(card?.resolvedAt).toBeNull();
+			},
+		);
+		expect((await decide(ok.threadId, ok.reviewId, "approve")).ok).toBe(true);
+		expect(
+			(await listInboxRows(db, { userId: "vrd-agent" })).filter(
+				(r) => r.reason === "review_answered",
+			),
+		).toHaveLength(1);
 		expect((await decide(ok.threadId, ok.reviewId, "approve")).ok).toBe(true);
 		const [approved] = await db.select().from(tasks).where(eq(tasks.id, "vrd-ok-task"));
 		// AI asker → agentResumes = true → task stays in_progress for the inbox runner to close.

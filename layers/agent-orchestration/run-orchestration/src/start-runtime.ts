@@ -3,11 +3,11 @@ import { EventBus } from "@hyperidle/event-bus";
 import { type AgentSessionRequest, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { and, eq } from "drizzle-orm";
 import { readAgentRunConfig } from "./agent-run-config-store.js";
-import { classifyRunFailure, isRunNoRetry } from "./classify-failure.js";
 import { createContextAssembler } from "./context.js";
 import type { RuntimeDeps, RuntimeHandle, RuntimePorts } from "./contracts.js";
 import { ConcurrencyLimitError } from "./errors.js";
 import { createProvisioner } from "./provisioner.js";
+import { decideRetry } from "./retry-policy.js";
 import { extractCallingThreadId, runSession, sessionFailureReason } from "./runtime.js";
 import { ScopePauses } from "./scope-pauses.js";
 import { createWritebackProcessor } from "./writeback-processor.js";
@@ -172,15 +172,6 @@ interface AgentLayerHandle {
 	readonly join: () => Promise<void>;
 }
 
-/** Backoff ladders (ms, indexed by attempt count; last entry caps). */
-const ACCOUNT_BACKOFF_MS = [30_000, 120_000, 300_000] as const;
-const NETWORK_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000] as const;
-const RUN_BACKOFF_MS = [30_000, 120_000, 600_000] as const;
-const NOT_RETURNED_BACKOFF_MS = 30_000;
-// @lore: AGENT_BACKOFF_MS — 1-hour retry for agent-deactivated; long enough that a human can fix the setup
-const AGENT_BACKOFF_MS = 60 * 60_000;
-// @lore: RUN_GIVE_UP_AFTER — 3 total attempts (attempt 0, 1, 2); give up when attemptCount reaches this
-const RUN_GIVE_UP_AFTER = 2;
 // @lore: NETWORK_NOTICE_AFTER_MS — network notice sent only after 2 min of continuous pause to avoid false alarms for brief blips
 const NETWORK_NOTICE_AFTER_MS = 2 * 60_000;
 
@@ -292,152 +283,67 @@ async function bootAgentLayer(deps: RuntimeDeps): Promise<AgentLayerHandle> {
 			// no extra DB round-trip); fall back to the request row for
 			// pre-admission failures where the event carries no message.
 			const resolvedErrorMessage = event.errorMessage ?? request.errorMessage ?? undefined;
-			const { kind, networkSubkind } = classifyRunFailure({
+			const decision = decideRetry({
 				outcome: event.outcome as "crashed" | "not_returned",
 				errorName: request.errorCode ?? undefined,
 				errorMessage: resolvedErrorMessage,
+				agentId,
+				harnessType: event.harnessType ?? undefined,
+				attemptCount: request.attemptCount,
+				previousError: request.previousError ?? undefined,
 			});
 
-			// account or rate_limit — pause the account scope, never give up
-			if (kind === "account" || kind === "rate_limit") {
-				// Use the actual harness that ran (from event); fall back to configured harness.
-				const ht =
-					event.harnessType ??
-					(await readAgentRunConfig(db, agentId).then(
-						(c) => c.harnessType ?? "unknown",
-						() => "unknown",
-					));
-				const scope = `account:${ht}`;
-				const backoffMs =
-					ACCOUNT_BACKOFF_MS[Math.min(request.attemptCount, ACCOUNT_BACKOFF_MS.length - 1)] ??
-					300_000;
-				// pause resets the probe on this scope; release any probes on other scopes this request opened
-				pausedScopes.pause(scope, backoffMs, agentId);
-				pausedScopes.releaseProbe(requestId);
-				await ports.sessionRequests.requeueRun(db, request, { backoffMs });
-				if (kind === "account") {
-					const entry = pausedScopes.get(scope);
-					if (entry && !entry.noticeSent) {
-						entry.noticeSent = true;
-						ports.agentNotify?.accountTrouble(
-							agentId,
-							sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
-								"unknown reason",
-						);
-					}
-				}
-				return;
-			}
-
-			// network — pause runner or provider scope, never give up
-			if (kind === "network") {
-				const ht = event.harnessType;
-				const scope =
-					networkSubkind === "provider" && ht ? `network:provider:${ht}` : "network:runner";
-				const backoffMs =
-					NETWORK_BACKOFF_MS[Math.min(request.attemptCount, NETWORK_BACKOFF_MS.length - 1)] ??
-					300_000;
-				pausedScopes.pause(scope, backoffMs, agentId);
-				pausedScopes.releaseProbe(requestId);
-				await ports.sessionRequests.requeueRun(db, request, { backoffMs });
-				return;
-			}
-
-			// @lore: request.streamId not streamId — session_ended event's streamId is the session UUID; request.streamId is the thread stream id the runner posts notes to
-			const requestStreamId = request.streamId;
-			const requestThreadId = requestStreamId.startsWith("thread:")
-				? requestStreamId.slice("thread:".length)
-				: null;
-
-			// agent — pause that agent, post one note in the conversation
-			if (kind === "agent") {
-				const scope = `agent:${agentId}`;
-				pausedScopes.pause(scope, AGENT_BACKOFF_MS, agentId);
-				pausedScopes.releaseProbe(requestId);
-				await ports.sessionRequests.requeueRun(db, request, {
-					backoffMs: AGENT_BACKOFF_MS,
-				});
-				const entry = pausedScopes.get(scope);
-				if (entry && !entry.noticeSent) {
-					entry.noticeSent = true;
-					eventBus.emit({
-						type: "run_failed_permanently",
-						streamId: requestStreamId,
-						agentId,
-						sourceKind,
-						sourceId,
-						threadId: requestThreadId,
-						taskId: taskId ?? null,
-						failureReason:
-							sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
-							"unknown reason",
-						timestamp: Date.now(),
-					});
-				}
-				return;
-			}
-
-			// not_returned — retry once, then note
-			if (kind === "not_returned") {
-				// No scope paused: release any probes this request opened
-				pausedScopes.releaseProbe(requestId);
-				if (request.attemptCount >= 1) {
-					await reportGiveUp(ports, request, "It ran but did not finish. I stopped retrying.");
-					eventBus.emit({
-						type: "run_failed_permanently",
-						streamId: requestStreamId,
-						agentId,
-						sourceKind,
-						sourceId,
-						threadId: requestThreadId,
-						taskId: taskId ?? null,
-						failureReason: "It ran but did not finish. I stopped retrying.",
-						timestamp: Date.now(),
-					});
-					return;
-				}
-				await ports.sessionRequests.requeueRun(db, request, {
-					backoffMs: NOT_RETURNED_BACKOFF_MS,
-				});
-				return;
-			}
-
-			// run — same error twice in a row, context_too_large, or ≥ max attempts → note
-			// No scope paused: release any probes this request opened
-			pausedScopes.releaseProbe(requestId);
-			const prevError = request.previousError ?? undefined;
-			const sameErrorTwice = prevError !== undefined && prevError === resolvedErrorMessage;
-			if (
-				sameErrorTwice ||
-				isRunNoRetry(resolvedErrorMessage) ||
-				request.attemptCount >= RUN_GIVE_UP_AFTER
-			) {
-				await reportGiveUp(
-					ports,
-					request,
-					sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
-						"unknown reason",
-				);
+			const crashReason = () =>
+				sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
+				"unknown reason";
+			const emitPermanentFailure = (failureReason: string) => {
+				// @lore: request.streamId not streamId — session_ended event's streamId is the session UUID; request.streamId is the thread stream id the runner posts notes to
+				const streamId = request.streamId;
 				eventBus.emit({
 					type: "run_failed_permanently",
-					streamId: requestStreamId,
+					streamId,
 					agentId,
 					sourceKind,
 					sourceId,
-					threadId: requestThreadId,
+					threadId: streamId.startsWith("thread:") ? streamId.slice("thread:".length) : null,
 					taskId: taskId ?? null,
-					failureReason:
-						sessionFailureReason("crashed", request.errorCode, resolvedErrorMessage) ??
-						"unknown reason",
+					failureReason,
 					timestamp: Date.now(),
 				});
+			};
+
+			if (decision.action === "pause") {
+				const scope =
+					decision.scope === "account"
+						? `account:${await readAgentRunConfig(db, agentId).then(
+								(config) => config.harnessType ?? "unknown",
+								() => "unknown",
+							)}`
+						: decision.scope;
+				// Pausing clears this scope's probe. Release any other probes this request opened.
+				pausedScopes.pause(scope, decision.backoffMs, agentId);
+				pausedScopes.releaseProbe(requestId);
+				await ports.sessionRequests.requeueRun(db, request, { backoffMs: decision.backoffMs });
+				if (!decision.notice) return;
+				const entry = pausedScopes.get(scope);
+				if (entry && !entry.noticeSent) {
+					entry.noticeSent = true;
+					if (decision.notice === "account")
+						ports.agentNotify?.accountTrouble(agentId, crashReason());
+					else emitPermanentFailure(crashReason());
+				}
 				return;
 			}
-			const backoffMs =
-				RUN_BACKOFF_MS[Math.min(request.attemptCount, RUN_BACKOFF_MS.length - 1)] ?? 600_000;
+			pausedScopes.releaseProbe(requestId);
+			if (decision.action === "give_up") {
+				const failureReason = decision.failureReason ?? crashReason();
+				await reportGiveUp(ports, request, failureReason);
+				emitPermanentFailure(failureReason);
+				return;
+			}
 			await ports.sessionRequests.requeueRun(db, request, {
-				backoffMs,
-				previousError: resolvedErrorMessage,
+				backoffMs: decision.backoffMs,
+				...("previousError" in decision ? { previousError: decision.previousError } : {}),
 			});
 		})().catch((error: unknown) => {
 			logger.error("Could not record retry or give-up", {

@@ -20,7 +20,7 @@ export interface WorkflowClockConfig {
 }
 
 export interface WorkflowClock {
-	readonly stop: () => void;
+	readonly stop: () => Promise<void>;
 }
 
 export async function tick(
@@ -52,21 +52,23 @@ export function startWorkflowClock(
 	config?: WorkflowClockConfig,
 ): WorkflowClock {
 	const intervalMs = config?.tickIntervalMs ?? 30_000;
-	let tickRunning = false;
+	let pending: Promise<void> | undefined;
 	const intervalId = setInterval(() => {
-		if (tickRunning) return;
-		tickRunning = true;
-		void tick(db, eventBus, deps)
+		if (pending) return;
+		pending = tick(db, eventBus, deps)
 			.catch((error) => {
 				logger.error("workflow clock tick failed", {
 					error: error instanceof Error ? error.message : String(error),
 				});
 			})
 			.finally(() => {
-				tickRunning = false;
+				pending = undefined;
 			});
 	}, intervalMs);
 	return {
-		stop: () => clearInterval(intervalId),
+		stop: async () => {
+			clearInterval(intervalId);
+			await pending;
+		},
 	};
 }

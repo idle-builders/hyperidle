@@ -22,7 +22,7 @@ import { registerFollowFire } from "../follow-fire.js";
 import { listInboxRows } from "../follows-store.js";
 import { createWorkflowActions } from "../workflow-actions.js";
 import type { WorkflowClockDeps } from "../workflow-clock.js";
-import { tick } from "../workflow-clock.js";
+import { startWorkflowClock } from "../workflow-clock.js";
 import type { WorkflowFireDeps } from "../workflow-fire.js";
 import { claimStepRun } from "../workflows-store.js";
 import { NOW, runnerFor } from "./_helpers.js";
@@ -140,8 +140,18 @@ describe("workflow clock", () => {
 		await seedTeam(db, "t-clock");
 		await seedScheduledStep(db, "wf-clock", "t-clock");
 		const captured: Record<string, unknown>[] = [];
+		let admit!: () => void;
+		const admitted = new Promise<void>((resolve) => {
+			admit = resolve;
+		});
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
 		const deps: WorkflowClockDeps = {
 			editTask: async (_ctx, input) => {
+				admit();
+				await held;
 				captured.push(input as unknown as Record<string, unknown>);
 				return { ok: true as const, data: { task: { id: "task-clock-new" } } };
 			},
@@ -151,7 +161,21 @@ describe("workflow clock", () => {
 			askPerson: async () => undefined,
 		};
 
-		await tick(db, new EventBus(), deps);
+		const clock = startWorkflowClock(db, new EventBus(), deps, { tickIntervalMs: 5 });
+		try {
+			await admitted;
+			let finished = false;
+			const stop = clock.stop().then(() => {
+				finished = true;
+			});
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(finished).toBe(false);
+			release();
+			await stop;
+		} finally {
+			release();
+			await clock.stop();
+		}
 
 		expect(
 			captured.map((c) => [c.sourceDocumentId, c.workflowId, c.workflowStepId, c.program]),
@@ -383,40 +407,68 @@ describe("follow fire — dedup: one inbox row per change", () => {
 			updatedAt: BEFORE,
 		});
 
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let admitted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			admitted = resolve;
+		});
+		let lookups = 0;
+
 		const eventBus = new EventBus();
 		const dispose = registerFollowFire(db, eventBus, {
-			searchTasks: async (_ctx, input) => ({
-				ok: true as const,
-				data: input.ids.map((id) => ({
-					id,
-					teamId: "t-dedup",
-					ownerAgentId: null,
-					startedBy: "person-dedup",
-				})),
-			}),
+			searchTasks: async (_ctx, input) => {
+				lookups += 1;
+				admitted();
+				await gate;
+				return {
+					ok: true as const,
+					data: input.ids.map((id) => ({
+						id,
+						teamId: "t-dedup",
+						ownerAgentId: null,
+						startedBy: "person-dedup",
+					})),
+				};
+			},
 			searchThreads: async () => ({ ok: true as const, data: [] }),
 			searchDocuments: async () => ({ ok: true as const, data: [] }),
 		});
 
 		try {
-			eventBus.emit({
-				type: "task.changed",
+			const event = {
+				type: "task.changed" as const,
 				streamId: "task-dedup",
 				timestamp: Date.now(),
 				change: {
 					id: "chg-dedup",
-					object: "task",
+					object: "task" as const,
 					objectId: "task-dedup",
-					kind: "changed",
+					kind: "changed" as const,
 					at: NOW,
 					actor: "actor-dedup",
 					before: { state: "accepted" },
 					after: { state: "done" },
 				},
+			};
+			eventBus.emit(event);
+			await started;
+			let drained = false;
+			const stopping = dispose().then(() => {
+				drained = true;
 			});
-			await new Promise<void>((resolve) => setTimeout(resolve, 100));
+			eventBus.emit({ ...event, change: { ...event.change, id: "chg-after-stop" } });
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(drained).toBe(false);
+			expect(lookups).toBe(1);
+			release();
+			await stopping;
+			expect(drained).toBe(true);
 		} finally {
-			dispose();
+			release();
+			await dispose();
 		}
 
 		const rows = await listInboxRows(db, { userId: "person-dedup" });

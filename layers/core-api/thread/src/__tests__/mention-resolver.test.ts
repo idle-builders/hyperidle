@@ -200,3 +200,38 @@ describe("run rows in mention resolution", () => {
 		expect(result.mentionedIds).toContain("run-id-123");
 	});
 });
+
+describe("program mentions", () => {
+	test.each([
+		{ text: "@claude/design", source: "@claude/design", discipline: "design" },
+		{ text: "@CLAUDE/Équipe-2", source: "@CLAUDE/Équipe-2", discipline: "équipe-2" },
+		{ text: "@claude/a/b", source: "@claude/a", discipline: "a" },
+		{ text: "@claude/", source: "@claude", discipline: undefined },
+		{ text: "@claude-foo", source: "@claude", discipline: undefined },
+		{ text: "@unknown/design", source: undefined, discipline: undefined },
+	])("resolves $text", async ({ text, source, discipline }) => {
+		const result = await resolveMentionsForMessage(fakeDb, text, [], [], "me", depsFor([]));
+		expect(
+			result.programMentions.map(({ ref, program, discipline }) => [
+				program,
+				ref.identityId,
+				ref.sourceText,
+				discipline,
+			]),
+		).toEqual(source ? [["claude", "program:claude", source, discipline]] : []);
+		expect(result.mentionedIds).toEqual([]);
+	});
+
+	test("a named agent shadows the program even with a discipline suffix", async () => {
+		const result = await resolveMentionsForMessage(
+			fakeDb,
+			"@claude/design",
+			[],
+			[],
+			"me",
+			depsFor([{ id: "agent", name: "Claude" }]),
+		);
+		expect(result.programMentions).toEqual([]);
+		expect(result.mentionedIds).toEqual(["agent"]);
+	});
+});

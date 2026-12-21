@@ -13,6 +13,7 @@ import {
 	runsOf,
 	standLine,
 	tally,
+	waitsFor,
 } from "./task-page";
 
 const at = (day: number, hhmm = "09:00") =>
@@ -303,4 +304,12 @@ describe("ownerName", () => {
 		const runs = [{ name: "Claude for Alex", state: "running" as const }];
 		expect(ownerName(task, ownerPeople, runs)).toBe("Claude for Alex");
 	});
+});
+
+test.each([
+	{ dependencies: '["a","b"]', expected: ["a", "b"] },
+	{ dependencies: "[", expected: [] },
+	{ dependencies: "{}", expected: [] },
+])("displays dependency ids without breaking on $dependencies", ({ dependencies, expected }) => {
+	expect(waitsFor(node("part", { dependencies }))).toEqual(expected);
 });

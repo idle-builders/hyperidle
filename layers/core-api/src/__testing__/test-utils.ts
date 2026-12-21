@@ -3,8 +3,9 @@ import { performance } from "node:perf_hooks";
 import { API_ERROR_CODES } from "@hyperidle/domain-model";
 import { Hono } from "hono";
 import { registerAppDisposers } from "../app.js";
-import { bootCoreApi, type CoreApiBootOptions, type SignIn } from "../boot.js";
+import { bootCoreApi, type CoreApiBootOptions } from "../boot.js";
 import { health } from "../routes/health.js";
+import { createJoinRoutes, type SignIn } from "../routes/join.js";
 
 const TRACE_FILE = process.env.VITEST_TRACE_FILE;
 
@@ -29,7 +30,7 @@ export async function createTestApp(options?: TestAppOptions): Promise<Hono> {
 
 	const coreApi = await bootCoreApi({
 		...options,
-		...(options?.signIn ? { signIn: options.signIn } : {}),
+		...(options?.signIn ? { joinRoutes: createJoinRoutes.bind(null, options.signIn) } : {}),
 	});
 
 	const app = new Hono();

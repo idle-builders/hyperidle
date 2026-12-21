@@ -637,12 +637,16 @@ export function adjustThreadInvariants(input: AdjustThreadInput): Problem[] {
 	return problems;
 }
 
-const HOST_SCOPED: ReadonlySet<HostKind> = new Set(["team", "document", "factory"]);
+const HOST_SCOPED: ReadonlySet<HostKind> = new Set(["team", "factory"]);
 
-export function canReadThread(
-	actor: string,
-	thread: { readonly hostKind: HostKind; readonly members: readonly string[] },
-): boolean {
+interface ThreadAccess {
+	readonly hostKind: HostKind;
+	readonly members: readonly string[];
+	readonly documentReadable?: boolean;
+}
+
+export function canReadThread(actor: string, thread: ThreadAccess): boolean {
+	if (thread.hostKind === "document") return thread.documentReadable === true;
 	if (HOST_SCOPED.has(thread.hostKind)) return true; // a shared surface: any signed-in principal
 	return thread.members.includes(actor); // `user`/`agent` hosts — every DM: members only
 }
@@ -656,10 +660,7 @@ export const canWriteThread = canReadThread;
 export const SYSTEM_ACTOR_ID = "system:propagation";
 export const SYSTEM_ACTOR_NAME = "HyperIdle";
 
-export function canPostToThread(
-	actor: string,
-	thread: { readonly hostKind: HostKind; readonly members: readonly string[] },
-): boolean {
+export function canPostToThread(actor: string, thread: ThreadAccess): boolean {
 	return actor === SYSTEM_ACTOR_ID || canWriteThread(actor, thread);
 }
 

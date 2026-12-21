@@ -11,6 +11,7 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resolveFreePort, startRunner } from "../index.js";
 import {
+	deferred,
 	makeCorePgDb,
 	makeFailingBoot,
 	makeRunnerDb,
@@ -294,6 +295,44 @@ describe("runner network integration", () => {
 			await dbHandle.close();
 		}
 	}, 15_000);
+
+	test("shutdown cancels a version check still in flight", async () => {
+		const healthStarted = deferred<AbortSignal | null>();
+		const releaseHealth = deferred<void>();
+		const fetchStub = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+			const signal = init?.signal ?? null;
+			signal?.addEventListener("abort", () => releaseHealth.resolve(), { once: true });
+			healthStarted.resolve(signal);
+			await releaseHealth.promise;
+			return Response.json({ version: "9.9.9" });
+		});
+		const notices: string[] = [];
+		const runner = await startRunner({
+			serverUrl: "http://127.0.0.1:1",
+			personKey: PERSON_KEY,
+			dataDir: tempDataDir,
+			agentExecution: makeFailingBoot(),
+			mcpPort: await resolveFreePort(),
+			clientVersion: "1.0.0",
+			notifyDesktop: (text) => notices.push(text),
+			_runnerDb: runnerDbHandle.db,
+		});
+		const starting = runner.start();
+		try {
+			const signal = await healthStarted.promise;
+			await runner.stop();
+			expect(signal?.aborted).toBe(true);
+			await starting;
+			expect(notices).toEqual([]);
+			const callsAfterStop = fetchStub.mock.calls.length;
+			await runner.takeAgent("agent-after-stop");
+			expect(fetchStub).toHaveBeenCalledTimes(callsAfterStop);
+		} finally {
+			releaseHealth.resolve();
+			await Promise.allSettled([starting, runner.stop()]);
+			fetchStub.mockRestore();
+		}
+	});
 
 	test("runner rejects start and shows update message on version mismatch", async () => {
 		const dbHandle = await makeCorePgDb();

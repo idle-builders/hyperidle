@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { agentSpaceSlug } from "@hyperidle/domain-model";
 import type { RunnerDb } from "@hyperidle/runner-db";
 import { readAgentRunConfig, writeAgentRunConfig } from "./agent-run-config-store.js";
 
@@ -24,30 +25,12 @@ export function spacesRoot(): string {
 }
 
 /**
- * Sanitize a name for use as a directory component.
- * Strips leading/trailing whitespace, replaces slashes and control chars,
- * collapses runs of spaces to a single hyphen.
- */
-function sanitizeName(name: string): string {
-	return (
-		name
-			.trim()
-			// Filesystem-forbidden characters and Unicode control characters (Cc category).
-			.replace(/[/\\<>:"|?*]/g, "")
-			.replace(/\p{Cc}/gu, "")
-			.replace(/\s+/g, "-")
-			.replace(/^-+|-+$/g, "")
-			.slice(0, 64) || "agent"
-	);
-}
-
-/**
  * The space every run of one owner shares — `<root>/Claude-for-Pat` for "Claude for Pat" — so a
  * repo linked there once is seen by all of that owner's runs. Each run works in its own folder
  * inside it, so sharing the name is the point, not a collision.
  */
 export function runSpacePath(runName: string): string {
-	return path.join(spacesRoot(), sanitizeName(runName));
+	return path.join(spacesRoot(), agentSpaceSlug(runName, true));
 }
 
 /** Six-character hex suffix derived deterministically from an agent id. */
@@ -102,7 +85,7 @@ export async function ensureAgentSpace(
 
 	const root = overrideRoot ?? spacesRoot();
 	mkdirSync(root, { recursive: true });
-	const newPath = collisionFreeDir(root, sanitizeName(agentName), agentId);
+	const newPath = collisionFreeDir(root, agentSpaceSlug(agentName), agentId);
 	mkdirSync(newPath, { recursive: true });
 
 	await writeAgentRunConfig(db, agentId, { spacePath: newPath });

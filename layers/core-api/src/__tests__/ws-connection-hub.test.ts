@@ -101,3 +101,71 @@ describe("WsConnectionHub — pure transport", () => {
 		expect(b.messages).toHaveLength(0);
 	});
 });
+
+it("drops queued frames from an old subscription and preserves the order of new frames", async () => {
+	let release!: (allowed: boolean) => void;
+	const check = new Promise<boolean>((resolve) => {
+		release = resolve;
+	});
+	let next = Promise.resolve(true);
+	const hub = new WsConnectionHub({ canSubscribe: () => next });
+	const client = createMockClient();
+	hub.addClient(client, "viewer");
+	await hub.subscribe(client, "thread:example");
+	next = check;
+	hub.broadcast("thread:example", "old");
+	await Promise.resolve();
+	hub.unsubscribe(client, "thread:example");
+	next = Promise.resolve(true);
+	await hub.subscribe(client, "thread:example");
+	hub.broadcast("thread:example", "first");
+	hub.broadcast("thread:example", "second");
+	release(true);
+	await hub.flush();
+	expect(client.messages).toEqual(["first", "second"]);
+});
+
+it("asks a client to read again when access ends or cannot be checked", async () => {
+	const nudge = JSON.stringify({ type: "update", topic: "thread:example" });
+	let check: () => Promise<boolean> = async () => true;
+	const hub = new WsConnectionHub({ canSubscribe: () => check() });
+	const client = createMockClient();
+	hub.addClient(client, "viewer");
+	await hub.subscribe(client, "thread:example");
+
+	check = () => Promise.reject(new Error("database unavailable"));
+	hub.broadcast("thread:example", "unchecked");
+	await hub.flush();
+	expect(client.messages).toEqual([nudge]);
+
+	check = async () => true;
+	hub.broadcast("thread:example", "recovered");
+	await hub.flush();
+	expect(client.messages).toEqual([nudge, "recovered"]);
+
+	check = async () => false;
+	hub.broadcast("thread:example", "secret");
+	hub.broadcast("thread:example", "later secret");
+	await hub.flush();
+	expect(client.messages).toEqual([nudge, "recovered", nudge]);
+});
+
+it("keeps a shared topic silent on a failed delivery check and delivers after recovery", async () => {
+	let unavailable = true;
+	const hub = new WsConnectionHub({
+		canSubscribe: async () => true,
+		deliveryCheck: () => async () => {
+			if (unavailable) throw new Error("database unavailable");
+			return true;
+		},
+	});
+	const client = createMockClient();
+	hub.addClient(client, "viewer");
+	await hub.subscribe(client, "conversations");
+	hub.broadcast("conversations", "unchecked");
+	await hub.flush();
+	unavailable = false;
+	hub.broadcast("conversations", "visible");
+	await hub.flush();
+	expect(client.messages).toEqual(["visible"]);
+});

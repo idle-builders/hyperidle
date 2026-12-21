@@ -9,7 +9,7 @@
  *
  * IPC (Electron utilityProcess.fork):
  *   Receives  { type: "shutdown" }
- *   Receives  { type: "take", agentId: string }
+ *   Receives  { type: "take", agentId: string, reqId?: string }
  *   Receives  { type: "state", agentId: string, reqId: string }
  *             → replies { type: "state", reqId: string, held: boolean, movedAway: boolean }
  */
@@ -18,6 +18,7 @@ import { bootAgentExecution } from "@hyperidle/agent-execution";
 import { createLogger } from "@hyperidle/diagnostics";
 import { makeUncaughtExceptionHandler, makeUnhandledRejectionHandler } from "./crash-handlers.js";
 import { resolveFreePort, startRunner } from "./index.js";
+import { connectRunnerControl, notifyDesktop } from "./runner-control.js";
 import { runnerSpacesDirDefault } from "./runner-spaces-default.js";
 
 const logger = createLogger({ pkg: "runner.entry" });
@@ -42,13 +43,6 @@ if (devSpacesDefault !== undefined) {
 	process.env.HYPERIDLE_SPACES_DIR ??= devSpacesDefault;
 }
 
-// IPC channel for Electron utilityProcess.fork — handle messages from main.ts.
-// @lore: process.parentPort — injected by Electron utility process runtime; absent in CLI; not in @types/node.
-interface ParentPort {
-	on(event: "message", listener: (event: { data: unknown }) => void): void;
-	postMessage(msg: unknown): void;
-}
-
 // Wrapped in an IIFE so CJS output (esbuild) can compile top-level await.
 void (async () => {
 	logger.info("runner starting", { serverUrl, dataDir });
@@ -59,17 +53,13 @@ void (async () => {
 	const mcpBaseUrl = `http://127.0.0.1:${mcpPort}`;
 	const agentExecution = await bootAgentExecution({ mcpBaseUrl });
 
-	const parentPort = (process as { parentPort?: ParentPort }).parentPort;
-
 	const runner = await startRunner({
 		serverUrl,
 		personKey,
 		dataDir,
 		agentExecution,
 		mcpPort,
-		notifyDesktop: parentPort
-			? (text) => parentPort.postMessage({ type: "notice", text })
-			: undefined,
+		notifyDesktop,
 		clientVersion: process.env.HYPERIDLE_VERSION,
 	});
 	try {
@@ -83,64 +73,7 @@ void (async () => {
 		throw err;
 	}
 
-	logger.info("runner started", {
-		held: runner.heldAgentIds().length,
-		movedAway: runner.movedAwayAgentIds().length,
-	});
-
-	let stopping = false;
-	if (parentPort) {
-		parentPort.on("message", (event: { data: unknown }) => {
-			const msg = event.data as { type?: string; agentId?: string; reqId?: string } | null;
-			if (stopping || !msg || typeof msg.type !== "string") return;
-			if (msg.type === "shutdown") {
-				shutdown("desktop");
-			} else if (msg.type === "take" && typeof msg.agentId === "string") {
-				const takeAgentId = msg.agentId;
-				const takeReqId = msg.reqId;
-				runner
-					.takeAgent(takeAgentId)
-					.then(() => {
-						if (takeReqId && parentPort) {
-							parentPort.postMessage({
-								type: "state",
-								reqId: takeReqId,
-								held: runner.heldAgentIds().includes(takeAgentId),
-								movedAway: runner.movedAwayAgentIds().includes(takeAgentId),
-							});
-						}
-					})
-					.catch((err: unknown) => {
-						logger.error("runner.takeAgent failed", { agentId: takeAgentId, error: String(err) });
-						if (takeReqId && parentPort) {
-							parentPort.postMessage({
-								type: "state",
-								reqId: takeReqId,
-								held: runner.heldAgentIds().includes(takeAgentId),
-								movedAway: runner.movedAwayAgentIds().includes(takeAgentId),
-							});
-						}
-					});
-			} else if (
-				msg.type === "state" &&
-				typeof msg.agentId === "string" &&
-				typeof msg.reqId === "string"
-			) {
-				const agentId = msg.agentId;
-				const reqId = msg.reqId;
-				parentPort.postMessage({
-					type: "state",
-					reqId,
-					held: runner.heldAgentIds().includes(agentId),
-					movedAway: runner.movedAwayAgentIds().includes(agentId),
-				});
-			}
-		});
-	}
-
-	function shutdown(signal: string): void {
-		if (stopping) return;
-		stopping = true;
+	const shutdown = connectRunnerControl(runner, logger, (signal) => {
 		logger.info("runner shutting down", { signal });
 		runner
 			.stop()
@@ -156,8 +89,13 @@ void (async () => {
 				});
 				process.exit(1);
 			});
-	}
+	});
 
 	process.on("SIGTERM", () => shutdown("SIGTERM"));
 	process.on("SIGINT", () => shutdown("SIGINT"));
+
+	logger.info("runner started", {
+		held: runner.heldAgentIds().length,
+		movedAway: runner.movedAwayAgentIds().length,
+	});
 })();

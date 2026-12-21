@@ -99,7 +99,7 @@ function socketsFor(
 	});
 	const api = new Hono();
 	const hub = new WsConnectionHub({ canSubscribe: () => Promise.resolve(true) });
-	registerWsRoute(
+	const dispose = registerWsRoute(
 		api,
 		createStore(
 			new Map([
@@ -114,6 +114,7 @@ function socketsFor(
 		onIdentityDisconnect,
 	);
 	return {
+		dispose,
 		runnerCount: (agentId: string, ownerId: string) =>
 			hub.getRunnerConnectionCount(agentId, ownerId),
 		open: async (token: string, runner = false) => {
@@ -198,4 +199,31 @@ it("notifies users subscribers when an identity connects and disconnects", async
 
 	runner.close();
 	expect(browser.sent.filter((message) => message === update)).toEqual([update, update]);
+});
+
+it("waits for admitted disconnect cleanup and detaches other clients on shutdown", async () => {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const seen: string[] = [];
+	const sockets = socketsFor(
+		async () => true,
+		(id) => {
+			seen.push(id);
+			return held;
+		},
+	);
+	const alice = await sockets.open("alice-1");
+	const bob = await sockets.open("bob");
+	alice.close();
+	const stopped = sockets.dispose().then(() => seen.push("stopped"));
+	bob.close();
+	await Promise.resolve();
+	await Promise.resolve();
+	const early = [...seen];
+	release();
+	await stopped;
+	expect(early).toEqual(["user-alice"]);
+	expect(seen).toEqual(["user-alice", "stopped"]);
 });

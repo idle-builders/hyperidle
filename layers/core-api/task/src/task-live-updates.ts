@@ -1,6 +1,7 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
+import { PendingWork } from "@hyperidle/event-bus";
 import { get, list, listAncestorIds } from "./task-service.js";
 
 const logger = createLogger({ pkg: "task.live-updates" });
@@ -42,27 +43,32 @@ export function registerTaskLiveUpdates(
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	push: Push,
-): () => void {
+): () => Promise<void> {
+	const pending = new PendingWork();
 	const failed = (event: ObjectChangeEvent) => (error: unknown) =>
 		logger.error("task nudge failed", { changeId: event.change.id, error: String(error) });
 	const onTask = (event: ObjectChangeEvent): void => {
 		nudge(push, "tasks", event);
-		void nudgeChain(db, push, event.change.objectId, event).catch(failed(event));
+		pending.track(nudgeChain(db, push, event.change.objectId, event).catch(failed(event)));
 		// @lore: hold-lift must nudge the owner agent's runner — no new inbox row is created on resume, so without this the agent waits up to 30 s for the sweep.
 		if (event.type === "task.changed" && event.change.after.paused === null) {
-			void get(db, "task", event.change.objectId)
-				.then((task) => {
-					if (task?.ownerAgentId) nudge(push, `user:${task.ownerAgentId}`, event);
-				})
-				.catch(failed(event));
+			pending.track(
+				get(db, "task", event.change.objectId)
+					.then((task) => {
+						if (task?.ownerAgentId) nudge(push, `user:${task.ownerAgentId}`, event);
+					})
+					.catch(failed(event)),
+			);
 		}
 	};
 	const onThread = (event: ObjectChangeEvent): void => {
-		void list(db, "task", { threadId: event.change.objectId })
-			.then(async (hosts) => {
-				for (const host of hosts) await nudgeChain(db, push, host.id, event);
-			})
-			.catch(failed(event));
+		pending.track(
+			list(db, "task", { threadId: event.change.objectId })
+				.then(async (hosts) => {
+					for (const host of hosts) await nudgeChain(db, push, host.id, event);
+				})
+				.catch(failed(event)),
+		);
 	};
 	const unsubscribers = [
 		eventBus.on("task.created", onTask),
@@ -72,5 +78,6 @@ export function registerTaskLiveUpdates(
 	];
 	return () => {
 		for (const unsubscribe of unsubscribers) unsubscribe();
+		return pending.drain();
 	};
 }

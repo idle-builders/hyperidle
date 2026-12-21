@@ -1,3 +1,4 @@
+import { withInboxFault } from "./inbox-fault.js";
 /**
  * A person pauses a task: on hold, the agents finish what they are doing and then wait; stopped,
  * the running sessions stop at once. Either way every part not done says so, nothing is undone,
@@ -15,7 +16,7 @@ import {
 	userTeams,
 } from "@hyperidle/db";
 import { listInboxRows } from "@hyperidle/user";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
 
@@ -49,7 +50,11 @@ async function edit(
 	return (await res.json()) as Envelope;
 }
 
-async function seedTree(db: HyperIdleDb, asPerson?: (id: string) => Promise<void>): Promise<void> {
+async function seedTree(
+	db: HyperIdleDb,
+	asPerson?: (id: string) => Promise<void>,
+	askingHost: "team" | "agent" = "team",
+): Promise<void> {
 	const now = new Date().toISOString();
 	await db.insert(teams).values({ id: TEAM, name: TEAM, createdAt: now });
 	await db.insert(users).values([
@@ -83,8 +88,9 @@ async function seedTree(db: HyperIdleDb, asPerson?: (id: string) => Promise<void
 	await db.insert(threads).values(
 		parts.map((p) => ({
 			id: `thr-${p.id}`,
-			hostKind: "team",
-			hostId: TEAM,
+			...(p.id === ASKING && askingHost === "agent"
+				? { hostKind: "agent", hostId: AGENT }
+				: { hostKind: "team", hostId: TEAM }),
 			initiatorId: AGENT,
 			participants: JSON.stringify([AGENT]),
 			lastActiveAt: now,
@@ -141,6 +147,35 @@ describe("stop and start again", () => {
 		expect(await attemptsOn(db, [WAITING])).toEqual([]);
 	});
 
+	test("a failed restart wake keeps the subtree stopped and retryable", async ({
+		db,
+		app,
+		asPerson,
+	}) => {
+		await seedTree(db, asPerson);
+		expect((await edit(app, { id: ROOT, paused: "stopped" })).ok).toBe(true);
+		const before = await pausedOf(db);
+		const resume = () => edit(app, { id: ROOT, paused: null });
+		await withInboxFault(
+			db,
+			sql`NEW.object_id = 'pause-ready' AND NEW.reason = 'task_run'`,
+			async () => {
+				expect((await resume()).ok).toBeFalsy();
+				expect(await pausedOf(db)).toEqual(before);
+				expect(await attemptsOn(db, [WORKING, READY])).toEqual([]);
+				expect(
+					(await listInboxRows(db, { userId: AGENT })).filter((r) => r.reason === "task_run"),
+				).toEqual([]);
+			},
+		);
+		expect((await resume()).ok).toBe(true);
+		expect((await resume()).ok).toBe(true);
+		expect(await attemptsOn(db, [WORKING, READY])).toHaveLength(2);
+		expect(
+			(await listInboxRows(db, { userId: AGENT })).filter((r) => r.reason === "task_run"),
+		).toHaveLength(2);
+	});
+
 	test("starting again sends the agents back to the parts they were working on and frees what no longer waits", async ({
 		db,
 		app,
@@ -164,6 +199,19 @@ describe("stop and start again", () => {
 		// WORKING restart + WAITING retry each create a task_run inbox row.
 		expect(inboxRows.filter((r) => r.reason === "task_run")).toHaveLength(2);
 	});
+});
+
+test("a part waiting in a conversation the resumer cannot read is not restarted", async ({
+	db,
+	app,
+	asPerson,
+}) => {
+	await seedTree(db, asPerson, "agent");
+	expect((await edit(app, { id: ROOT, paused: "stopped" })).ok).toBe(true);
+	expect((await edit(app, { id: ROOT, paused: null })).ok).toBe(true);
+
+	const restarted = await attemptsOn(db, [WORKING, ASKING]);
+	expect(restarted.map((a) => a.taskId)).toEqual([WORKING]);
 });
 
 describe("hold", () => {

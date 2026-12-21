@@ -1,3 +1,4 @@
+import { versionFits } from "@hyperidle/domain-model";
 import { createServer as _createServer, type ServerHandle } from "./create-server.js";
 
 export type { ServerHandle };
@@ -21,17 +22,44 @@ export function getPort(handle: ServerHandle): number {
 	throw new Error("Server not listening on a port");
 }
 
-export async function waitForHealth(port: number, timeoutMs = 30_000): Promise<void> {
-	const url = `http://127.0.0.1:${port}/api/health`;
+export function waitForHealth(port: number, timeoutMs = 30_000): Promise<void> {
+	return waitForServerHealth(`http://${LOOPBACK}:${port}`, timeoutMs, false);
+}
+
+export function waitForRemoteHealth(
+	serverUrl: string,
+	timeoutMs = 30_000,
+	clientVersion?: string,
+): Promise<void> {
+	return waitForServerHealth(serverUrl, timeoutMs, true, clientVersion);
+}
+
+async function waitForServerHealth(
+	serverUrl: string,
+	timeoutMs: number,
+	remote: boolean,
+	clientVersion?: string,
+): Promise<void> {
+	const url = `${serverUrl.replace(/\/$/, "")}/api/health`;
 	const deadline = Date.now() + timeoutMs;
 
 	while (Date.now() < deadline) {
 		try {
 			const response = await fetch(url);
 			if (response.ok) {
+				if (clientVersion) {
+					const body = (await response.json()) as { version?: string };
+					if (body.version && !versionFits(clientVersion, body.version)) {
+						throw new Error(
+							`Please update HyperIdle to work with this server. (desktop: ${clientVersion}, server: ${body.version})`,
+						);
+					}
+				}
 				return;
 			}
-		} catch {
+		} catch (err) {
+			// Re-throw version mismatch immediately — no retry.
+			if (remote && err instanceof Error && err.message.startsWith("Please update")) throw err;
 			// Server not ready yet; retry after a short delay.
 		}
 		if (Date.now() + 100 < deadline) {
@@ -41,5 +69,7 @@ export async function waitForHealth(port: number, timeoutMs = 30_000): Promise<v
 		}
 	}
 
-	throw new Error(`Health check failed: server at ${url} did not respond within ${timeoutMs}ms`);
+	throw new Error(
+		`${remote ? "Remote health" : "Health"} check failed: server at ${url} did not respond within ${timeoutMs}ms`,
+	);
 }

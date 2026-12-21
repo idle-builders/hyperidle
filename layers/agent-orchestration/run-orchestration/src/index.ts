@@ -71,7 +71,6 @@ export {
 	recordReviewVerdict,
 } from "./review-sessions.js";
 export { extractCallingThreadId, runSession, sessionFailureReason } from "./runtime.js";
-export { SANDBOX_SCAFFOLDING_PATHS } from "./scaffolding-paths.js";
 // -- `sessions`: this Service owns the table, so these are its only doors --
 export {
 	endSessionByCas,
@@ -87,7 +86,6 @@ export {
 	addSpaceFolder,
 	listSpaceFolders,
 	mountSpaceFolders,
-	RESERVED_SPACE_NAMES,
 	removeSpaceFolder,
 } from "./space-folders.js";
 export { startRuntime } from "./start-runtime.js";

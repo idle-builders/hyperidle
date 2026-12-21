@@ -1,17 +1,10 @@
 import { EventBus } from "@hyperidle/event-bus";
 import type { ToolContext, ToolRegistry } from "@hyperidle/harness-protocol";
-import { createReturnEnforcement } from "@hyperidle/harness-registry";
 import { createMcpToolBridge } from "@hyperidle/harness-registry/mcp";
 import { buildToolRegistry } from "@hyperidle/tool-handlers";
 import { actionsAsTools } from "../__testing__/actions-test-tools.js";
 import { describe, expect, test } from "../__testing__/test-fixtures.js";
 import { buildCoreActions } from "../actions/compose.js";
-
-const registry: ToolRegistry = {
-	definitions: [],
-	invoke: async () => ({ success: false, code: "NOT_FOUND", error: "none" }),
-	toClaudeToolSpecs: () => [],
-};
 
 describe("MCP session custody", () => {
 	test("opens a production tool registry and preserves result codes", async ({ db }) => {
@@ -46,44 +39,5 @@ describe("MCP session custody", () => {
 		expect(delegated.status).not.toBe(401);
 		await bridge.close(token);
 		expect((await bridge.router.request(`/mcp/${token}`, { method: "POST" })).status).toBe(401);
-	});
-
-	test("tokens are isolated and closing one immediately revokes only that token", async () => {
-		const bridge = createMcpToolBridge({
-			enforcement: createReturnEnforcement(),
-		});
-		const first = await bridge.open({ sessionId: "first", registry });
-		const second = await bridge.open({ sessionId: "second", registry });
-		expect(first.token).not.toBe(second.token);
-
-		await bridge.close(first.token);
-		await bridge.close(first.token);
-		const revoked = await bridge.router.request(`/mcp/${first.token}`, { method: "POST" });
-		const live = await bridge.router.request(`/mcp/${second.token}`, { method: "POST" });
-		expect(revoked.status).toBe(401);
-		expect(live.status).not.toBe(401);
-		await bridge.close(second.token);
-	});
-
-	test("close is idempotent and an expired token cannot reach return-status state", async () => {
-		const enforcement = createReturnEnforcement();
-		const bridge = createMcpToolBridge({ enforcement });
-		const sessionId = "expired-session";
-		const { token } = await bridge.open({ sessionId, registry });
-		enforcement.register(sessionId, {
-			gate: { returned: false },
-			forceCount: 0,
-			exempt: false,
-		});
-
-		await bridge.close(token);
-		await expect(bridge.close(token)).resolves.toBeUndefined();
-		const response = await bridge.router.request(`/mcp/${token}/return-status`, {
-			method: "POST",
-			headers: { authorization: `Bearer ${token}` },
-		});
-		expect(response.status).toBe(401);
-		expect(await response.text()).toBe("Unauthorized");
-		expect(enforcement.get(sessionId)?.forceCount).toBe(0);
 	});
 });

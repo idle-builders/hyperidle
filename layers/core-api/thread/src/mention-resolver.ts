@@ -1,7 +1,9 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import {
+	addProgramMentionAliases,
 	type InlineRef,
 	type MentionRef,
+	programMentionId,
 	RUN_PROGRAMS,
 	type RunProgram,
 	resolveMentionsInText,
@@ -106,20 +108,12 @@ export async function resolveMentionsForMessage(
 	const programsById = new Map<string, RunProgram>();
 	for (const program of Object.keys(RUN_PROGRAMS) as RunProgram[]) {
 		if (nameMap.has(program)) continue;
-		const identityId = `program:${program}`;
+		const identityId = programMentionId(program);
 		const displayName = program.charAt(0).toUpperCase() + program.slice(1);
 		programsById.set(identityId, program);
 		nameMap.set(program, { identityId, displayName });
 	}
-	for (const match of text.matchAll(/(?:^|\s)@([a-z]+)\/([\p{L}\p{N}_-]+)/giu)) {
-		const program = match[1]?.toLowerCase() ?? "";
-		const discipline = match[2]?.toLowerCase() ?? "";
-		const entry = nameMap.get(program);
-		const key = `${program}/${discipline}`;
-		if (entry && programsById.has(entry.identityId) && !nameMap.has(key)) {
-			nameMap.set(key, entry);
-		}
-	}
+	addProgramMentionAliases(text, nameMap, (id) => programsById.has(id));
 
 	const participantSet = new Set(participantIds);
 	const refs = [...existingRefs];

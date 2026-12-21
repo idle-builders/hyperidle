@@ -3,8 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HyperIdleDb } from "@hyperidle/db";
 import { sql } from "drizzle-orm";
+import { Hono } from "hono";
 import { afterAll, afterEach, beforeEach, describe, expect, vi } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
+
+import { serverFetch } from "../server.js";
 
 vi.hoisted(() => vi.resetModules());
 
@@ -30,8 +33,9 @@ vi.mock("../app.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../app.js")>();
 	return {
 		...actual,
-		disposeApp: (app: Parameters<typeof actual.disposeApp>[0]) => {
-			actual.disposeApp(app);
+		disposeApp: async (app: Parameters<typeof actual.disposeApp>[0]) => {
+			shutdown.phaseSync("detach");
+			await actual.disposeApp(app);
 			shutdown.phaseSync("app-domain");
 		},
 	};
@@ -71,6 +75,7 @@ vi.mock("@hyperidle/db", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@hyperidle/db")>();
 	return {
 		...actual,
+		startDatabaseBackups: () => () => shutdown.phase("backup"),
 		createPgliteDb: async () => {
 			if (!shutdown.state.nextOwnedDb) throw new Error("owned test database not supplied");
 			return {
@@ -98,7 +103,7 @@ type AsyncServerHandle = Omit<ServerHandle, "dispose"> & {
 	dispose(): Promise<void>;
 };
 
-const expectedPhases = ["app-domain", "websocket", "http", "owned-db"] as const;
+const expectedPhases = ["http", "websocket", "backup", "detach", "app-domain", "owned-db"] as const;
 
 async function bootOwnedServer(db: HyperIdleDb): Promise<AsyncServerHandle> {
 	shutdown.state.nextOwnedDb = db;
@@ -131,7 +136,7 @@ describe("ordered asynchronous server disposal", () => {
 		}
 	});
 
-	test("runs all four shutdown phases exactly once in the required order", async ({ db }) => {
+	test("runs all shutdown phases exactly once in the required order", async ({ db }) => {
 		const server = await bootOwnedServer(db);
 
 		await server.dispose();
@@ -146,6 +151,7 @@ describe("ordered asynchronous server disposal", () => {
 
 		const first = server.dispose();
 		const second = server.dispose();
+		expect(shutdown.state.events).toEqual(["http", "websocket", "backup"]);
 		await first;
 
 		expect(first).toBeInstanceOf(Promise);
@@ -159,6 +165,7 @@ describe("ordered asynchronous server disposal", () => {
 		const server = await bootOwnedServer(db);
 		shutdown.state.failures.add("app-domain");
 		shutdown.state.failures.add("http");
+		shutdown.state.failures.add("backup");
 
 		const error = await Promise.resolve()
 			.then(() => server.dispose())
@@ -167,8 +174,9 @@ describe("ordered asynchronous server disposal", () => {
 		expect(shutdown.state.events).toEqual(expectedPhases);
 		expect(error).toBeInstanceOf(AggregateError);
 		expect((error as AggregateError).errors).toEqual([
-			{ phase: "app-domain", cause: expect.any(Error) },
 			{ phase: "http", cause: expect.any(Error) },
+			{ phase: "backup", cause: expect.any(Error) },
+			{ phase: "app-domain", cause: expect.any(Error) },
 		]);
 	});
 
@@ -177,7 +185,31 @@ describe("ordered asynchronous server disposal", () => {
 		const server = (await createServer(0, { db })) as AsyncServerHandle;
 
 		await server.dispose();
-		expect(shutdown.state.events).toEqual(expectedPhases.slice(0, -1));
+		expect(shutdown.state.events).toEqual(["http", "websocket", "detach", "app-domain"]);
 		await expect(db.execute(sql`select 1`)).resolves.toBeDefined();
 	});
+});
+
+test("drains HTTP handlers even when their client has already disconnected", async () => {
+	const app = new Hono();
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	app.get("/api/held", async (c) => {
+		await gate;
+		return c.text("done");
+	});
+	const { fetch: serve, stop } = serverFetch(app, { disposers: [] });
+	const held = serve(new Request("http://localhost/api/held"));
+	let drained = false;
+	const done = stop().then(() => {
+		drained = true;
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const early = drained;
+	release();
+	await Promise.all([done, held]);
+	expect(early).toBe(false);
+	expect((await serve(new Request("http://localhost/api/held"))).status).toBe(503);
 });

@@ -244,6 +244,16 @@ describe("event workflow", () => {
 			const data = await act(app, "adjust_thread", { host: { kind: "team", id: teamId } });
 			return (data.thread as { id: string }).id;
 		};
+		const doc = await act(app, "edit_document", {
+			title: "Notes",
+			body: "x",
+			format: "markdown",
+			scopeKind: "team",
+			scopeId: "t-wf-a",
+		});
+		const id = (doc.document as { id: string }).id;
+		const conversation = await act(app, "adjust_thread", { host: { kind: "document", id } });
+		const threadId = (conversation.thread as { id: string }).id;
 		const threadB = await inThread("t-wf-b");
 		const threadA = await inThread("t-wf-a");
 		await act(app, "edit_task", {
@@ -259,6 +269,13 @@ describe("event workflow", () => {
 		await act(app, "send_message", { threadId: threadA, text: "our team" });
 		await settle();
 		expect(await workflowTasks(db)).toHaveLength(1);
+		await act(app, "send_message", { threadId, text: "shared notes" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(2);
+		await act(app, "edit_document", { id, scopeKind: "user" });
+		await act(app, "send_message", { threadId, text: "private notes" });
+		await settle();
+		expect(await workflowTasks(db)).toHaveLength(2);
 	});
 
 	test("user changes fire workflows for the changed user's teams", async ({

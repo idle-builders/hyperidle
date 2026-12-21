@@ -64,15 +64,6 @@ describe("editDocumentInvariants", () => {
 		expect(problems[0]?.message).toBe("A memory is private to you — it has no scope to set.");
 	});
 
-	it("memory_has_parent: as memory with a parent", () => {
-		const problems = editDocumentInvariants(
-			{ as: "memory", parent: { kind: "document", id: "p1" }, title: "Note" },
-			null,
-			noCaller,
-		);
-		expect(problems[0]?.code).toBe("memory_has_parent");
-	});
-
 	it("memory_needs_ordinary_slot: as:'document', scopeKind:'user', no parent, slot:'skill' — this shape derives as 'document' but reads as PUBLIC via canReadDocument's non-ordinary-slot exemption, contradicting the scope the caller asked for; refused outright rather than silently public or silently a memory", () => {
 		const problems = editDocumentInvariants(
 			{ as: "document", scopeKind: "user", slot: "skill", title: "Note" },

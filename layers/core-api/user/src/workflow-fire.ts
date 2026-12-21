@@ -3,8 +3,8 @@ import { createLogger } from "@hyperidle/diagnostics";
 import type { Problem, StepWho, WorkflowFilter } from "@hyperidle/domain-model";
 import { OBJECT_EVENTS, SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
+import { PendingWork } from "@hyperidle/event-bus";
 import type { ActionContext, SearchDocumentsRunFn } from "./action-types.js";
-import type { SearchThreadsReachFn } from "./follow-fire.js";
 import { findUser } from "./user-store.js";
 import {
 	listLiveStepsOn,
@@ -66,7 +66,10 @@ export type SearchTasksFireFn = (
 export interface WorkflowFireDeps {
 	readonly editTask: EditTaskFn;
 	readonly searchTasks: SearchTasksFireFn;
-	readonly searchThreads: SearchThreadsReachFn;
+	threadHost(
+		db: HyperIdleDb,
+		id: string,
+	): Promise<{ hostKind: string; hostId: string } | undefined>;
 	readonly searchDocuments: SearchDocumentsRunFn;
 	/** Tell a person a step's task is theirs, in the task's own conversation. */
 	readonly askPerson: (ctx: ActionContext, taskId: string, userId: string) => Promise<void>;
@@ -131,8 +134,7 @@ async function changeReach(
 	if (change.object === "task") return taskTeamId ? new Set([taskTeamId]) : none;
 	if (change.object === "document") return documentReach(change.objectId);
 	if (change.object === "thread") {
-		const found = await deps.searchThreads(ctx, { ids: [change.objectId] });
-		const thread = found.ok ? found.data[0] : undefined;
+		const thread = await deps.threadHost(db, change.objectId);
 		if (thread?.hostKind === "team") return new Set([thread.hostId]);
 		if (thread?.hostKind === "factory") return "all";
 		if (thread?.hostKind === "document") return documentReach(thread.hostId);
@@ -269,7 +271,7 @@ async function fireForEvent(
 }
 
 /** Unsubscribe every registered listener. */
-export type WorkflowFireDisposer = () => void;
+export type WorkflowFireDisposer = () => Promise<void>;
 
 /**
  * Register the workflow fire mechanism on the nine object events.
@@ -279,18 +281,22 @@ export function registerWorkflowFire(
 	eventBus: EventBus,
 	deps: WorkflowFireDeps,
 ): WorkflowFireDisposer {
+	const pending = new PendingWork();
 	const unsubscribers = OBJECT_EVENTS.map((eventType) =>
 		eventBus.on(eventType, (event) => {
-			void fireForEvent(db, eventBus, event, deps).catch((error) => {
-				logger.error("workflow fire failed", {
-					eventType,
-					changeId: event.change.id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			});
+			pending.track(
+				fireForEvent(db, eventBus, event, deps).catch((error) => {
+					logger.error("workflow fire failed", {
+						eventType,
+						changeId: event.change.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}),
+			);
 		}),
 	);
 	return () => {
 		for (const unsubscribe of unsubscribers) unsubscribe();
+		return pending.drain();
 	};
 }

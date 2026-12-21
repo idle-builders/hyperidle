@@ -96,6 +96,7 @@ export {
 	EditTaskInputSchema,
 	editTask,
 	openTask,
+	parseTaskDependencies,
 	ReasonSchema,
 	SearchTasksInputSchema,
 	searchTasks,
@@ -229,6 +230,7 @@ export {
 	WorkflowFilterSchema,
 	WorkflowViewSchema,
 } from "./actions/workflow.js";
+export { agentSpaceSlug } from "./agent-space-name.js";
 export type { ApiErrorResponse } from "./api-types.js";
 export { API_ERROR_CODES } from "./api-types.js";
 export type { Format } from "./app-page.js";
@@ -268,7 +270,9 @@ export {
 // @lore: HyperIdleEnv/validateBody/constantTimeStringEqual — server-only (node:crypto); never import from the barrel — Vite bundles it into core-ui
 export type { ResolvedMention } from "./mention.js";
 export {
+	addProgramMentionAliases,
 	MAX_MENTIONS_PER_MESSAGE,
+	programMentionId,
 	resolveMentionsInText,
 } from "./mention.js";
 export type { ModelProvider } from "./model-provider.js";
@@ -309,6 +313,11 @@ export {
 	knowledgeSessionRequestInputSchema,
 	taskSessionRequestInputSchema,
 } from "./session-request.js";
+export {
+	RESERVED_SPACE_NAMES,
+	SANDBOX_SCAFFOLDING_PATHS,
+	validateSpaceFolderName,
+} from "./space-folder.js";
 export type {
 	EntityRef,
 	HostKind,
@@ -353,5 +362,4 @@ export {
 	TASK_OUTCOME_VERDICTS,
 	TASK_STATES,
 } from "./types.js";
-
 export { versionFits } from "./version-fit.js";

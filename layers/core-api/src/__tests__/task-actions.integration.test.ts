@@ -1,3 +1,4 @@
+import { withInboxFault } from "./inbox-fault.js";
 /**
  * The task action list — search_tasks / open_task / edit_task — proven end
  * to end against the real `{ db, app, eventBus }` fixture. See the
@@ -16,7 +17,7 @@ import {
 } from "@hyperidle/db";
 import type { EventBus, ObjectChangeEvent } from "@hyperidle/event-bus";
 import { listInboxRows } from "@hyperidle/user";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect } from "vitest";
 import { test } from "../__testing__/test-fixtures.js";
 import type { ActionContext } from "../actions/action.js";
@@ -768,6 +769,79 @@ describe("dispatch", () => {
 		// The inbox runner (not running in tests) will process this stop and call endRunForHandoff.
 		const prevAgentInbox = await listInboxRows(db, { userId: "ta-agent-10a" });
 		expect(prevAgentInbox.filter((r) => r.reason === "task_stop").length).toBeGreaterThan(0);
+	});
+
+	test("a failed handoff wake rolls back and replay delivers each wake once", async ({
+		db,
+		eventBus,
+	}) => {
+		await seedTeam(db, "wake-team");
+		await seedAgent(db, "wake-old", "wake-team");
+		await seedAgent(db, "wake-new", "wake-team");
+		const threadId = await seedThread(db, "wake-task", "wake-team");
+		const ctx = ctxFor(FOUNDER_ID, db, eventBus);
+		await db.insert(tasks).values({
+			id: "wake-task",
+			teamId: "wake-team",
+			ownerAgentId: "wake-old",
+			title: "Handoff",
+			state: "in_progress",
+			threadId,
+			createdAt: ctx.now,
+			updatedAt: ctx.now,
+		});
+		const nudged: string[] = [];
+		const events: unknown[] = [];
+		const offEvents = eventBus.on("*", (event) => events.push(event));
+		let rejectNudges = false;
+		const edit = buildCoreActions({
+			wsPush: (topic) => {
+				if (topic === "user:wake-old" || topic === "user:wake-new") {
+					nudged.push(topic);
+					if (rejectNudges) throw new Error("test nudge unavailable");
+				}
+			},
+		}).find((action) => action.declaration.name === "edit_task");
+		const handoff = () => edit!.run(ctx, { id: "wake-task", ownerAgentId: "wake-new" });
+		const owner = async () =>
+			(await db.select().from(tasks).where(eq(tasks.id, "wake-task")))[0]?.ownerAgentId;
+		const attempts = () =>
+			db.select().from(taskDispatchAttempts).where(eq(taskDispatchAttempts.taskId, "wake-task"));
+		try {
+			await withInboxFault(
+				db,
+				sql`NEW.object_id = 'wake-task' AND NEW.reason = 'task_run'`,
+				async () => {
+					await expect(handoff()).rejects.toThrow(/insert into "inbox"/i);
+					expect(await owner()).toBe("wake-old");
+					expect(await attempts()).toEqual([]);
+					expect(await db.select().from(changes).where(eq(changes.objectId, "wake-task"))).toEqual(
+						[],
+					);
+					expect(await listInboxRows(db, { userId: "wake-old" })).toEqual([]);
+					expect(await listInboxRows(db, { userId: "wake-new" })).toEqual([]);
+					expect(events).toEqual([]);
+					expect(nudged).toEqual([]);
+				},
+			);
+
+			rejectNudges = true;
+			expect(await handoff()).toMatchObject({ ok: true });
+			const firstChanges = await db.select().from(changes).where(eq(changes.objectId, "wake-task"));
+			expect(await handoff()).toMatchObject({ ok: true });
+			expect(await owner()).toBe("wake-new");
+			const rows = await attempts();
+			expect(rows).toHaveLength(1);
+			expect(await listInboxRows(db, { userId: "wake-old" })).toMatchObject([
+				{ reason: "task_stop", key: `task-stop:wake-task:${rows[0]?.id}` },
+			]);
+			expect(await listInboxRows(db, { userId: "wake-new" })).toMatchObject([
+				{ reason: "task_run", key: `task-run:${rows[0]?.id}`, changeId: firstChanges[0]?.id },
+			]);
+			expect(nudged).toEqual(["user:wake-old", "user:wake-new"]);
+		} finally {
+			offEvents();
+		}
 	});
 
 	test("a kill calls stopRunsForTasks with every killed id, including a done root", async ({

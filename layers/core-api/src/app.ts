@@ -1,8 +1,17 @@
 import type { HyperIdleDb } from "@hyperidle/db";
 import { createLogger } from "@hyperidle/diagnostics";
-import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
-import { EventBus } from "@hyperidle/event-bus";
+import {
+	type DocumentRow,
+	type EditTaskInput,
+	type SearchDocumentsInput,
+	type SendMessageInput,
+	type SendMessageOutput,
+	SYSTEM_ACTOR_ID,
+	type TaskView,
+} from "@hyperidle/domain-model";
+import { EventBus, PendingWork } from "@hyperidle/event-bus";
 import { checkAndUnblockDependents, registerTaskLiveUpdates } from "@hyperidle/task";
+import { findThread } from "@hyperidle/thread";
 import {
 	createUpgradeTokenStore,
 	registerFollowFire,
@@ -12,9 +21,14 @@ import {
 	type UpgradeTokenStore,
 } from "@hyperidle/user";
 import { Hono } from "hono";
-import type { Action, ActionContext } from "./actions/action.js";
+import type { Action } from "./actions/action.js";
 import { createActionsRouter } from "./actions/actions-router.js";
-import { askPersonFor, buildCoreActions, runnerFor } from "./actions/compose.js";
+import {
+	askPersonFor,
+	buildCoreActions,
+	readableDocumentIds,
+	runnerFor,
+} from "./actions/compose.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { authHealth } from "./routes/health.js";
 import { createSearchRoutes } from "./routes/search.js";
@@ -56,7 +70,7 @@ interface AppOptions {
 				import("@hyperidle/domain-model").SendMessageOutput
 			>
 		>;
-	}) => Array<() => void>;
+	}) => Array<() => void | Promise<void>>;
 	/**
 	 * Optional WebSocket registration hook. When provided,
 	 * `createApp` invokes it with the `/api` sub-router just after the
@@ -112,7 +126,7 @@ interface AppOptions {
 	serverVersion?: string;
 }
 
-const APP_DISPOSERS = new WeakMap<Hono, Array<() => void>>();
+const APP_DISPOSERS = new WeakMap<Hono, Array<() => void | Promise<void>>>();
 /** Raw action list — exposed so `boot.ts` can build `CoreApiBoot.callActionAs` without re-constructing the actions. */
 const APP_ACTIONS = new WeakMap<Hono, readonly Action[]>();
 const appLogger = createLogger({ pkg: "server.app" });
@@ -211,7 +225,7 @@ function registerWorkflowServices(
 		readonly editTaskRun: import("@hyperidle/user").WorkflowFireDeps["editTask"];
 		readonly askPerson: import("@hyperidle/user").WorkflowFireDeps["askPerson"];
 	},
-): Array<() => void> {
+): Array<() => void | Promise<void>> {
 	const wsPush = options.wsHub
 		? (topic: string, envelope: unknown) =>
 				options.wsHub?.broadcast(topic, JSON.stringify(envelope))
@@ -226,7 +240,10 @@ function registerWorkflowServices(
 	const unsubWorkflowFire = registerWorkflowFire(db, eventBus, {
 		editTask: runners.editTaskRun,
 		searchTasks: runners.searchTasksRun,
-		searchThreads: runners.searchThreadsRun,
+		threadHost: async (exec, id) => {
+			const row = await findThread(exec, { id });
+			return row?.deletedAt === null ? { hostKind: row.hostKind, hostId: row.hostId } : undefined;
+		},
 		searchDocuments: runners.searchDocumentsRun,
 		askPerson: runners.askPerson,
 	});
@@ -270,41 +287,12 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		const actions: readonly Action[] = buildCoreActions(buildCoreActionsBindings(options));
 		api.route("/actions", createActionsRouter(actions, { db: options.db, eventBus }));
 		APP_ACTIONS.set(api, actions);
-		const editTaskAction = actions.find((a) => a.declaration.name === "edit_task");
-		if (!editTaskAction) {
-			throw new Error("buildCoreActions did not produce an edit_task action");
-		}
-		const editTask = editTaskAction.run as (
-			ctx: ActionContext,
-			input: import("@hyperidle/domain-model").EditTaskInput,
-		) => Promise<
-			import("@hyperidle/domain-model").ActionResult<import("@hyperidle/domain-model").TaskView>
-		>;
-		const sendMessageAction = actions.find((a) => a.declaration.name === "send_message");
-		if (!sendMessageAction) {
-			throw new Error("buildCoreActions did not produce a send_message action");
-		}
-		const sendMessage = sendMessageAction.run as (
-			ctx: ActionContext,
-			input: import("@hyperidle/domain-model").SendMessageInput,
-		) => Promise<
-			import("@hyperidle/domain-model").ActionResult<
-				import("@hyperidle/domain-model").SendMessageOutput
-			>
-		>;
-		// search_documents extracted same way as sendMessage — a search result is not a read
-		const searchDocumentsAction = actions.find((a) => a.declaration.name === "search_documents");
-		if (!searchDocumentsAction) {
-			throw new Error("buildCoreActions did not produce a search_documents action");
-		}
-		const searchDocumentsRun = searchDocumentsAction.run as (
-			ctx: ActionContext,
-			input: import("@hyperidle/domain-model").SearchDocumentsInput,
-		) => Promise<
-			import("@hyperidle/domain-model").ActionResult<
-				import("@hyperidle/domain-model").DocumentRow[]
-			>
-		>;
+		const editTask = runnerFor<EditTaskInput, TaskView>(actions, "edit_task");
+		const sendMessage = runnerFor<SendMessageInput, SendMessageOutput>(actions, "send_message");
+		const searchDocumentsRun = runnerFor<SearchDocumentsInput, DocumentRow[]>(
+			actions,
+			"search_documents",
+		);
 		// Follow/workflow reach — extracted the same
 		// way `searchDocumentsRun` is, never `open_task`/`open_thread` (a
 		// follower's reach must never count as a read). `runnerFor` throws
@@ -338,13 +326,16 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 			}[]
 		>(actions, "search_threads");
 		// user module: search_users/open_user/edit_user under /api/actions/<name>
-		api.route("/search", createSearchRoutes(options.db, eventBus, searchDocumentsRun));
+		api.route(
+			"/search",
+			createSearchRoutes(options.db, eventBus, searchDocumentsRun, readableDocumentIds),
+		);
 		api.route("/start", createStartRoutes(options.db, eventBus, actions));
 		// Plugin management: `search_plugins`/`edit_plugin`, mounted generically by
 		// `createActionsRouter` above (`compose.ts`'s fourth action group).
 
 		const db = options.db;
-		const disposers: Array<() => void> = [];
+		const disposers: Array<() => void | Promise<void>> = [];
 
 		const serviceDisposers =
 			options.serviceBootstrap?.({
@@ -356,22 +347,28 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		disposers.push(...serviceDisposers);
 
 		// Auto-unblock dependent tasks when a task transitions to "done".
+		const pending = new PendingWork();
 		const unsubDepWatcher = eventBus.on("task.changed", (event) => {
 			if (event.change.after.state === "done") {
-				void checkAndUnblockDependents(
-					{ actor: SYSTEM_ACTOR_ID, db, eventBus, now: new Date().toISOString() },
-					event.change.objectId,
-					editTask,
-				).catch((err) => {
-					appLogger.error("[dep-watcher] unblock failed for task", {
-						taskId: event.change.objectId,
-						error: err instanceof Error ? err.message : String(err),
-					});
-				});
+				pending.track(
+					checkAndUnblockDependents(
+						{ actor: SYSTEM_ACTOR_ID, db, eventBus, now: new Date().toISOString() },
+						event.change.objectId,
+						editTask,
+					).catch((err) => {
+						appLogger.error("[dep-watcher] unblock failed for task", {
+							taskId: event.change.objectId,
+							error: err instanceof Error ? err.message : String(err),
+						});
+					}),
+				);
 			}
 			// @lore: NOT subscribed for killed — cascadeTaskKill calls handleDependencyKilled itself to avoid racing its own synchronous loop
 		});
-		disposers.push(unsubDepWatcher);
+		disposers.push(() => {
+			unsubDepWatcher();
+			return pending.drain();
+		});
 
 		// The workflow fire mechanism, follow fire mechanism, and schedule clock,
 		// registered beside the dependency watcher above.
@@ -393,14 +390,17 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 }
 
 // Attach extra disposers so a single disposeApp(root) tears the whole composition down.
-export function registerAppDisposers(hono: Hono, disposers: ReadonlyArray<() => void>): void {
+export function registerAppDisposers(
+	hono: Hono,
+	disposers: ReadonlyArray<() => void | Promise<void>>,
+): void {
 	const bag = APP_DISPOSERS.get(hono) ?? [];
 	bag.push(...disposers);
 	APP_DISPOSERS.set(hono, bag);
 }
 
 // Detach and return the disposer bag — ownership moves to the root, so every disposer runs exactly once.
-export function takeAppDisposers(hono: Hono): Array<() => void> {
+export function takeAppDisposers(hono: Hono): Array<() => void | Promise<void>> {
 	const bag = APP_DISPOSERS.get(hono) ?? [];
 	APP_DISPOSERS.delete(hono);
 	return bag;
@@ -413,28 +413,13 @@ export function takeAppActions(hono: Hono): readonly Action[] | undefined {
 	return actions;
 }
 
-/**
- * Dispose all event-bus subscriptions attached to an app created via
- * `createApp`. Safe no-op if `createApp` did not attach any (e.g. when
- * called without a `db`). A disposer that throws is logged and the
- * remaining disposers still run — individual handler cleanup failures
- * must not leak subscriptions.
- */
-export function disposeApp(hono: Hono): void {
-	const bag = APP_DISPOSERS.get(hono);
-	if (!bag) return;
-	for (const d of bag) {
-		try {
-			d();
-		} catch (err) {
-			// @lore: dispose is best-effort; tolerated failure is a double teardown on an already-unsubscribed handler; keep iterating to avoid leaking subscriptions
-			appLogger.error("disposeApp: disposer threw", {
-				error: err instanceof Error ? err.message : String(err),
-			});
-		}
-	}
-	bag.length = 0;
-	APP_DISPOSERS.delete(hono);
+/** Detach synchronously, then wait for every handler before reporting failures. */
+export async function disposeApp(hono: Hono): Promise<void> {
+	const results = await Promise.allSettled(
+		takeAppDisposers(hono).map(async (dispose) => await dispose()),
+	);
+	const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+	if (errors.length) throw new AggregateError(errors, "App disposal failed");
 }
 
 export type { AppOptions };

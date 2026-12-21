@@ -1,7 +1,19 @@
-import { type HyperIdleDb, inbox, teams, threads, users, userTeams } from "@hyperidle/db";
-import { and, eq } from "drizzle-orm";
+import {
+	type HyperIdleDb,
+	inbox,
+	taskDispatchAttempts,
+	tasks,
+	teams,
+	threads,
+	users,
+	userTeams,
+} from "@hyperidle/db";
+import { and, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
-import { describe, expect, test } from "../__testing__/test-fixtures.js";
+import { describe, expect } from "vitest";
+import { test } from "../__testing__/test-fixtures.js";
+import { buildCoreActions } from "../actions/compose.js";
+import { withInboxFault } from "./inbox-fault.js";
 
 const NOW = new Date().toISOString();
 
@@ -338,5 +350,155 @@ describe("edit_task{startRun:true} — run row creation and task ownership", () 
 		expect(res.status).toBe(422);
 		const json = res.json as { problems: Array<{ code: string }> };
 		expect(json.problems.some((p) => p.code === "owner_not_agent")).toBe(true);
+	});
+
+	test("a failed startRun handoff rolls back run creation, thread membership, and retirements", async ({
+		db,
+		eventBus,
+		asPerson,
+	}) => {
+		const teamId = "run-owner-rollback";
+		await seedWorld(db, teamId, asPerson);
+		const threadId = "run-owner-rollback-thread";
+		const taskId = "run-owner-rollback-task";
+		await db.insert(users).values([
+			{
+				id: "named-agent-rb",
+				kind: "ai",
+				name: "Writer",
+				role: "agent",
+				status: "active",
+				createdAt: NOW,
+			},
+			{
+				id: "next-agent-rb",
+				kind: "ai",
+				name: "Reviewer",
+				role: "agent",
+				status: "active",
+				createdAt: NOW,
+			},
+		]);
+		await db.insert(userTeams).values([
+			{ userId: "named-agent-rb", teamId },
+			{ userId: "next-agent-rb", teamId },
+		]);
+		await db.insert(threads).values({
+			id: threadId,
+			hostKind: "user",
+			hostId: "u-founder-run",
+			initiatorId: "u-founder-run",
+			participants: JSON.stringify(["u-founder-run", "named-agent-rb"]),
+			createdAt: NOW,
+			lastActiveAt: NOW,
+		});
+		await db.insert(tasks).values({
+			id: taskId,
+			teamId,
+			ownerAgentId: "named-agent-rb",
+			title: "Rollback startRun",
+			state: "in_progress",
+			threadId,
+			createdAt: NOW,
+			updatedAt: NOW,
+		});
+
+		const nudged: string[] = [];
+		const events: unknown[] = [];
+		const offEvents = eventBus.on("*", (event) => events.push(event));
+		let rejectNudges = false;
+		const edit = buildCoreActions({
+			wsPush: (topic) => {
+				if (topic.startsWith("user:")) {
+					nudged.push(topic);
+					if (rejectNudges) throw new Error("test nudge unavailable");
+				}
+			},
+		}).find((action) => action.declaration.name === "edit_task");
+		const ctx = { actor: "u-founder-run", db, eventBus, now: NOW };
+		try {
+			await withInboxFault(
+				db,
+				sql`NEW.object_id = 'run-owner-rollback-task' AND NEW.reason = 'task_run'`,
+				async () => {
+					await expect(edit!.run(ctx, { id: taskId, startRun: true })).rejects.toThrow(
+						/insert into "inbox"/i,
+					);
+					expect(await db.select().from(users).where(eq(users.run, true))).toEqual([]);
+					const [threadAfterFail] = await db.select().from(threads).where(eq(threads.id, threadId));
+					expect(JSON.parse(threadAfterFail!.participants)).toEqual([
+						"u-founder-run",
+						"named-agent-rb",
+					]);
+					const [taskAfterFail] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+					expect(taskAfterFail?.ownerAgentId).toBe("named-agent-rb");
+					expect(
+						await db
+							.select()
+							.from(taskDispatchAttempts)
+							.where(eq(taskDispatchAttempts.taskId, taskId)),
+					).toEqual([]);
+					expect(await db.select().from(inbox).where(eq(inbox.objectId, taskId))).toEqual([]);
+					expect(events).toEqual([]);
+					expect(nudged).toEqual([]);
+				},
+			);
+
+			rejectNudges = true;
+			const replayed = await edit!.run(ctx, { id: taskId, startRun: true });
+			expect(replayed).toMatchObject({ ok: true });
+			const runUsers = await db.select().from(users).where(eq(users.run, true));
+			expect(runUsers).toHaveLength(1);
+			const runId = runUsers[0]!.id;
+			const [threadAfterOk] = await db.select().from(threads).where(eq(threads.id, threadId));
+			expect(JSON.parse(threadAfterOk!.participants)).toEqual([
+				"u-founder-run",
+				"named-agent-rb",
+				runId,
+			]);
+			const attempts = await db
+				.select()
+				.from(taskDispatchAttempts)
+				.where(eq(taskDispatchAttempts.taskId, taskId));
+			expect(attempts).toHaveLength(1);
+			expect(
+				await db
+					.select()
+					.from(inbox)
+					.where(and(eq(inbox.userId, "named-agent-rb"), eq(inbox.reason, "task_stop"))),
+			).toMatchObject([{ key: `task-stop:${taskId}:${attempts[0]?.id}` }]);
+			expect(
+				await db
+					.select()
+					.from(inbox)
+					.where(and(eq(inbox.userId, runId), eq(inbox.reason, "task_run"))),
+			).toMatchObject([{ key: `task-run:${attempts[0]?.id}`, objectId: taskId }]);
+			expect(nudged).toEqual(["user:named-agent-rb", `user:${runId}`]);
+			expect(events.length).toBeGreaterThan(0);
+
+			// Handing off from the live run to another agent rolls back retireRun(tx) on wake failure.
+			events.length = 0;
+			nudged.length = 0;
+			await withInboxFault(
+				db,
+				sql`NEW.object_id = 'run-owner-rollback-task' AND NEW.reason = 'task_run'`,
+				async () => {
+					await expect(
+						edit!.run(ctx, { id: taskId, ownerAgentId: "next-agent-rb" }),
+					).rejects.toThrow(/insert into "inbox"/i);
+					const [runStillActive] = await db.select().from(users).where(eq(users.id, runId));
+					expect(runStillActive?.status).toBe("active");
+					expect(events).toEqual([]);
+					expect(nudged).toEqual([]);
+				},
+			);
+			expect(await edit!.run(ctx, { id: taskId, ownerAgentId: "next-agent-rb" })).toMatchObject({
+				ok: true,
+			});
+			const [runRetired] = await db.select().from(users).where(eq(users.id, runId));
+			expect(runRetired?.status).toBe("retired");
+		} finally {
+			offEvents();
+		}
 	});
 });

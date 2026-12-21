@@ -26,9 +26,6 @@
 			"path": "tools/eslint-plugin-design"
 		},
 		{
-			"path": "tools/eslint-plugin-authz"
-		},
-		{
 			"path": "applications/desktop"
 		},
 		{

@@ -28,7 +28,7 @@ describe("CodexAppServerAdapter deliver (real binary)", () => {
 	test("mid-run deliver reaches the model's response", async () => {
 		await requireHarnessAuthed("codex");
 
-		const sandbox = createHarnessSandbox("codex-appserver-deliver");
+		const sandbox = createHarnessSandbox("codex-appserver.deliver");
 
 		try {
 			await ensureSandboxGitRepo(sandbox.path);

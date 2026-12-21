@@ -126,6 +126,7 @@ export async function seedThreadRow(
 		resolvedAt?: string | null;
 		deletedAt?: string | null;
 		title?: string | null;
+		lastActiveAt?: string;
 	},
 ): Promise<void> {
 	const now = new Date().toISOString();
@@ -139,7 +140,7 @@ export async function seedThreadRow(
 		resolvedAt: opts.resolvedAt ?? null,
 		deletedAt: opts.deletedAt ?? null,
 		title: opts.title ?? null,
-		lastActiveAt: now,
+		lastActiveAt: opts.lastActiveAt ?? now,
 		createdAt: now,
 	});
 }
@@ -191,6 +192,7 @@ export function readChanges(db: HyperIdleDb, threadId: string) {
  */
 export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadActionsDeps {
 	return {
+		readableDocumentIds: async () => new Set(),
 		changes: {
 			appendChange: async (exec, row) => {
 				await exec.insert(changes).values(row as NewChange);
@@ -236,11 +238,11 @@ export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadAc
 			getTeam: async (exec, q) => (await exec.select().from(teams).where(eq(teams.id, q.id)))[0],
 		},
 		taskTitles: async () => new Map(),
-		inbox: { tellAgent: vi.fn(async () => true) },
+		stageMessage: vi.fn(async () => undefined),
 		// @lore: no-op here; cross-module task-state effect is tested in layers/core-api/src/__tests__/
 		moveTaskToReview: async () => undefined,
 		withdrawReview: async () => undefined,
-		settleTaskAfterVerdict: async (_taskId, _decision, tellAsker) => tellAsker(),
+		settleTaskAfterVerdict: async () => undefined,
 		...overrides,
 	};
 }

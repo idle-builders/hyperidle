@@ -9,7 +9,7 @@ import {
 	type WriteExecutor,
 } from "@hyperidle/db";
 import { huddlePayloadSchema } from "@hyperidle/domain-model";
-import { and, asc, desc, eq, gte, inArray, isNull, like, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, like, or, type SQL, sql } from "drizzle-orm";
 import { isRelayAllowed } from "./huddle-operations.js";
 
 // =============================================================================
@@ -154,7 +154,7 @@ export async function findThreadForUpdate(
 	return row;
 }
 
-export function listThreads(exec: HyperIdleDb, f: ThreadFilter): Promise<Thread[]> {
+export function listThreads(exec: WriteExecutor, f: ThreadFilter): Promise<Thread[]> {
 	const w = buildWhere(buildThreadConds(f));
 	let q = exec.select().from(threads).$dynamic();
 	if (w !== undefined) q = q.where(w);
@@ -184,7 +184,7 @@ export async function findMessage(
 	return row;
 }
 
-export function listMessages(exec: HyperIdleDb, f: MessageFilter): Promise<Message[]> {
+export function listMessages(exec: WriteExecutor, f: MessageFilter): Promise<Message[]> {
 	const conds: SQL[] = [];
 	if (f.id !== undefined) conds.push(eq(messages.id, f.id));
 	if (f.clientKey !== undefined) conds.push(eq(messages.clientKey, f.clientKey));
@@ -320,105 +320,165 @@ export function listLastMessagePerThread(
 // Joined / aggregate surfaces
 // =============================================================================
 
-export interface ThreadSearchRow {
-	readonly id: string;
-	readonly hostKind: string;
-	readonly lastActiveAt: string;
-	readonly participants: string;
-	readonly title: string | null;
+// Older rows store JSON in text columns. Guard each cast, including malformed
+// UTF escapes that PostgreSQL's JSONB parser rejects.
+function searchJson(column: typeof messages.payload | typeof threads.participants): SQL {
+	return sql`case when pg_input_is_valid(${column}, 'jsonb') then ${column}::jsonb end`;
 }
 
-/**
- * Text search: threads whose `participants` match `participantPattern` OR
- * whose stored `title` matches `titlePattern`, AND that have a non-deleted
- * message matching `messagePattern` OR a stored title match — over-fetched
- * newest-active first, up to `limit`. Includes the stored rung-0 title.
- */
+const searchPayload = searchJson(messages.payload);
+const messageText = sql<
+	string | null
+>`case when jsonb_typeof(${searchPayload}->'text') = 'string' then ${searchPayload}->>'text' end`;
+const htmlMessage = sql<boolean>`coalesce(${searchPayload}->>'format' = 'html', false)`;
+const liveMessage = and(
+	isNull(messages.deletedAt),
+	isNull(messages.redactedAt),
+	sql`${searchPayload}->'redacted' is distinct from 'true'::jsonb`,
+);
+
+function searchParticipant(actor: string) {
+	const participants = searchJson(threads.participants);
+	return sql`jsonb_typeof(${participants}) = 'array'
+ and not jsonb_path_exists(${participants}, '$[*] ? (@.type() != "string" || @ == "")')
+ and ${participants} @> ${JSON.stringify([actor])}::jsonb`;
+}
+
+function searchMatch(value: SQL | typeof threads.title, pattern: string) {
+	return sql<boolean>`${value} ilike ${pattern} escape '\\'`;
+}
+
+// Keep this SQL prefilter conservative. Unicode case folding can differ between
+// PostgreSQL and JS (e.g. Greek final sigma). Verify decoded metadata in JS.
+export function appSearchPattern(query: string): string {
+	const words = query.match(/[a-zA-Z0-9]+/g) ?? [];
+	const longest = words.reduce((best, word) => (word.length > best.length ? word : best), "");
+	return `%${longest}%`;
+}
+
+function matchingApp(pattern: string) {
+	return and(htmlMessage, searchMatch(messageText, pattern));
+}
+
+function matchingPlainText(pattern: string) {
+	return and(sql`not ${htmlMessage}`, searchMatch(messageText, pattern));
+}
+
+interface ThreadSearchCursor {
+	readonly lastActiveAt: string;
+	readonly id: string;
+	readonly messageId?: string | null;
+}
+
+/** Title hits use host access. Only members can search message content. */
 export function searchConversations(
 	exec: HyperIdleDb,
-	participantPattern: string,
-	messagePattern: string,
+	actor: string,
+	pattern: string,
+	appPattern: string,
 	limit: number,
-): Promise<ThreadSearchRow[]> {
+	after?: ThreadSearchCursor,
+) {
+	const titleMatch = sql<boolean>`coalesce(${searchMatch(threads.title, pattern)}, false)`;
 	return exec
 		.select({
 			id: threads.id,
 			hostKind: threads.hostKind,
+			hostId: threads.hostId,
 			lastActiveAt: threads.lastActiveAt,
 			participants: threads.participants,
-			title: threads.title,
+			messageId: sql<string | null>`${messages.id}`,
+			appText: sql<string | null>`case when ${htmlMessage} then ${messageText} end`,
 		})
 		.from(threads)
-		.innerJoin(messages, eq(messages.threadId, threads.id))
-		.where(
+		.leftJoin(
+			messages,
 			and(
-				sql`${threads.participants} LIKE ${participantPattern} ESCAPE '\\'`,
-				sql`${messages.payload} ILIKE ${messagePattern} ESCAPE '\\'`,
-				sql`${messages.deletedAt} IS NULL`,
-				isNull(threads.deletedAt),
+				eq(messages.threadId, threads.id),
+				sql`not ${titleMatch}`,
+				searchParticipant(actor),
+				liveMessage,
+				or(matchingPlainText(pattern), matchingApp(appPattern)),
 			),
 		)
-		.orderBy(desc(threads.lastActiveAt), threads.id)
+		.where(
+			and(
+				isNull(threads.deletedAt),
+				or(titleMatch, sql`${messages.id} is not null`),
+				after &&
+					or(
+						sql`(${threads.lastActiveAt}, ${threads.id}) < (${after.lastActiveAt}, ${after.id})`,
+						after.messageId != null
+							? and(eq(threads.id, after.id), sql`${messages.id} > ${after.messageId}`)
+							: undefined,
+					),
+			),
+		)
+		.orderBy(desc(threads.lastActiveAt), desc(threads.id), asc(messages.id))
 		.limit(limit);
 }
 
-export interface AppMessageRow {
-	readonly id: string;
-	readonly threadId: string;
-	readonly payload: string;
-	readonly createdAt: string;
-	readonly participants: string;
-}
-
-/**
- * Messages that are apps whose page matches `messagePattern`, in threads whose `participants`
- * match `participantPattern` — newest first, up to `limit`.
- */
-export function searchAppMessages(
+export function searchParticipantContent(
 	exec: HyperIdleDb,
-	participantPattern: string,
-	messagePattern: string,
+	actor: string,
+	pattern: string,
+	appPattern: string,
+	kind: "conversation" | "app",
+	offset: number,
 	limit: number,
-): Promise<AppMessageRow[]> {
+	after?: { at: string; id: string },
+) {
+	const conversation = kind === "conversation";
+	const appCandidate = matchingApp(appPattern);
 	return exec
 		.select({
-			id: messages.id,
+			id: threads.id,
+			hostId: threads.hostId,
+			hostKind: threads.hostKind,
+			title: threads.title,
+			lastActiveAt: threads.lastActiveAt,
+			messageId: sql<string | null>`${messages.id}`,
+			messageAt: sql<string | null>`${messages.createdAt}`,
+			text: messageText,
+			html: htmlMessage,
+		})
+		.from(threads)
+		.leftJoin(
+			messages,
+			and(
+				eq(messages.threadId, threads.id),
+				liveMessage,
+				conversation ? or(appCandidate, matchingPlainText(pattern)) : appCandidate,
+			),
+		)
+		.where(
+			and(
+				isNull(threads.deletedAt),
+				after &&
+					sql`(${threads.lastActiveAt} < ${after.at} or (${threads.lastActiveAt} = ${after.at} and ${threads.id} > ${after.id}))`,
+				searchParticipant(actor),
+				conversation
+					? or(sql`${messages.id} is not null`, searchMatch(threads.title, pattern))
+					: sql`${messages.id} is not null`,
+			),
+		)
+		.orderBy(
+			...(conversation
+				? [desc(threads.lastActiveAt), asc(threads.id), asc(messages.createdAt), asc(messages.id)]
+				: [desc(messages.createdAt), asc(messages.id)]),
+		)
+		.limit(limit)
+		.offset(offset);
+}
+
+export function firstConversationSearchTexts(exec: HyperIdleDb, threadIds: string[]) {
+	return exec
+		.selectDistinctOn([messages.threadId], {
 			threadId: messages.threadId,
-			payload: messages.payload,
-			createdAt: messages.createdAt,
-			participants: threads.participants,
+			text: messageText,
+			html: htmlMessage,
 		})
 		.from(messages)
-		.innerJoin(threads, eq(messages.threadId, threads.id))
-		.where(
-			and(
-				sql`${threads.participants} LIKE ${participantPattern} ESCAPE '\\'`,
-				sql`${messages.payload} LIKE '%"format":"html"%'`,
-				sql`${messages.payload} ILIKE ${messagePattern} ESCAPE '\\'`,
-				isNull(messages.deletedAt),
-				isNull(threads.deletedAt),
-			),
-		)
-		.orderBy(desc(messages.createdAt), messages.id)
-		.limit(limit);
-}
-
-/** Threads whose STORED title matches, independent of any message content. */
-export function searchThreadsByTitle(
-	exec: HyperIdleDb,
-	titlePattern: string,
-	limit: number,
-): Promise<ThreadSearchRow[]> {
-	return exec
-		.select({
-			id: threads.id,
-			hostKind: threads.hostKind,
-			lastActiveAt: threads.lastActiveAt,
-			participants: threads.participants,
-			title: threads.title,
-		})
-		.from(threads)
-		.where(and(sql`${threads.title} ILIKE ${titlePattern} ESCAPE '\\'`, isNull(threads.deletedAt)))
-		.orderBy(desc(threads.lastActiveAt), threads.id)
-		.limit(limit);
+		.where(and(inArray(messages.threadId, threadIds), liveMessage, sql`${messageText} is not null`))
+		.orderBy(asc(messages.threadId), asc(messages.createdAt), asc(messages.id));
 }

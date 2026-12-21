@@ -7,12 +7,17 @@ export interface WsClient {
 export type SubscribeResult = "ok" | "forbidden" | "unknown_client";
 
 /** The authorization seam `createDbSubscribeAuthorizer` (ws-subscribe-authorizer.ts) satisfies. */
+type DeliveryCheck = (sender: string) => Promise<boolean>;
+
 export interface SubscribeAuthorizer {
+	deliveryCheck?(topic: string, data: string): DeliveryCheck | undefined;
 	canSubscribe(senderId: string, topic: string): Promise<boolean>;
 }
 
 export class WsConnectionHub {
-	private clients = new Map<WsClient, Set<string>>();
+	// Each entry is a subscription generation. A re-subscribe gets a new entry.
+	private clients = new Map<WsClient, Map<string, { ready: boolean }>>();
+	private deliveries = new Map<WsClient, Promise<void>>();
 	private clientIdentities = new Map<WsClient, string>();
 	private runnerClients = new Set<WsClient>();
 
@@ -20,7 +25,7 @@ export class WsConnectionHub {
 
 	/** Register a new client. The `senderId` is the authenticated identity. */
 	addClient(client: WsClient, senderId?: string, runner = false): void {
-		this.clients.set(client, new Set());
+		this.clients.set(client, new Map());
 		if (senderId) {
 			this.clientIdentities.set(client, senderId);
 			if (runner) this.runnerClients.add(client);
@@ -34,22 +39,30 @@ export class WsConnectionHub {
 		this.runnerClients.delete(client);
 	}
 
-	/**
-	 * Subscribe a client to a topic. For `thread:<id>` topics, verifies the client's authenticated
-	 * identity is a participant — without this check any authenticated WS client could subscribe
-	 * to any thread, bypassing the REST-side participant guard.
-	 */
+	private async authorized(
+		client: WsClient,
+		topic: string,
+		check?: DeliveryCheck,
+	): Promise<boolean> {
+		const sender = this.clientIdentities.get(client);
+		if (!(sender && this.authorizer)) return false;
+		if (check) return await check(sender);
+		return await this.authorizer.canSubscribe(sender, topic);
+	}
+
 	async subscribe(client: WsClient, topic: string): Promise<SubscribeResult> {
 		const topics = this.clients.get(client);
 		if (!topics) return "unknown_client";
-		if (this.authorizer) {
-			const senderId = this.clientIdentities.get(client);
-			if (!senderId) return "forbidden";
-			if (!(await this.authorizer.canSubscribe(senderId, topic))) {
-				return "forbidden";
-			}
+		const subscription = topics.get(topic) ?? { ready: false };
+		topics.set(topic, subscription);
+		const allowed = !this.authorizer || (await this.authorized(client, topic).catch(() => false));
+		if (this.clients.get(client) !== topics) return "unknown_client";
+		if (topics.get(topic) !== subscription) return "forbidden";
+		if (!allowed) {
+			topics.delete(topic);
+			return "forbidden";
 		}
-		topics.add(topic);
+		subscription.ready = true;
 		return "ok";
 	}
 
@@ -61,18 +74,52 @@ export class WsConnectionHub {
 		return "ok";
 	}
 
+	private send(client: WsClient, data: string): void {
+		try {
+			client.send(data);
+		} catch {
+			this.removeClient(client);
+		}
+	}
+
 	/** Broadcast a message to all clients subscribed to a topic. */
 	broadcast(topic: string, data: string): void {
+		const check = this.authorizer?.deliveryCheck?.(topic, data);
+		const recheck =
+			this.authorizer && (topic.startsWith("thread:") || topic.startsWith("document:"));
 		for (const [client, topics] of this.clients) {
-			if (topics.has(topic)) {
-				try {
-					client.send(data);
-				} catch {
-					// Isolate per-client errors so one broken socket doesn't abort the broadcast loop.
-					this.removeClient(client);
-				}
+			const subscription = topics.get(topic);
+			if (!subscription?.ready) continue;
+			if (!(recheck || check)) {
+				this.send(client, data);
+				continue;
 			}
+			const stillSubscribed = () =>
+				this.clients.get(client) === topics && topics.get(topic) === subscription;
+			const pending = (this.deliveries.get(client) ?? Promise.resolve())
+				.then(async () => {
+					if (!stillSubscribed()) return;
+					const allowed = await this.authorized(client, topic, check).catch(() => undefined);
+					if (!stillSubscribed()) return;
+					if (allowed) {
+						this.send(client, data);
+						return;
+					}
+					// A failed check says nothing about access, so only a refusal ends the subscription.
+					if (!recheck) return;
+					if (allowed === false) topics.delete(topic);
+					// Without the content: the client reads again and the action decides what it may see.
+					this.send(client, JSON.stringify({ type: "update", topic }));
+				})
+				.finally(() => {
+					if (this.deliveries.get(client) === pending) this.deliveries.delete(client);
+				});
+			this.deliveries.set(client, pending);
 		}
+	}
+
+	async flush(): Promise<void> {
+		await Promise.all(this.deliveries.values());
 	}
 
 	/** Get the number of connected clients. */

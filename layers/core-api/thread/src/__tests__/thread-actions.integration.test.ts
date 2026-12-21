@@ -496,8 +496,8 @@ describe("send_message — verdict trio and races", () => {
 describe("send_message — answering a question, approving or rejecting a review", () => {
 	/** An agent asks in a task thread from its session; the founder is the other member. */
 	async function seedAsk(db: HyperIdleDb, suffix: string) {
-		const tellAgent = vi.fn(async () => true);
-		const actions = createThreadActions(threadDeps({ inbox: { tellAgent } }));
+		const stageMessage = vi.fn(async () => undefined);
+		const actions = createThreadActions(threadDeps({ stageMessage }));
 		const eventBus = new EventBus();
 		const teamId = `sm-ans-${suffix}`;
 		const agentId = `sm-agent-ans-${suffix}`;
@@ -530,7 +530,7 @@ describe("send_message — answering a question, approving or rejecting a review
 			ask,
 			reply,
 			resolvedAt,
-			tellAgent,
+			stageMessage,
 			agentId,
 		};
 	}
@@ -541,26 +541,40 @@ describe("send_message — answering a question, approving or rejecting a review
 		options: ["Monthly", "Yearly"],
 	};
 
+	test("a failed answer wake leaves the question open for retry", async ({ db }) => {
+		const { ask, reply, resolvedAt, stageMessage } = await seedAsk(db, "retry");
+		const questionId = await ask({ questionnaire: billing });
+		stageMessage.mockRejectedValueOnce(new Error("wake failed"));
+		const answer = () =>
+			reply({ clientKey: "retry", answer: { resolvesMessageId: questionId, option: "Yearly" } });
+		await expect(answer()).rejects.toThrow("wake failed");
+		expect(await resolvedAt(questionId)).toBeNull();
+		expect((await answer()).status).toBe(200);
+		expect(await resolvedAt(questionId)).not.toBeNull();
+	});
+
 	test("picking one of the question's options resolves it and hands the pick to the agent's session", async ({
 		db,
 	}) => {
-		const { ask, reply, resolvedAt, tellAgent, agentId } = await seedAsk(db, "1");
+		const { ask, reply, resolvedAt, stageMessage, agentId } = await seedAsk(db, "1");
 		const questionId = await ask({ questionnaire: billing });
 
 		const answered = await reply({ answer: { resolvesMessageId: questionId, option: "Yearly" } });
 
 		expect(answered.status).toBe(200);
 		expect(await resolvedAt(questionId)).not.toBeNull();
-		expect(tellAgent).toHaveBeenCalledWith(
+		expect(stageMessage).toHaveBeenCalledWith(
 			expect.any(Object),
 			expect.objectContaining({ reason: "review_answered", objectId: questionId, userId: agentId }),
+			expect.any(String),
+			undefined,
 		);
 	});
 
 	test("a reject the asking session takes back does not also start a second run of that agent", async ({
 		db,
 	}) => {
-		const { ask, reply, tellAgent } = await seedAsk(db, "w");
+		const { ask, reply, stageMessage } = await seedAsk(db, "w");
 		const reviewId = await ask({ review: { title: "Ship it?", reasoning: ["tests pass"] } });
 
 		const rejected = await reply({
@@ -569,10 +583,12 @@ describe("send_message — answering a question, approving or rejecting a review
 
 		expect(rejected.status).toBe(200);
 		// The asker gets exactly one review_answered tell; no extra message tell for the asker.
-		expect(tellAgent).toHaveBeenCalledOnce();
-		expect(tellAgent).toHaveBeenCalledWith(
+		expect(stageMessage).toHaveBeenCalledOnce();
+		expect(stageMessage).toHaveBeenCalledWith(
 			expect.any(Object),
 			expect.objectContaining({ reason: "review_answered" }),
+			expect.any(String),
+			expect.any(String),
 		);
 	});
 
@@ -603,7 +619,7 @@ describe("send_message — answering a question, approving or rejecting a review
 	test("a reject with a reason resolves the review and hands the reason to the agent's session", async ({
 		db,
 	}) => {
-		const { ask, reply, resolvedAt, tellAgent } = await seedAsk(db, "4");
+		const { ask, reply, resolvedAt, stageMessage } = await seedAsk(db, "4");
 		const reviewId = await ask({ review: { title: "Ship it?", reasoning: ["tests pass"] } });
 
 		const rejected = await reply({
@@ -612,9 +628,11 @@ describe("send_message — answering a question, approving or rejecting a review
 
 		expect(rejected.status).toBe(200);
 		expect(await resolvedAt(reviewId)).not.toBeNull();
-		expect(tellAgent).toHaveBeenCalledWith(
+		expect(stageMessage).toHaveBeenCalledWith(
 			expect.any(Object),
 			expect.objectContaining({ reason: "review_answered", objectId: reviewId }),
+			expect.any(String),
+			expect.any(String),
 		);
 	});
 
@@ -1181,6 +1199,131 @@ describe("adjust_thread", () => {
 });
 
 describe("search_threads", () => {
+	test("title search treats percent, underscore and backslash as literal text", async ({ db }) => {
+		const actions = createThreadActions(threadDeps());
+		const eventBus = new EventBus();
+		for (const [id, title] of [
+			["literal", "50%_off\\today"],
+			["similar", "500-offtoday"],
+		] as const) {
+			await seedThreadRow(db, id, {
+				hostKind: "user",
+				hostId: FOUNDER_ID,
+				initiatorId: FOUNDER_ID,
+				members: [FOUNDER_ID],
+				title,
+			});
+		}
+		for (const text of ["50%", "_off", "\\today"]) {
+			const res = await call<Array<{ id: string }>>(actions, db, eventBus, "search_threads", {
+				text,
+			});
+			expect(res.body.data?.map((row) => row.id)).toEqual(["literal"]);
+		}
+	});
+
+	test("text search requires membership for messages, skips decoy threads, and dedups doc checks", async ({
+		db,
+	}) => {
+		await seedTeam(db, "t1");
+		const seen: string[][] = [];
+		const readableDocumentIds = async (_e: unknown, _a: string, ids: readonly string[]) => {
+			seen.push([...ids]);
+			return new Set(ids.filter((id) => id === "doc-ok"));
+		};
+		const actions = createThreadActions(threadDeps({ readableDocumentIds }));
+		const q = "slash\\hit";
+		const at = "2026-01-05T00:00:00.000Z";
+		const baseThread = {
+			initiatorId: FOUNDER_ID,
+			participants: "[]",
+			lastActiveAt: at,
+			createdAt: at,
+		};
+		const joined = { ...baseThread, participants: JSON.stringify([FOUNDER_ID]) };
+		await db.insert(threads).values([
+			{ ...baseThread, id: "nm-factory", hostKind: "factory", hostId: "f1" },
+			{ ...baseThread, id: "nm-team", hostKind: "team", hostId: "t1" },
+			{ ...baseThread, id: "nm-doc", hostKind: "document", hostId: "doc-ok" },
+			{ ...baseThread, id: "revoked-title", hostKind: "document", hostId: "doc-no", title: q },
+			{
+				...joined,
+				id: "decoys",
+				hostKind: "document",
+				hostId: "doc-ok",
+				lastActiveAt: "2026-01-04",
+			},
+			{ ...joined, id: "hit", hostKind: "team", hostId: "t1", lastActiveAt: "2026-01-03" },
+		]);
+		const mb = { senderId: FOUNDER_ID, type: "plain" as const, createdAt: at };
+		const plainPayload = JSON.stringify({ text: q });
+		const htmlPayload = JSON.stringify({ text: `<p title="${q}">x</p>`, format: "html" });
+		const messageRow = (id: string, threadId: string, payload: string) => ({
+			...mb,
+			id,
+			threadId,
+			clientKey: id,
+			payload,
+		});
+		const rows = [
+			...["nm-factory", "nm-team", "nm-doc", "hit"].map((t) =>
+				messageRow(`m-${t}`, t, plainPayload),
+			),
+			...Array.from({ length: 55 }, (_, i) => messageRow(`d-${i}`, "decoys", htmlPayload)),
+		];
+		await db.insert(messages).values(rows);
+		const res = await call<Array<{ id: string }>>(actions, db, new EventBus(), "search_threads", {
+			text: q,
+			limit: 2,
+		});
+		expect(res.body.data?.map((r) => r.id)).toEqual(["hit"]);
+		expect(new Set(seen.flat())).toEqual(new Set(["doc-no", "doc-ok"]));
+		expect(seen.every((batch) => new Set(batch).size === batch.length)).toBe(true);
+	});
+
+	test("text search orders combined title and message hits by lastActive and honors limit", async ({
+		db,
+	}) => {
+		const actions = createThreadActions(threadDeps());
+		const eventBus = new EventBus();
+		await seedTeam(db, "st-ord");
+		await seedHuman(db, "st-ord-other", "st-ord");
+		for (const [id, owner, title, day] of [
+			["st-ord-hidden", "st-ord-other", "Beacon hidden", "05"],
+			["st-ord-old-title", FOUNDER_ID, "Beacon old", "01"],
+			["st-ord-mid-msg", FOUNDER_ID, null, "03"],
+			["st-ord-new-title", FOUNDER_ID, "Beacon new", "04"],
+		] as const) {
+			await seedThreadRow(db, id, {
+				hostKind: "user",
+				hostId: owner,
+				initiatorId: owner,
+				members: [owner],
+				title,
+				lastActiveAt: `2026-01-${day}T00:00:00.000Z`,
+			});
+		}
+		await db.insert(messages).values({
+			id: "st-ord-m1",
+			threadId: "st-ord-mid-msg",
+			senderId: FOUNDER_ID,
+			type: "plain",
+			payload: JSON.stringify({ text: "Beacon in message" }),
+			clientKey: "st-ord-m1",
+			createdAt: "2026-01-03T00:00:00.000Z",
+		});
+
+		for (const limit of [1, 2]) {
+			const res = await call<Array<{ id: string }>>(actions, db, eventBus, "search_threads", {
+				text: "Beacon",
+				limit,
+			});
+			expect(res.body.data?.map((row) => row.id)).toEqual(
+				["st-ord-new-title", "st-ord-mid-msg"].slice(0, limit),
+			);
+		}
+	});
+
 	test("mine returns only threads the actor is in, each saying what it waits on from the actor and whether its newest message names them", async ({
 		db,
 	}) => {
@@ -1498,15 +1641,7 @@ describe("search_threads", () => {
 	}) => {
 		const eventBus = new EventBus();
 		const actions = createThreadActions(threadDeps());
-		// `searchConversations` (message-content matches) is already gated by a
-		// participant-probe in its own SQL, so it can only ever return threads
-		// the actor is in. `searchThreadsByTitle` carries no such probe — it is
-		// the `readable = rows.filter(canReadThread...)` step afterwards that
-		// does the actual access control, and this proves it: a stored-title
-		// match on a host-scoped thread the actor never joined still comes
-		// back (any signed-in principal may read a team-hosted thread), while
-		// the same match on a user-hosted DM the actor is not a member of does
-		// not.
+		// A title can match an unjoined host thread, but a private DM still requires membership.
 		await seedTeam(db, "st-4");
 		await seedHuman(db, "st-text-outsider", "st-4");
 		await seedThreadRow(db, "st-text-mine", {
@@ -1618,6 +1753,134 @@ describe("send_message / adjust_thread — object events fire from the change ro
 	});
 });
 
+test("revoked document access hides the thread, even on retries", async ({ db }) => {
+	let readable = true;
+	let agentReadable = false;
+	const wsPush = vi.fn();
+	const stageMessage = vi.fn(async () => undefined);
+	const settleTaskAfterVerdict = vi.fn(async () => undefined);
+	const actions = createThreadActions(
+		threadDeps({
+			readableDocumentIds: async (_exec: unknown, actor: string, ids: readonly string[]) =>
+				new Set(
+					(actor === FOUNDER_ID && readable) || (actor === "doc-thread-agent" && agentReadable)
+						? ids.filter((id) => id === "doc-host")
+						: [],
+				),
+			wsPush,
+			stageMessage,
+			settleTaskAfterVerdict,
+		}),
+	);
+	const eventBus = new EventBus();
+	const run = (name: string, body: Record<string, unknown>, actor = FOUNDER_ID) =>
+		call<ThreadView>(actions, db, eventBus, name, body, actor);
+	const host = { kind: "document", id: "doc-host" };
+	await seedTeam(db, "doc-thread-team");
+	await seedAgent(db, "doc-thread-agent", "doc-thread-team");
+	const created = await run("adjust_thread", {
+		host,
+		title: "Private title",
+		members: ["doc-thread-agent"],
+	});
+	expect(created.body.ok).toBe(true);
+	const id = created.body.data?.thread.id;
+	expect(wsPush).toHaveBeenCalledWith(
+		"conversations",
+		expect.objectContaining({
+			kind: "thread.created",
+			data: expect.objectContaining({
+				after: expect.not.objectContaining({ title: expect.anything() }),
+			}),
+		}),
+	);
+	const post = { threadId: id, text: "@doc-thread-agent hello", clientKey: "doc-retry" };
+	expect((await run("send_message", post)).body.ok).toBe(true);
+	expect(stageMessage).not.toHaveBeenCalled();
+	agentReadable = true;
+	expect((await run("send_message", { ...post, clientKey: "second" })).body.ok).toBe(true);
+	expect(stageMessage).toHaveBeenCalledWith(
+		expect.anything(),
+		expect.objectContaining({ userId: "doc-thread-agent" }),
+		expect.any(String),
+	);
+	const review = await run(
+		"send_message",
+		{ threadId: id, review: { summary: "Check", taskId: "doc-task" } },
+		"doc-thread-agent",
+	);
+	const reviewId = (review.body.data as unknown as { message: { id: string } } | undefined)?.message
+		.id;
+	agentReadable = false;
+	stageMessage.mockClear();
+	expect(
+		(
+			await run("send_message", {
+				threadId: id,
+				verdict: { decision: "approve", resolvesMessageId: reviewId },
+			})
+		).body.ok,
+	).toBe(true);
+	expect(settleTaskAfterVerdict).toHaveBeenCalledWith(
+		"doc-task",
+		"approve",
+		false,
+		expect.anything(),
+		reviewId,
+	);
+	expect(stageMessage).not.toHaveBeenCalled();
+	expect(
+		(await run("adjust_thread", { host: { ...host, id: "missing-doc" } })).body.problems?.[0]?.code,
+	).toBe("not_found");
+	expect((await run("open_thread", { id }, SYSTEM_ACTOR_ID)).body.problems?.[0]?.code).toBe(
+		"not_found",
+	);
+	const changes = await readChanges(db, id as string);
+	readable = false;
+	wsPush.mockClear();
+	for (const [name, body] of [
+		["open_thread", { id }],
+		["send_message", post],
+		["send_message", { ...post, text: "different" }],
+		["adjust_thread", { id, title: "changed" }],
+		["adjust_thread", { host }],
+	] as const) {
+		expect((await run(name, body)).body.problems?.[0]?.code).toBe("not_found");
+	}
+	for (const selector of [
+		{ ids: [id] },
+		{ host },
+		{ text: "Private title" },
+		{ member: FOUNDER_ID },
+		{ mine: true },
+	]) {
+		expect((await run("search_threads", selector)).body.data).toEqual([]);
+	}
+	expect(wsPush).not.toHaveBeenCalled();
+	expect(await readChanges(db, id as string)).toEqual(changes);
+	await seedThreadRow(db, "readable-team-thread", {
+		hostKind: "team",
+		hostId: "doc-thread-team",
+		initiatorId: FOUNDER_ID,
+		members: [FOUNDER_ID],
+	});
+	await db
+		.update(threads)
+		.set({ title: "Private title", lastActiveAt: "2020-01-01T00:00:00.000Z" })
+		.where(eq(threads.id, "readable-team-thread"));
+	for (const selector of [{ mine: true }, { member: FOUNDER_ID }, { text: "Private title" }]) {
+		const result = await call<Array<{ id: string }>>(actions, db, eventBus, "search_threads", {
+			...selector,
+			limit: 1,
+		});
+		expect(result.body.data?.map((row) => row.id)).toEqual(["readable-team-thread"]);
+	}
+	expect(
+		(await run("send_message", { threadId: id, text: "Notice" }, SYSTEM_ACTOR_ID)).body.ok,
+	).toBe(true);
+	expect(await readThreadMembers(db, id as string)).not.toContain(SYSTEM_ACTOR_ID);
+});
+
 describe("comments on a document's text, and the changes they propose", () => {
 	const BODY = "Trials run 14 days.\n\n- Most cancellations happen on day 13.";
 	const doc: DocumentRow = {
@@ -1654,7 +1917,10 @@ describe("comments on a document's text, and the changes they propose", () => {
 
 	async function seedDocThread(db: HyperIdleDb) {
 		const actions = createThreadActions(
-			threadDeps({ searchDocuments: async () => ({ ok: true, data: [doc] }) }),
+			threadDeps({
+				searchDocuments: async () => ({ ok: true, data: [doc] }),
+				readableDocumentIds: async () => new Set([doc.id]),
+			}),
 		);
 		const eventBus = new EventBus();
 		await seedTeam(db, "cm-team");

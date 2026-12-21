@@ -47,6 +47,8 @@ let activeHuddleId: string | null = null;
 let activeThreadId: string | null = null;
 let activeSelf: string | null = null;
 let speechStop: (() => Promise<void>) | null = null;
+let speechWork = Promise.resolve();
+let callGeneration = 0;
 
 export function getActiveHuddleId(): string | null {
 	return activeHuddleId;
@@ -72,6 +74,7 @@ function makeConnection(huddleId: string, remoteId: string): RTCPeerConnection {
 	}
 
 	pc.ontrack = (evt) => {
+		if (peers.get(remoteId) !== pc) return;
 		let audio = remoteAudios.get(remoteId);
 		if (!audio) {
 			audio = document.createElement("audio");
@@ -83,7 +86,7 @@ function makeConnection(huddleId: string, remoteId: string): RTCPeerConnection {
 	};
 
 	pc.onicecandidate = (evt) => {
-		if (evt.candidate) {
+		if (evt.candidate && peers.get(remoteId) === pc) {
 			sendSignal(huddleId, remoteId, { type: "candidate", candidate: evt.candidate });
 		}
 	};
@@ -92,33 +95,44 @@ function makeConnection(huddleId: string, remoteId: string): RTCPeerConnection {
 }
 
 async function flushCandidates(remoteId: string, pc: RTCPeerConnection): Promise<void> {
+	if (peers.get(remoteId) !== pc) return;
 	const q = iceCandidateQueues.get(remoteId) ?? [];
 	iceCandidateQueues.set(remoteId, []);
 	for (const c of q) {
+		if (peers.get(remoteId) !== pc) return;
 		await pc.addIceCandidate(new RTCIceCandidate(c));
 	}
 }
 
 async function handleSignal(from: string, huddleId: string, data: unknown): Promise<void> {
-	if (huddleId !== activeHuddleId || from === activeSelf) return;
+	if (
+		huddleId !== activeHuddleId ||
+		from === activeSelf ||
+		data === null ||
+		typeof data !== "object"
+	)
+		return;
 	const msg = data as {
 		type?: string;
 		sdp?: RTCSessionDescriptionInit;
 		candidate?: RTCIceCandidateInit;
 	};
 
-	if (msg.type === "offer") {
+	if (msg.type === "offer" && msg.sdp) {
 		let pc = peers.get(from);
 		if (!pc) pc = makeConnection(huddleId, from);
-		await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+		await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
 		await flushCandidates(from, pc);
+		if (peers.get(from) !== pc) return;
 		const answer = await pc.createAnswer();
+		if (peers.get(from) !== pc) return;
 		await pc.setLocalDescription(answer);
+		if (peers.get(from) !== pc) return;
 		sendSignal(huddleId, from, { type: "answer", sdp: pc.localDescription });
-	} else if (msg.type === "answer") {
+	} else if (msg.type === "answer" && msg.sdp) {
 		const pc = peers.get(from);
 		if (!pc) return;
-		await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+		await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
 		await flushCandidates(from, pc);
 	} else if (msg.type === "candidate" && msg.candidate) {
 		const pc = peers.get(from);
@@ -162,37 +176,54 @@ async function tapSound(
 ): Promise<() => void> {
 	const context = new AudioContext({ sampleRate: 16000 });
 	const url = URL.createObjectURL(new Blob([SOUND_TAP], { type: "text/javascript" }));
-	await context.audioWorklet.addModule(url);
-	URL.revokeObjectURL(url);
-	const tap = new AudioWorkletNode(context, "sound-tap", { numberOfOutputs: 0 });
-	tap.port.onmessage = (event: MessageEvent<Float32Array>) => send(event.data);
-	context.createMediaStreamSource(stream).connect(tap);
-	return () => void context.close();
+	try {
+		await context.audioWorklet.addModule(url);
+		const tap = new AudioWorkletNode(context, "sound-tap", { numberOfOutputs: 0 });
+		tap.port.onmessage = (event: MessageEvent<Float32Array>) => send(event.data);
+		context.createMediaStreamSource(stream).connect(tap);
+		return () => void context.close();
+	} catch (error) {
+		void context.close();
+		throw error;
+	} finally {
+		URL.revokeObjectURL(url);
+	}
 }
 
-async function startSpeech(): Promise<void> {
+async function startSpeech(generation: number, stream: MediaStream): Promise<void> {
 	const speech = window.__HYPERIDLE__?.speech;
-	if (!(speech && localStream)) return;
-	await speech.start(
-		(spoken) => {
-			if (spoken.kind === "error") {
-				onProblemCallback?.(spoken.message);
-			} else if (spoken.kind === "final" && spoken.text && activeHuddleId && activeThreadId) {
-				void call("send_message", { threadId: activeThreadId, text: spoken.text });
-			}
-		},
-		{ utterances: true },
-	);
-	const stream = localStream;
-	const untap = await tapSound(stream, (samples) => speech.audio(samples));
-	speechStop = () => {
-		untap();
-		return speech.stop();
-	};
-	// Left while the helper was starting: nobody else will stop it.
-	if (localStream !== stream) {
-		void speechStop();
-		speechStop = null;
+	if (!speech || generation !== callGeneration) return;
+	try {
+		await speech.start(
+			(spoken) => {
+				if (generation !== callGeneration) return;
+				if (spoken.kind === "error") {
+					onProblemCallback?.(spoken.message);
+				} else if (spoken.kind === "final" && spoken.text && activeThreadId) {
+					void call("send_message", { threadId: activeThreadId, text: spoken.text });
+				}
+			},
+			{ utterances: true },
+		);
+		if (generation !== callGeneration) {
+			await speech.stop().catch(() => undefined);
+			return;
+		}
+		const untap = await tapSound(stream, (samples) => {
+			if (generation === callGeneration) speech.audio(samples);
+		});
+		if (generation !== callGeneration) {
+			untap();
+			await speech.stop().catch(() => undefined);
+			return;
+		}
+		speechStop = () => {
+			untap();
+			return speech.stop();
+		};
+	} catch {
+		await speech.stop().catch(() => undefined);
+		if (generation === callGeneration) onProblemCallback?.("Dictation could not start.");
 	}
 }
 
@@ -207,26 +238,39 @@ export async function startHuddleCall(
 	threadId: string,
 	alreadyJoined: readonly string[],
 ): Promise<string | null> {
+	if (activeHuddleId) stopHuddleCall();
+	const generation = ++callGeneration;
 	activeHuddleId = huddleId;
 	activeThreadId = threadId;
 	activeSelf = self;
 	// Someone may join while macOS asks about the microphone; their offer must not be lost.
+	const receiveSignal = async (from: string, hId: string, data: unknown): Promise<void> => {
+		try {
+			await handleSignal(from, hId, data);
+		} catch {
+			// Invalid or late signaling cannot establish a peer connection.
+		}
+	};
 	stopSignalListener = onSignal((from, hId, data) => {
-		if (localStream) void handleSignal(from, hId, data);
+		if (generation !== callGeneration || hId !== huddleId) return;
+		if (localStream) void receiveSignal(from, hId, data);
 		else earlySignals.push([from, hId, data]);
 	});
 	// The server takes you out when your connection drops, so the call here ends too.
 	stopDisconnectListener = onDisconnect(() => {
+		if (generation !== callGeneration) return;
 		stopHuddleCall();
 		onProblemCallback?.("The connection dropped, so you left the huddle. Join again.");
 	});
 	notifyCallChange();
 
+	let stream: MediaStream;
 	try {
-		localStream = await navigator.mediaDevices.getUserMedia({
+		stream = await navigator.mediaDevices.getUserMedia({
 			audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 		});
 	} catch (error) {
+		if (generation !== callGeneration) return null;
 		stopHuddleCall();
 		await call("adjust_thread", { id: threadId, message: { id: huddleId, huddle: "leave" } });
 		return error instanceof DOMException && error.name === "NotAllowedError"
@@ -234,19 +278,38 @@ export async function startHuddleCall(
 			: `The microphone could not start: ${error instanceof Error ? error.message : String(error)}`;
 	}
 
-	for (const [from, hId, data] of earlySignals) await handleSignal(from, hId, data);
+	if (generation !== callGeneration) {
+		for (const track of stream.getTracks()) track.stop();
+		return null;
+	}
+	localStream = stream;
+	if (muted) for (const track of stream.getAudioTracks()) track.enabled = false;
+
+	const queued = earlySignals;
 	earlySignals = [];
+	for (const [from, hId, data] of queued) {
+		await receiveSignal(from, hId, data);
+		if (generation !== callGeneration) return null;
+	}
 
 	for (const remoteId of alreadyJoined) {
-		if (remoteId === self) continue;
+		if (remoteId === self || peers.has(remoteId)) continue;
 		const pc = makeConnection(huddleId, remoteId);
-		const offer = await pc.createOffer();
-		await pc.setLocalDescription(offer);
-		sendSignal(huddleId, remoteId, { type: "offer", sdp: pc.localDescription });
+		try {
+			const offer = await pc.createOffer();
+			if (peers.get(remoteId) === pc) await pc.setLocalDescription(offer);
+			if (peers.get(remoteId) === pc) {
+				sendSignal(huddleId, remoteId, { type: "offer", sdp: pc.localDescription });
+			}
+		} catch (error) {
+			if (peers.get(remoteId) === pc) throw error;
+		}
+		if (generation !== callGeneration) return null;
 	}
 
 	notifyCallChange();
-	void startSpeech();
+	// The desktop speech helper is shared. Finish stale startup or stop before replacing it.
+	speechWork = speechWork.then(() => startSpeech(generation, stream)).catch(() => undefined);
 	return null;
 }
 
@@ -283,6 +346,7 @@ export function muteHuddleCall(nowMuted: boolean): void {
 
 /** Close all peer connections and stop local audio. */
 export function stopHuddleCall(): void {
+	callGeneration++;
 	for (const pc of peers.values()) pc.close();
 	peers.clear();
 	iceCandidateQueues.clear();
@@ -299,10 +363,9 @@ export function stopHuddleCall(): void {
 	stopDisconnectListener = null;
 	earlySignals = [];
 	muted = false;
-	if (speechStop)
-		void speechStop().finally(() => {
-			speechStop = null;
-		});
+	const stopSpeech = speechStop;
+	speechStop = null;
+	if (stopSpeech) speechWork = speechWork.then(stopSpeech).catch(() => undefined);
 	activeHuddleId = null;
 	activeThreadId = null;
 	activeSelf = null;

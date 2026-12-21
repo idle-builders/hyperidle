@@ -18,7 +18,7 @@ import { toClaudeToolSpec, toRegistered } from "@hyperidle/tool-handlers";
 import { Hono } from "hono";
 import { describe, expect, test } from "vitest";
 import z from "zod";
-import { createMcpToolBridge } from "../mcp-tool-bridge.js";
+import { createMcpToolBridge } from "../mcp/index.js";
 import { provisionHarnessEnvironment } from "../provision-harness-environment.js";
 import { createReturnEnforcement } from "../return-enforcement.js";
 import { createHarnessSandbox, requireHarnessAuthed } from "./harness-sandbox.js";

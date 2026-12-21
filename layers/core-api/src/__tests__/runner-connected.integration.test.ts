@@ -79,7 +79,7 @@ describe("@claude runner banner — runnerConnected on run-row", () => {
 				expect(runRow).toBeDefined();
 				expect(runRow?.runnerConnected).toBe(expected);
 			} finally {
-				disposeApp(app);
+				await disposeApp(app);
 			}
 		},
 	);

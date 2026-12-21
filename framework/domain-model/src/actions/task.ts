@@ -24,6 +24,23 @@ export function canTransitionTaskState(from: TaskState, to: TaskState): boolean 
 	return TASK_STATE_TRANSITIONS[from].includes(to);
 }
 
+/** Decode stored dependency IDs without losing order or suppressing diagnostics. */
+export function parseTaskDependencies(
+	raw: string | null | undefined,
+):
+	| { readonly ok: true; readonly ids: readonly string[] }
+	| { readonly ok: false; readonly reason: "not_array" }
+	| { readonly ok: false; readonly reason: "invalid_json"; readonly error: unknown } {
+	if (!raw) return { ok: true, ids: [] };
+	try {
+		const ids: unknown = JSON.parse(raw);
+		if (!Array.isArray(ids)) return { ok: false, reason: "not_array" };
+		return { ok: true, ids: ids.filter((id): id is string => typeof id === "string") };
+	} catch (error) {
+		return { ok: false, reason: "invalid_json", error };
+	}
+}
+
 /** One completion criterion. `by:"check"` closes itself; `by:"review"` needs a person. */
 export const DoneWhenLineSchema = z.object({
 	id: z.string(),

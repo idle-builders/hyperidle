@@ -3,7 +3,14 @@
  * A follow is one row per `user · event · objectId? · paused`; an inbox row is
  * one reason for a person to be notified.
  */
-import { follows, type HyperIdleDb, inbox, type NewFollow, type NewInboxRow } from "@hyperidle/db";
+import {
+	follows,
+	type HyperIdleDb,
+	inbox,
+	type NewFollow,
+	type NewInboxRow,
+	type WriteExecutor,
+} from "@hyperidle/db";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
 export type NewFollowRow = NewFollow;
@@ -91,6 +98,7 @@ export async function deleteFollow(db: HyperIdleDb, id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export interface InboxRowFilter {
+	readonly offset?: number;
 	readonly userId: string;
 	readonly limit?: number;
 	/** Only the rows not yet read — task_stop rows first, then oldest — what an agent's runner works through. */
@@ -118,12 +126,12 @@ export function listInboxRows(
 				.from(inbox)
 				.where(eq(inbox.userId, filter.userId))
 				.orderBy(desc(inbox.createdAt), desc(inbox.id));
-	return filter.limit !== undefined ? q.limit(filter.limit) : q;
+	return filter.limit !== undefined ? q.limit(filter.limit).offset(filter.offset ?? 0) : q;
 }
 
 /** Idempotent on `(userId, key)` — the same wake is one row. */
 export async function insertInboxRow(
-	db: HyperIdleDb,
+	db: WriteExecutor,
 	values: NewInboxRow,
 ): Promise<typeof inbox.$inferSelect | undefined> {
 	const [row] = await db.insert(inbox).values(values).onConflictDoNothing().returning();

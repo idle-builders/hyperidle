@@ -1,7 +1,12 @@
 import { createLogger } from "@hyperidle/diagnostics";
-import type { ActionResult, EditTaskInput, TaskView } from "@hyperidle/domain-model";
+import {
+	type ActionResult,
+	type EditTaskInput,
+	parseTaskDependencies,
+	type TaskView,
+} from "@hyperidle/domain-model";
 import type { ActionContext } from "./action-types.js";
-import { get, list } from "./task-service.js";
+import { hasUnfinishedDependency, list, type Task } from "./task-service.js";
 
 const logger = createLogger({ pkg: "task.dependency-watcher" });
 
@@ -22,38 +27,10 @@ export async function checkAndUnblockDependents(
 	const candidates = await list(ctx.db, "task", { dependencyId: completedTaskId, state: "hold" });
 
 	for (const task of candidates) {
-		if (!task.dependencies) continue;
-
-		let deplist: string[];
-		try {
-			const parsed = JSON.parse(task.dependencies);
-			if (!Array.isArray(parsed)) {
-				logger.warn("dependency-watcher: dependencies is not a JSON array", {
-					taskId: task.id,
-					value: task.dependencies,
-				});
-				continue;
-			}
-			deplist = parsed.filter((v): v is string => typeof v === "string");
-		} catch (err) {
-			logger.warn("dependency-watcher: failed to parse dependencies JSON", {
-				taskId: task.id,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			continue;
-		}
-
+		const deplist = dependenciesOf(task);
 		if (!deplist.includes(completedTaskId)) continue;
 
-		let allDone = true;
-		for (const depId of deplist) {
-			const dep = await get(ctx.db, "task", depId);
-			if (dep?.state !== "done") {
-				allDone = false;
-				break;
-			}
-		}
-		if (!allDone) continue;
+		if (await hasUnfinishedDependency(ctx.db, deplist)) continue;
 
 		const result = await editTask(ctx, { id: task.id, state: "accepted" });
 		if (!result.ok) {
@@ -77,27 +54,7 @@ export async function handleDependencyKilled(
 	const candidates = await list(ctx.db, "task", { dependencyId: killedTaskId });
 
 	for (const task of candidates) {
-		if (!task.dependencies) continue;
-
-		let deplist: string[];
-		try {
-			const parsed = JSON.parse(task.dependencies);
-			if (!Array.isArray(parsed)) {
-				logger.warn("dependency-watcher: dependencies is not a JSON array", {
-					taskId: task.id,
-					value: task.dependencies,
-				});
-				continue;
-			}
-			deplist = parsed.filter((v): v is string => typeof v === "string");
-		} catch (err) {
-			logger.warn("dependency-watcher: failed to parse dependencies JSON", {
-				taskId: task.id,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			continue;
-		}
-
+		const deplist = dependenciesOf(task);
 		if (!deplist.includes(killedTaskId)) continue;
 
 		const remaining = deplist.filter((id) => id !== killedTaskId);
@@ -113,4 +70,21 @@ export async function handleDependencyKilled(
 			});
 		}
 	}
+}
+
+function dependenciesOf(task: Task): readonly string[] {
+	const parsed = parseTaskDependencies(task.dependencies);
+	if (parsed.ok) return parsed.ids;
+	if (parsed.reason === "not_array") {
+		logger.warn("dependency-watcher: dependencies is not a JSON array", {
+			taskId: task.id,
+			value: task.dependencies,
+		});
+	} else {
+		logger.warn("dependency-watcher: failed to parse dependencies JSON", {
+			taskId: task.id,
+			error: parsed.error instanceof Error ? parsed.error.message : String(parsed.error),
+		});
+	}
+	return [];
 }

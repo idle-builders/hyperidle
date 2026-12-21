@@ -28,6 +28,7 @@ import * as sessionDb from "./session-service.js";
 
 /** Injected task-side operations — session may not import @hyperidle/task (service→service crossing). */
 export interface SessionActionsDeps {
+	visibleThreads(db: HyperIdleDb, actor: string, ids: string[]): Promise<ReadonlySet<string>>;
 	readonly task: {
 		/** Move task to in_progress only if currently in a legal from-state; no-ops otherwise. */
 		transitionToInProgress(exec: WriteExecutor, taskId: string, now: string): Promise<void>;
@@ -149,15 +150,24 @@ export function createSessionActions(deps: SessionActionsDeps): readonly Action[
 		ctx: ActionContext,
 		input: SearchSessionsInput,
 	): Promise<ActionResult<ServerSession[]>> {
-		const rows = await sessionDb.searchSessions(ctx.db, {
-			taskId: input.taskId,
-			threadId: input.threadId,
-			agentId: input.agentId,
-			state: input.state,
-			withHandoverNotes: input.withHandoverNotes,
-			limit: input.limit,
-		});
-		return { ok: true, data: rows };
+		if (input.threadId !== undefined) {
+			const visible = await deps.visibleThreads(ctx.db, ctx.actor, [input.threadId]);
+			const data = visible.has(input.threadId) ? await sessionDb.searchSessions(ctx.db, input) : [];
+			return { ok: true, data };
+		}
+
+		const limit = input.limit ?? 50;
+		const batchSize = 50;
+		const data: ServerSession[] = [];
+		for (let offset = 0; data.length < limit; offset += batchSize) {
+			const rows = await sessionDb.searchSessions(ctx.db, { ...input, limit: batchSize }, offset);
+			const ids = [...new Set(rows.flatMap((row) => (row.threadId != null ? [row.threadId] : [])))];
+			const visible =
+				ids.length > 0 ? await deps.visibleThreads(ctx.db, ctx.actor, ids) : undefined;
+			data.push(...rows.filter((row) => row.threadId == null || visible?.has(row.threadId)));
+			if (rows.length < batchSize) break;
+		}
+		return { ok: true, data: data.slice(0, limit) };
 	}
 
 	async function stopSessionRun(

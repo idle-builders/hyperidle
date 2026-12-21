@@ -388,7 +388,9 @@ function parentCond(parentTaskId: string | null): SQL {
 export const MAX_TASK_DEPTH = 32;
 
 export async function listSubtreeIds(exec: WriteExecutor, rootId: string): Promise<string[]> {
-	const result = (await exec.execute(sql`
+	const result = await exec
+		.select({ id: sql<string>`id` })
+		.from(sql`(
 		WITH RECURSIVE subtree(id, depth) AS (
 			SELECT id, 0 FROM ${tasks} WHERE id = ${rootId}
 			UNION ALL
@@ -397,9 +399,10 @@ export async function listSubtreeIds(exec: WriteExecutor, rootId: string): Promi
 			JOIN subtree s ON t.parent_task_id = s.id
 			WHERE s.depth < ${MAX_TASK_DEPTH}
 		)
-		SELECT id FROM subtree ORDER BY depth
-	`)) as { readonly rows: ReadonlyArray<{ readonly id: string }> };
-	return result.rows.map((r) => r.id);
+		SELECT id, depth FROM subtree
+	) as tree`)
+		.orderBy(sql`depth`);
+	return result.map((r) => r.id);
 }
 
 /**
@@ -407,7 +410,9 @@ export async function listSubtreeIds(exec: WriteExecutor, rootId: string): Promi
  * Drives the upward completion rollup (multi-hop).
  */
 export async function listAncestorIds(exec: WriteExecutor, taskId: string): Promise<string[]> {
-	const result = (await exec.execute(sql`
+	const result = await exec
+		.select({ id: sql<string>`id` })
+		.from(sql`(
 		WITH RECURSIVE ancestors(id, parent_task_id, depth) AS (
 			SELECT id, parent_task_id, 0 FROM ${tasks} WHERE id = ${taskId}
 			UNION ALL
@@ -416,9 +421,10 @@ export async function listAncestorIds(exec: WriteExecutor, taskId: string): Prom
 			JOIN ancestors a ON t.id = a.parent_task_id
 			WHERE a.depth < ${MAX_TASK_DEPTH}
 		)
-		SELECT id FROM ancestors WHERE depth > 0 ORDER BY depth
-	`)) as { readonly rows: ReadonlyArray<{ readonly id: string }> };
-	return result.rows.map((r) => r.id);
+		SELECT id,depth FROM ancestors WHERE depth > 0
+	) as tree`)
+		.orderBy(sql`depth`);
+	return result.map((r) => r.id);
 }
 
 /**
@@ -651,4 +657,15 @@ export async function addTaskTokens(
 		.update(tasks)
 		.set({ tokensActualJson: JSON.stringify(merged), updatedAt: now })
 		.where(eq(tasks.id, taskId));
+}
+
+export async function hasUnfinishedDependency(
+	exec: WriteExecutor,
+	dependencyIds: readonly string[],
+): Promise<boolean> {
+	for (const depId of dependencyIds) {
+		const dep = await get(exec, "task", depId);
+		if (dep?.state !== "done") return true;
+	}
+	return false;
 }

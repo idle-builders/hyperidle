@@ -4,16 +4,13 @@
  * Table-driven: each row tests one distinct branch of the production logic.
  * No DB, no harness — purely filesystem I/O in a temp dir.
  */
+
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { RESERVED_SPACE_NAMES } from "@hyperidle/domain-model";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import {
-	addSpaceFolder,
-	listSpaceFolders,
-	RESERVED_SPACE_NAMES,
-	removeSpaceFolder,
-} from "../space-folders.js";
+import { addSpaceFolder, listSpaceFolders, removeSpaceFolder } from "../space-folders.js";
 
 let tmpDir: string;
 let spacePath: string;
@@ -126,7 +123,7 @@ describe("addSpaceFolder", () => {
 		});
 	});
 
-	test.each(["", ".", "..", "a/b", "a\\b"])("refuses invalid name: %s", (name) => {
+	test.each(["", ".", "..", "a/b", "a\\b", "../outside"])("refuses invalid name: %s", (name) => {
 		const target = path.join(tmpDir, "real");
 		fs.mkdirSync(target);
 		expect(addSpaceFolder(spacePath, target, name)).toMatchObject({
@@ -176,10 +173,21 @@ describe("addSpaceFolder", () => {
 // ── removeSpaceFolder ─────────────────────────────────────────────────────────
 
 describe("removeSpaceFolder", () => {
-	test.each(["", ".", "..", "a/b", "a\\b", [...RESERVED_SPACE_NAMES][0] ?? "conversations"])(
+	test.each(["", ".", "..", "a/b", "a\\b", "../outside", "TaSkS", "AGENTS.md"])(
 		"refuses NOT_FOUND for invalid or reserved name: %s",
 		(name) => {
+			const target = path.join(tmpDir, "target");
+			const outside = path.join(tmpDir, "outside");
+			const reservedCase = path.join(spacePath, "TaSkS");
+			const scaffolding = path.join(spacePath, "AGENTS.md");
+			fs.mkdirSync(target);
+			fs.symlinkSync(target, outside);
+			fs.symlinkSync(target, reservedCase);
+			fs.symlinkSync(target, scaffolding);
 			expect(removeSpaceFolder(spacePath, name)).toMatchObject({ ok: false, code: "NOT_FOUND" });
+			expect(fs.readlinkSync(outside)).toBe(target);
+			expect(fs.readlinkSync(reservedCase)).toBe(target);
+			expect(fs.readlinkSync(scaffolding)).toBe(target);
 		},
 	);
 
@@ -202,6 +210,7 @@ describe("removeSpaceFolder", () => {
 			ok: false,
 			code: "NOT_A_SYMLINK",
 		});
+		expect(listSpaceFolders(spacePath).map((folder) => folder.name)).toEqual(["realdir"]);
 	});
 
 	test("removes a dangling symlink (target missing) without error", () => {

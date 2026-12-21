@@ -264,16 +264,58 @@ describe("applyMigrations", () => {
 		expect(second.schemaVersion).toBe(first.schemaVersion);
 	});
 
-	it("does NOT populate any application tables (no seed data)", async () => {
+	it("creates the application schema without seed data", async () => {
 		const dataDir = path.join(tmpDir, "pgdata");
 		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
 
 		const client = new PGlite(dataDir);
 		await client.waitReady;
 		try {
+			const tables = await client.query<{ tablename: string }>(
+				`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`,
+			);
+			expect(tables.rows.map((row) => row.tablename)).toEqual(
+				expect.arrayContaining([
+					"users",
+					"documents",
+					"follows",
+					"messages",
+					"tasks",
+					"teams",
+					"threads",
+					"workflows",
+				]),
+			);
+
 			const result = await client.query<{ count: string }>("SELECT COUNT(*) as count FROM teams");
-			const count = Number.parseInt(result.rows[0].count, 10);
-			expect(count).toBe(0);
+			expect(Number.parseInt(result.rows[0].count, 10)).toBe(0);
+
+			const columns = await client.query<{
+				column_name: string;
+				column_default: string;
+				data_type: string;
+			}>(
+				`SELECT column_name, column_default, data_type FROM information_schema.columns
+				  WHERE (table_name, column_name) IN (('teams', 'is_global'), ('user_teams', 'is_default_runner'))
+				  ORDER BY column_name`,
+			);
+			expect(columns.rows).toEqual([
+				{ column_name: "is_default_runner", column_default: "false", data_type: "boolean" },
+				{ column_name: "is_global", column_default: "false", data_type: "boolean" },
+			]);
+
+			const runnerIndex = await client.query<{ indexdef: string }>(
+				`SELECT indexdef FROM pg_indexes WHERE tablename = 'user_teams'
+				  AND indexname = 'user_teams_default_runner_uq'`,
+			);
+			expect(runnerIndex.rows[0]?.indexdef).toMatch(/UNIQUE INDEX .* WHERE .*is_default_runner/);
+
+			const pluginScope = await client.query<{ check_clause: string }>(
+				`SELECT check_clause FROM information_schema.check_constraints
+				  WHERE constraint_name = 'plugins_scope_kind_ck'`,
+			);
+			expect(pluginScope.rows[0]?.check_clause).toContain("team");
+			expect(pluginScope.rows[0]?.check_clause).not.toContain("factory");
 		} finally {
 			await client.close();
 		}
@@ -824,87 +866,5 @@ describe("migration 0130 workflow chain", () => {
 				{ parent_id: "wf-event:1", body: "Check the release notes." },
 			]);
 		});
-	});
-});
-
-describe("migration 0118 schema", () => {
-	it("teams.is_global column exists with default false", { timeout: 30_000 }, async () => {
-		const dataDir = path.join(tmpDir, "pgdata");
-		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
-
-		const client = new PGlite(dataDir);
-		await client.waitReady;
-		try {
-			const result = await client.query<{ column_default: string; data_type: string }>(
-				`SELECT column_default, data_type
-				 FROM information_schema.columns
-				 WHERE table_name = 'teams' AND column_name = 'is_global'`,
-			);
-			expect(result.rows).toHaveLength(1);
-			expect(result.rows[0].data_type).toBe("boolean");
-		} finally {
-			await client.close();
-		}
-	});
-
-	it("user_teams.is_default_runner column exists with default false", {
-		timeout: 30_000,
-	}, async () => {
-		const dataDir = path.join(tmpDir, "pgdata");
-		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
-
-		const client = new PGlite(dataDir);
-		await client.waitReady;
-		try {
-			const result = await client.query<{ column_default: string; data_type: string }>(
-				`SELECT column_default, data_type
-				 FROM information_schema.columns
-				 WHERE table_name = 'user_teams' AND column_name = 'is_default_runner'`,
-			);
-			expect(result.rows).toHaveLength(1);
-			expect(result.rows[0].data_type).toBe("boolean");
-		} finally {
-			await client.close();
-		}
-	});
-
-	it("user_teams_default_runner_uq partial index exists", { timeout: 30_000 }, async () => {
-		const dataDir = path.join(tmpDir, "pgdata");
-		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
-
-		const client = new PGlite(dataDir);
-		await client.waitReady;
-		try {
-			const result = await client.query<{ indexname: string }>(
-				`SELECT indexname FROM pg_indexes
-				 WHERE tablename = 'user_teams' AND indexname = 'user_teams_default_runner_uq'`,
-			);
-			expect(result.rows).toHaveLength(1);
-		} finally {
-			await client.close();
-		}
-	});
-
-	it("plugins.scope_kind check only allows team", { timeout: 30_000 }, async () => {
-		const dataDir = path.join(tmpDir, "pgdata");
-		await applyMigrations(dataDir, REAL_MIGRATIONS_FOLDER);
-
-		const client = new PGlite(dataDir);
-		await client.waitReady;
-		try {
-			// Factory scope should now be rejected
-			await client.query<{ id: string }>("SELECT id FROM teams LIMIT 1");
-			// No data in a fresh DB; just verify the constraint exists via check_constraints
-			const result = await client.query<{ constraint_name: string; check_clause: string }>(
-				`SELECT constraint_name, check_clause
-				 FROM information_schema.check_constraints
-				 WHERE constraint_name = 'plugins_scope_kind_ck'`,
-			);
-			expect(result.rows).toHaveLength(1);
-			expect(result.rows[0].check_clause).toContain("team");
-			expect(result.rows[0].check_clause).not.toContain("factory");
-		} finally {
-			await client.close();
-		}
 	});
 });

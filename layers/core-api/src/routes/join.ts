@@ -39,10 +39,10 @@ const NOBODY = "";
  * hands that person a new key. The first joiner names the company (the global team); later joiners land in the global team automatically.
  */
 export function createJoinRoutes(
+	signIn: SignIn,
 	db: HyperIdleDb,
 	eventBus: EventBus,
 	actions: readonly Action[],
-	signIn: SignIn,
 ): Hono {
 	const editUser = runnerFor<EditUserInput, UserView>(actions, "edit_user");
 	// Read once; a failed read is tried again on the next join.

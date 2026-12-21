@@ -146,15 +146,17 @@ describe("conversation-store reads", () => {
 		await db
 			.insert(messagesTable)
 			.values(messageValues("m2", "t2", NOW, { payload: JSON.stringify({ text: "hello world" }) }));
-		const rows = await searchConversations(db, '%"alice"%', "%hello%", 10);
+		const rows = await searchConversations(db, "alice", "%hello%", "%hello%", 10);
 		expect(rows.map((r) => r.id)).toEqual(["t2", "t1"]);
 		// projected shape only
 		expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
+			"appText",
+			"hostId",
 			"hostKind",
 			"id",
 			"lastActiveAt",
+			"messageId",
 			"participants",
-			"title",
 		]);
 	});
 });

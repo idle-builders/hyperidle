@@ -10,11 +10,11 @@ import { deleteReadInboxRowsBefore } from "@hyperidle/user";
 const serviceBootstrapLog = createLogger({ pkg: "server.server-factory" });
 
 function identifyBootstrapOwner(
-	dispose: () => void,
+	dispose: () => void | Promise<void>,
 	owner: string,
 	cleanupEffect: string,
 	constituents: readonly string[],
-): () => void {
+): () => void | Promise<void> {
 	return Object.assign(dispose, { owner, cleanupEffect, constituents });
 }
 
@@ -64,9 +64,9 @@ export function registerCoreDomainServices(ctx: {
 	readonly sendMessage: PolicyDeps["sendMessage"];
 	readonly reaperStaleAfterMs?: number;
 	readonly reaperCadenceMs?: number;
-}): Array<() => void> {
+}): Array<() => void | Promise<void>> {
 	const { db, eventBus, editTask, sendMessage } = ctx;
-	const disposers: Array<() => void> = [];
+	const disposers: Array<() => void | Promise<void>> = [];
 
 	disposers.push(
 		identifyBootstrapOwner(
@@ -82,14 +82,23 @@ export function registerCoreDomainServices(ctx: {
 		await deleteReadInboxRowsBefore(db, termCutoff);
 		await reapTerminalTaskDispatchAttempts(db, termCutoff, TASK_DISPATCH_ATTEMPT_REAP_BATCH_SIZE);
 	};
+	let pending: Promise<void> | undefined;
 	const retentionHandle = setInterval(() => {
-		void runRetentionSweep().catch((err) => {
-			serviceBootstrapLog.error("retention sweep failed", { err });
-		});
+		if (pending) return;
+		pending = runRetentionSweep()
+			.catch((err) => {
+				serviceBootstrapLog.error("retention sweep failed", { err });
+			})
+			.finally(() => {
+				pending = undefined;
+			});
 	}, RETENTION_REAPER_INTERVAL_MS);
 	disposers.push(
 		identifyBootstrapOwner(
-			() => clearInterval(retentionHandle),
+			async () => {
+				clearInterval(retentionHandle);
+				await pending;
+			},
 			"retention reaper",
 			"interval cleared",
 			["retention interval"],

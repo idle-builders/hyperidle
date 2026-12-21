@@ -55,6 +55,14 @@ export function makeFailingBoot(): AgentExecutionBoot {
 	};
 }
 
+export function deferred<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((settle) => {
+		resolve = settle;
+	});
+	return { promise, resolve };
+}
+
 /** Poll `probe` every 25ms until it returns something truthy. */
 export async function waitFor<T>(
 	what: string,
