@@ -55,6 +55,14 @@ describe("resolveMentionsInText", () => {
 		expect(result).toHaveLength(0);
 	});
 
+	it.each([
+		{ text: "@Novaé", source: ["@Nova"] },
+		{ text: "@Nova_", source: [] },
+	])("uses the ASCII word boundary in $text", ({ text, source }) => {
+		const result = resolveMentionsInText(text, pool([{ name: "Nova", identityId: "nova" }]));
+		expect(result.map((mention) => mention.sourceText)).toEqual(source);
+	});
+
 	it("picks the longest matching pool name when one name is a prefix of another", () => {
 		const result = resolveMentionsInText(
 			"@My Team Agent hi",

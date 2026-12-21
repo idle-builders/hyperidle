@@ -63,6 +63,16 @@ describe("programMentionables", () => {
 		]);
 	});
 
+	test.each([
+		{ text: "@CLAUDE/Équipe-2", source: "@CLAUDE/Équipe-2", id: "program:claude" },
+		{ text: "@claude/design", source: "@claude", id: "a" },
+	])("uses the winning name for $text", ({ text, source, id }) => {
+		const users =
+			id === "a" ? [user({ id: "z", name: "Claude" }), user({ id: "a", name: "claude" })] : [];
+		const result = mentionedIn(text, mentionables(users, "me", true));
+		expect(result.map((mention) => [mention.id, mention.sourceText])).toEqual([[id, source]]);
+	});
+
 	test("a hidden user still takes precedence over a program with the same name", () => {
 		const users = [
 			user({ id: "me", name: "Claude", kind: "human" }),
