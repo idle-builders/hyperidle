@@ -96,6 +96,7 @@ export {
 	EditTaskInputSchema,
 	editTask,
 	openTask,
+	parseTaskDependencies,
 	ReasonSchema,
 	SearchTasksInputSchema,
 	searchTasks,

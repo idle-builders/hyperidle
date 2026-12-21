@@ -146,7 +146,7 @@ describe("report retry", () => {
 				try {
 					await runner.start();
 
-					// retryPendingReports() runs immediately on start and delivers the seeded row.
+					// Report delivery runs immediately on start and delivers the seeded row.
 					const session = await waitFor("seeded session delivered", async () => {
 						const rows = await db
 							.select()
@@ -155,6 +155,12 @@ describe("report retry", () => {
 						return rows.find((r) => r.state === "ended") ?? undefined;
 					});
 					expect(session.agentId).toBe(AGENT);
+
+					const order: string[] = [];
+					const first = runner.stop().then(() => order.push("first"));
+					const second = runner.stop().then(() => order.push("second"));
+					await Promise.all([first, second]);
+					expect(order).toEqual(["first", "second"]);
 				} finally {
 					await runner.stop();
 				}

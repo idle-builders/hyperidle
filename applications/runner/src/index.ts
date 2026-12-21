@@ -45,7 +45,7 @@ import { type AgentRunAdmissionFailureCode, EventBus } from "@hyperidle/event-bu
 import { applyRunnerMigrations, createPgliteRunnerDb, type RunnerDb } from "@hyperidle/runner-db";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
-import { deliverPendingReports } from "./deliver-pending-reports.js";
+import { createPendingReportRetrier } from "./pending-report-retrier.js";
 
 export interface StartRunnerDeps {
 	/** The server this runner talks to. */
@@ -440,6 +440,24 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		});
 	});
 
+	const REPORT_RETRY_INTERVAL_MS = 10_000;
+	const retrier = createPendingReportRetrier(
+		{
+			load: () => loadPendingReports(runnerDb),
+			keyFor: (agentId) => runner?.keyFor(agentId),
+			send: trySendReport,
+			remove: (sequence) => deletePendingReport(runnerDb, sequence),
+			recordFailure: (sequence, attemptCount) =>
+				recordPendingReportFailure(runnerDb, sequence, attemptCount),
+		},
+		REPORT_RETRY_INTERVAL_MS,
+		(err) => {
+			logger.error("could not retry session reports", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		},
+	);
+
 	const composition = buildRunOrchestrationComposition({
 		harnessRuntime: agentExecution.adapters.harnessRuntime,
 		returnStatusTool: agentExecution.adapters.returnStatusTool,
@@ -458,7 +476,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				});
 				return;
 			}
-			if (runner?.keyFor(agentId)) await retryPendingReports();
+			if (runner?.keyFor(agentId)) await retrier.trigger();
 		},
 		onAccountTrouble: deps.notifyDesktop
 			? (agentId, reason) => {
@@ -533,37 +551,11 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		return false;
 	}
 
-	const REPORT_RETRY_INTERVAL_MS = 10_000;
-	let retryTimer: ReturnType<typeof setInterval> | undefined;
-	let activeRetry: Promise<void> | undefined;
 	let started = false;
-	let stopping = false;
-
-	function retryPendingReports(): Promise<void> {
-		if (stopping) return Promise.resolve();
-		// A sweep can outlast the interval. Join it so only one writer acknowledges reports.
-		activeRetry ??= deliverPendingReports({
-			load: () => loadPendingReports(runnerDb),
-			keyFor: (agentId) => runner?.keyFor(agentId),
-			send: trySendReport,
-			remove: (sequence) => deletePendingReport(runnerDb, sequence),
-			recordFailure: (sequence, attemptCount) =>
-				recordPendingReportFailure(runnerDb, sequence, attemptCount),
-			stopping: () => stopping,
-		})
-			.catch((err: unknown) => {
-				logger.error("could not retry session reports", {
-					error: err instanceof Error ? err.message : String(err),
-				});
-			})
-			.finally(() => {
-				activeRetry = undefined;
-			});
-		return activeRetry;
-	}
+	let stopPromise: Promise<void> | undefined;
 
 	async function doStart(): Promise<void> {
-		if (started) return;
+		if (started || stopPromise) return;
 		started = true;
 		// @lore: version check before connecting — mismatch sends a plain notice and aborts cleanly instead of crashing with confusing validation errors.
 		if (deps.clientVersion) {
@@ -586,39 +578,39 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 				});
 			}
 		}
+		if (stopPromise) return;
 		await runner?.start();
-		if (!stopping) disconnectPresence = connectRunnerSocket(deps.personKey);
-		await retryPendingReports();
-		if (stopping) return;
-		retryTimer = setInterval(() => {
-			void retryPendingReports();
-		}, REPORT_RETRY_INTERVAL_MS);
-		if (retryTimer.unref) retryTimer.unref();
+		if (stopPromise) return;
+		disconnectPresence = connectRunnerSocket(deps.personKey);
+		await retrier.start();
+	}
+
+	async function shutdown() {
+		const drainReports = retrier.stop();
+		disconnectPresence?.();
+		await runner?.stop();
+		await runRuntime.dispose();
+		await drainReports;
+		// agentExecution is caller-owned; the caller disposes it after stop().
+		for (const off of unsubscribers.values()) off();
+		unsubscribers.clear();
+		await new Promise<void>((resolve, reject) => {
+			bridgeServer.close((err) => (err ? reject(err) : resolve()));
+		});
+		await ownedRunnerDbHandle?.close();
 	}
 
 	return {
 		takeAgent: async (agentId) => {
 			await runner?.takeAgent(agentId);
-			await retryPendingReports();
+			await retrier.trigger();
 		},
 		heldAgentIds: () => runner?.heldAgentIds() ?? [],
 		movedAwayAgentIds: () => runner?.movedAwayAgentIds() ?? [],
 		start: doStart,
-		async stop() {
-			if (stopping) return;
-			stopping = true;
-			disconnectPresence?.();
-			clearInterval(retryTimer);
-			await runner?.stop();
-			await runRuntime.dispose();
-			await activeRetry;
-			// agentExecution is caller-owned; the caller disposes it after stop().
-			for (const off of unsubscribers.values()) off();
-			unsubscribers.clear();
-			await new Promise<void>((resolve, reject) => {
-				bridgeServer.close((err) => (err ? reject(err) : resolve()));
-			});
-			await ownedRunnerDbHandle?.close();
+		stop() {
+			stopPromise ??= shutdown();
+			return stopPromise;
 		},
 	};
 }

@@ -7,7 +7,7 @@ import { Failed } from "./Failed";
 import { Closes, Reasons, toClose, toReason } from "./Loop";
 import { DEVICES, PartBody, type Point, partTitle } from "./ReviewPart";
 import { nextRoundOf, type PinThread, pinsOf, type Round, roundsOf } from "./review-page";
-import { peopleOf, resolvingOf } from "./Thread";
+import { peopleOf, readThreadMessages } from "./thread-page";
 import { useAction } from "./useAction";
 
 /**
@@ -17,7 +17,6 @@ import { useAction } from "./useAction";
  * loop: what already checked itself, and the decisions and assumptions it rests on. A retry is
  * a new round; the round before is one link away, its open questions left there.
  */
-const NO_MESSAGES: readonly Message[] = [];
 
 /** The first sentence of a reason, for the link back to its round. */
 const firstSentence = (s: string): string => {
@@ -33,9 +32,7 @@ export function Judge({ threadId, reviewId }: { threadId: string; reviewId: stri
 	const me = useAction("open_user", {});
 	const users = useAction("search_users", { runs: true }, ["users"]);
 	const view = useAction("open_thread", { id: threadId }, [`thread:${threadId}`]);
-	const messages = [...(view.data?.messages ?? NO_MESSAGES)]
-		.filter((m) => m.deletedAt === null)
-		.reverse();
+	const { messages, resolving } = readThreadMessages(view.data?.messages);
 	const rounds = roundsOf(reviewId, messages);
 	const round = rounds.at(-1);
 	const taskId = round?.review.taskId;
@@ -94,7 +91,6 @@ export function Judge({ threadId, reviewId }: { threadId: string; reviewId: stri
 	const r = round.review;
 	const id = round.message.id;
 	const sender = round.message.senderId;
-	const resolving = resolvingOf(messages);
 	const verdictOf = (m: Message) => {
 		const v = resolving.get(m.id);
 		return v?.type === "verdict" ? { by: v.senderId, ...(v.payload as VerdictPayload) } : null;

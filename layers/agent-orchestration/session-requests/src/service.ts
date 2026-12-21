@@ -38,9 +38,6 @@ type TerminalInput =
 function nowIso() {
 	return /* @__PURE__ */ new Date().toISOString();
 }
-function rowToRequest(row: AgentSessionRequest): AgentSessionRequest {
-	return row;
-}
 async function findRequestSessionInternal(db: RunnerDb, sessionId: string) {
 	const [row] = await db
 		.select({ id: agentSessionRequests.id })
@@ -239,20 +236,7 @@ async function hasActiveRequestClaimInternal(
 		.limit(1);
 	return Boolean(owned);
 }
-async function insertRequestInternal(db: RunnerDb, input: AgentSessionRequestInput) {
-	const parsed = agentSessionRequestInputSchema.parse(input);
-	const existing = await db
-		.select()
-		.from(agentSessionRequests)
-		.where(
-			and(
-				eq(agentSessionRequests.sourceKind, parsed.sourceKind),
-				eq(agentSessionRequests.sourceId, parsed.sourceId),
-				eq(agentSessionRequests.idempotencyKey, parsed.idempotencyKey),
-			),
-		)
-		.limit(1);
-	if (existing[0]) return rowToRequest(existing[0]);
+function insertRequestInternal(db: RunnerDb, parsed: AgentSessionRequestInput) {
 	const ts = nowIso();
 	const id = randomUUID();
 	const values = {
@@ -272,6 +256,14 @@ async function insertRequestInternal(db: RunnerDb, input: AgentSessionRequestInp
 		createdAt: ts,
 		updatedAt: ts,
 	};
+	return insertIdempotentRequest(db, values, "Failed to create agent session request");
+}
+
+async function insertIdempotentRequest(
+	db: RunnerDb,
+	values: typeof agentSessionRequests.$inferInsert,
+	conflictError: string,
+): Promise<AgentSessionRequest> {
 	const inserted = await db
 		.insert(agentSessionRequests)
 		.values(values)
@@ -283,22 +275,24 @@ async function insertRequestInternal(db: RunnerDb, input: AgentSessionRequestInp
 			],
 		})
 		.returning();
-	const insertedRow = inserted[0];
-	if (insertedRow) return rowToRequest(insertedRow);
-	const [racedExisting] = await db
+	const row = inserted[0];
+	if (row) return row;
+	// Existing or raced insert already holds this idempotency key; return that row.
+	const [existing] = await db
 		.select()
 		.from(agentSessionRequests)
 		.where(
 			and(
-				eq(agentSessionRequests.sourceKind, parsed.sourceKind),
-				eq(agentSessionRequests.sourceId, parsed.sourceId),
-				eq(agentSessionRequests.idempotencyKey, parsed.idempotencyKey),
+				eq(agentSessionRequests.sourceKind, values.sourceKind),
+				eq(agentSessionRequests.sourceId, values.sourceId),
+				eq(agentSessionRequests.idempotencyKey, values.idempotencyKey),
 			),
 		)
 		.limit(1);
-	if (!racedExisting) throw new Error("Failed to create agent session request");
-	return rowToRequest(racedExisting);
+	if (!existing) throw new Error(conflictError);
+	return existing;
 }
+
 async function claimNextRequestInternal(
 	db: RunnerDb,
 	workerId: string,
@@ -376,7 +370,7 @@ async function claimRequestIdInternal(
 			),
 		)
 		.returning();
-	return updated[0] ? rowToRequest(updated[0]) : null;
+	return updated[0] ?? null;
 }
 async function extendRequestClaimInternal(
 	db: RunnerDb,
@@ -761,7 +755,7 @@ export function queueRun(db: RunnerDb, baked: BakedRunRequest, idempotencyKey: s
  * original but carries `attemptCount + 1` and a `retryAfter` timestamp so the claim
  * loop skips it until the backoff window elapses.
  */
-export async function requeueRun(
+export function requeueRun(
 	db: RunnerDb,
 	original: AgentSessionRequest,
 	options: { readonly backoffMs: number; readonly previousError?: string },
@@ -794,33 +788,7 @@ export async function requeueRun(
 		createdAt: ts,
 		updatedAt: ts,
 	};
-	const inserted = await db
-		.insert(agentSessionRequests)
-		.values(values)
-		.onConflictDoNothing({
-			target: [
-				agentSessionRequests.sourceKind,
-				agentSessionRequests.sourceId,
-				agentSessionRequests.idempotencyKey,
-			],
-		})
-		.returning();
-	const row = inserted[0];
-	if (row) return row;
-	// Race: another worker already inserted this idempotency key; return that row.
-	const [existing] = await db
-		.select()
-		.from(agentSessionRequests)
-		.where(
-			and(
-				eq(agentSessionRequests.sourceKind, original.sourceKind),
-				eq(agentSessionRequests.sourceId, original.sourceId),
-				eq(agentSessionRequests.idempotencyKey, idempotencyKey),
-			),
-		)
-		.limit(1);
-	if (!existing) throw new Error("requeueRun: conflict insert produced no row");
-	return existing;
+	return insertIdempotentRequest(db, values, "requeueRun: conflict insert produced no row");
 }
 /** Keep queued review resumes tied to the relocated session's working directory. */
 export async function moveResumeSandboxPath(

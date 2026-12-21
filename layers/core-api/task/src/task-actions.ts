@@ -13,6 +13,7 @@ import {
 	type OpenThreadInput,
 	openTask as openTaskDeclaration,
 	type Problem,
+	parseTaskDependencies,
 	ReasonSchema,
 	type SearchDocumentsInput,
 	type SearchTasksInput,
@@ -28,6 +29,7 @@ import {
 import { objectEvent } from "@hyperidle/event-bus";
 import type { Action, ActionContext } from "./action-types.js";
 import { handleDependencyKilled } from "./dependency-watcher.js";
+import { decideTaskDispatch, type TaskDispatch } from "./task-dispatch.js";
 import type { Task } from "./task-service.js";
 import * as taskDb from "./task-service.js";
 import { taskDispatchAttemptStore } from "./task-service.js";
@@ -153,25 +155,8 @@ function isPickup(toState: string, fromState: string | undefined): boolean {
 }
 
 function parseDependencyIds(dependencies: string | null): readonly string[] {
-	if (!dependencies) return [];
-	try {
-		const parsed: unknown = JSON.parse(dependencies);
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter((v): v is string => typeof v === "string");
-	} catch {
-		return [];
-	}
-}
-
-async function hasUnfinishedDependency(
-	exec: WriteExecutor,
-	dependencyIds: readonly string[],
-): Promise<boolean> {
-	for (const depId of dependencyIds) {
-		const dep = await taskDb.get(exec, "task", depId);
-		if (dep?.state !== "done") return true;
-	}
-	return false;
+	const parsed = parseTaskDependencies(dependencies);
+	return parsed.ok ? parsed.ids : [];
 }
 
 async function dependsOnTransitively(
@@ -606,7 +591,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const freed = new Set<string>();
 		for (const t of waiting) {
 			const waitsFor = parseDependencyIds(t.dependencies);
-			if (waitsFor.length > 0 && !(await hasUnfinishedDependency(ctx.db, waitsFor))) {
+			if (waitsFor.length > 0 && !(await taskDb.hasUnfinishedDependency(ctx.db, waitsFor))) {
 				await editTaskRun(ctx, { id: t.id, state: "accepted" });
 				freed.add(t.id);
 			}
@@ -761,13 +746,13 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			// Auto-park only when the task CAN still reach hold — a task already
 			// in_progress keeps its state; adding a dependency to it is not rewound.
 			canTransitionTaskState(prev.state as DomainTask["state"], "hold") &&
-			(await hasUnfinishedDependency(ctx.db, input.dependencies))
+			(await taskDb.hasUnfinishedDependency(ctx.db, input.dependencies))
 		) {
 			resolvedState = "hold";
 		} else if (
 			!prev &&
 			dependencyIds.length > 0 &&
-			(await hasUnfinishedDependency(ctx.db, dependencyIds))
+			(await taskDb.hasUnfinishedDependency(ctx.db, dependencyIds))
 		) {
 			resolvedState = "hold";
 		}
@@ -880,7 +865,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		if (
 			wasPickup &&
 			dependencyIds.length > 0 &&
-			(await hasUnfinishedDependency(ctx.db, dependencyIds))
+			(await taskDb.hasUnfinishedDependency(ctx.db, dependencyIds))
 		) {
 			problems.push({
 				code: "dependency_blocked",
@@ -950,13 +935,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			readonly row: Change | null;
 		}[] = [];
 		let mainChangeRow: Change | null = null;
-		let dispatch:
-			| {
-					attemptId: string;
-					ownerAgentId: string;
-					occasion: "accepted" | "retry" | "owner_handoff";
-			  }
-			| undefined;
+		let dispatch: (TaskDispatch & { attemptId: string }) | undefined;
 		const pauseMoved = prev !== null && input.paused !== undefined && input.paused !== prev.paused;
 		let pausedParts: readonly Change[] = [];
 		let retiredOwner = false;
@@ -1108,42 +1087,21 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				pausedParts = await pauseSubtreeInTx(tx, taskId, next.paused, ctx.actor, now);
 			}
 
-			// -- the dispatch branch: an accept, or an owner change to an agent --
-			if (
-				resolvedState === "accepted" &&
-				next.ownerAgentId &&
-				prev?.state !== "accepted" &&
-				prev?.state !== "in_progress"
-			) {
-				const occasion = prev?.state === "hold" ? "retry" : "accepted";
+			const decision = decideTaskDispatch({
+				prevState: prev?.state,
+				prevOwnerAgentId: prev?.ownerAgentId,
+				resolvedState,
+				nextOwnerAgentId: next.ownerAgentId,
+				explicitOwnerAgentId: ownerAgentId,
+			});
+			if (decision) {
 				const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
 					taskId,
-					occasion,
-					agentId: next.ownerAgentId,
+					occasion: decision.occasion,
+					agentId: decision.ownerAgentId,
 					now,
 				});
-				if (inserted.id) {
-					dispatch = { attemptId: inserted.id, ownerAgentId: next.ownerAgentId, occasion };
-				}
-			} else if (
-				ownerAgentId &&
-				ownerAgentId !== prev?.ownerAgentId &&
-				prev &&
-				(prev.state === "accepted" || prev.state === "in_progress")
-			) {
-				const inserted = await taskDispatchAttemptStore.insertAttempt(tx, {
-					taskId,
-					occasion: "owner_handoff",
-					agentId: ownerAgentId,
-					now,
-				});
-				if (inserted.id) {
-					dispatch = {
-						attemptId: inserted.id,
-						ownerAgentId,
-						occasion: "owner_handoff",
-					};
-				}
+				if (inserted.id) dispatch = { ...decision, attemptId: inserted.id };
 			}
 			return undefined;
 		});
