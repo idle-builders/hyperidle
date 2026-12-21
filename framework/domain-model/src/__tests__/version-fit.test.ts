@@ -13,6 +13,7 @@ describe("versionFits", () => {
 		// different major → incompatible
 		["1.0.0", "2.0.0", false],
 		["1.x", "2.x", false],
+		["1.0.0", "10.0.0", false],
 		// empty or unknown → fail open (compatible)
 		["unknown", "1.0.0", true],
 		["1.0.0", "unknown", true],
