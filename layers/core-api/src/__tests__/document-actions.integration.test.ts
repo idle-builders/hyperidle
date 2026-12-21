@@ -456,37 +456,6 @@ describe("create a document, read it back with open_document, every field", () =
 });
 
 // ---------------------------------------------------------------------------
-// Case 2 — as:"memory".
-// ---------------------------------------------------------------------------
-
-describe('create as:"memory"', () => {
-	test("scopeKind is user, scopeId is the actor, parentKind is null — both doors", async ({
-		app,
-		asPerson,
-		db,
-		eventBus,
-	}) => {
-		await seedTeam(db, "c2", asPerson);
-		await seedAgent(db, "c2-agent");
-		const actions = buildRealActions();
-		const doors = buildDoors(app, actions, db, eventBus, {
-			agentId: "c2-agent",
-			sessionId: "c2-sess",
-		});
-
-		const { human, agent } = await doors.edit({ title: "My note", as: "memory" });
-		const humanDoc = requireDoc(human).document;
-		const agentDoc = requireDoc(agent).document;
-		expect(humanDoc.scopeKind).toBe("user");
-		expect(humanDoc.scopeId).toBe(FOUNDER_ID);
-		expect(humanDoc.parentKind).toBeNull();
-		expect(agentDoc.scopeKind).toBe("user");
-		expect(agentDoc.scopeId).toBe("c2-agent");
-		expect(agentDoc.parentKind).toBeNull();
-	});
-});
-
-// ---------------------------------------------------------------------------
 // Case 2b — a `user`-scoped document WITH a parent is a private document, not
 // a memory (gate-walk finding, founder decision): it may be widened to team
 // and narrowed back like any tree document, and a genuine memory's scope
@@ -1276,108 +1245,6 @@ describe("the combined cases", () => {
 		expect(await listChanges(db, { object: "document", objectId: child.id })).toHaveLength(1);
 	});
 
-	test('as:"memory" + slot on create: the slot is forced to ordinary, silently', async ({
-		app,
-		asPerson,
-		db,
-		eventBus,
-	}) => {
-		await seedTeam(db, "c10c5", asPerson);
-		await seedAgent(db, "c10c5-agent");
-		const actions = buildRealActions();
-		const doors = buildDoors(app, actions, db, eventBus, {
-			agentId: "c10c5-agent",
-			sessionId: "c10c5-sess",
-		});
-		const { human, agent } = await doors.edit({ title: "memo", as: "memory", slot: "skill" });
-		expect(human.ok).toBe(true);
-		expect(requireDoc(human).document.slot).toBe("ordinary");
-		expect(agent.ok).toBe(true);
-		expect(requireDoc(agent).document.slot).toBe("ordinary");
-	});
-
-	test("upsert-with-id + version: a version on a create is ignored, not an error", async ({
-		app,
-		asPerson,
-		db,
-		eventBus,
-	}) => {
-		await seedTeam(db, "c10c6", asPerson);
-		await seedAgent(db, "c10c6-agent");
-		const actions = buildRealActions();
-		// Distinct explicit ids per door — the same id would make the door
-		// that runs second (`buildDoors`'s `both()` always human-then-agent)
-		// land on an EDIT of the first door's just-created row instead of its
-		// own create, tripping a `stale` refusal on the mismatched version.
-		const human = await callHuman<DocumentView>(app, "edit_document", {
-			id: "c10c6-brand-new-human",
-			title: "brand new",
-			version: 3,
-		});
-		const agent = await callAgent<DocumentView>(
-			actions,
-			db,
-			eventBus,
-			"edit_document",
-			{ id: "c10c6-brand-new-agent", title: "brand new", version: 3 },
-			{ agentId: "c10c6-agent", sessionId: "c10c6-sess" },
-		);
-		expect(human.ok).toBe(true);
-		expect(agent.ok).toBe(true);
-	});
-
-	test("upsert-with-id + visibility: another person's id answers not_found and creates nothing", async ({
-		app,
-		asPerson,
-		db,
-		eventBus,
-	}) => {
-		await seedTeam(db, "c10c7", asPerson);
-		await seedHuman(db, "c10c7-owner");
-		await seedAgent(db, "c10c7-agent");
-		const actions = buildRealActions();
-		await callHumanAs<DocumentView>(
-			actions,
-			db,
-			eventBus,
-			"edit_document",
-			{ id: "c10c7-m1", title: "A's title", as: "memory" },
-			"c10c7-owner",
-		);
-		const human = await callHuman<DocumentView>(app, "edit_document", {
-			id: "c10c7-m1",
-			title: "x",
-		});
-		expect(human.problemCode).toBe("not_found");
-		const agent = await callAgent<DocumentView>(
-			actions,
-			db,
-			eventBus,
-			"edit_document",
-			{ id: "c10c7-m1", title: "x" },
-			{ agentId: "c10c7-agent", sessionId: "c10c7-sess" },
-		);
-		expect(agent.problemCode).toBe("not_found");
-		const reread = requireDoc(
-			await callHumanAs<DocumentView>(
-				actions,
-				db,
-				eventBus,
-				"open_document",
-				{ id: "c10c7-m1" },
-				"c10c7-owner",
-			),
-		);
-		expect(reread.document.title).toBe("A's title");
-
-		// The upsert probe never minted a second row with the same id — the
-		// raw-and-unfiltered existence read decides create-vs-edit, and the
-		// visibility predicate is applied only to what it found (architecture.md
-		// §4.3 case 7).
-		const stored = await db.select().from(documents).where(eq(documents.id, "c10c7-m1"));
-		expect(stored).toHaveLength(1);
-	});
-
 	test("a shared task's artifact is readable across teams (successful half)", async ({
 		db,
 		eventBus,
@@ -1407,24 +1274,6 @@ describe("the combined cases", () => {
 			"c10c8-teammate-b",
 		);
 		expect(readByOtherTeam.ok).toBe(true);
-	});
-
-	// The refused (private-scope) half is pure-invariant-rejected before any
-	// DB write.
-	test("as:artifact + a private scope is refused", async ({ db, eventBus }) => {
-		await seedTeam(db, "c10c8-a");
-		await seedTaskWithThread(db, "c10c8-task", "c10c8-a");
-		await seedAgent(db, "c10c8-agent");
-		const actions = buildRealActions();
-		const refused = await callAgent<DocumentView>(
-			actions,
-			db,
-			eventBus,
-			"edit_document",
-			{ title: "x", as: "artifact", scopeKind: "user" },
-			{ agentId: "c10c8-agent", sessionId: "c10c8-sess", taskId: "c10c8-task" },
-		);
-		expect(refused.problemCode).toBe("artifact_cannot_be_private");
 	});
 });
 
@@ -1661,143 +1510,13 @@ describe("default-scope derivation: actor's team, else the calling task's team, 
 		expect(result.document.scopeKind).toBe("team");
 		expect(result.document.scopeId).toBe("c13-task-team");
 	});
-
-	test("an agent with neither a team nor a calling task gets factory", async ({ db, eventBus }) => {
-		await seedTeam(db, "c13-none");
-		await seedAgent(db, "c13-bare-agent");
-		const actions = buildRealActions();
-		const result = requireDoc(
-			await callAgent<DocumentView>(
-				actions,
-				db,
-				eventBus,
-				"edit_document",
-				{ title: "nowhere" },
-				{ agentId: "c13-bare-agent", sessionId: "c13-sess" },
-			),
-		);
-		expect(result.document.scopeKind).toBe("factory");
-		expect(result.document.scopeId).toBeNull();
-	});
 });
 
 // ---------------------------------------------------------------------------
-// The scope cascade family (§4.3), six sub-cases.
+// Scope cascade cases that also exercise HTTP request fields.
 // ---------------------------------------------------------------------------
 
 describe("the scope cascade family", () => {
-	test("1a narrowing cascades: a factory child and a team grandchild — the child narrows, the grandchild is untouched", async ({
-		app,
-		asPerson,
-		db,
-	}) => {
-		await seedTeam(db, "c14a", asPerson);
-		const parent = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				title: "parent",
-				scopeKind: "factory",
-			}),
-		).document.id;
-		const child = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				title: "child",
-				scopeKind: "factory",
-				parent: { kind: "document", id: parent },
-			}),
-		).document.id;
-		const grandchild = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				title: "grandchild",
-				scopeKind: "team",
-				scopeId: "c14a",
-				parent: { kind: "document", id: child },
-			}),
-		).document.id;
-
-		const narrowed = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				id: parent,
-				scopeKind: "team",
-				scopeId: "c14a",
-			}),
-		);
-		expect(narrowed.document.scopeKind).toBe("team");
-
-		// Direct DB reads, not `open_document` — the acting actor (founder) is
-		// not a member of team "c14a", and the cascade's whole point (§6.6 rule
-		// 7) is that it narrows regardless of the actor's own visibility.
-		const childRow = await readDocumentRow(db, child);
-		expect(childRow.scopeKind).toBe("team");
-		expect(childRow.scopeId).toBe("c14a");
-		const grandchildRow = await readDocumentRow(db, grandchild);
-		expect(grandchildRow.scopeKind).toBe("team");
-		expect(grandchildRow.scopeId).toBe("c14a");
-
-		const parentChanges = await listChanges(db, { object: "document", objectId: parent });
-		const childChanges = await listChanges(db, { object: "document", objectId: child });
-		const grandchildChanges = await listChanges(db, { object: "document", objectId: grandchild });
-		expect(parentChanges).toHaveLength(2); // create + narrow
-		expect(childChanges).toHaveLength(2); // create + cascade
-		expect(grandchildChanges).toHaveLength(1); // create only, untouched
-		const cascadeRow = childChanges[0];
-		expect(cascadeRow?.actor).toBe(FOUNDER_ID);
-		expect(JSON.parse(cascadeRow?.before ?? "{}")).toEqual(
-			expect.objectContaining({ id: child, scopeKind: "factory" }),
-		);
-		expect(JSON.parse(cascadeRow?.after ?? "{}")).toEqual(
-			expect.objectContaining({ id: child, scopeKind: "team", scopeId: "c14a" }),
-		);
-	});
-
-	test("1b widening never cascades: exactly one change row, children untouched", async ({
-		db,
-		eventBus,
-	}) => {
-		// A team member throughout — creating a child under a team-scoped
-		// parent needs to SEE that parent, which is a separate concern from the
-		// widening-never-cascades property this case proves.
-		await seedTeam(db, "c14b");
-		await seedHuman(db, "c14b-human", "c14b");
-		const actions = buildRealActions();
-		const parent = requireDoc(
-			await callHumanAs<DocumentView>(
-				actions,
-				db,
-				eventBus,
-				"edit_document",
-				{ title: "parent", scopeKind: "team", scopeId: "c14b" },
-				"c14b-human",
-			),
-		).document.id;
-		const child = requireDoc(
-			await callHumanAs<DocumentView>(
-				actions,
-				db,
-				eventBus,
-				"edit_document",
-				{
-					title: "child",
-					scopeKind: "team",
-					scopeId: "c14b",
-					parent: { kind: "document", id: parent },
-				},
-				"c14b-human",
-			),
-		).document.id;
-		await callHumanAs<DocumentView>(
-			actions,
-			db,
-			eventBus,
-			"edit_document",
-			{ id: parent, scopeKind: "factory" },
-			"c14b-human",
-		);
-		const childChanges = await listChanges(db, { object: "document", objectId: child });
-		expect(childChanges).toHaveLength(1);
-		const childRow = await readDocumentRow(db, child);
-		expect(childRow.scopeKind).toBe("team");
-	});
-
 	test("1c a named-slot child is narrowed too: scope changes, slot does not", async ({
 		app,
 		asPerson,
@@ -1826,65 +1545,6 @@ describe("the scope cascade family", () => {
 		const childRow = await readDocumentRow(db, child);
 		expect(childRow.scopeKind).toBe("team");
 		expect(childRow.slot).toBe("skill");
-	});
-
-	test("1d a child the actor cannot see is narrowed too", async ({ app, db, asPerson }) => {
-		// Rank, not team identity, decides "wider" (§6.6 rule 1: factory <
-		// team < user). A team-scoped child is only narrowed by a parent that
-		// moves to something RANKED narrower than team — i.e. "user" — so this
-		// case parks the child on a team the narrowing actor does not belong
-		// to (proving the walk ignores the actor's visible set) while the
-		// parent narrows all the way to a person-private scope.
-		await seedTeam(db, "c14d", asPerson);
-		await seedTeam(db, "c14d-other", asPerson);
-		const parent = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				title: "parent",
-				scopeKind: "factory",
-			}),
-		).document.id;
-		const child = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				title: "child",
-				scopeKind: "team",
-				scopeId: "c14d-other",
-				parent: { kind: "document", id: parent },
-			}),
-		).document.id;
-		await callHuman<DocumentView>(app, "edit_document", {
-			id: parent,
-			scopeKind: "user",
-			scopeId: FOUNDER_ID,
-		});
-		const childRow = await readDocumentRow(db, child);
-		expect(childRow.scopeKind).toBe("user");
-		expect(childRow.scopeId).toBe(FOUNDER_ID);
-	});
-
-	test("1e an archived child is narrowed too", async ({ app, db, asPerson }) => {
-		await seedTeam(db, "c14e", asPerson);
-		const parent = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				title: "parent",
-				scopeKind: "factory",
-			}),
-		).document.id;
-		const child = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", {
-				title: "child",
-				scopeKind: "factory",
-				parent: { kind: "document", id: parent },
-			}),
-		).document.id;
-		await callHuman<DocumentView>(app, "edit_document", { id: child, status: "archived" });
-		await callHuman<DocumentView>(app, "edit_document", {
-			id: parent,
-			scopeKind: "team",
-			scopeId: "c14e",
-		});
-		const childRow = await readDocumentRow(db, child);
-		expect(childRow.status).toBe("archived");
-		expect(childRow.scopeKind).toBe("team");
 	});
 
 	test("1f a memory can never be in the tree — refused before it can ever be, so no cascade can touch it", async ({
@@ -1997,37 +1657,6 @@ describe("open_document raises the read count and nothing else", () => {
 			),
 		).document;
 		expect(rereadAsOwner.readCount).toBe(1);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// Case 16 — search raises nothing; an edit is never a read.
-// ---------------------------------------------------------------------------
-
-describe("search_documents raises nothing; edit_document is never a read", () => {
-	test("both doors", async ({ app, db, asPerson, eventBus }) => {
-		await seedTeam(db, "c16", asPerson);
-		await seedAgent(db, "c16-agent");
-		const actions = buildRealActions();
-		const doors = buildDoors(app, actions, db, eventBus, {
-			agentId: "c16-agent",
-			sessionId: "c16-sess",
-		});
-
-		const ids: string[] = [];
-		for (let i = 0; i < 5; i++) {
-			ids.push(requireDoc((await doors.edit({ title: `c16-${i}` })).human).document.id);
-		}
-		const { human } = await doors.search({});
-		expect((human.data ?? []).length).toBeGreaterThanOrEqual(5);
-		for (const row of human.data ?? []) {
-			expect(row.readCount).toBe(0);
-		}
-
-		const edited = requireDoc(
-			await callHuman<DocumentView>(app, "edit_document", { id: ids[0], title: "changed" }),
-		).document;
-		expect(edited.readCount).toBe(0);
 	});
 });
 
@@ -2302,12 +1931,26 @@ describe("search_documents({parent}) must name exactly one of id/ids", () => {
 		expect(outsiderSearch.problemCode).toBe("parent_needs_id");
 		expect(outsiderSearch.data).toBeUndefined();
 
-		const { human, agent } = await doors.search(
-			{ as: "artifact", parent: { kind: "task" } },
-			"c18-outsider",
-		);
-		expect(human.problemCode).toBe("parent_needs_id");
+		const missingParentId = { as: "artifact", parent: { kind: "task" } };
+		const response = await app.request("/api/actions/search_documents", {
+			method: "POST",
+			headers: authHeaders(),
+			body: JSON.stringify(missingParentId),
+		});
+		expect(response.status).toBe(422);
+		const human = (await response.json()) as ActionEnvelope<DocumentRow[]>;
+		expect(human.ok).toBe(false);
+		expect(human.problems?.[0]?.code).toBe("parent_needs_id");
 		expect(human.data).toBeUndefined();
+
+		const agent = await callAgent<DocumentRow[]>(
+			actions,
+			db,
+			eventBus,
+			"search_documents",
+			missingParentId,
+			{ agentId: "c18-agent", sessionId: "c18-sess" },
+		);
 		expect(agent.problemCode).toBe("parent_needs_id");
 		expect(agent.data).toBeUndefined();
 
