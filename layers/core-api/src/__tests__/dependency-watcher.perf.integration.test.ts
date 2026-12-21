@@ -1,6 +1,6 @@
 import { type HyperIdleDb, tasks, teams, threads, users } from "@hyperidle/db";
 import type { ActionResult, EditTaskInput, TaskState, TaskView } from "@hyperidle/domain-model";
-import { checkAndUnblockDependents } from "@hyperidle/task";
+import { checkAndUnblockDependents, list } from "@hyperidle/task";
 import { eq } from "drizzle-orm";
 import { describe, expect, test } from "../__testing__/test-fixtures.js";
 import type { ActionContext } from "../actions/action.js";
@@ -189,37 +189,22 @@ describe("dependency-watcher SQL filter benchmark", () => {
 	});
 });
 
-describe("dependency-watcher LIKE prefix-collision guard", () => {
-	test("completing 'dep-1' does NOT unblock a task waiting on 'dep-12'", async ({
-		db,
-		eventBus,
-	}) => {
-		await seedPrerequisites(db);
-		// dep-1 just finished.
-		await insertTask(db, "dep-1", "done");
-		// dep-12 is still in progress; the dependent waits on it.
-		await insertTask(db, "dep-12", "in_progress");
-		await insertTask(db, "dependent", "hold", ["dep-12"]);
+test("completing dep-1 unblocks its dependent only, even when dep-12 is done", async ({
+	db,
+	eventBus,
+}) => {
+	await seedPrerequisites(db);
+	await insertTask(db, "dep-1", "done");
+	await insertTask(db, "dep-12", "done");
+	await insertTask(db, "dependent", "hold", ["dep-1"]);
+	await insertTask(db, "sibling", "hold", ["dep-12"]);
 
-		await checkAndUnblockDependents(makeCtx(db, eventBus), "dep-1", makeEditTask());
+	const candidates = await list(db, "task", { dependencyId: "dep-1", state: "hold" });
+	expect(candidates.map((row) => row.id)).toEqual(["dependent"]);
+	await checkAndUnblockDependents(makeCtx(db, eventBus), "dep-1", makeEditTask());
 
-		const [dependent] = await db.select().from(tasks).where(eq(tasks.id, "dependent"));
-		// Must remain in hold — dep-12 is NOT done.
-		expect(dependent?.state).toBe("hold");
-	});
-
-	test("completing 'dep-1' does not falsely unblock a sibling whose deps array contains 'dep-100'", async ({
-		db,
-		eventBus,
-	}) => {
-		await seedPrerequisites(db);
-		await insertTask(db, "dep-1", "done");
-		await insertTask(db, "dep-100", "in_progress");
-		await insertTask(db, "sibling", "hold", ["dep-100"]);
-
-		await checkAndUnblockDependents(makeCtx(db, eventBus), "dep-1", makeEditTask());
-
-		const [sibling] = await db.select().from(tasks).where(eq(tasks.id, "sibling"));
-		expect(sibling?.state).toBe("hold");
-	});
+	const [dependent] = await db.select().from(tasks).where(eq(tasks.id, "dependent"));
+	const [sibling] = await db.select().from(tasks).where(eq(tasks.id, "sibling"));
+	expect(dependent?.state).toBe("accepted");
+	expect(sibling?.state).toBe("hold");
 });

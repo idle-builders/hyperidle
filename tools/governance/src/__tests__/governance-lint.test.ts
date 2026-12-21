@@ -436,10 +436,6 @@ describe("--fixtures self-test — the detector proves itself on a synthetic tre
 		expect(FIXTURE_CASES.length).toBeGreaterThan(30);
 	});
 
-	it.each(FIXTURE_CASES.map((c) => [c.id, c] as const))("%s", (_id, testCase) => {
-		expect(testCase.run()).toBeNull();
-	});
-
 	it("seeds a synthetic tree that genuinely contains crossings", () => {
 		// A self-test over a clean tree proves nothing. Assert the fixture is dirty by construction.
 		const census = buildFixtureCensus();

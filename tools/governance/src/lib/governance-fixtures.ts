@@ -7,9 +7,7 @@
  * @lore AU28: this is the one technique that would have caught `au6` and
  * `au9` going no-op, because it proves the detector still works independently of whether the live tree
  * happens to be clean. A guard that only ever runs against a clean repo cannot distinguish "nothing is
- * wrong" from "I stopped looking". The same `FIXTURE_CASES` array is consumed twice: by `--fixtures`
- * in the lint chain, and by real vitest assertions in
- * `framework/db/src/__tests__/governance-lint.test.ts`.
+ * wrong" from "I stopped looking". The lint chain executes every case with `--fixtures`.
  */
 
 import { classificationTotal } from "../rules/classification-total.js";
