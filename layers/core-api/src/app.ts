@@ -26,6 +26,7 @@ import { createActionsRouter } from "./actions/actions-router.js";
 import {
 	askPersonFor,
 	buildCoreActions,
+	buildThreadReadDeps,
 	readableDocumentIds,
 	runnerFor,
 } from "./actions/compose.js";
@@ -33,6 +34,7 @@ import { createAuthRoutes } from "./routes/auth.js";
 import { authHealth } from "./routes/health.js";
 import { createSearchRoutes } from "./routes/search.js";
 import { createStartRoutes } from "./routes/start.js";
+import { createThreadReadRoutes } from "./routes/thread-reads.js";
 
 /**
  * The minimal shape a route needs to push data onto the WS connection hub —
@@ -329,6 +331,10 @@ function createCoreApiApp(options?: AppOptions): Promise<Hono> {
 		api.route(
 			"/search",
 			createSearchRoutes(options.db, eventBus, searchDocumentsRun, readableDocumentIds),
+		);
+		api.route(
+			"/reads",
+			createThreadReadRoutes(options.db, eventBus, buildThreadReadDeps(searchDocumentsRun)),
 		);
 		api.route("/start", createStartRoutes(options.db, eventBus, actions));
 		// Plugin management: `search_plugins`/`edit_plugin`, mounted generically by

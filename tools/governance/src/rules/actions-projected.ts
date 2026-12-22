@@ -11,7 +11,7 @@
  * here. This module therefore carries its own data as constants rather than
  * a registry file, per `tools/governance/README.md`.
  *
- * Three constants are vocabulary that does not shrink (PLUMBING_ROUTES,
+ * Four constants describe the vocabulary (PLUMBING_ROUTES, DISPLAY_READS,
  * OBJECT_EVENTS, PLATFORM_EVENTS). Three are shrink lists — a census of what
  * exists that is not yet an action: LEGACY_ROUTES, LEGACY_TOOLS,
  * LEGACY_EVENTS. An entry whose subject is gone is itself a finding, so the
@@ -129,9 +129,15 @@ const PLATFORM_EVENTS: readonly string[] = [
 	"session_request_queued",
 ];
 
+// Native display projections expose bounded views of existing actions. Keep
+// each registration explicit, so adding a write in this file still fails.
+const DISPLAY_READS = [
+	"layers/core-api/src/routes/thread-reads.ts|POST /read_thread_window",
+	"layers/core-api/src/routes/thread-reads.ts|POST /read_message",
+];
+
 /**
- * Every route registered in a production file that is neither a declared
- * action route nor one of the plumbing doors. Re-derived after the
+ * Routes outside actions, display reads and plumbing. Re-derived after the
  * unreachable-route deletion on main removed fourteen of the 107 entries
  * this rule started with, `coach.ts`/`hints.ts` wholesale among them, so
  * those rows shrank ahead of this item. Only shrinks: an entry whose route is gone is a
@@ -323,7 +329,7 @@ export function actionsProjected(input: ActionsProjectedInput): Rule {
 	return {
 		id: "actions-projected",
 		description:
-			"every action is mounted, registered and UI-reachable; every route/tool/event is an action, plumbing, or a named legacy entry",
+			"every action is mounted, registered and UI-reachable; every route/tool/event is an action, display read, plumbing, or a named legacy entry",
 		scope: population,
 		minScope: 1,
 		evaluate: (census: Census): readonly Finding[] => {
@@ -376,26 +382,27 @@ export function actionsProjected(input: ActionsProjectedInput): Rule {
 				}
 			}
 
-			// -- clause 2: every route is an action, plumbing, or legacy ---------
+			// -- clause 2: every route is an action, display read, plumbing, or legacy ---------
 			const routeFound = scanRouteRegistrations(productionFiles, readFile);
 			const plumbingSet = new Set(PLUMBING_ROUTES);
 			const legacyRouteSet = new Set(LEGACY_ROUTES);
 			for (const [key, path] of routeFound) {
-				if (plumbingSet.has(key) || legacyRouteSet.has(key)) continue;
+				if (plumbingSet.has(key) || DISPLAY_READS.includes(key) || legacyRouteSet.has(key))
+					continue;
 				findings.push({
 					ruleId: "actions-projected",
 					severity: "error",
-					message: `route "${key}" is not an action, a plumbing door, or a LEGACY_ROUTES entry — classify it in actions-projected.ts`,
+					message: `route "${key}" is not an action, a display read, a plumbing door, or a LEGACY_ROUTES entry — classify it in actions-projected.ts`,
 					path,
 					world: "production",
 				});
 			}
-			for (const key of LEGACY_ROUTES) {
+			for (const key of [...LEGACY_ROUTES, ...DISPLAY_READS]) {
 				if (!routeFound.has(key)) {
 					findings.push({
 						ruleId: "actions-projected",
 						severity: "error",
-						message: `LEGACY_ROUTES entry "${key}" no longer exists in the tree — delete the entry in the same PR that removed the route`,
+						message: `${legacyRouteSet.has(key) ? "LEGACY_ROUTES" : "DISPLAY_READS"} entry "${key}" no longer exists in the tree — delete the entry in the same PR that removed the route`,
 						world: "production",
 					});
 				}

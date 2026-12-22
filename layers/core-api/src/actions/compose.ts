@@ -222,6 +222,18 @@ async function visibleThreads(db: WriteExecutor, actor: string, ids: readonly st
 	return new Set(allowed.map((row) => row.id));
 }
 
+export function buildThreadReadDeps(searchDocuments: SearchDocumentsRunFn) {
+	return {
+		readableDocumentIds,
+		taskTitles: taskTitlesByThread,
+		searchDocuments,
+		users: {
+			listByIds: ((exec, ids) =>
+				listUsers(exec, { ids: [...ids] })) satisfies ThreadActionsDeps["users"]["listByIds"],
+		},
+	};
+}
+
 function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
@@ -230,20 +242,19 @@ function buildThreadActionsDeps(
 	settleTaskAfterVerdict: SettleTaskAfterVerdict,
 ): ThreadActionsDeps {
 	const stageAgentInbox = agentInbox(bindings.wsPush);
+	const reads = buildThreadReadDeps(searchDocuments);
 	return {
-		readableDocumentIds,
+		...reads,
 		changes: { appendChange },
 		users: {
 			getUserById: (exec, id) => findUser(exec, { id }),
-			listByIds: (exec, ids) => listUsers(exec, { ids: [...ids] }),
+			...reads.users,
 			listEveryone: (exec) => listUsers(exec),
 			soleHumanForAgent,
 			createRun: createProgramRun,
 			retireRun,
 		},
-		searchDocuments,
 		org: { getTeam: (exec, q) => getTeam(exec, q) },
-		taskTitles: taskTitlesByThread,
 		stageMessage: async (exec, tell, now, reviewTaskId) => {
 			if (reviewTaskId !== undefined) {
 				const task = await getTask(exec, "task", reviewTaskId);

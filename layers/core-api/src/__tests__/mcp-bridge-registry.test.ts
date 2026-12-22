@@ -25,7 +25,11 @@ describe("MCP session custody", () => {
 		await expect(registry.invoke("search_users", {})).resolves.toMatchObject({
 			success: true,
 		});
-		await expect(registry.invoke("not_a_real_tool", {})).resolves.toMatchObject({
+		await expect(registry.invoke("read_thread_window", {})).resolves.toMatchObject({
+			success: false,
+			code: "NOT_FOUND",
+		});
+		await expect(registry.invoke("read_message", {})).resolves.toMatchObject({
 			success: false,
 			code: "NOT_FOUND",
 		});
