@@ -99,7 +99,12 @@
 			]
 		},
 		"tools/setup": {
-			"entry": ["src/setup-cli.ts!", "src/bootstrap-pg.ts!", "src/seed-pg-cli.ts!"]
+			"entry": [
+				"src/setup-cli.ts!",
+				"src/bootstrap-pg.ts!",
+				"src/seed-pg-cli.ts!",
+				"src/native-dev.ts!"
+			]
 		},
 		"tools/trace": {
 			"entry": [
