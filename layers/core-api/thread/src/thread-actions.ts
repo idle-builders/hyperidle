@@ -668,15 +668,43 @@ export async function readThreadWindow(
 	};
 }
 
+type ReadMessageInput =
+	| { readonly threadId: string; readonly messageId: string; readonly clientKey?: never }
+	| { readonly threadId: string; readonly clientKey: string; readonly messageId?: never };
+
 export async function readMessage(
 	ctx: ActionContext,
-	input: { threadId: string; messageId: string },
+	input: ReadMessageInput,
 	deps: ThreadReadDeps,
-): Promise<ActionResult<{ message: ReturnType<typeof displayMessage> }>> {
+): Promise<ActionResult<{ message: ReturnType<typeof displayMessage> | null }>> {
+	const hasMessageId = input.messageId !== undefined;
+	const hasClientKey = input.clientKey !== undefined;
+	const messageId = typeof input.messageId === "string" ? input.messageId : "";
+	const clientKey = typeof input.clientKey === "string" ? input.clientKey : "";
+	if (
+		typeof input.threadId !== "string" ||
+		!input.threadId ||
+		hasMessageId === hasClientKey ||
+		(hasMessageId && !messageId) ||
+		(hasClientKey && !clientKey)
+	) {
+		return {
+			ok: false,
+			problems: [{ code: "invalid_input", message: "Choose either messageId or clientKey" }],
+		};
+	}
 	const thread = await findReadableThread(ctx, input.threadId, deps);
 	if (!thread) return readNotFound;
-	const row = await store.findMessage(ctx.db, { threadId: thread.id, id: input.messageId });
-	if (!row || row.deletedAt !== null) return readNotFound;
+	const row = await store.findMessage(
+		ctx.db,
+		hasMessageId
+			? { threadId: thread.id, id: messageId }
+			: { threadId: thread.id, senderId: ctx.actor, clientKey },
+	);
+	if (!row) {
+		return hasClientKey ? { ok: true, data: { message: null } } : readNotFound;
+	}
+	if (row.deletedAt !== null) return readNotFound;
 	const users = await authorUsers(ctx, [row], deps);
 	return { ok: true, data: { message: displayMessage(row, ctx, users, false) } };
 }

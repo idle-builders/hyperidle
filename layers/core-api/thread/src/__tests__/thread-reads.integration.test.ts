@@ -113,6 +113,61 @@ test("reads bounded pages and exact detail from a live conversation", async ({ d
 	expect(
 		await reads.readMessage(ctx, { threadId: "doc-thread", messageId: "0002" }, deps),
 	).toMatchObject({ ok: false, problems: [{ code: "not_found" }] });
+	expect(
+		await reads.readMessage(ctx, { threadId: "doc-thread", clientKey: "0002" }, deps),
+	).toMatchObject({ ok: false, problems: [{ code: "not_found" }] });
+	expect(
+		await reads.readMessage(ctxFor(db, "outside"), { threadId: "t", clientKey: "0002" }, deps),
+	).toMatchObject({ ok: false, problems: [{ code: "not_found" }] });
+
+	// Direct clientKey reads isolate sender, honor deletion/redaction, and reject ambiguous selectors.
+	expect(await reads.readMessage(ctx, { threadId: "t", clientKey: "0004" }, deps)).toMatchObject({
+		ok: true,
+		data: { message: { id: "0004", clientKey: "0004", payload: { text: "0004" } } },
+	});
+	// Other sender's live and deleted messages return null (never leak existence or content).
+	expect(await reads.readMessage(ctx, { threadId: "t", clientKey: "0003" }, deps)).toEqual({
+		ok: true,
+		data: { message: null },
+	});
+	expect(await reads.readMessage(ctx, { threadId: "t", clientKey: "0001" }, deps)).toEqual({
+		ok: true,
+		data: { message: null },
+	});
+	// Caller's own deleted message returns not_found; caller's own redacted message returns redacted.
+	await db.update(messages).set({ deletedAt: createdAt }).where(eq(messages.id, "0004"));
+	expect(await reads.readMessage(ctx, { threadId: "t", clientKey: "0004" }, deps)).toMatchObject({
+		ok: false,
+		problems: [{ code: "not_found" }],
+	});
+	expect(await reads.readMessage(ctx, { threadId: "t", clientKey: "0002" }, deps)).toMatchObject({
+		ok: true,
+		data: { message: { id: "0002", clientKey: "0002", payload: { redacted: true } } },
+	});
+	// Explicit undefined messageId with clientKey does not drop into an unfiltered id lookup.
+	expect(
+		await reads.readMessage(
+			ctx,
+			{ threadId: "t", messageId: undefined, clientKey: "0006" } as unknown as Parameters<
+				typeof reads.readMessage
+			>[1],
+			deps,
+		),
+	).toMatchObject({
+		ok: true,
+		data: { message: { id: "0006", clientKey: "0006" } },
+	});
+	for (const bad of [
+		{ threadId: "t", messageId: "0006", clientKey: "0006" },
+		{ threadId: "t" },
+		{ threadId: "t", messageId: "" },
+		{ threadId: "t", clientKey: "" },
+		{ threadId: "", clientKey: "0006" },
+	]) {
+		expect(
+			await reads.readMessage(ctx, bad as unknown as Parameters<typeof reads.readMessage>[1], deps),
+		).toMatchObject({ ok: false, problems: [{ code: "invalid_input" }] });
+	}
 });
 
 test("handles empty windows, payload redaction, malformed rows, author fallback, titles, and bounds", async ({

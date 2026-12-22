@@ -1,4 +1,5 @@
 import type { HyperIdleDb } from "@hyperidle/db";
+import { SendMessageInputSchema } from "@hyperidle/domain-model";
 import { type HyperIdleEnv, validateBody } from "@hyperidle/domain-model/http";
 import type { EventBus } from "@hyperidle/event-bus";
 import { readMessage, readThreadWindow } from "@hyperidle/thread";
@@ -20,7 +21,10 @@ const windowInput = z
 	.refine(({ around, before, after }) => [around, before, after].filter(Boolean).length <= 1, {
 		message: "Choose at most one of around, before, or after",
 	});
-const detailInput = z.strictObject({ threadId: id, messageId: id });
+const detailInput = z.union([
+	z.strictObject({ threadId: id, messageId: id }),
+	z.strictObject({ threadId: id, clientKey: SendMessageInputSchema.shape.clientKey.unwrap() }),
+]);
 const MAX_DETAIL_BYTES = 8 * 1024 * 1024;
 
 export function createThreadReadRoutes(

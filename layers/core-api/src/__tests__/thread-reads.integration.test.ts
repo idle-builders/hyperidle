@@ -56,6 +56,16 @@ test("thread reads validate inputs and require a bound caller", async ({
 	expect(
 		(await app.request(detailPath, json({ threadId: "dm", messageId: "m1", extra: true }))).status,
 	).toBe(400);
+	for (const selector of [
+		{},
+		{ clientKey: "short" },
+		{ clientKey: "a".repeat(129) },
+		{ clientKey: "invalid/key" },
+		{ clientKey: "valid-key", messageId: "m1" },
+		{ clientKey: "valid-key", extra: true },
+	]) {
+		expect((await app.request(detailPath, json({ threadId: "dm", ...selector }))).status).toBe(400);
+	}
 });
 
 test("thread reads project only visible content for the authenticated caller", async ({
@@ -116,7 +126,7 @@ test("thread reads project only visible content for the authenticated caller", a
 	await db.insert(messages).values(
 		Array.from({ length: 84 }, (_, i) => ({
 			id: `m${String(i).padStart(2, "0")}`,
-			senderId: i === 80 ? reader : owner,
+			senderId: [0, 1, 80, 83].includes(i) ? reader : owner,
 			threadId: "dm",
 			type: "plain",
 			payload: JSON.stringify(
@@ -178,6 +188,32 @@ test("thread reads project only visible content for the authenticated caller", a
 		{ id: "m80", clientKey: "client-80" },
 	]);
 	expect(page.data.rows[4].payload).toEqual({ redacted: true });
+	const readByKey = (clientKey: string, threadId = "dm") =>
+		app.request(detailPath, json({ threadId, clientKey }));
+	const recovered = await readByKey("client-1");
+	expect(recovered.status).toBe(200);
+	expect(await recovered.json()).toMatchObject({
+		ok: true,
+		data: { message: { id: "m01", clientKey: "client-1", payload: { text: "Synthetic text" } } },
+	});
+	for (const [key, threadId] of [
+		["client-82", "dm"],
+		["unknown-key", "dm"],
+		["client-1", "linked"],
+	] as const) {
+		const unmatched = await readByKey(key, threadId);
+		expect(unmatched.status).toBe(200);
+		expect(await unmatched.json()).toEqual({ ok: true, data: { message: null } });
+	}
+	const deleted = await readByKey("client-0");
+	expect(deleted.status).toBe(422);
+	expect(await deleted.json()).toMatchObject({ problems: [{ code: "not_found" }] });
+	const redacted = await readByKey("client-83");
+	expect(redacted.status).toBe(200);
+	const redactedText = await redacted.text();
+	expect(redactedText).not.toContain("REMOVED_CONTENT");
+	expect(JSON.parse(redactedText).data.message.payload).toEqual({ redacted: true });
+
 	const removed = await readDetail("dm", "m79");
 	expect((await removed.json()).data.message.payload).toEqual({ redacted: true });
 	const older = await readWindow("dm", { before: page.data.older, limit: 80 });
@@ -287,6 +323,7 @@ test("thread reads project only visible content for the authenticated caller", a
 		.where(eq(documents.id, "doc"));
 	expect(await (await readWindow("linked")).text()).toBe(absentLinked);
 	expect(await (await readDetail("linked", "linked-message")).text()).toBe(absentLinkedDetail);
+	expect(await (await readByKey("client-1", "linked")).text()).toBe(absentLinkedDetail);
 
 	await db
 		.update(messages)
@@ -300,6 +337,9 @@ test("thread reads project only visible content for the authenticated caller", a
 
 	// Access check precedes size check: outsider gets not_found, not message_too_large.
 	await asPerson(outsider);
+	const deniedKey = await readByKey("client-1");
+	expect(deniedKey.status).toBe(422);
+	expect(await deniedKey.text()).toBe(absentDmDetail);
 	expect(await (await readWindow("dm", { around: "m00" })).text()).toBe(absentDm);
 	expect(await (await readDetail("dm", "m82")).text()).toBe(absentDmDetail);
 
@@ -316,4 +356,5 @@ test("thread reads project only visible content for the authenticated caller", a
 	await db.update(threads).set({ deletedAt: createdAt }).where(eq(threads.id, "dm"));
 	expect(await (await readWindow("dm")).text()).toBe(absentDm);
 	expect(await (await readDetail("dm", "m82")).text()).toBe(absentDmDetail);
+	expect(await (await readByKey("client-1")).text()).toBe(absentDmDetail);
 });
