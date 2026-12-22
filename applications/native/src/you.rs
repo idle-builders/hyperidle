@@ -1,0 +1,1105 @@
+use crate::{
+    State,
+    app::{Command, Session, Status},
+    asks::{self, Content, Cursor, Detail, Failure, Page, Resolution, ReviewMaterial, TaskRound},
+    decision::{Decision, Effect, Outcome, Target},
+    draft::Record,
+    local::json,
+    reader::button,
+};
+use rune::{El, ScrollSpec, TextEdit, Tx, col};
+use rune_http::Client;
+use rune_json::Value;
+use std::{
+    fs::{DirBuilder, File},
+    io::{self, ErrorKind},
+    os::unix::fs::DirBuilderExt,
+    path::Path,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
+};
+
+type Address = (String, String);
+type Result<T> = std::result::Result<T, Problem>;
+
+const READ_ERROR: &str = "Could not load request. Reload to try again.";
+
+#[derive(Debug, PartialEq)]
+pub enum Problem {
+    Access,
+    Read,
+    TooLarge,
+    Storage,
+}
+
+impl From<io::Error> for Problem {
+    fn from(_: io::Error) -> Self {
+        Self::Storage
+    }
+}
+
+pub enum Action {
+    Open,
+    Refresh,
+    Save(Decision),
+    Send(Arc<Detail>, Decision),
+    Retry,
+    Discard,
+}
+
+pub enum Request {
+    List(Option<Cursor>),
+    Card(Address, Action),
+}
+
+pub enum Output {
+    List(Page, Vec<Address>),
+    Card {
+        card: Option<Detail>,
+        record: Option<Record>,
+        resolution: Option<Resolution>,
+        outcome: Option<Outcome>,
+    },
+    Saved,
+    Denied(Address),
+    Authentication,
+}
+
+pub type Reply = Sender<Result<Output>>;
+
+fn valid_text(value: &str) -> bool {
+    !value.trim().is_empty() && value.encode_utf16().count() <= 2048
+}
+
+fn eligible(card: &Detail, user: &str, choice: &Decision) -> bool {
+    if user.is_empty() || card.sender_id == user || card.resolved_at.is_some() {
+        return false;
+    }
+    match (&card.content, choice) {
+        (Content::Questionnaire { options, .. }, Decision::Option(value)) => {
+            options.contains(value)
+        }
+        (Content::Questionnaire { .. }, Decision::Text(value)) => valid_text(value),
+        (Content::Review(_), Decision::Approve) => card.has_current_review_material(),
+        (Content::Review(_), Decision::Reject(note)) => {
+            card.has_current_review_material() && valid_text(note)
+        }
+        _ => false,
+    }
+}
+
+fn ensure_decisions_dir(profile: &Path) -> io::Result<()> {
+    let dir = profile.join("decisions");
+    match DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => File::open(profile)?.sync_all(),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn recovery(profile: &Path, session: &Session, add: Option<&Address>) -> Result<Vec<Address>> {
+    let dir = profile.join("decisions");
+    let scope = session.scope("you-recovery");
+    let mut addresses = Vec::new();
+    let mut had_record = false;
+    let mut raw_len = 0;
+    if let Some(record) = scope.load(&dir)? {
+        had_record = true;
+        let value = json(&record.text).ok_or(Problem::Storage)?;
+        let rows = value.as_array().ok_or(Problem::Storage)?;
+        raw_len = rows.len();
+        for row in rows {
+            let thread = row
+                .get("thread")
+                .and_then(Value::as_str)
+                .ok_or(Problem::Storage)?;
+            let message = row
+                .get("message")
+                .and_then(Value::as_str)
+                .ok_or(Problem::Storage)?;
+            if Target::new(profile, session, thread, message)
+                .load()?
+                .is_some_and(|r| r.key.is_some())
+            {
+                let address = (thread.into(), message.into());
+                if !addresses.contains(&address) {
+                    addresses.push(address);
+                }
+            }
+        }
+    }
+    let save_rows = |items: &[Address]| -> Result<()> {
+        ensure_decisions_dir(profile)?;
+        let rows = items
+            .iter()
+            .map(|(thread, message)| {
+                Value::Object(vec![
+                    ("thread".into(), thread.as_str().into()),
+                    ("message".into(), message.as_str().into()),
+                ])
+            })
+            .collect();
+        scope.save(
+            &dir,
+            &Record {
+                text: Value::Array(rows).to_string(),
+                key: None,
+            },
+        )?;
+        Ok(())
+    };
+    if let Some(address) = add {
+        if !addresses.contains(address) {
+            addresses.push(address.clone());
+        }
+        save_rows(&addresses)?;
+    } else if had_record && addresses.len() != raw_len {
+        if addresses.is_empty() {
+            scope.clear(&dir)?;
+        } else {
+            save_rows(&addresses)?;
+        }
+    }
+    Ok(addresses)
+}
+
+impl Request {
+    pub fn run(
+        self,
+        profile: &Path,
+        session: &Session,
+        client: &Client,
+        verified: impl Fn() -> bool,
+    ) -> Result<Output> {
+        let Self::Card(address, action) = self else {
+            let Self::List(before) = self else {
+                unreachable!()
+            };
+            let page =
+                asks::list_requests(&session.link, 20, before.as_ref()).map_err(read_problem)?;
+            return Ok(Output::List(page, recovery(profile, session, None)?));
+        };
+        let (thread, message) = &address;
+        let target = Target::new(profile, session, thread, message);
+        if let Action::Save(choice) = &action {
+            let empty = matches!(choice, Decision::Text(t) | Decision::Reject(t) if t.is_empty());
+            if empty {
+                if let Some(existing) = target.load()? {
+                    if existing.key.is_some() {
+                        return Err(Problem::Storage);
+                    }
+                    target.discard()?;
+                }
+            } else {
+                target.save_draft(choice)?;
+            }
+            return Ok(Output::Saved);
+        }
+        let read = || asks::read_message(&session.link, thread, message).map_err(read_problem);
+        let deny = || -> Result<Output> {
+            if !verified() {
+                return Ok(Output::Authentication);
+            }
+            target.discard()?;
+            let _ = recovery(profile, session, None);
+            Ok(Output::Denied(address.clone()))
+        };
+        let mut card = match read() {
+            Ok(card) if !matches!(card.content, Content::Unavailable) => Some(card),
+            Ok(_) | Err(Problem::Access) => return deny(),
+            Err(error) => return Err(error),
+        };
+        if !verified() {
+            return Ok(Output::Authentication);
+        }
+        let outcome = match action {
+            Action::Refresh => None,
+            Action::Open => {
+                if target.load()?.is_some_and(|record| record.key.is_some()) {
+                    Some(target.reconcile(client)?)
+                } else {
+                    None
+                }
+            }
+            Action::Save(_) => unreachable!(),
+            Action::Send(shown, choice) => {
+                let current = card.as_ref().unwrap();
+                if current != shown.as_ref() || !eligible(current, &session.user, &choice) {
+                    Some(Outcome::Stale)
+                } else {
+                    target.save_draft(&choice)?;
+                    recovery(profile, session, Some(&address))?;
+                    Some(target.send(client)?)
+                }
+            }
+            Action::Retry => Some(target.retry(client)?),
+            Action::Discard => {
+                target.discard()?;
+                let _ = recovery(profile, session, None);
+                None
+            }
+        };
+        match outcome {
+            Some(Outcome::Authentication) => return Ok(Output::Authentication),
+            Some(Outcome::Denied) => {
+                let _ = recovery(profile, session, None);
+                return Ok(Output::Denied(address));
+            }
+            Some(Outcome::Sent { .. }) => {
+                let _ = recovery(profile, session, None);
+                match read() {
+                    Ok(next) if !matches!(next.content, Content::Unavailable) => card = Some(next),
+                    Ok(_) | Err(Problem::Access) => return deny(),
+                    Err(_) => card = None,
+                }
+            }
+            Some(Outcome::Stale | Outcome::Refused(_)) => match read() {
+                Ok(next) if !matches!(next.content, Content::Unavailable) => card = Some(next),
+                Ok(_) | Err(Problem::Access) => return deny(),
+                Err(error) => return Err(error),
+            },
+            _ => {}
+        }
+        let resolution = card.as_ref().and_then(|current| current.resolution.clone());
+        Ok(Output::Card {
+            card,
+            record: target.load()?,
+            resolution,
+            outcome,
+        })
+    }
+}
+
+fn read_problem(failure: Failure) -> Problem {
+    match failure {
+        Failure::Unavailable => Problem::Access,
+        Failure::TooLarge => Problem::TooLarge,
+        _ => Problem::Read,
+    }
+}
+
+fn editor_allowed(card: &Detail, user: &str) -> bool {
+    eligible(card, user, &Decision::Text("draft".into()))
+        || eligible(card, user, &Decision::Approve)
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pub open: bool,
+    generation: u64,
+    address: Option<Address>,
+    before: Option<Cursor>,
+    last_item: Option<String>,
+    list_order: Vec<String>,
+    page: Option<Page>,
+    recovery: Vec<Address>,
+    card: Option<Arc<Detail>>,
+    resolution: Option<Resolution>,
+    edit: TextEdit,
+    pending: Option<String>,
+    sending: bool,
+    reply: Option<(u64, Receiver<Result<Output>>)>,
+    save: Option<(u64, Receiver<Result<Output>>)>,
+    refresh: Option<(u64, Receiver<Result<Output>>)>,
+    next: Option<Instant>,
+    failures: u32,
+    notice: Option<String>,
+    blocked: bool,
+}
+
+impl Panel {
+    pub fn refresh_now(&mut self) {
+        self.next = None;
+    }
+}
+
+impl State {
+    pub fn suspend_you(&mut self, next: &Status) {
+        let same = match (&self.status, next) {
+            (Ok(current), Ok(next)) if !next.user.is_empty() => {
+                current.link.workspace == next.link.workspace && current.user == next.user
+            }
+            (_, Err(message)) => {
+                *message != "Workspace identity changed. Close and reopen this window to reconnect."
+            }
+            _ => false,
+        };
+        let generation = self.you.generation.wrapping_add(1);
+        self.you = if same {
+            Panel {
+                open: self.you.open,
+                generation,
+                address: self.you.address.clone(),
+                before: self.you.before.clone(),
+                last_item: self.you.last_item.clone(),
+                list_order: std::mem::take(&mut self.you.list_order),
+                ..Panel::default()
+            }
+        } else {
+            Panel {
+                open: self.you.open,
+                generation,
+                ..Panel::default()
+            }
+        };
+    }
+
+    pub fn open_you(&mut self) {
+        let generation = self.you.generation.wrapping_add(1);
+        self.you = Panel {
+            open: true,
+            generation,
+            ..Panel::default()
+        };
+        self.request_you(Request::List(None));
+    }
+
+    fn return_to_list(&mut self, tx: &mut Tx) {
+        self.flush_you_draft();
+        tx.clear_text_selection();
+        let generation = self.you.generation.wrapping_add(1);
+        let last_item = self.you.last_item.clone();
+        let list_order = std::mem::take(&mut self.you.list_order);
+        self.you = Panel {
+            open: true,
+            generation,
+            last_item,
+            list_order,
+            ..Panel::default()
+        };
+        self.request_you(Request::List(None));
+    }
+
+    fn close_you(&mut self, tx: &mut Tx) {
+        self.flush_you_draft();
+        tx.clear_text_selection();
+        let generation = self.you.generation.wrapping_add(1);
+        self.you = Panel {
+            generation,
+            ..Panel::default()
+        };
+        self.reader.refresh_now();
+    }
+
+    fn request_you(&mut self, request: Request) {
+        self.you.generation = self.you.generation.wrapping_add(1);
+        self.you.refresh = None;
+        self.you.sending = matches!(
+            request,
+            Request::Card(_, Action::Send(_, _) | Action::Retry)
+        );
+        self.you.reply = self.dispatch_you(request);
+        if self.you.reply.is_none() {
+            self.you.sending = false;
+        }
+    }
+
+    fn dispatch_you(&self, request: Request) -> Option<(u64, Receiver<Result<Output>>)> {
+        let (Ok(session), Some(worker)) = (&self.status, &self.commands) else {
+            return None;
+        };
+        if session.user.is_empty() {
+            return None;
+        }
+        let (send, receive) = mpsc::channel();
+        worker
+            .send(Command::You(session.clone(), request, send))
+            .ok()?;
+        Some((self.you.generation, receive))
+    }
+
+    fn flush_you_draft(&mut self) {
+        if self.you.card.is_some()
+            && self.you.pending.is_none()
+            && self.you.edit.preedit().is_none()
+            && !self.you.edit.text.is_empty()
+            && let Some(address) = self.you.address.clone()
+        {
+            let _ = self.dispatch_you(Request::Card(address, Action::Save(self.input_decision())));
+        }
+    }
+
+    fn open_card(&mut self, address: Address, tx: &mut Tx) {
+        self.flush_you_draft();
+        if self.you.address.is_none() {
+            self.you.last_item = Some(address.1.clone());
+            self.you.list_order = self
+                .you
+                .page
+                .as_ref()
+                .map(|page| {
+                    page.items
+                        .iter()
+                        .map(|item| item.cursor.message_id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        self.you.address = Some(address.clone());
+        self.you.card = None;
+        self.you.resolution = None;
+        self.you.pending = None;
+        self.you.edit = TextEdit::default();
+        self.you.save = None;
+        self.you.notice = None;
+        self.you.blocked = false;
+        self.you.next = None;
+        self.you.failures = 0;
+        tx.clear_text_selection();
+        self.request_you(Request::Card(address, Action::Open));
+    }
+
+    fn page_list(&mut self, before: Option<Cursor>) {
+        self.you.before = before.clone();
+        self.you.next = None;
+        self.you.failures = 0;
+        self.request_you(Request::List(before));
+    }
+
+    fn act_you(&mut self, action: Action) {
+        if self.you.reply.is_none()
+            && let Some(address) = self.you.address.clone()
+        {
+            self.request_you(Request::Card(address, action));
+        }
+    }
+
+    fn send_you(&mut self, choice: Decision) {
+        if !self.you.blocked
+            && self.you.pending.is_none()
+            && self.you.edit.preedit().is_none()
+            && let (Some(card), Ok(session)) = (&self.you.card, &self.status)
+            && eligible(card, &session.user, &choice)
+        {
+            self.act_you(Action::Send(Arc::clone(card), choice));
+        }
+    }
+
+    fn input_decision(&self) -> Decision {
+        let input = self.you.edit.text.clone();
+        if self
+            .you
+            .card
+            .as_ref()
+            .is_some_and(|card| matches!(card.content, Content::Review(_)))
+        {
+            Decision::Reject(input)
+        } else {
+            Decision::Text(input)
+        }
+    }
+
+    fn save_you(&mut self) {
+        if self.you.reply.is_none()
+            && self.you.pending.is_none()
+            && self.you.edit.preedit().is_none()
+            && let Some(address) = self.you.address.clone()
+        {
+            self.you.save =
+                self.dispatch_you(Request::Card(address, Action::Save(self.input_decision())));
+        }
+    }
+
+    fn schedule_next_you(&mut self, ok: bool, tx: &mut Tx) {
+        self.you.failures = if ok {
+            0
+        } else {
+            (self.you.failures + 1).min(4)
+        };
+        let delay = Duration::from_secs((2 << self.you.failures).min(30));
+        self.you.next = Some(Instant::now() + delay);
+        tx.wake_after(delay);
+    }
+
+    pub fn poll_you(&mut self, tx: &mut Tx) -> bool {
+        if !self.you.open {
+            return false;
+        }
+        let mut changed = false;
+        if let Some((generation, result)) = received(&mut self.you.save) {
+            changed = true;
+            if matches!(result, Ok(Output::Authentication)) {
+                self.accept_you(result, false, tx);
+                return true;
+            }
+            if generation == self.you.generation {
+                match result {
+                    Ok(Output::Saved) => {
+                        if self.you.notice.as_deref()
+                            == Some("Could not update saved reply. Reload before sending.")
+                        {
+                            self.you.notice = None;
+                            self.you.blocked = false;
+                        }
+                    }
+                    other => self.accept_you(other, false, tx),
+                }
+            }
+        }
+        if let Some((generation, result)) = received(&mut self.you.refresh) {
+            changed = true;
+            let ok = result.is_ok();
+            if generation == self.you.generation {
+                self.schedule_next_you(ok, tx);
+                self.accept_you(result, true, tx);
+            } else {
+                match result {
+                    Ok(Output::Authentication) => self.accept_you(result, true, tx),
+                    Ok(Output::Denied((thread, _))) => {
+                        self.refresh_after_send(&thread, false, tx);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some((generation, result)) = received(&mut self.you.reply) {
+            changed = true;
+            self.you.sending = false;
+            let ok = result.is_ok();
+            if generation == self.you.generation {
+                self.schedule_next_you(ok, tx);
+                self.accept_you(result, false, tx);
+            } else {
+                match result {
+                    Ok(Output::Authentication) => self.accept_you(result, false, tx),
+                    Ok(Output::Denied((thread, _))) => {
+                        self.refresh_after_send(&thread, false, tx);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.you.open
+            && tx.window_visible()
+            && self.you.reply.is_none()
+            && self.you.refresh.is_none()
+            && self.you.next.is_none_or(|next| Instant::now() >= next)
+        {
+            let request = match self.you.address.clone() {
+                Some(address) if self.you.card.is_none() => Request::Card(address, Action::Open),
+                Some(address) => Request::Card(address, Action::Refresh),
+                None => Request::List(self.you.before.clone()),
+            };
+            self.you.refresh = self.dispatch_you(request);
+            if self.you.refresh.is_none() {
+                self.schedule_next_you(false, tx);
+            }
+        }
+        changed
+    }
+
+    pub fn resume_you(&mut self) {
+        if !self.you.open
+            || !self
+                .status
+                .as_ref()
+                .is_ok_and(|session| !session.user.is_empty())
+        {
+            return;
+        }
+        self.you.next = None;
+        self.you.failures = 0;
+        if let Some(address) = self.you.address.clone() {
+            self.request_you(Request::Card(address, Action::Open));
+        } else {
+            let before = self.you.before.clone();
+            self.request_you(Request::List(before));
+        }
+    }
+
+    fn restore_list_focus(&mut self, page: &Page, tx: &mut Tx) {
+        if self.you.address.is_some() {
+            return;
+        }
+        let Some(target) = self.you.last_item.take() else {
+            return;
+        };
+        let order = std::mem::take(&mut self.you.list_order);
+        let present = |id: &str| page.items.iter().any(|item| item.cursor.message_id == id);
+        let focus_id = if present(&target) {
+            Some(target)
+        } else if let Some(pos) = order.iter().position(|id| id == &target) {
+            order[pos + 1..]
+                .iter()
+                .chain(order[..pos].iter().rev())
+                .find(|id| present(id))
+                .cloned()
+                .or_else(|| {
+                    page.items
+                        .first()
+                        .map(|item| item.cursor.message_id.clone())
+                })
+        } else {
+            page.items
+                .first()
+                .map(|item| item.cursor.message_id.clone())
+        };
+        if let Some(id) = focus_id {
+            tx.focus(format!("request-{id}"), false);
+        }
+    }
+
+    fn accept_you(&mut self, result: Result<Output>, background: bool, tx: &mut Tx) {
+        match result {
+            Ok(Output::List(page, recovery)) => {
+                self.restore_list_focus(&page, tx);
+                self.you.page = Some(page);
+                self.you.recovery = recovery;
+                if !background || self.you.notice.as_deref() == Some(READ_ERROR) {
+                    self.you.notice = None;
+                    if self.you.address.is_none() {
+                        self.you.blocked = false;
+                    }
+                }
+            }
+            Ok(Output::Card {
+                card,
+                record,
+                resolution,
+                outcome,
+            }) => {
+                let saved = record.as_ref().and_then(saved_choice);
+                let was_empty = self.you.card.is_none();
+                if !background || was_empty {
+                    if let Some((false, value)) = saved.as_ref() {
+                        if self.you.edit.text != *value {
+                            self.you.edit = TextEdit::new(value);
+                        }
+                    } else if record.is_none()
+                        && (self.you.pending.is_some()
+                            || matches!(outcome, Some(Outcome::Sent { .. })))
+                    {
+                        self.you.edit = TextEdit::default();
+                    }
+                }
+                self.you.pending = record
+                    .as_ref()
+                    .filter(|r| r.key.is_some())
+                    .map(pending_label);
+                let resolved = card.as_ref().is_some_and(|c| c.resolved_at.is_some());
+                if !background || outcome.is_some() {
+                    self.you.notice = match outcome.as_ref() {
+                        Some(Outcome::Sent {
+                            effect: Some(Effect::Historical),
+                            ..
+                        }) => Some("Reply saved on an earlier version".into()),
+                        Some(Outcome::Sent { .. }) => Some("Reply saved".into()),
+                        Some(Outcome::Stale) if resolved => Some(match &resolution {
+                            Some(res) => {
+                                format!("Already resolved by {}: {}", res.author_name, res.summary)
+                            }
+                            None => "This request was already resolved.".into(),
+                        }),
+                        Some(Outcome::Stale) => {
+                            Some("This request changed. Check the current version.".into())
+                        }
+                        Some(Outcome::Refused(code)) => Some(format!("Reply refused ({code}).")),
+                        _ => None,
+                    };
+                } else if self.you.notice.as_deref() == Some(READ_ERROR) {
+                    self.you.notice = None;
+                }
+                self.you.resolution = resolution;
+                self.you.card = card.map(Arc::new);
+                if !background {
+                    self.you.blocked = false;
+                } else if self.you.card.is_some() && self.you.notice.is_none() {
+                    self.you.blocked = false;
+                }
+                if matches!(outcome, Some(Outcome::Sent { .. } | Outcome::Stale)) {
+                    let thread = self
+                        .you
+                        .card
+                        .as_ref()
+                        .map(|c| c.thread_id.clone())
+                        .or_else(|| self.you.address.as_ref().map(|(t, _)| t.clone()));
+                    if let Some(thread) = thread {
+                        self.refresh_after_send(&thread, false, tx);
+                    }
+                    if self.you.card.is_some() {
+                        self.you.generation = self.you.generation.wrapping_add(1);
+                        self.you.refresh = self.dispatch_you(Request::List(None));
+                    } else {
+                        self.you.next = None;
+                    }
+                }
+            }
+            Ok(Output::Denied(address)) => {
+                let (thread, _) = address.clone();
+                if self.you.address.as_ref() == Some(&address) || !background {
+                    self.suspend_you(&self.status.clone());
+                    self.you.address = None;
+                    self.you.notice = Some("Request unavailable".into());
+                    self.you.refresh = self.dispatch_you(Request::List(None));
+                    tx.clear_text_selection();
+                }
+                self.refresh_after_send(&thread, false, tx);
+            }
+            Ok(Output::Authentication) => {
+                self.suspend_you(&Err("Reconnecting…"));
+                self.suspend_reader();
+                self.suspend_composer(&Err("Reconnecting…"));
+                self.status = Err("Reconnecting…");
+                tx.clear_text_selection();
+            }
+            Err(problem) => {
+                self.you.blocked = true;
+                self.you.notice = Some(
+                    match problem {
+                        Problem::TooLarge => "Request is too large to display.",
+                        Problem::Storage => "Could not update saved reply. Reload before sending.",
+                        Problem::Access | Problem::Read => READ_ERROR,
+                    }
+                    .into(),
+                );
+                if problem == Problem::TooLarge {
+                    self.you.card = None;
+                    self.you.resolution = None;
+                    tx.clear_text_selection();
+                }
+                if problem == Problem::Access {
+                    self.suspend_you(&self.status.clone());
+                    self.you.notice = Some("Requests unavailable".into());
+                    tx.clear_text_selection();
+                }
+            }
+            Ok(Output::Saved) => {}
+        }
+    }
+}
+
+fn received(reply: &mut Option<(u64, Receiver<Result<Output>>)>) -> Option<(u64, Result<Output>)> {
+    let (generation, rx) = reply.as_ref()?;
+    let generation = *generation;
+    let result = match rx.try_recv() {
+        Ok(result) => result,
+        Err(mpsc::TryRecvError::Disconnected) => Err(Problem::Read),
+        Err(mpsc::TryRecvError::Empty) => return None,
+    };
+    *reply = None;
+    Some((generation, result))
+}
+
+fn saved_choice(record: &Record) -> Option<(bool, String)> {
+    let body = json(&record.text)?;
+    let answer = body.get("answer");
+    if let Some(option) = answer
+        .and_then(|value| value.get("option"))
+        .and_then(Value::as_str)
+    {
+        return Some((true, option.to_owned()));
+    }
+    answer
+        .and_then(|value| value.get("text"))
+        .or_else(|| body.get("verdict")?.get("note"))
+        .and_then(Value::as_str)
+        .map(|value| (false, value.to_owned()))
+}
+
+fn pending_label(record: &Record) -> String {
+    if let Some((_, value)) = saved_choice(record) {
+        return value;
+    }
+    if json(&record.text)
+        .and_then(|body| {
+            body.get("verdict")?
+                .get("decision")?
+                .as_str()
+                .map(|s| s == "approve")
+        })
+        .unwrap_or(false)
+    {
+        "Approve".into()
+    } else {
+        "Pending reply".into()
+    }
+}
+
+fn text(value: impl Into<String>) -> El {
+    rune::text(value.into())
+        .color(rune::Color::srgb(0x282622))
+        .wrap()
+}
+
+fn route_button(key: impl Into<String>, label: &str, thread: &str, message: &str) -> El {
+    let address = (thread.to_owned(), message.to_owned());
+    button(key, label).on_press(move |s: &mut State, tx: &mut Tx| s.open_card(address.clone(), tx))
+}
+
+pub fn view(state: &State, mut base: El) -> El {
+    let panel = &state.you;
+    let busy = panel.reply.is_some();
+    base = base.child(
+        button(
+            "you-back",
+            if panel.address.is_some() {
+                "All requests"
+            } else {
+                "Conversations"
+            },
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            if s.you.address.is_some() {
+                s.return_to_list(tx);
+            } else {
+                s.close_you(tx);
+            }
+        }),
+    );
+    let mut content = col().gap(8.).w_full();
+    if let Some(notice) = &panel.notice {
+        content = content.child(text(notice.clone()).wrap());
+    }
+    if busy {
+        content = content.child(text(if panel.sending {
+            "Sending…"
+        } else {
+            "Checking requests…"
+        }));
+    }
+    if let (Some(card), Ok(session)) = (&panel.card, &state.status) {
+        content = content.child(text(card.author_name.clone()).wrap());
+        match &card.content {
+            Content::Questionnaire {
+                title,
+                question,
+                options,
+            } => {
+                content = content
+                    .child(text(title.clone()).font(rune::TextStyle::new(19., 600.)))
+                    .child(text(question.clone()).wrap());
+                if card.resolved_at.is_none()
+                    && card.sender_id != session.user
+                    && panel.pending.is_none()
+                {
+                    let enabled = !busy && !panel.blocked;
+                    for (index, option) in options.iter().enumerate() {
+                        let choice = option.clone();
+                        content = content.child(
+                            button(format!("option-{index}"), option)
+                                .focusable(enabled)
+                                .disabled(!enabled)
+                                .on_press(move |s: &mut State| {
+                                    s.send_you(Decision::Option(choice.clone()))
+                                }),
+                        );
+                    }
+                }
+            }
+            Content::Review(review) => {
+                content =
+                    content.child(text(review.title.clone()).font(rune::TextStyle::new(19., 600.)));
+                let routing = match review.reviewer.as_deref() {
+                    Some(reviewer) if reviewer == session.user => "Addressed to you".into(),
+                    Some(reviewer) => format!("Addressed to {reviewer}"),
+                    None => "Open to any reviewer".into(),
+                };
+                content = content.child(text(routing).wrap());
+                for line in &review.reasoning {
+                    content = content.child(text(line.clone()).wrap());
+                }
+                if !review.changed.is_empty() {
+                    content = content.child(text("What changed"));
+                    for line in &review.changed {
+                        content = content.child(text(line.clone()).wrap());
+                    }
+                }
+                if let ReviewMaterial::Text(parts) = &review.material {
+                    for part in parts {
+                        content = content
+                            .child(text(part.label.clone()).wrap())
+                            .child(text(part.title.clone()).wrap());
+                        for line in [&part.to, &part.subject].into_iter().flatten() {
+                            content = content.child(text(line.clone()).wrap());
+                        }
+                        content = content.child(
+                            text(part.body.clone())
+                                .selectable(true)
+                                .font(rune::TextStyle::new(16., 400.)),
+                        );
+                    }
+                } else {
+                    content = content.child(text("Review material unavailable"));
+                }
+                if let Some(previous) = &review.previous_review_id {
+                    content = content.child(route_button(
+                        "previous-review",
+                        "Previous version",
+                        &card.thread_id,
+                        previous,
+                    ));
+                }
+                match &review.task_round {
+                    TaskRound::Linked {
+                        review_message_id: Some(current),
+                    } if current != &card.message_id => {
+                        content = content
+                            .child(
+                                text("Earlier version — verdicts apply only to the current round.")
+                                    .wrap(),
+                            )
+                            .child(route_button(
+                                "current-review",
+                                "Open current version",
+                                &card.thread_id,
+                                current,
+                            ));
+                    }
+                    TaskRound::Linked {
+                        review_message_id: None,
+                    } if card.resolved_at.is_none() => {
+                        content = content
+                            .child(text("This review is no longer the current task round.").wrap());
+                    }
+                    TaskRound::Unavailable => {
+                        content = content.child(text("Current review round unavailable"))
+                    }
+                    _ => {}
+                }
+            }
+            Content::Unavailable => content = content.child(text("Request unavailable")),
+        }
+        if card.resolved_at.is_some() {
+            if let Some(resolution) = &panel.resolution {
+                content = content
+                    .child(text(format!("Resolved by {}", resolution.author_name)).wrap())
+                    .child(text(resolution.summary.clone()).wrap());
+            } else {
+                content = content.child(text("Resolved"));
+            }
+        }
+        if let Some(pending) = &panel.pending {
+            let enabled = !busy && !panel.blocked;
+            content = content
+                .child(text("Delivery unknown"))
+                .child(text(pending.clone()).wrap())
+                .child(
+                    button("retry-reply", "Retry same reply")
+                        .focusable(enabled)
+                        .disabled(!enabled)
+                        .on_press(|s: &mut State| s.act_you(Action::Retry)),
+                )
+                .child(
+                    button("discard-reply", "Discard local reply")
+                        .focusable(enabled)
+                        .disabled(!enabled)
+                        .on_press(|s: &mut State| s.act_you(Action::Discard)),
+                )
+                .child(text("A discarded reply may already have arrived.").wrap());
+        } else if editor_allowed(card, &session.user) {
+            let review = matches!(card.content, Content::Review(_));
+            let label = if review { "Explain why" } else { "Your answer" };
+            let enabled = !busy && !panel.blocked && panel.edit.preedit().is_none();
+            let can_submit = enabled && valid_text(&panel.edit.text);
+            if review {
+                content = content
+                    .child(text("Your verdict is final for this version.").wrap())
+                    .child(
+                        button("approve", "Approve this version")
+                            .focusable(enabled)
+                            .disabled(!enabled)
+                            .on_press(|s: &mut State| s.send_you(Decision::Approve)),
+                    );
+            }
+            content = content
+                .child(
+                    rune::auto_grow(
+                        rune::text_input(&panel.edit, rune::TextStyle::new(15., 400.))
+                            .indent_with_tab(false)
+                            .color(rune::Color::srgb(0x282622))
+                            .key("request-input")
+                            .label(label)
+                            .placeholder(label, rune::Color::srgb(0x655e53))
+                            .return_inserts_newline(true)
+                            .w_full()
+                            .on_edit_opt(|s: &mut State| {
+                                (s.you.reply.is_none() && s.you.pending.is_none())
+                                    .then_some(&mut s.you.edit)
+                            })
+                            .on_input_change(|s: &mut State, _| s.save_you())
+                            .on_submit(|s: &mut State, _| s.send_you(s.input_decision())),
+                        2,
+                        5,
+                    )
+                    .key("request-scroll")
+                    .fill(rune::Color::srgb(0xffffff))
+                    .padding(8.),
+                )
+                .child(
+                    button(
+                        "send-decision",
+                        if review {
+                            "Reject this version"
+                        } else {
+                            "Send answer"
+                        },
+                    )
+                    .focusable(can_submit)
+                    .disabled(!can_submit)
+                    .on_press(|s: &mut State| s.send_you(s.input_decision())),
+                );
+            if panel.edit.text.encode_utf16().count() > 2048 {
+                content = content.child(text("Reply is too long."));
+            }
+        }
+    } else if panel.address.is_none() {
+        content = content.child(text("Requests for you"));
+        for (index, (thread, message)) in panel.recovery.iter().enumerate() {
+            content = content.child(route_button(
+                format!("pending-{index}"),
+                "Check pending reply",
+                thread,
+                message,
+            ));
+        }
+        if panel.before.is_some() {
+            content = content.child(
+                button("newest-requests", "Newest requests")
+                    .focusable(!busy)
+                    .disabled(busy)
+                    .on_press(|s: &mut State| s.page_list(None)),
+            );
+        }
+        if let Some(page) = &panel.page {
+            if page.items.is_empty() && panel.recovery.is_empty() {
+                content = content.child(text("No open requests"));
+            }
+            for item in &page.items {
+                content = content.child(route_button(
+                    format!("request-{}", item.cursor.message_id),
+                    &item.title,
+                    &item.thread_id,
+                    &item.cursor.message_id,
+                ));
+            }
+            if let Some(next) = page.next.clone() {
+                content = content.child(
+                    button("older-requests", "Older requests")
+                        .focusable(!busy)
+                        .disabled(busy)
+                        .on_press(move |s: &mut State| s.page_list(Some(next.clone()))),
+                );
+            }
+        }
+    }
+    base.child(
+        button("refresh-requests", "Refresh")
+            .focusable(!busy)
+            .disabled(busy)
+            .on_press(|s: &mut State| s.resume_you()),
+    )
+    .child(
+        col()
+            .grow(1.)
+            .shrink()
+            .scroll(ScrollSpec::default())
+            .child(content),
+    )
+}
+
+#[cfg(test)]
+#[path = "you_tests.rs"]
+mod tests;

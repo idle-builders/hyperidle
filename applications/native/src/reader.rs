@@ -315,6 +315,10 @@ impl Reader {
     pub fn is_thread(&self, thread: &str) -> bool {
         self.thread.as_deref() == Some(thread)
     }
+
+    pub fn refresh_now(&mut self) {
+        self.next = None;
+    }
 }
 
 impl State {
@@ -525,7 +529,8 @@ impl State {
             }
             return true;
         }
-        if tx.window_visible()
+        if !self.you.open
+            && tx.window_visible()
             && self.reader.pending.is_none()
             && self.reader.next.is_none_or(|next| Instant::now() >= next)
         {
@@ -598,6 +603,7 @@ pub fn view(state: &State, base: El) -> El {
             list = list.child(text(label).color(Color::srgb(MUTED)));
         }
         return base
+            .child(button("open-you", "You").on_press(|s: &mut State| s.open_you()))
             .child(
                 text("Recent conversations")
                     .font(TextStyle::new(19., 650.))
@@ -758,6 +764,7 @@ fn select_during_refresh() {
     let page = Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"Read this sentence with care."}}]}"#).unwrap(),"t").unwrap();
     let state = State {
         tasks: Default::default(),
+        you: Default::default(),
         profile: Default::default(),
         status: Err(""),
         notice: None,
@@ -837,6 +844,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
     let (commands, _) = mpsc::channel();
     let mut state = State {
         tasks: Default::default(),
+        you: Default::default(),
         profile: profile.clone(),
         status: Ok(session),
         notice: None,

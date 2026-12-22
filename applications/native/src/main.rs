@@ -1,13 +1,16 @@
 #![forbid(unsafe_code)]
 mod api;
 mod app;
+mod asks;
 mod composer;
+mod decision;
 mod draft;
 mod local;
 mod reader;
 mod send;
 mod task;
 mod task_api;
+mod you;
 
 use app::{Command, Status};
 use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, el, text, text_input};
@@ -29,13 +32,20 @@ struct State {
     commands: Option<Sender<Command>>,
     reader: reader::Reader,
     tasks: task::Panel,
+    you: you::Panel,
     composer: composer::Composer,
     delivery: Option<composer::Delivery>,
     updates: Option<Receiver<Update>>,
 }
 
 impl State {
-    fn visibility(&self, visible: bool) {
+    fn visibility(&mut self, visible: bool) {
+        if visible {
+            self.you.refresh_now();
+            if !self.you.open {
+                self.reader.refresh_now();
+            }
+        }
         if let Some(commands) = &self.commands {
             let _ = commands.send(Command::Visible(visible));
         }
@@ -99,10 +109,15 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             tx.focus("name", false);
         }
         if state.status != status {
+            state.suspend_you(&status);
             state.suspend_reader();
             state.suspend_composer(&status);
         }
+        let switched = state.status != status;
         state.status = status;
+        if switched {
+            state.resume_you();
+        }
         state.notice = next_notice;
         state.pending &= !finished;
         changed = true;
@@ -112,6 +127,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         .as_ref()
         .is_ok_and(|session| !session.user.is_empty())
     {
+        changed |= state.poll_you(tx);
         changed |= state.poll_reader(tx);
     }
     changed |= state.poll_delivery(tx);
@@ -146,6 +162,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink));
     match &state.status {
         Err(message) => base.child(text(*message).color(muted).wrap()),
+        Ok(session) if !session.user.is_empty() && state.you.open => you::view(state, base),
         Ok(session) if !session.user.is_empty() => reader::view(state, base),
         Ok(_) => {
             let enabled = state.ready();
@@ -212,6 +229,7 @@ fn launch() -> Result<(), &'static str> {
         commands: None,
         reader: reader::Reader::default(),
         tasks: Default::default(),
+        you: Default::default(),
         composer: composer::Composer::default(),
         delivery: None,
         updates: None,
@@ -222,6 +240,7 @@ fn launch() -> Result<(), &'static str> {
         match event {
             WillSleep | ScreenLocked | SessionInactive => {
                 s.visibility(false);
+                s.suspend_you(&Err("Reconnecting…"));
                 s.suspend_reader();
                 s.suspend_composer(&Err("Reconnecting…"));
                 tx.clear_text_selection();
