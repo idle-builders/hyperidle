@@ -1,10 +1,10 @@
-# Phase 2.5 • Great teamwork between people and agents
+# Product principles for teams of people and agents
 
 **Make it as easy as possible for people and agents to do excellent work together.** On a strong senior team, people work independently because they share a goal and know when to bring each other in. HyperIdle should make that possible even when a new teammate or agent joins halfway through.
 
 Build for founders and small teams. HyperIdle itself must be sustainable as an open-source hobby project. Nobody should have to administer it as a second job. For example, a person should be able to leave for lunch, return to a hundred changes, answer two questions and carry on. When there really are a hundred independent decisions, show that honestly.
 
-[Current app walkthrough, research and counterexamples](evidence.md)
+[Current app walkthrough, research and counterexamples](../plans/phase-2.5/evidence.md)
 
 ## First principles
 
@@ -24,7 +24,7 @@ Build for founders and small teams. HyperIdle itself must be sustainable as an o
 
 ## Three ways the principles can fail
 
-**One question under a hundred updates.** In the [current app test](evidence.md#one-real-question-and-100-routine-updates) the waiting count stayed right, the sidebar said “Growth asks” while Builder’s question was still open, and one incoming message pulled the answer out of view. Progress belongs to the thread. The question belongs to its asker. Where I am reading belongs to me. Judge all three separately.
+**One question under a hundred updates.** In the [current app test](../plans/phase-2.5/evidence.md#one-real-question-and-100-routine-updates) the waiting count stayed right, the sidebar said “Growth asks” while Builder’s question was still open, and one incoming message pulled the answer out of view. Progress belongs to the thread. The question belongs to its asker. Where I am reading belongs to me. Judge all three separately.
 
 **Fifty good results followed by one bad one.** Scrutiny should fit the consequence of a mistake. Let a cheap, reversible edit proceed and keep correction close. For a pricing decision, surface the assumption, exact change and evidence that could contradict it. A string of successes does not prove this result. Do not make every small edit pay the cost of reviewing a billing change.
 
@@ -68,4 +68,4 @@ Pass only if both decisions stay visible until handled, no obsolete request look
 
 ## Standing founder preference, separate from the principles
 
-Aim toward zero dependencies after user experience and lifetime maintenance cost. Each should see substantial use and offer something genuinely hard to maintain ourselves. If neither buying nor building meets the experience and maintenance goals, make that conflict explicit. Writing our own framework remains an option for later discussion. No technology choice follows from this draft.
+Aim toward zero dependencies after user experience and lifetime maintenance cost. Each should see substantial use and offer something genuinely hard to maintain ourselves. If neither buying nor building meets the experience and maintenance goals, make that conflict explicit. Writing our own framework remains an option for later discussion. These principles leave the technology choice open.

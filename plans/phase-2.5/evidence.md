@@ -1,6 +1,6 @@
 # What should make us believe these principles?
 
-Working notes for [the principles](principles.md), 22 December 2026. Separate what a study found, what the current app does and what we predict for users. A proposed test is neither a feature commitment nor a measured result.
+Working notes for [the principles](../../docs/principles.md), 22 December 2026. Separate what a study found, what the current app does and what we predict for users. A proposed test is neither a feature commitment nor a measured result.
 
 ## What happened in HyperIdle
 

@@ -6,7 +6,7 @@ That distinction matters for speed. If I have to read the conversation to check 
 
 ## Thirteen principles, applied to the product
 
-Numbers follow the [first principles](principles.md). **Observed** means I used the product. **Tested** means an automated check exercised a narrower rule. **Open** marks a question the evidence cannot answer. A good example in seeded content shows what the product permits. It says little about how often an agent will do it unaided.
+Numbers follow the [first principles](../../docs/principles.md). **Observed** means I used the product. **Tested** means an automated check exercised a narrower rule. **Open** marks a question the evidence cannot answer. A good example in seeded content shows what the product permits. It says little about how often an agent will do it unaided.
 
 | Principle | Where it fits | Where it falls short or remains open | What would change our judgment? |
 | --- | --- | --- | --- |

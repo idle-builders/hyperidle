@@ -1,5 +1,7 @@
 # Docs
 
+[Start with the product principles](./principles.md) — how we judge work shared by people and agents.
+
 - `product/` — what HyperIdle is, how work flows, how knowledge compounds
 - `guides/user/` — end-user guide: how to use the app
 - `guides/developer/` — contributor guide: getting started, commands, testing, mock data, linting
