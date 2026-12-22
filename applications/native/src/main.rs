@@ -97,7 +97,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
         if state.status != status {
             state.suspend_reader();
-            state.composer = composer::Composer::default();
+            state.suspend_composer(&status);
         }
         state.status = status;
         state.notice = next_notice;
@@ -218,7 +218,7 @@ fn launch() -> Result<(), &'static str> {
             WillSleep | ScreenLocked | SessionInactive => {
                 s.visibility(false);
                 s.suspend_reader();
-                s.composer = Default::default();
+                s.suspend_composer(&Err("Reconnecting…"));
                 tx.clear_text_selection();
                 s.status = Err("Reconnecting…");
             }

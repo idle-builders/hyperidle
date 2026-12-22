@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 
 const SAVE_FAILED: &str = "Could not save this message locally.";
 const UNKNOWN: &str = "Delivery unknown. Your message may already have been sent.";
-const CONFLICT: &str = "Message conflicted with an earlier send.";
+const CLEAR_FAILED: &str = "Message delivered. Could not clear the local record.";
 
 #[derive(Default)]
 pub struct Composer {
@@ -18,6 +18,7 @@ pub struct Composer {
     edit: TextEdit,
     pending: Option<Record>,
     checked: bool,
+    delivered: bool,
     confirm_discard: bool,
     notice: Option<&'static str>,
 }
@@ -74,9 +75,29 @@ impl State {
         }
     }
 
-    fn save_edit(&mut self) {
+    pub fn suspend_composer(&mut self, next: &crate::app::Status) {
+        let same = match next {
+            Ok(session) if !session.user.is_empty() => {
+                self.composer.scope.as_ref().is_some_and(|scope| {
+                    scope.workspace == session.link.workspace && scope.user == session.user
+                })
+            }
+            Err(message) => {
+                *message != "Workspace identity changed. Close and reopen this window to reconnect."
+            }
+            _ => false,
+        };
+        if same {
+            self.composer.checked = false;
+            self.composer.confirm_discard = false;
+        } else {
+            self.composer = Composer::default();
+        }
+    }
+
+    pub(crate) fn save_edit(&mut self) {
         let composer = &mut self.composer;
-        if composer.edit.is_composing() {
+        if composer.edit.is_composing() || composer.pending.is_some() {
             return;
         }
         if let Some(scope) = &composer.scope {
@@ -161,7 +182,7 @@ impl State {
             && let (Some(scope), Some(record)) = (&self.composer.scope, &self.composer.pending)
         {
             self.composer.confirm_discard = false;
-            self.start_delivery(scope.clone(), record.clone(), false);
+            self.start_delivery(scope.clone(), record.clone(), self.composer.delivered);
         }
     }
 
@@ -213,47 +234,52 @@ impl State {
             let cleared = scope.clear(&self.profile).is_ok();
             if self.reader.is_thread(&scope.thread) {
                 self.composer = Composer::default();
-                self.thread_denied(cleared);
+                if lookup {
+                    self.suspend_reader();
+                    tx.clear_text_selection();
+                } else {
+                    self.thread_denied(cleared);
+                }
             }
             return true;
         }
         if scope.load(&self.profile).ok().flatten().as_ref() != Some(&record) {
             if visible {
                 self.composer.notice = Some(SAVE_FAILED);
+                self.composer.checked = true;
             }
             return true;
         }
+        if visible && receipt == Receipt::Sent {
+            self.composer.delivered = true;
+        }
+        let delivered = visible && self.composer.delivered || receipt == Receipt::Sent;
         let mut settled = false;
-        let notice = match receipt {
-            Receipt::Sent => {
-                self.refresh_after_send(&scope.thread);
-                settled = scope.clear(&self.profile).is_ok();
-                (!settled).then_some("Message delivered. Could not clear the local record.")
-            }
-            Receipt::Refused(message) if message != CONFLICT => {
-                settled = scope
-                    .save(
-                        &self.profile,
-                        &Record {
-                            text: record.text,
-                            key: None,
-                        },
-                    )
-                    .is_ok();
-                Some(if settled { message } else { SAVE_FAILED })
-            }
-            Receipt::Refused(_) => {
-                self.refresh_after_send(&scope.thread);
-                Some(CONFLICT)
-            }
-            _ => Some(UNKNOWN),
+        let notice = if delivered {
+            settled = scope.clear(&self.profile).is_ok();
+            self.refresh_after_send(&scope.thread, !lookup && visible, tx);
+            (!settled).then_some(CLEAR_FAILED)
+        } else if let Receipt::Refused(message) = receipt {
+            settled = scope
+                .save(
+                    &self.profile,
+                    &Record {
+                        text: record.text,
+                        key: None,
+                    },
+                )
+                .is_ok();
+            Some(if settled { message } else { SAVE_FAILED })
+        } else {
+            Some(UNKNOWN)
         };
         if visible {
             self.composer.notice = notice;
-            self.composer.checked = lookup;
+            self.composer.checked = lookup || delivered;
             if settled {
                 self.composer.pending = None;
-                if receipt == Receipt::Sent {
+                if delivered {
+                    self.composer.delivered = false;
                     self.composer.edit = TextEdit::default();
                 }
                 if self.reader.can_compose() {
@@ -282,7 +308,10 @@ pub fn view(state: &State) -> El {
                         .placeholder("Write a message…", muted)
                         .return_inserts_newline(true)
                         .indent_with_tab(false)
-                        .on_edit(|s: &mut State| &mut s.composer.edit)
+                        .on_edit_opt(|s: &mut State| {
+                            (s.composer.scope.is_some() && s.composer.pending.is_none())
+                                .then_some(&mut s.composer.edit)
+                        })
                         .on_input_change(|s: &mut State, _| s.save_edit())
                         .on_submit(|s: &mut State, _| s.submit_message())
                         .color(Color::srgb(0x282622))
@@ -323,6 +352,10 @@ pub fn view(state: &State) -> El {
                     "Sending…"
                 })
                 .color(muted),
+            );
+        } else if composer.delivered {
+            panel = panel.child(
+                button("retry-clear", "Check delivery").on_press(|s: &mut State| s.retry_message()),
             );
         } else if composer.checked {
             let label = if composer.confirm_discard {

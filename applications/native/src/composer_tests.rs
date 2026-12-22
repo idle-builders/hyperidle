@@ -80,8 +80,9 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         },
     };
     runtime.key(send.clone());
+    runtime.paste("late");
     runtime.key_up(send.clone());
-    runtime.key(send);
+    runtime.key(send.clone());
     for _ in 0..10 {
         runtime.frame(1. / 60.);
     }
@@ -94,6 +95,23 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     assert_eq!(scope.load(&profile).unwrap(), Some(record.clone()));
     assert!(requests.try_recv().is_err());
 
+    reply
+        .send(Receipt::Refused("Message conflicted with an earlier send."))
+        .unwrap();
+    runtime.update(|state, tx| {
+        state.poll_delivery(tx);
+    });
+    assert_eq!(scope.load(&profile).unwrap(), Some(draft.clone()));
+    assert!(requests.try_recv().is_err());
+    runtime.frame(1. / 60.);
+    runtime.key_up(send.clone());
+    runtime.key(send);
+    runtime.frame(1. / 60.);
+    let Command::Deliver(_, _, fresh, false, reply) = requests.try_recv().unwrap() else {
+        panic!("expected a fresh send")
+    };
+    assert_ne!(fresh.key, record.key);
+    let record = fresh;
     reply.send(Receipt::Unknown).unwrap();
     runtime.update(|state, tx| {
         state.poll_delivery(tx);
@@ -115,6 +133,31 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         state.poll_delivery(tx);
     });
     assert_eq!(scope.load(&profile).unwrap(), None);
+    assert_eq!(unrelated.load(&profile).unwrap(), Some(draft.clone()));
+    runtime.frame(1. / 60.);
+    runtime.update(|_, tx| tx.focus("message-draft", false));
+    runtime.frame(1. / 60.);
+    let blocked = profile.join("file");
+    fs::write(&blocked, b"x").unwrap();
+    runtime.state.profile = blocked;
+    runtime.paste("!");
+    runtime.frame(1. / 60.);
+    runtime.state.profile = profile.clone();
     assert_eq!(unrelated.load(&profile).unwrap(), Some(draft));
+    runtime.state.suspend_composer(&Err(crate::api::OFFLINE));
+    let mut reconnected = runtime.state.status.clone().unwrap();
+    reconnected.link.boot = "boot-2".into();
+    runtime.state.suspend_composer(&Ok(reconnected));
+    runtime.state.save_edit();
+    assert_eq!(
+        unrelated.load(&profile).unwrap().unwrap().text,
+        "Hello 🦀\nagain!"
+    );
+    runtime.state.suspend_composer(&Err(
+        "Workspace identity changed. Close and reopen this window to reconnect.",
+    ));
+    unrelated.clear(&profile).unwrap();
+    runtime.state.save_edit();
+    assert_eq!(unrelated.load(&profile).unwrap(), None);
     fs::remove_dir_all(profile).unwrap();
 }

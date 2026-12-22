@@ -337,9 +337,13 @@ impl State {
         self.read(Query::Recent);
     }
 
-    pub fn refresh_after_send(&mut self, thread: &str) {
+    pub fn refresh_after_send(&mut self, thread: &str, foreground: bool, tx: &Tx) {
         if self.reader.is_thread(thread) {
-            if self.reader.can_compose() && self.reader.queued.is_none() {
+            if foreground
+                && tx.text_selection().is_none()
+                && self.reader.can_compose()
+                && self.reader.queued.is_none()
+            {
                 self.read(Query::Window(thread.to_owned(), Window::Latest));
             } else {
                 self.reader.next = None;
@@ -365,6 +369,7 @@ impl State {
     }
 
     fn navigate(&mut self, query: Query) {
+        self.save_edit();
         self.reader = Reader::default();
         self.composer = Default::default();
         if let Query::Window(id, _) = &query {
