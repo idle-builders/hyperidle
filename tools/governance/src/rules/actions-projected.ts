@@ -132,6 +132,7 @@ const PLATFORM_EVENTS: readonly string[] = [
 // Native display projections expose bounded views of existing actions. Keep
 // each registration explicit, so adding a write in this file still fails.
 const DISPLAY_READS = [
+	"layers/core-api/src/routes/thread-reads.ts|POST /list_requests",
 	"layers/core-api/src/routes/thread-reads.ts|POST /read_thread_window",
 	"layers/core-api/src/routes/thread-reads.ts|POST /read_message",
 ];
