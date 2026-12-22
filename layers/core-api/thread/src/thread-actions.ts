@@ -51,6 +51,7 @@ import {
 	type ThreadListRow,
 	type ThreadView,
 	threadParticipantsSchema,
+	verdictEffectSchema,
 } from "@hyperidle/domain-model";
 import { type ChangesRow, objectEvent } from "@hyperidle/event-bus";
 import type { Action, ActionContext } from "./action-types.js";
@@ -129,23 +130,18 @@ export interface ThreadActionsDeps {
 		now: string,
 		reviewTaskId?: string,
 	) => Promise<false | (() => void) | undefined>;
-	/** Move a task to `review` after a review card is filed for it, once the message is committed; `reviewId` is the card it now waits on. */
-	readonly moveTaskToReview: (
-		taskId: string,
-		reviewId: string,
+	readonly stageReview: (
+		tx: WriteExecutor,
 		ctx: ActionContext,
-	) => Promise<void>;
-	/** A card turned back into a plain message: its task, if it waited on it, goes back to work. */
-	readonly withdrawReview: (taskId: string, reviewId: string, ctx: ActionContext) => Promise<void>;
-	/** Settle the current review after the answer commits. */
-	readonly settleTaskAfterVerdict: (
 		taskId: string,
-		decision: "approve" | "reject",
-		agentResumes: boolean,
-		ctx: ActionContext,
-		/** The card decided: only the one the task waits on moves it. */
-		reviewId: string,
-	) => Promise<void>;
+	) => Promise<{
+		currentId: string | null;
+		apply: (
+			reviewId: string,
+			action: "submit" | "withdraw" | "approve" | "reject",
+			agentResumes: boolean,
+		) => Promise<ActionResult<() => void>>;
+	}>;
 	readonly wsPush?: (topic: string, envelope: unknown) => void;
 }
 
@@ -216,6 +212,25 @@ async function askedBy(db: WriteExecutor, threadId: string, senderId: string): P
 	}
 	return askers;
 }
+
+function parseJson(raw: string): unknown {
+	try {
+		return JSON.parse(raw);
+	} catch {
+		return null;
+	}
+}
+
+function isUnavailableMessage(row: MessageRow): boolean {
+	return (
+		row.deletedAt !== null || row.redactedAt !== null || isRedactedPayload(parseJson(row.payload))
+	);
+}
+
+const MESSAGE_CHANGED_PROBLEM: Problem = {
+	code: "message_changed",
+	message: "The message changed before this write.",
+};
 
 function messageFields(row: Omit<MessageRow, "payload">) {
 	return {
@@ -671,11 +686,35 @@ type ReadMessageInput =
 	| { readonly threadId: string; readonly messageId: string; readonly clientKey?: never }
 	| { readonly threadId: string; readonly clientKey: string; readonly messageId?: never };
 
+function resolutionSummary(row: MessageRow): string | undefined {
+	const payload = parseJson(row.payload);
+	if (!payload || typeof payload !== "object") return;
+	if (row.type === "answer") {
+		if ("option" in payload && typeof payload.option === "string")
+			return `Answered: ${payload.option}`;
+		if ("text" in payload && typeof payload.text === "string") return `Answered: ${payload.text}`;
+	}
+	if (row.type === "verdict" && "decision" in payload) {
+		if (payload.decision === "approve") return "Approved";
+		if (payload.decision === "reject") {
+			if ("note" in payload && typeof payload.note === "string" && payload.note.trim()) {
+				return `Rejected: ${payload.note}`;
+			}
+			return "Rejected";
+		}
+	}
+}
+
 export async function readMessage(
 	ctx: ActionContext,
 	input: ReadMessageInput,
 	deps: ThreadReadDeps,
-): Promise<ActionResult<{ message: ReturnType<typeof displayMessage> | null }>> {
+): Promise<
+	ActionResult<{
+		message: ReturnType<typeof displayMessage> | null;
+		resolution?: { authorName: string; summary: string };
+	}>
+> {
 	const hasMessageId = input.messageId !== undefined;
 	const hasClientKey = input.clientKey !== undefined;
 	const messageId = typeof input.messageId === "string" ? input.messageId : "";
@@ -704,8 +743,25 @@ export async function readMessage(
 		return hasClientKey ? { ok: true, data: { message: null } } : readNotFound;
 	}
 	if (row.deletedAt !== null) return readNotFound;
-	const users = await authorUsers(ctx, [row], deps);
-	return { ok: true, data: { message: displayMessage(row, ctx, users, false) } };
+	const resolutionType =
+		row.type === "questionnaire" ? "answer" : row.type === "review" ? "verdict" : null;
+	const reply =
+		resolutionType &&
+		row.resolvedAt !== null &&
+		row.redactedAt === null &&
+		!isRedactedPayload(parseJson(row.payload))
+			? await store.findResolution(ctx.db, row, resolutionType)
+			: undefined;
+	const summary = reply && resolutionSummary(reply);
+	const users = await authorUsers(ctx, reply && summary ? [row, reply] : [row], deps);
+	const resolution =
+		reply && summary
+			? { authorName: authorNameFor(reply.senderId, users, ctx.actor), summary }
+			: undefined;
+	return {
+		ok: true,
+		data: { message: displayMessage(row, ctx, users, false), ...(resolution && { resolution }) },
+	};
 }
 
 /** Join the run in the task transaction and publish the change after it commits. */
@@ -759,6 +815,11 @@ export async function addRunToThread(
 }
 
 class VerdictRaceConflict extends Error {}
+class MessageWriteConflict extends Error {
+	constructor(readonly problems: readonly Problem[]) {
+		super(problems[0]?.message);
+	}
+}
 class HuddleAlreadyLive extends Error {}
 class ThreadAccessRevoked extends Error {}
 /** A refusal found inside a transaction, after a re-read under lock. */
@@ -1197,8 +1258,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		// @lore: session callers (agents) without a taskId are refused — every review must live on a task
 		let reviewTaskId: string | null = null;
 		if (body.type === "review") {
-			reviewTaskId =
-				ctx.caller?.taskId ?? (input.review as { taskId?: string } | undefined)?.taskId ?? null;
+			const rawTaskId =
+				ctx.caller?.taskId || (input.review as { taskId?: string } | undefined)?.taskId;
+			reviewTaskId = rawTaskId && rawTaskId.trim() !== "" ? rawTaskId : null;
 			if (ctx.caller !== undefined && reviewTaskId === null) {
 				return {
 					ok: false,
@@ -1322,62 +1384,98 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			}
 		}
 
-		// -- 3. idempotency (create only) ------------------------------------
-		if (input.messageId === undefined && input.clientKey !== undefined && threadRow) {
-			const existing = await store.findMessage(ctx.db, {
-				threadId: threadRow.id,
+		// Only compare client-supplied fields when replaying a stored send.
+		async function findReplay(exec: HyperIdleDb, id: string) {
+			if (input.messageId !== undefined || input.clientKey === undefined) return;
+			const existing = await store.findMessage(exec, {
+				threadId: id,
 				senderId: ctx.actor,
 				clientKey: input.clientKey,
 			});
-			if (existing) {
-				const candidatePayload = messageBodyOf(input);
-				// The stored payload for a `review` carries the resolved taskId —
-				// the candidate must carry the same so a retry matches its own prior write.
-				if (candidatePayload.type === "review" && reviewTaskId !== null) {
-					candidatePayload.payload = {
-						...candidatePayload.payload,
-						taskId: reviewTaskId,
+			if (!existing) return;
+			const candidate = messageBodyOf(input);
+			if (candidate.type === "review" && reviewTaskId !== null) {
+				candidate.payload = { ...candidate.payload, taskId: reviewTaskId };
+			}
+			const parsed = parseJson(existing.payload);
+			const stored =
+				parsed && typeof parsed === "object" && !Array.isArray(parsed)
+					? { ...(parsed as Record<string, unknown>) }
+					: null;
+			const effect =
+				existing.type === "verdict" && stored
+					? verdictEffectSchema.safeParse(stored.verdictEffect).data
+					: undefined;
+			let samePayload = false;
+			if (existing.type === candidate.type && stored) {
+				if (candidate.type === "verdict" && !isRedactedPayload(stored)) {
+					delete stored.verdictEffect;
+					const normalized = {
+						decision: stored.decision,
+						resolvesMessageId: stored.resolvesMessageId,
+						...(stored.note !== undefined ? { note: stored.note } : {}),
 					};
-				}
-				const sameType = existing.type === candidatePayload.type;
-				// A plain retry omits the huddle stamp and mentions resolved from text.
-				let storedPayloadStr = existing.payload;
-				if (candidatePayload.type === "plain") {
-					const stored = JSON.parse(existing.payload) as Record<string, unknown>;
-					delete stored.huddle;
-					if (
-						input.refs === undefined &&
-						Array.isArray(stored.refs) &&
-						stored.refs.every((ref) => ref?.kind === "mention")
-					) {
-						delete stored.refs;
+					samePayload =
+						Object.keys(stored).length === Object.keys(normalized).length &&
+						JSON.stringify(normalized) === JSON.stringify(candidate.payload);
+				} else if (candidate.type !== "verdict") {
+					if (candidate.type === "plain") {
+						delete stored.huddle;
+						if (
+							input.refs === undefined &&
+							Array.isArray(stored.refs) &&
+							stored.refs.every((ref) => ref?.kind === "mention")
+						) {
+							delete stored.refs;
+						}
 					}
-					storedPayloadStr = JSON.stringify(stored);
+					samePayload = JSON.stringify(stored) === JSON.stringify(candidate.payload);
 				}
-				const samePayload = storedPayloadStr === JSON.stringify(candidatePayload.payload);
-				if (sameType && samePayload) {
-					const computedTitle = await computeComputedTitle(ctx, threadRow, deps);
-					return {
-						ok: true,
-						data: {
-							message: rowToMessage(existing),
-							thread: rowToThread(threadRow, computedTitle),
-						},
-					};
-				}
+			}
+			if (samePayload) {
 				return {
-					ok: false,
-					problems: [
-						{
-							code: "idempotency_conflict",
-							message: "clientKey already used with a different payload",
-						},
-					],
+					ok: true as const,
+					existing,
+					...(effect === undefined ? {} : { verdictEffect: effect }),
 				};
 			}
+			return {
+				ok: false as const,
+				problems: [
+					{
+						code: "idempotency_conflict",
+						message: "clientKey already used with a different payload",
+					},
+				],
+			};
+		}
+
+		async function formatReplay(
+			row: NonNullable<Awaited<ReturnType<typeof store.findThread>>>,
+			match: NonNullable<Awaited<ReturnType<typeof findReplay>>>,
+		): Promise<ActionResult<SendMessageOutput>> {
+			if (!match.ok) return match;
+			const computedTitle = await computeComputedTitle(ctx, row, deps);
+			return {
+				ok: true,
+				data: {
+					message: rowToMessage(match.existing),
+					...(match.verdictEffect === undefined ? {} : { verdictEffect: match.verdictEffect }),
+					thread: rowToThread(row, computedTitle),
+				},
+			};
+		}
+
+		if (threadRow) {
+			const prior = await findReplay(ctx.db, threadRow.id);
+			if (prior) return formatReplay(threadRow, prior);
 		}
 
 		// -- 4. server invariants ---------------------------------------------
+
+		const canEditMessage = (row: MessageRow) =>
+			body.type === "plain" &&
+			(row.type === "plain" || (row.type === "review" && row.resolvedAt === null));
 
 		if (input.messageId !== undefined) {
 			existingMessageRow = await store.findMessage(ctx.db, { id: input.messageId });
@@ -1395,14 +1493,16 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					problems: [{ code: "not_your_message", message: "Only the author can edit a message." }],
 				};
 			}
-			// An edited card keeps the task it was filed for.
-			const keptTaskId =
-				existingMessageRow.type === "review"
-					? (JSON.parse(existingMessageRow.payload) as { taskId?: unknown }).taskId
-					: undefined;
-			if (body.type === "review" && reviewTaskId === null && typeof keptTaskId === "string") {
-				reviewTaskId = keptTaskId;
-				body.payload = { ...body.payload, taskId: keptTaskId };
+			if (isUnavailableMessage(existingMessageRow)) {
+				return { ok: false, problems: [MESSAGE_CHANGED_PROBLEM] };
+			}
+			if (!canEditMessage(existingMessageRow)) {
+				return {
+					ok: false,
+					problems: [
+						{ code: "message_immutable", message: "This submitted message cannot be edited." },
+					],
+				};
 			}
 		}
 
@@ -1489,23 +1589,34 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					],
 				};
 			}
+			if (isUnavailableMessage(resolvesMessageRow)) {
+				return { ok: false, problems: [MESSAGE_CHANGED_PROBLEM] };
+			}
 			const resolveProblems = resolvesMessageInvariants(input, {
 				type: resolvesMessageRow.type,
-				payload: JSON.parse(resolvesMessageRow.payload),
+				payload: parseJson(resolvesMessageRow.payload),
 			});
 			if (resolveProblems.length > 0) return { ok: false, problems: resolveProblems };
 		}
 
-		const reviewTask =
-			input.verdict && resolvesMessageRow?.type === "review"
-				? (JSON.parse(resolvesMessageRow.payload) as { taskId?: unknown }).taskId
-				: undefined;
-		let agentResumes = false;
+		const linkedTask = (row: MessageRow | undefined) => {
+			if (row?.type !== "review" || isUnavailableMessage(row)) return null;
+			const parsed = parseJson(row.payload) as { taskId?: unknown } | null;
+			return typeof parsed?.taskId === "string" && parsed.taskId.trim() !== ""
+				? parsed.taskId
+				: null;
+		};
+		const withdrawal = existingMessageRow?.type === "review" && body.type === "plain";
+		const taskId = input.verdict
+			? linkedTask(resolvesMessageRow)
+			: withdrawal
+				? linkedTask(existingMessageRow)
+				: body.type === "review" && !existingMessageRow
+					? reviewTaskId
+					: null;
 		const decision = input.verdict?.decision;
-		const settleReview =
-			typeof reviewTask === "string" &&
-			resolvesMessageRow &&
-			(decision === "approve" || decision === "reject");
+		let verdictEffect: SendMessageOutput["verdictEffect"];
+		let agentResumes = false;
 
 		// -- 5. inside one transaction -----------------------------------------
 		mentionedIds = [];
@@ -1514,7 +1625,9 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		resolvedAtAfter = resolvedAtBefore;
 
 		try {
-			await ctx.db.transaction(async (tx) => {
+			const prior = await ctx.db.transaction(async (tx) => {
+				// Task edits and run assignment take the task lock before the thread lock.
+				const staged = taskId === null ? undefined : await deps.stageReview(tx, ctx, taskId);
 				if (creatingThread) {
 					const values: NewThread = {
 						id: newThreadId as string,
@@ -1575,7 +1688,11 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 							directKey: creatingThread.directKey as string,
 						});
 						if (winnerRow) {
+							if (winnerRow.deletedAt !== null) throw new ThreadAccessRevoked();
+							threadRow = winnerRow;
 							effectiveThreadId = winnerRow.id;
+							resolvedAtBefore = winnerRow.resolvedAt;
+							resolvedAtAfter = resolvedAtBefore;
 							finalMembers = parseParticipants(winnerRow.participants);
 						} else {
 							finalMembers = creatingThread.members;
@@ -1589,6 +1706,8 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					});
 					if (!lockedRow || lockedRow.deletedAt !== null) throw new ThreadAccessRevoked();
 					threadRow = lockedRow;
+					resolvedAtBefore = lockedRow.resolvedAt;
+					resolvedAtAfter = resolvedAtBefore;
 					finalMembers = parseParticipants(lockedRow.participants);
 					// Under the thread's lock, so two people pressing Huddle at once start one.
 					if (
@@ -1607,6 +1726,59 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					(await canReadDocumentHost(deps, tx, ctx.actor, hostKind, hostId));
 				const access = { hostKind, members: finalMembers, documentReadable };
 				if (threadRow && !canPostToThread(ctx.actor, access)) throw new ThreadAccessRevoked();
+				const writeCtx = { ...ctx, db: tx as HyperIdleDb };
+				if (threadRow) {
+					const prior = await findReplay(writeCtx.db, threadRow.id);
+					if (prior) return { prior, threadRow };
+				}
+				const recheck = async (snapshot: MessageRow) => {
+					const row = await store.findMessage(writeCtx.db, { id: snapshot.id }, true);
+					if (
+						!row ||
+						row.threadId !== effectiveThreadId ||
+						row.senderId !== snapshot.senderId ||
+						row.type !== snapshot.type ||
+						isUnavailableMessage(row) ||
+						linkedTask(row) !== linkedTask(snapshot)
+					) {
+						throw new MessageWriteConflict([MESSAGE_CHANGED_PROBLEM]);
+					}
+					return row;
+				};
+				if (existingMessageRow) {
+					existingMessageRow = await recheck(existingMessageRow);
+					if (!canEditMessage(existingMessageRow)) {
+						throw new MessageWriteConflict([
+							{ code: "message_immutable", message: "This submitted message cannot be edited." },
+						]);
+					}
+				}
+				if (resolvesMessageRow) {
+					resolvesMessageRow = await recheck(resolvesMessageRow);
+					if (resolvesMessageRow.resolvedAt !== null) throw new VerdictRaceConflict();
+					const problems = resolvesMessageInvariants(input, {
+						type: resolvesMessageRow.type,
+						payload: parseJson(resolvesMessageRow.payload),
+					});
+					if (problems.length) throw new MessageWriteConflict(problems);
+					if (decision) {
+						const sender = await deps.users.getUserById(tx, ctx.actor);
+						if (sender?.kind !== "human") {
+							throw new MessageWriteConflict([
+								{ code: "verdict_not_human", message: "Only a human may give a verdict." },
+							]);
+						}
+						verdictEffect = !staged
+							? "standalone"
+							: staged.currentId === resolvesMessageRow.id
+								? "current"
+								: "historical";
+						body.payload = { ...body.payload, verdictEffect };
+					}
+				}
+				const links = await reviewLinkProblems(writeCtx, input, effectiveThreadId);
+				if (links.length) throw new MessageWriteConflict(links);
+
 				if (
 					!finalMembers.includes(ctx.actor) &&
 					ctx.actor !== SYSTEM_ACTOR_ID &&
@@ -1739,10 +1911,12 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						now,
 					);
 					if (updated.length === 0) throw new VerdictRaceConflict();
-					const isReject = body.type === "verdict" && input.verdict?.decision === "reject";
-					const resolved =
-						!isReject && (await activeAsks(tx as HyperIdleDb, [effectiveThreadId])).length === 0;
-					resolvedAtAfter = resolved ? now : null;
+					if (verdictEffect !== "historical") {
+						const resolved =
+							decision !== "reject" &&
+							(await activeAsks(tx as HyperIdleDb, [effectiveThreadId])).length === 0;
+						resolvedAtAfter = resolved ? now : null;
+					}
 				} else {
 					resolvedAtAfter = null;
 				}
@@ -1812,7 +1986,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					});
 				}
 				// Huddle messages never wake agents — they are not work requests.
-				if (finalMembers.length > 0 && body.type !== "huddle") {
+				if (finalMembers.length > 0 && body.type !== "huddle" && verdictEffect !== "historical") {
 					const identityRows = await deps.users.listByIds(tx, finalMembers);
 					const isAgent = (id: string) => identityRows.some((u) => u.id === id && u.kind === "ai");
 					woken = agentsToWake({
@@ -1823,7 +1997,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						isAgent,
 					});
 				}
-				asker = resolvesMessageRow?.senderId ?? null;
+				asker = verdictEffect === "historical" ? null : (resolvesMessageRow?.senderId ?? null);
 				if (threadRow?.hostKind === "document") {
 					const hostId = threadRow.hostId;
 					const checks = await Promise.all(
@@ -1847,13 +2021,12 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 							changeId: messageChangeId,
 						},
 						now,
-						settleReview ? reviewTask : undefined,
+						verdictEffect === "current" ? (taskId ?? undefined) : undefined,
 					);
 					agentResumes = nudge !== false;
 					if (nudge) nudges.push(nudge);
 				}
 				for (const agentId of woken) {
-					// A stale review still follows the normal message wake rule.
 					if (agentId === asker && agentResumes) continue;
 					const nudge = await deps.stageMessage(
 						tx,
@@ -1868,8 +2041,24 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					);
 					if (nudge) nudges.push(nudge);
 				}
+				if (staged) {
+					const applied =
+						decision && verdictEffect === "current" && resolvesMessageRow
+							? await staged.apply(resolvesMessageRow.id, decision, agentResumes)
+							: withdrawal && staged.currentId === messageId
+								? await staged.apply(messageId, "withdraw", false)
+								: body.type === "review" && !existingMessageRow
+									? await staged.apply(messageId, "submit", false)
+									: undefined;
+					if (applied) {
+						if (!applied.ok) throw new MessageWriteConflict(applied.problems);
+						nudges.push(applied.data);
+					}
+				}
 			});
+			if (prior) return formatReplay(prior.threadRow, prior.prior);
 		} catch (e) {
+			if (e instanceof MessageWriteConflict) return { ok: false, problems: e.problems };
 			if (e instanceof ThreadAccessRevoked) {
 				return { ok: false, problems: [threadNotFound(effectiveThreadId)] };
 			}
@@ -1903,33 +2092,6 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		emitObjectEvents(ctx.eventBus, pushRows, woke);
 		for (const nudge of nudges) nudge();
 
-		// A new card (or a message turned into one) is what its task waits on; editing a card leaves that as it is.
-		if (
-			body.type === "review" &&
-			reviewTaskId !== null &&
-			existingMessageRow?.type !== "review" &&
-			existingMessageRow?.resolvedAt == null
-		) {
-			await deps.moveTaskToReview(reviewTaskId, messageId, ctx);
-		}
-		if (existingMessageRow?.type === "review" && body.type !== "review") {
-			const withdrawnTaskId = (JSON.parse(existingMessageRow.payload) as { taskId?: unknown })
-				.taskId;
-			if (typeof withdrawnTaskId === "string") {
-				await deps.withdrawReview(withdrawnTaskId, existingMessageRow.id, ctx);
-			}
-		}
-
-		if (settleReview && resolvesMessageRow) {
-			await deps.settleTaskAfterVerdict(
-				reviewTask,
-				decision,
-				agentResumes,
-				ctx,
-				resolvesMessageRow.id,
-			);
-		}
-
 		pushChanges(deps, pushRows);
 
 		const finalThreadRow = await store.findThread(ctx.db, { id: effectiveThreadId });
@@ -1949,6 +2111,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			ok: true,
 			data: {
 				message: rowToMessage(finalMessageRow),
+				...(verdictEffect === undefined ? {} : { verdictEffect }),
 				thread: rowToThread(finalThreadRow, computedTitle),
 			},
 		};
@@ -2004,6 +2167,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				ok: false,
 				problems: [{ code: "not_found", message: `Message ${input.id} not found in this thread` }],
 			};
+		if (isUnavailableMessage(row)) return { ok: false, problems: [MESSAGE_CHANGED_PROBLEM] };
 		const patch: Partial<NewMessage> = {};
 		const after: Record<string, unknown> = { messageId: row.id };
 		if (input.change !== undefined) {
@@ -2032,6 +2196,17 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			after.change = settled;
 		}
 		if (input.resolved !== undefined) {
+			if (row.type !== "plain")
+				return {
+					ok: false,
+					problems: [
+						{
+							code: "message_immutable",
+							message: "Only a comment can be resolved or reopened.",
+							path: "message.resolved",
+						},
+					],
+				};
 			patch.resolvedAt = input.resolved ? ctx.now : null;
 			after.resolvedAt = patch.resolvedAt;
 		}
@@ -2320,8 +2495,9 @@ async function reviewLinkProblems(
 ): Promise<Problem[]> {
 	const reviewIn = async (id: string) => {
 		const row = await store.findMessage(ctx.db, { id });
-		if (row?.type !== "review" || row.threadId !== threadId) return undefined;
-		const parsed = reviewPayloadSchema.safeParse(JSON.parse(row.payload));
+		if (row?.type !== "review" || row.threadId !== threadId || isUnavailableMessage(row))
+			return undefined;
+		const parsed = reviewPayloadSchema.safeParse(parseJson(row.payload));
 		return parsed.success ? parsed.data : undefined;
 	};
 	const anchored = input.anchor?.review;
@@ -2374,7 +2550,14 @@ function messageBodyOf(input: SendMessageInput): {
 			payload: input.questionnaire as unknown as Record<string, unknown>,
 		};
 	if (input.verdict !== undefined)
-		return { type: "verdict", payload: input.verdict as unknown as Record<string, unknown> };
+		return {
+			type: "verdict",
+			payload: {
+				decision: input.verdict.decision,
+				resolvesMessageId: input.verdict.resolvesMessageId,
+				...(input.verdict.note !== undefined ? { note: input.verdict.note } : {}),
+			},
+		};
 	if (input.huddle !== undefined) return { type: "huddle", payload: {} };
 	return { type: "answer", payload: input.answer as unknown as Record<string, unknown> };
 }

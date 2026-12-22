@@ -67,3 +67,18 @@ jobs:
           else
             npm run test:integration:service
           fi
+
+  native:
+    name: Native macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: applications/native
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: rustup default stable
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo build --release --locked

@@ -2,7 +2,7 @@ import type { HyperIdleDb } from "@hyperidle/db";
 import { SendMessageInputSchema } from "@hyperidle/domain-model";
 import { type HyperIdleEnv, validateBody } from "@hyperidle/domain-model/http";
 import type { EventBus } from "@hyperidle/event-bus";
-import { readMessage, readThreadWindow } from "@hyperidle/thread";
+import { listRequests, readMessage, readThreadWindow } from "@hyperidle/thread";
 import { type Context, Hono } from "hono";
 import z from "zod";
 import type { ActionContext } from "../actions/action.js";
@@ -10,6 +10,10 @@ import { NOBODY } from "../middleware/auth.js";
 
 const id = z.string().min(1);
 const cursor = z.strictObject({ createdAt: z.iso.datetime(), id });
+const requestsInput = z.strictObject({
+	limit: z.number().int().min(1).max(50).default(20),
+	before: z.strictObject({ createdAt: z.iso.datetime({ offset: true }), messageId: id }).optional(),
+});
 const windowInput = z
 	.strictObject({
 		id,
@@ -56,6 +60,9 @@ export function createThreadReadRoutes(
 			);
 		}
 		await next();
+	});
+	router.post("/list_requests", validateBody(requestsInput), async (c) => {
+		return c.json(await listRequests(context(c), c.req.valid("json"), deps));
 	});
 	router.post("/read_thread_window", validateBody(windowInput), async (c) => {
 		const result = await readThreadWindow(context(c), c.req.valid("json"), deps);

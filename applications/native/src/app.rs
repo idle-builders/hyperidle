@@ -32,6 +32,7 @@ impl Session {
 pub type Status = Result<Session, &'static str>;
 pub enum Command {
     Visible(bool),
+    You(Session, crate::you::Request, crate::you::Reply),
     Bind((Session, String, String)),
     Read(Session, Query, Reply),
     Task(Session, String, task::Request, task::Reply),
@@ -118,6 +119,26 @@ pub fn run(
                         }
                     },
                 );
+            }
+            Ok(Command::You(session, request, reply)) => {
+                use crate::you::Output;
+                let verified = || {
+                    !session.user.is_empty()
+                        && status.as_ref() == Ok(&session)
+                        && health(&client, &profile).as_ref() == Ok(&session)
+                };
+                let result = if verified() {
+                    let result = request.run(&profile, &session, &client, verified);
+                    if verified() {
+                        result
+                    } else {
+                        Ok(Output::Authentication)
+                    }
+                } else {
+                    Ok(Output::Authentication)
+                };
+                let _ = reply.send(result);
+                wake();
             }
             Ok(Command::Read(session, query, reply)) => {
                 let result = if !session.user.is_empty()

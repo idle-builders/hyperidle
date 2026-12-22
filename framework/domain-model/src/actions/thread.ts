@@ -131,6 +131,8 @@ export type QuestionnairePayload = z.infer<typeof questionnairePayloadSchema>;
 
 // ── verdict ──────────────────────────────────────────────────────────────
 
+export const verdictEffectSchema = z.enum(["current", "historical", "standalone"]);
+
 // Resolves a review. A reject must say why in `note` — a pure invariant below.
 export const verdictPayloadSchema = z.object({
 	decision: z.enum(VERDICT_DECISIONS),
@@ -138,6 +140,11 @@ export const verdictPayloadSchema = z.object({
 	note: z.string().max(2048).optional(),
 });
 export type VerdictPayload = z.infer<typeof verdictPayloadSchema>;
+
+/** Read-side only — carries server-stamped `verdictEffect` for replay and detail reads. */
+const verdictReadPayloadSchema = verdictPayloadSchema.extend({
+	verdictEffect: verdictEffectSchema.optional(),
+});
 
 // ── answer ───────────────────────────────────────────────────────────────
 
@@ -184,7 +191,7 @@ export function parseMessagePayload(
 		case "questionnaire":
 			return z.union([questionnairePayloadSchema, redactedPayloadSchema]).parse(payload);
 		case "verdict":
-			return z.union([verdictPayloadSchema, redactedPayloadSchema]).parse(payload);
+			return z.union([verdictReadPayloadSchema, redactedPayloadSchema]).parse(payload);
 		case "answer":
 			return z.union([answerPayloadSchema, redactedPayloadSchema]).parse(payload);
 		case "huddle":
@@ -325,6 +332,7 @@ export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
 export const SendMessageOutputSchema = z.object({
 	message: MessageSchema,
 	thread: ThreadSchema,
+	verdictEffect: verdictEffectSchema.optional(),
 });
 export type SendMessageOutput = z.infer<typeof SendMessageOutputSchema>;
 
@@ -339,7 +347,7 @@ export const sendMessage: ActionDeclaration<SendMessageInput, SendMessageOutput>
 		'A text message can be a whole app: say `format: "html"` and write one whole HTML page as ' +
 		"the text, with its own styles and scripts and every image inside it (it runs sealed off " +
 		"from the network). It shows as a card that opens the app beside the conversation. " +
-		"Give a message id to replace what you already sent.",
+		"Give a message id to edit text or withdraw an open review by replacing it with text.",
 	input: SendMessageInputSchema,
 	output: SendMessageOutputSchema,
 };

@@ -497,7 +497,21 @@ describe("send_message — answering a question, approving or rejecting a review
 	/** An agent asks in a task thread from its session; the founder is the other member. */
 	async function seedAsk(db: HyperIdleDb, suffix: string) {
 		const stageMessage = vi.fn(async () => undefined);
-		const actions = createThreadActions(threadDeps({ stageMessage }));
+		let currentId: string | null = null;
+		const actions = createThreadActions(
+			threadDeps({
+				stageMessage,
+				stageReview: async () => ({
+					currentId,
+					apply: async (id, action) => ({
+						ok: true as const,
+						data: () => {
+							currentId = action === "submit" ? id : null;
+						},
+					}),
+				}),
+			}),
+		);
 		const eventBus = new EventBus();
 		const teamId = `sm-ans-${suffix}`;
 		const agentId = `sm-agent-ans-${suffix}`;
@@ -540,6 +554,222 @@ describe("send_message — answering a question, approving or rejecting a review
 		question: "Monthly or yearly?",
 		options: ["Monthly", "Yearly"],
 	};
+
+	test("replaying a task review verdict returns its recorded effect", async ({ db }) => {
+		const { ask, reply, stageMessage } = await seedAsk(db, "effect");
+		const reviewId = await ask({ review: { title: "Ship it?", reasoning: ["tests pass"] } });
+		const input = {
+			clientKey: "decision",
+			verdict: { resolvesMessageId: reviewId, decision: "approve" },
+		};
+		const first = await reply(input);
+		expect(first.status).toBe(200);
+		expect(first.body.data).toMatchObject({ verdictEffect: "current" });
+		expect((await reply(input)).body.data).toEqual(first.body.data);
+		const changed = await reply({
+			...input,
+			verdict: { ...input.verdict, note: "Different body" },
+		});
+		expect(changed.body.problems?.[0]?.code).toBe("idempotency_conflict");
+		expect(stageMessage).toHaveBeenCalledOnce();
+	});
+
+	test("a historical reply keeps the newer round open and stages no wake", async ({ db }) => {
+		const { ask, reply, resolvedAt, stageMessage } = await seedAsk(db, "historical");
+		const older = await ask({ review: { title: "First", reasoning: ["Draft"] } });
+		const newer = await ask({
+			review: { title: "Second", reasoning: ["Revised"], previousReviewId: older },
+		});
+		stageMessage.mockClear();
+		const result = await reply({ verdict: { decision: "approve", resolvesMessageId: older } });
+		expect(result.body.data).toMatchObject({ verdictEffect: "historical" });
+		expect(await resolvedAt(older)).not.toBeNull();
+		expect(await resolvedAt(newer)).toBeNull();
+		expect(stageMessage).not.toHaveBeenCalled();
+	});
+
+	test("submitted asks are immutable and only open reviews can be withdrawn", async ({ db }) => {
+		const { ask, reply } = await seedAsk(db, "immutable");
+		const plain = await ask({ text: "Note" });
+		const question = await ask({ questionnaire: billing });
+		const review = await ask({ review: { title: "First", reasoning: ["Draft"] } });
+		await expect(ask({ messageId: question, text: "Replace question" })).rejects.toThrow(
+			"message_immutable",
+		);
+		await expect(
+			ask({ messageId: review, review: { title: "Edited", reasoning: ["Changed"] } }),
+		).rejects.toThrow("message_immutable");
+		await expect(
+			ask({ messageId: plain, review: { title: "Hijack", reasoning: ["No"] } }),
+		).rejects.toThrow("message_immutable");
+		expect(await ask({ messageId: review, text: "Withdrawn" })).toBe(review);
+		expect(
+			(await reply({ verdict: { decision: "approve", resolvesMessageId: review } })).status,
+		).toBe(422);
+
+		const submitted = await ask({ review: { title: "Second", reasoning: ["Revised"] } });
+		const decided = await reply({ verdict: { decision: "approve", resolvesMessageId: submitted } });
+		expect(decided.status).toBe(200);
+		await expect(ask({ messageId: submitted, text: "Withdrawn" })).rejects.toThrow(
+			"message_immutable",
+		);
+		const verdictId = (decided.body.data as { message: { id: string } }).message.id;
+		expect(
+			(await reply({ messageId: verdictId, text: "Rewrite verdict" })).body.problems?.[0]?.code,
+		).toBe("message_immutable");
+	});
+
+	test("payload-only redaction, reopen guard, standalone/concurrent retries, foreign thread, and task refusal", async ({
+		db,
+	}) => {
+		const { ask, reply, resolvedAt, stageMessage } = await seedAsk(db, "hardening");
+		const reviewId = await ask({ review: { title: "Ship?", reasoning: ["ok"] } });
+		const body = {
+			clientKey: "same-verdict-key",
+			verdict: { decision: "approve", resolvesMessageId: reviewId },
+		};
+		const [a, b] = await Promise.all([reply(body), reply(body)]);
+		expect([a.status, b.status]).toEqual([200, 200]);
+		expect(a.body.data).toMatchObject({ verdictEffect: "current" });
+		expect(b.body.data).toEqual(a.body.data);
+		expect(stageMessage).toHaveBeenCalledOnce();
+
+		const review2 = await ask({ review: { title: "Round 2", reasoning: ["ok"] } });
+		const [c1, c2] = await Promise.all([
+			reply({
+				clientKey: "conflict-key",
+				verdict: { decision: "approve", resolvesMessageId: review2 },
+			}),
+			reply({
+				clientKey: "conflict-key",
+				verdict: { decision: "reject", resolvesMessageId: review2, note: "Wait" },
+			}),
+		]);
+		expect([c1.status, c2.status].sort()).toEqual([200, 422]);
+		expect((c1.status === 422 ? c1 : c2).body.problems?.[0]?.code).toBe("idempotency_conflict");
+
+		const eventBus = new EventBus();
+		const apply = vi.fn(async (_id: string, action: string) =>
+			action === "submit"
+				? { ok: true as const, data: () => undefined }
+				: { ok: false as const, problems: [{ code: "dependency_blocked", message: "Blocked." }] },
+		);
+		let currentId: string | null = null;
+		const actions = createThreadActions(
+			threadDeps({
+				stageReview: async () => ({
+					currentId,
+					apply: async (id, action) => {
+						const res = await apply(id, action);
+						if (res.ok && action === "submit") currentId = id;
+						return res;
+					},
+				}),
+			}),
+		);
+		await seedTeam(db, "sm-red");
+		await seedAgent(db, "sm-red-agent", "sm-red");
+		await seedHuman(db, "sm-red-other", "sm-red");
+		const threadA = await seedTaskWithThread(db, "sm-red-task", "sm-red");
+		const threadB = await seedTaskWithThread(db, "sm-red-other-t", "sm-red");
+		for (const id of [threadA, threadB]) {
+			await db
+				.update(threads)
+				.set({ participants: JSON.stringify(["sm-red-agent", FOUNDER_ID, "sm-red-other"]) })
+				.where(eq(threads.id, id));
+		}
+		const send = (threadId: string, payload: Record<string, unknown>, actor = FOUNDER_ID) =>
+			call<{ message: { id: string }; verdictEffect?: string }>(
+				actions,
+				db,
+				eventBus,
+				"send_message",
+				{ threadId, ...payload },
+				actor,
+			);
+		// Standalone review with named reviewer: another human remains eligible; forged/reordered replay matches.
+		const stRev = (
+			await send(
+				threadA,
+				{ review: { title: "Check", reasoning: ["x"], reviewer: "sm-red-other" } },
+				"sm-red-agent",
+			)
+		).body.data?.message.id as string;
+		const stDec = await send(threadA, {
+			clientKey: "standalone-k1",
+			verdict: { resolvesMessageId: stRev, decision: "approve" },
+		});
+		expect(stDec.body.data?.verdictEffect).toBe("standalone");
+		expect(
+			(
+				await send(threadA, {
+					clientKey: "standalone-k1",
+					verdict: { decision: "approve", resolvesMessageId: stRev, verdictEffect: "current" },
+				})
+			).body.data,
+		).toEqual(stDec.body.data);
+		expect(
+			(
+				await call(actions, db, eventBus, "adjust_thread", {
+					id: threadA,
+					message: { id: stRev, resolved: false },
+				})
+			).body.problems?.[0]?.code,
+		).toBe("message_immutable");
+
+		// Payload-only redaction (redactedAt null) denies verdict, free-text answer, and withdrawal.
+		const redRev = (
+			await send(threadA, { review: { title: "S", reasoning: ["y"] } }, "sm-red-agent")
+		).body.data?.message.id as string;
+		const redQ = (await send(threadA, { questionnaire: billing }, "sm-red-agent")).body.data
+			?.message.id as string;
+		const redacted = JSON.stringify({
+			redacted: true,
+			redactedBy: FOUNDER_ID,
+			redactedAt: "2026-01-01",
+			reason: "pii",
+		});
+		for (const id of [redRev, redQ]) {
+			await db.update(messages).set({ payload: redacted }).where(eq(messages.id, id));
+		}
+		expect(
+			(await send(threadA, { verdict: { decision: "approve", resolvesMessageId: redRev } })).body
+				.problems?.[0]?.code,
+		).toBe("message_changed");
+		expect(
+			(await send(threadA, { answer: { resolvesMessageId: redQ, text: "Free" } })).body
+				.problems?.[0]?.code,
+		).toBe("message_changed");
+		expect(
+			(await send(threadA, { messageId: redRev, text: "Withdraw" }, "sm-red-agent")).body
+				.problems?.[0]?.code,
+		).toBe("message_changed");
+
+		// Cross-thread verdict/withdrawal never call stageReview.apply; task refusal returns 422 and rolls back.
+		const taskRev = (
+			await send(
+				threadA,
+				{ review: { title: "Blocked", reasoning: ["x"], taskId: "sm-red-task" } },
+				"sm-red-agent",
+			)
+		).body.data?.message.id as string;
+		apply.mockClear();
+		expect(
+			(await send(threadB, { verdict: { decision: "approve", resolvesMessageId: taskRev } })).body
+				.problems?.[0]?.code,
+		).toBe("verdict_foreign_review");
+		expect(
+			(await send(threadB, { messageId: taskRev, text: "Withdraw" }, "sm-red-agent")).body
+				.problems?.[0]?.code,
+		).toBe("not_found");
+		expect(apply).not.toHaveBeenCalled();
+		const blocked = await send(threadA, {
+			verdict: { decision: "reject", resolvesMessageId: taskRev, note: "Fix" },
+		});
+		expect(blocked.status).toBe(422);
+		expect(blocked.body.problems?.[0]?.code).toBe("dependency_blocked");
+		expect(await resolvedAt(taskRev)).toBeNull();
+	});
 
 	test("a failed answer wake leaves the question open for retry", async ({ db }) => {
 		const { ask, reply, resolvedAt, stageMessage } = await seedAsk(db, "retry");
@@ -1758,7 +1988,13 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 	let agentReadable = false;
 	const wsPush = vi.fn();
 	const stageMessage = vi.fn(async () => undefined);
-	const settleTaskAfterVerdict = vi.fn(async () => undefined);
+	let currentId: string | null = null;
+	const apply = vi.fn(async (id: string, action: string, _agentResumes: boolean) => ({
+		ok: true as const,
+		data: () => {
+			currentId = action === "submit" ? id : null;
+		},
+	}));
 	const actions = createThreadActions(
 		threadDeps({
 			readableDocumentIds: async (_exec: unknown, actor: string, ids: readonly string[]) =>
@@ -1769,7 +2005,7 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 				),
 			wsPush,
 			stageMessage,
-			settleTaskAfterVerdict,
+			stageReview: async () => ({ currentId, apply }),
 		}),
 	);
 	const eventBus = new EventBus();
@@ -1823,13 +2059,7 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 			})
 		).body.ok,
 	).toBe(true);
-	expect(settleTaskAfterVerdict).toHaveBeenCalledWith(
-		"doc-task",
-		"approve",
-		false,
-		expect.anything(),
-		reviewId,
-	);
+	expect(apply).toHaveBeenCalledWith(reviewId, "approve", false);
 	expect(stageMessage).not.toHaveBeenCalled();
 	expect(
 		(await run("adjust_thread", { host: { ...host, id: "missing-doc" } })).body.problems?.[0]?.code,

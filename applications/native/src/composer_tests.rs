@@ -35,6 +35,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     let (commands, requests) = mpsc::channel();
     let mut state = State {
         tasks: Default::default(),
+        you: Default::default(),
         profile: profile.clone(),
         status: Ok(session),
         notice: None,

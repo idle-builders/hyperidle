@@ -31,6 +31,7 @@ import { createSessionActions, type SessionActionsDeps } from "@hyperidle/sessio
 import { createPlatformActions, markDetached, type PlatformActionsDeps } from "@hyperidle/settings";
 import {
 	addTaskTokens,
+	createReviewStage,
 	createTaskActions,
 	get as getTask,
 	list as listTasks,
@@ -237,9 +238,7 @@ export function buildThreadReadDeps(searchDocuments: SearchDocumentsRunFn) {
 function buildThreadActionsDeps(
 	bindings: { readonly wsPush?: (topic: string, envelope: unknown) => void },
 	searchDocuments: SearchDocumentsRunFn,
-	moveTaskToReview: ThreadActionsDeps["moveTaskToReview"],
-	withdrawReview: ThreadActionsDeps["withdrawReview"],
-	settleTaskAfterVerdict: SettleTaskAfterVerdict,
+	stageReview: ThreadActionsDeps["stageReview"],
 ): ThreadActionsDeps {
 	const stageAgentInbox = agentInbox(bindings.wsPush);
 	const reads = buildThreadReadDeps(searchDocuments);
@@ -262,9 +261,7 @@ function buildThreadActionsDeps(
 			}
 			return stageAgentInbox(exec, tell, now);
 		},
-		moveTaskToReview,
-		withdrawReview,
-		settleTaskAfterVerdict,
+		stageReview,
 		...(bindings.wsPush ? { wsPush: bindings.wsPush } : {}),
 	};
 }
@@ -327,80 +324,6 @@ function lazySearchDocuments(getDocumentActions: () => readonly Action[]): Searc
 			ctx,
 			input,
 		);
-}
-
-// @lore: resolved lazily — task actions are built after thread actions, yet a review card must move its task to review
-function lazyMoveTaskToReview(
-	getTaskActions: () => readonly Action[],
-): ThreadActionsDeps["moveTaskToReview"] {
-	return async (taskId, reviewId, ctx) => {
-		const editTask = runnerFor<EditTaskInput, TaskView>(getTaskActions(), "edit_task");
-		await editTask(
-			{ ...ctx, internal: true },
-			{ id: taskId, state: "review", reviewMessageId: reviewId },
-		);
-		// non-ok silently ignored: task may already be in a terminal state
-	};
-}
-
-/** A card its task waited on became a plain message: the task goes back to work. */
-function lazyWithdrawReview(
-	getTaskActions: () => readonly Action[],
-): ThreadActionsDeps["withdrawReview"] {
-	return async (taskId, reviewId, ctx) => {
-		const taskActions = getTaskActions();
-		const opened = await runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task")(
-			ctx,
-			{ id: taskId },
-		);
-		const task = opened.ok ? opened.data.task : undefined;
-		if (task?.state !== "review" || task.reviewMessageId !== reviewId) return;
-		await runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task")(
-			{ ...ctx, internal: true },
-			{ id: taskId, state: "in_progress" },
-		);
-	};
-}
-
-type SettleTaskAfterVerdict = ThreadActionsDeps["settleTaskAfterVerdict"];
-
-/**
- * A person's verdict on a task in review settles the task on its own, so nothing waits on an agent to move it.
- * Approve ticks the open review lines. A resumed agent carries the task on (it closes through its session ending);
- * with no agent coming back the task closes here once nothing else is open. Reject sends it back to work.
- */
-function lazySettleTaskAfterVerdict(
-	getTaskActions: () => readonly Action[],
-): SettleTaskAfterVerdict {
-	return async (taskId, decision, agentResumes, ctx, reviewId) => {
-		const taskActions = getTaskActions();
-		const openTask = runnerFor<{ readonly id: string }, TaskView>(taskActions, "open_task");
-		const editTask = runnerFor<EditTaskInput, TaskView>(taskActions, "edit_task");
-		const opened = await openTask(ctx, { id: taskId });
-		// non-ok or not in review: the task is gone or already moved on. Only a verdict on the card
-		// the task waits on moves it; any other is just a reply.
-		if (
-			!opened.ok ||
-			opened.data.task.state !== "review" ||
-			opened.data.task.reviewMessageId !== reviewId
-		)
-			return;
-		if (decision === "reject") {
-			await editTask({ ...ctx, internal: true }, { id: taskId, state: "in_progress" });
-			return;
-		}
-		const doneWhen = opened.data.task.doneWhen.map((l) =>
-			l.by === "review" && l.state === "open" ? { ...l, state: "met" as const } : l,
-		);
-		await editTask(
-			{ ...ctx, internal: true },
-			{
-				id: taskId,
-				doneWhen,
-				state: !agentResumes && doneWhen.every((l) => l.state === "met") ? "done" : "in_progress",
-			},
-		);
-	};
 }
 
 // document's openParent port — existence of a task/thread parent; task arm also reads teamId, thread arm does not.
@@ -626,25 +549,15 @@ export function buildCoreActions(bindings: {
 	readonly getRunnerConnectionCount?: (agentId: string, ownerId?: string | null) => number;
 }): readonly Action[] {
 	let documentActions: readonly Action[] = [];
-	let taskActionsForThread: readonly Action[] = [];
 	const searchDocuments = lazySearchDocuments(() => documentActions);
-	const moveTaskToReview = lazyMoveTaskToReview(() => taskActionsForThread);
-	const settleTaskAfterVerdict = lazySettleTaskAfterVerdict(() => taskActionsForThread);
 	const threadActions = createThreadActions(
-		buildThreadActionsDeps(
-			bindings,
-			searchDocuments,
-			moveTaskToReview,
-			lazyWithdrawReview(() => taskActionsForThread),
-			settleTaskAfterVerdict,
-		),
+		buildThreadActionsDeps(bindings, searchDocuments, (tx, ctx, id) => stageReview(tx, ctx, id)),
 	) as readonly Action[];
 	const adjustThread = runnerFor<AdjustThreadInput, ThreadView>(threadActions, "adjust_thread");
 	const openThread = runnerFor<OpenThreadInput, ThreadView>(threadActions, "open_thread");
-	const taskActions = createTaskActions(
-		buildTaskActionsDeps(bindings.wsPush, adjustThread, openThread, searchDocuments),
-	) as readonly Action[];
-	taskActionsForThread = taskActions;
+	const taskDeps = buildTaskActionsDeps(bindings.wsPush, adjustThread, openThread, searchDocuments);
+	const stageReview = createReviewStage(taskDeps);
+	const taskActions = createTaskActions(taskDeps) as readonly Action[];
 	documentActions = createDocumentActions(
 		buildDocumentActionsDeps(taskActions, threadActions, bindings.wsPush),
 	) as readonly Action[];

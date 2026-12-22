@@ -183,6 +183,7 @@ export function listThreads(exec: WriteExecutor, f: ThreadFilter): Promise<Threa
 export async function findMessage(
 	exec: HyperIdleDb,
 	q: MessageFilter,
+	forUpdate = false,
 ): Promise<Message | undefined> {
 	const conds: SQL[] = [];
 	if (q.id !== undefined) conds.push(eq(messages.id, q.id));
@@ -193,7 +194,7 @@ export async function findMessage(
 	const w = buildWhere(conds);
 	let base = exec.select().from(messages).$dynamic();
 	if (w !== undefined) base = base.where(w);
-	const [row] = await base.limit(1);
+	const [row] = await (forUpdate ? base.for("update") : base).limit(1);
 	return row;
 }
 
@@ -250,6 +251,27 @@ const liveMessage = and(
 	isNull(messages.redactedAt),
 	sql`${searchPayload}->'redacted' is distinct from 'true'::jsonb`,
 );
+
+export async function findResolution(
+	db: HyperIdleDb,
+	request: Message,
+	type: "answer" | "verdict",
+) {
+	const [row] = await db
+		.select()
+		.from(messages)
+		.where(
+			and(
+				liveMessage,
+				eq(messages.threadId, request.threadId),
+				eq(messages.type, type),
+				sql`${searchPayload}->'resolvesMessageId' = to_jsonb(${request.id}::text)`,
+			),
+		)
+		.orderBy(asc(messages.createdAt), asc(messages.id))
+		.limit(1);
+	return row;
+}
 
 export type MessageCursor = Pick<Message, "createdAt" | "id">;
 

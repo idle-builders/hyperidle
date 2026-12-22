@@ -240,9 +240,10 @@ export function threadDeps(overrides: Partial<ThreadActionsDeps> = {}): ThreadAc
 		taskTitles: async () => new Map(),
 		stageMessage: vi.fn(async () => undefined),
 		// @lore: no-op here; cross-module task-state effect is tested in layers/core-api/src/__tests__/
-		moveTaskToReview: async () => undefined,
-		withdrawReview: async () => undefined,
-		settleTaskAfterVerdict: async () => undefined,
+		stageReview: async () => ({
+			currentId: null,
+			apply: async () => ({ ok: true, data: () => undefined }),
+		}),
 		...overrides,
 	};
 }

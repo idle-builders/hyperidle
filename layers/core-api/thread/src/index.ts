@@ -3,6 +3,7 @@
  * Typed functions only — must NOT re-export raw `threads`/`messages` pgTable objects (table ownership).
  */
 
+export { listRequests } from "./requests.js";
 export {
 	type AgentInboxTell,
 	addRunToThread,
