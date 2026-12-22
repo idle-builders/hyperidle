@@ -3,8 +3,8 @@
  * The agent_runner_keys table is owned by this service — read and write go through here.
  */
 
-import { agentRunnerKeys, type RunnerDb } from "@hyperidle/runner-db";
-import { and, eq } from "drizzle-orm";
+import { agentRunnerKeys, pendingSessionReports, type RunnerDb } from "@hyperidle/runner-db";
+import { and, eq, notExists } from "drizzle-orm";
 
 export interface AgentRunnerKeyRow {
 	readonly agentId: string;
@@ -42,10 +42,24 @@ export async function releaseAgentRunnerKey(
 	db: RunnerDb,
 	agentId: string,
 	agentKey: string,
-): Promise<void> {
-	await db
+): Promise<boolean> {
+	// A retired run still authenticates its own terminal report, including after restart.
+	const released = await db
 		.delete(agentRunnerKeys)
-		.where(and(eq(agentRunnerKeys.agentId, agentId), eq(agentRunnerKeys.agentKey, agentKey)));
+		.where(
+			and(
+				eq(agentRunnerKeys.agentId, agentId),
+				eq(agentRunnerKeys.agentKey, agentKey),
+				notExists(
+					db
+						.select({ id: pendingSessionReports.sequence })
+						.from(pendingSessionReports)
+						.where(eq(pendingSessionReports.agentId, agentId)),
+				),
+			),
+		)
+		.returning({ id: agentRunnerKeys.agentId });
+	return released.length > 0;
 }
 
 /** Load all keys that are still held (not moved away). */

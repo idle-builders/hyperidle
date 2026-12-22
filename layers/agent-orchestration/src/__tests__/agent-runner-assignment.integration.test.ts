@@ -21,6 +21,10 @@ import type { EventBus } from "@hyperidle/event-bus";
 import {
 	createContextAssembler,
 	createWritebackProcessor,
+	deletePendingReport,
+	loadHeldAgentRunnerKeys,
+	loadPendingReports,
+	persistPendingReport,
 	readAgentRunConfig,
 	spacesRoot,
 	startWatcher,
@@ -307,16 +311,18 @@ describe("task run assignment", () => {
 				return baseDoor.call(key, action, input);
 			},
 		};
-		const runner = createAgentRunner({
-			db: runnerDb,
-			eventBus,
-			door,
-			personKey: () => PERSON_KEY,
-			subscribeInbox: (_agentId, onNudge) => {
-				nudge = onNudge;
-				return unsubscribe;
-			},
-		});
+		const launch = () =>
+			createAgentRunner({
+				db: runnerDb,
+				eventBus,
+				door,
+				personKey: () => PERSON_KEY,
+				subscribeInbox: (_agentId, onNudge) => {
+					nudge = onNudge;
+					return unsubscribe;
+				},
+			});
+		let runner = launch();
 		try {
 			await runner.start();
 			expect(runner.keyFor(runId)).toBe(runKey);
@@ -325,7 +331,22 @@ describe("task run assignment", () => {
 				spacePath: join(spacesRoot(), "Claude-for-Person"),
 			});
 
+			await persistPendingReport(
+				runnerDb,
+				"final-session",
+				runId,
+				JSON.stringify({ state: "ended" }),
+			);
 			run.status = "retired";
+			await runner.stop();
+			runner = launch();
+			await runner.start();
+			expect(runner.keyFor(runId)).toBe(runKey);
+			expect(await loadHeldAgentRunnerKeys(runnerDb)).toContainEqual(
+				expect.objectContaining({ agentId: runId }),
+			);
+			const [report] = await loadPendingReports(runnerDb);
+			await deletePendingReport(runnerDb, report!.sequence);
 			taskState = "done";
 			nudge?.();
 			await vi.waitFor(() => expect(runner.keyFor(runId)).toBeUndefined());

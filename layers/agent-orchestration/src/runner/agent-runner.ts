@@ -35,6 +35,8 @@ export interface AgentRunnerDeps {
 	readonly eventBus: EventBus;
 	readonly door: CoreDoor;
 	readonly sessionReporter?: SessionReporter;
+	/** Run startup recovery with the stored keys before polling any inbox. */
+	readonly beforePickup?: () => Promise<void>;
 	/** The key of the person this computer belongs to; undefined until there is one. */
 	readonly personKey: () => string | undefined;
 	/** Hear `user:<agentId>` nudges — each new inbox row. Returns how to stop hearing them. */
@@ -365,8 +367,8 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 				const cleanup = key && !stopped ? track(cleanupTasks(agentId, key)) : undefined;
 				if (retired && key && key === keyAtPassStart) {
 					await cleanup;
-					await releaseAgentRunnerKey(deps.db, agentId, key);
-					if (keys.get(agentId) === key) dropAgent(agentId);
+					const released = await releaseAgentRunnerKey(deps.db, agentId, key);
+					if (released && keys.get(agentId) === key) dropAgent(agentId);
 				}
 			} while (again.has(agentId) && !stopped);
 		})().finally(() => draining.delete(agentId));
@@ -389,9 +391,7 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 			if (stopped) return;
 			for (const row of stored) {
 				if (stopped) return;
-				if (!keys.has(row.agentId)) {
-					activateAgent(row.agentId, row.agentKey);
-				}
+				if (!keys.has(row.agentId)) keys.set(row.agentId, row.agentKey);
 			}
 			if (stopped) return;
 			// Also load moved-away set so we don't re-take them on the first sweep.
@@ -399,6 +399,11 @@ export function createAgentRunner(deps: AgentRunnerDeps): AgentRunner {
 			if (stopped) return;
 			for (const agentId of away) {
 				movedAway.add(agentId);
+			}
+			await deps.beforePickup?.();
+			if (stopped) return;
+			for (const [agentId, key] of [...keys]) {
+				if (!unsubscribers.has(agentId)) activateAgent(agentId, key);
 			}
 			// When a session ends, re-sweep that agent's inbox: rows that waited while
 			// the agent was busy (NotYet) may now be ready to queue.

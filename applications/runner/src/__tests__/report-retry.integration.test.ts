@@ -19,17 +19,21 @@ import {
 } from "@hyperidle/db";
 import {
 	agentRunnerKeys,
+	agentSessionRequests,
 	applyRunnerMigrations,
 	createPgliteRunnerDb,
 	pendingSessionReports,
+	sessions,
 } from "@hyperidle/runner-db";
 import { giveUserKey } from "@hyperidle/user";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resolveFreePort, startRunner } from "../index.js";
 import {
+	deferred,
 	makeCorePgDb,
 	makeFailingBoot,
+	makeRunnerDb,
 	startTestServer,
 	waitFor,
 } from "./agent-runner-test-support.js";
@@ -172,6 +176,139 @@ describe("report retry", () => {
 		}
 	}, 20_000);
 });
+
+test.each([
+	{ mode: "queued retry", reserved: false, stopDuringRetry: false, expectedUnrelated: "failed" },
+	{ mode: "reserved session", reserved: true, stopDuringRetry: false, expectedUnrelated: "failed" },
+	{
+		mode: "stop during retry",
+		reserved: false,
+		stopDuringRetry: true,
+		expectedUnrelated: "pending",
+	},
+])(
+	"startup retries a held report before dispatch ($mode)",
+	async ({ reserved, stopDuringRetry, expectedUnrelated }) => {
+		const core = await makeCorePgDb(tempDataDir);
+		const local = await makeRunnerDb();
+		const now = new Date().toISOString();
+		const sessionId = "undelivered-session";
+		const parked = "parked-retry";
+		const unrelated = "unrelated-request";
+		try {
+			await seedPeople(core.db);
+			await giveUserKey(core.db, AGENT, AGENT_KEY);
+			await local.db.insert(agentRunnerKeys).values({
+				agentId: AGENT,
+				agentKey: AGENT_KEY,
+				movedAway: 0,
+				createdAt: now,
+				updatedAt: now,
+			});
+			await persistPendingReport(local.db, sessionId, AGENT, '{"state":"running"}');
+			await local.db.insert(agentSessionRequests).values(
+				[parked, unrelated].map((id) => ({
+					id,
+					sourceKind: "assistant" as const,
+					sourceId: id,
+					streamId: `thread:${id}`,
+					agentId: AGENT,
+					userId: PERSON,
+					promptMode: "conversation" as const,
+					sourceCorrelationJson: JSON.stringify({
+						threadId: id,
+						messageId: id,
+						userId: PERSON,
+						agentId: AGENT,
+					}),
+					idempotencyKey: id,
+					status: "pending" as const,
+					serverSessionId: id === parked && !reserved ? sessionId : null,
+					createdAt: now,
+					updatedAt: now,
+				})),
+			);
+			if (reserved) {
+				await local.db.insert(sessions).values({
+					id: sessionId,
+					agentId: AGENT,
+					requestId: parked,
+					modelTier: "fast",
+					startedAt: now,
+					state: "active",
+				});
+			}
+			const server = await startTestServer(core.db);
+			const retryEntered = deferred<void>();
+			const retryRelease = deferred<void>();
+			const originalFetch = globalThis.fetch;
+			const traffic: string[] = [];
+			vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+				const [request] = args;
+				if (request instanceof Request && request.url.startsWith(server.url)) {
+					const action = new URL(request.url).pathname;
+					traffic.push(action);
+					if (action.endsWith("/edit_session")) {
+						const body = (await request.clone().json()) as { id: string };
+						if (body.id === sessionId) {
+							retryEntered.resolve();
+							if (stopDuringRetry) await retryRelease.promise;
+							return new Response(null, { status: 503 });
+						}
+					}
+				}
+				return originalFetch(...args);
+			});
+			try {
+				const runner = await startRunner({
+					serverUrl: server.url,
+					personKey: PERSON_KEY,
+					dataDir: tempDataDir,
+					agentExecution: makeFailingBoot(),
+					mcpPort: await resolveFreePort(),
+					_runnerDb: local.db,
+				});
+				try {
+					const starting = runner.start();
+					if (stopDuringRetry) {
+						await Promise.race([retryEntered.promise, starting]);
+						const stopping = runner.stop();
+						retryRelease.resolve();
+						await stopping;
+					}
+					await starting;
+					expect(traffic[0]).toBe("/api/actions/edit_session");
+					expect(traffic.includes("/api/actions/open_user")).toBe(!stopDuringRetry);
+					const [request] = await local.db
+						.select()
+						.from(agentSessionRequests)
+						.where(eq(agentSessionRequests.id, parked));
+					expect(request?.status).toBe("pending");
+					expect(request?.claimToken).toBeNull();
+					const [other] = await local.db
+						.select()
+						.from(agentSessionRequests)
+						.where(eq(agentSessionRequests.id, unrelated));
+					expect(other?.status).toBe(expectedUnrelated);
+					const [report] = await local.db
+						.select()
+						.from(pendingSessionReports)
+						.where(eq(pendingSessionReports.sessionId, sessionId));
+					expect(report?.attemptCount).toBe(1);
+				} finally {
+					await runner.stop();
+				}
+			} finally {
+				vi.unstubAllGlobals();
+				await server.dispose();
+			}
+		} finally {
+			await local.release();
+			await core.close();
+		}
+	},
+	20_000,
+);
 
 // Forward the real runner's HTTP and WebSocket traffic, withholding the first report's
 // acknowledgement so the process can die after the commit but before dequeue.

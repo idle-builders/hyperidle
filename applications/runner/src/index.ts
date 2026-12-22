@@ -502,7 +502,61 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 			gitRunnerFactory: (repo) => createGitRunner(repo),
 		},
 	});
-	const runRuntime = await composition.startRuntime(runtimeDeps);
+	const startup = new AbortController();
+	let runRuntime: Awaited<ReturnType<typeof composition.startRuntime>> | undefined;
+
+	async function startRuntimeBeforePickup(): Promise<void> {
+		if (startup.signal.aborted) return;
+		const ports = runtimeDeps.ports;
+		if (!ports) throw new Error("Runner orchestration ports missing");
+		const requests = ports.sessionRequests;
+		runRuntime = await composition.startRuntime({
+			...runtimeDeps,
+			ports: {
+				...ports,
+				sessionRequests: {
+					...requests,
+					async claimSessionRequest(db, selector, options) {
+						// Runtime boot has now persisted any reports from crash recovery.
+						await retrier.start();
+						const skipRequestIds = "next" in selector ? [...(selector.skipRequestIds ?? [])] : [];
+						while (!startup.signal.aborted) {
+							const request = await requests.claimSessionRequest(
+								db,
+								"next" in selector ? { ...selector, skipRequestIds } : selector,
+								options,
+							);
+							if (!request?.claimToken) return request;
+							let dispatch = false;
+							try {
+								const pending = await loadPendingReports(db);
+								const sessionIds = pending
+									.filter((report) => report.agentId === request.agentId)
+									.map((report) => report.sessionId);
+								const knownSessionId = request.serverSessionId ?? request.sessionId;
+								// A crash before admission can leave a reserved session without a
+								// sessionId on the request. The next dispatch would adopt that session.
+								const parked = knownSessionId
+									? sessionIds.includes(knownSessionId)
+									: sessionIds.length > 0 &&
+										!!(await db.query.sessions.findFirst({
+											where: (session, { and, eq, inArray }) =>
+												and(eq(session.requestId, request.id), inArray(session.id, sessionIds)),
+										}));
+								dispatch = !(parked || startup.signal.aborted);
+								if (dispatch) return request;
+							} finally {
+								if (!dispatch) await requests.releaseClaim(db, request.id, request.claimToken);
+							}
+							if ("id" in selector) return null;
+							skipRequestIds.push(request.id);
+						}
+						return null;
+					},
+				},
+			},
+		});
+	}
 
 	// Agent runner — forward reference: keyFor is called inside subscribeInbox which is
 	// invoked only after runner is fully initialized (activateAgent sets the key first).
@@ -511,6 +565,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		eventBus,
 		door,
 		sessionReporter: runtimeDeps.ports?.sessionReporter,
+		beforePickup: startRuntimeBeforePickup,
 		personKey: () => deps.personKey,
 		subscribeInbox: (agentId, onNudge) => {
 			const key = runner?.keyFor(agentId);
@@ -560,7 +615,6 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		return false;
 	}
 
-	const startup = new AbortController();
 	let startPromise: Promise<void> | undefined;
 	let stopPromise: Promise<void> | undefined;
 
@@ -592,7 +646,6 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		await runner?.start();
 		if (startup.signal.aborted) return;
 		disconnectPresence = connectRunnerSocket(deps.personKey);
-		await retrier.start();
 	}
 
 	async function shutdown() {
@@ -602,7 +655,7 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		const drainReports = retrier.stop();
 		disconnectPresence?.();
 		await runner?.stop();
-		await runRuntime.dispose();
+		await runRuntime?.dispose();
 		await Promise.all([drainReports, notices.drain(), startPromise?.catch(() => undefined)]);
 		disconnectPresence?.();
 		disconnectPresence = undefined;
@@ -621,20 +674,24 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 		await ownedRunnerDbHandle?.close();
 	}
 
+	function start(): Promise<void> {
+		if (startup.signal.aborted) return Promise.resolve();
+		startPromise ??= doStart();
+		return startPromise;
+	}
+
 	return {
 		takeAgent: async (agentId) => {
 			if (stopPromise || startup.signal.aborted) return;
+			await start();
+			if (startup.signal.aborted) return;
 			await runner?.takeAgent(agentId);
 			if (stopPromise || startup.signal.aborted) return;
 			await retrier.trigger();
 		},
 		heldAgentIds: () => runner?.heldAgentIds() ?? [],
 		movedAwayAgentIds: () => runner?.movedAwayAgentIds() ?? [],
-		start() {
-			if (startup.signal.aborted) return Promise.resolve();
-			startPromise ??= doStart();
-			return startPromise;
-		},
+		start,
 		stop() {
 			stopPromise ??= shutdown();
 			return stopPromise;
