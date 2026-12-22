@@ -163,6 +163,7 @@ describe("an agent's list", () => {
 describe("a person's lists", () => {
 	const thread = (id: string, need: ThreadListRow["need"]): ThreadListRow => ({
 		id,
+		matchedMessageId: null,
 		hostKind: "team",
 		hostId: product.id,
 		initiatorId: "builder",

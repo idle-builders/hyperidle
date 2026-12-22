@@ -12,6 +12,7 @@ import * as work from "@hyperidle/task";
 import {
 	appSearchPattern,
 	firstConversationSearchTexts,
+	matchingDisplayText,
 	searchParticipantContent,
 } from "@hyperidle/thread";
 import { listTeams } from "@hyperidle/user";
@@ -92,7 +93,7 @@ export function createSearchRoutes(
 		const pattern = likePattern(query);
 		const appPattern = appSearchPattern(query);
 
-		const conversations = new Map<string, Hit>();
+		const conversations = new Map<string, Hit & { matchedMessageId: string | null }>();
 		const appMessageHits: AppHit[] = [];
 		// HTML candidates are matched using the same decoded metadata shown in results.
 		// Page through candidates so filtered pages cannot push real hits out of the cap.
@@ -104,6 +105,8 @@ export function createSearchRoutes(
 		}
 		let after: Pick<Hit, "at" | "id"> | undefined;
 		let conversationOffset = 0;
+		let pendingTitle: (Hit & { matchedMessageId: null }) | null = null;
+		const needle = query.toLowerCase();
 		while (conversations.size < MAX_PER_CATEGORY) {
 			const rows = await searchParticipantContent(
 				db,
@@ -117,28 +120,57 @@ export function createSearchRoutes(
 			);
 			const visible = await visibility(rows);
 			for (const row of rows) {
+				if (pendingTitle && row.id !== pendingTitle.id) {
+					conversations.set(pendingTitle.id, pendingTitle);
+					pendingTitle = null;
+					if (conversations.size === MAX_PER_CATEGORY) break;
+				}
 				if (!visible(row)) continue;
 				if (conversations.has(row.id)) continue;
-				const text = row.html && row.text ? appSummary(row.text) : row.text;
-				const appName = row.html && row.text ? appTitle(row.text) : null;
-				const snippet = firstExcerpt([text, appName, row.title], query);
-				if (!snippet) continue;
-				conversations.set(row.id, {
+				const text = matchingDisplayText(row, query);
+				const messageSnippet = text === undefined ? null : excerpt(text, query);
+				if (messageSnippet) {
+					if (pendingTitle?.id === row.id) pendingTitle = null;
+					conversations.set(row.id, {
+						id: row.id,
+						matchedMessageId: row.messageId,
+						title: row.title?.trim() ? row.title : "",
+						snippet: messageSnippet,
+						team: null,
+						at: row.lastActiveAt,
+					});
+					if (conversations.size === MAX_PER_CATEGORY) break;
+					continue;
+				}
+				const titleSnippet = row.title?.toLowerCase().includes(needle)
+					? excerpt(row.title, query)
+					: null;
+				if (!titleSnippet) continue;
+				const hit: Hit & { matchedMessageId: null } = {
 					id: row.id,
+					matchedMessageId: null,
 					title: row.title?.trim() ? row.title : "",
-					snippet,
+					snippet: titleSnippet,
 					team: null,
 					at: row.lastActiveAt,
-				});
-				if (conversations.size === MAX_PER_CATEGORY) break;
+				};
+				if (row.messageId === null) {
+					conversations.set(row.id, hit);
+					if (conversations.size === MAX_PER_CATEGORY) break;
+				} else {
+					pendingTitle ??= hit;
+				}
 			}
-			if (rows.length < batchSize) break;
+			if (conversations.size === MAX_PER_CATEGORY || rows.length < batchSize) break;
 			// Skip the rest of a matched thread. Unverified HTML may still hide a hit.
 			const last = rows.at(-1);
 			if (last && (!visible(last) || conversations.has(last.id))) {
 				after = { at: last.lastActiveAt, id: last.id };
 				conversationOffset = 0;
 			} else conversationOffset += batchSize;
+		}
+		if (pendingTitle && conversations.size < MAX_PER_CATEGORY) {
+			conversations.set(pendingTitle.id, pendingTitle);
 		}
 		// Find uses the stored title or the first live text message, at most one row per hit.
 		const untitled = [...conversations.values()].filter((hit) => !hit.title).map((hit) => hit.id);

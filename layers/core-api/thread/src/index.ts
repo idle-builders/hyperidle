@@ -25,5 +25,6 @@ export {
 	firstConversationSearchTexts,
 	listMessages,
 	listThreads,
+	matchingDisplayText,
 	searchParticipantContent,
 } from "./thread-service.js";

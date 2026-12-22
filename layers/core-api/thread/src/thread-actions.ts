@@ -15,7 +15,6 @@ import {
 	adjustThread as adjustThreadDeclaration,
 	adjustThreadInvariants,
 	agentsToWake,
-	appSummary,
 	appTitle,
 	canPostToThread,
 	canReadThread,
@@ -930,6 +929,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		input: SearchThreadsInput,
 	): Promise<{ ok: true; data: ThreadListRow[] } | { ok: false; problems: readonly Problem[] }> {
 		let rows: Awaited<ReturnType<typeof store.listThreads>>;
+		const matches = new Map<string, string | null>();
 		if (input.ids !== undefined) {
 			rows =
 				input.ids.length > 0
@@ -942,14 +942,14 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 				includeDeleted: false,
 			});
 		} else if (input.text !== undefined) {
-			const query = input.text.toLowerCase();
+			const query = input.text;
 			const textPattern = `%${input.text.replace(/[\\%_]/g, "\\$&")}%`;
 			const appPattern = store.appSearchPattern(input.text);
-			const ids = new Set<string>();
 			const limit = input.limit ?? 50;
 			const batch = 50;
 			let after: Parameters<typeof store.searchConversations>[5];
-			while (ids.size < limit) {
+			let pendingTitle: string | null = null;
+			while (matches.size < limit) {
 				const candidates = await store.searchConversations(
 					ctx.db,
 					ctx.actor,
@@ -964,25 +964,38 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					),
 				);
 				for (const row of candidates) {
-					if (!visible.has(row.id) || ids.has(row.id)) continue;
-					if (
-						row.appText !== null &&
-						![appSummary(row.appText), appTitle(row.appText)].some((text) =>
-							text?.toLowerCase().includes(query),
-						)
-					)
-						continue;
-					ids.add(row.id);
-					if (ids.size === limit) break;
+					if (pendingTitle !== null && row.id !== pendingTitle) {
+						matches.set(pendingTitle, null);
+						pendingTitle = null;
+						if (matches.size === limit) break;
+					}
+					if (!visible.has(row.id) || matches.has(row.id)) continue;
+					const text = store.matchingDisplayText(row, query);
+					if (text !== undefined) {
+						if (pendingTitle === row.id) pendingTitle = null;
+						matches.set(row.id, row.messageId);
+						if (matches.size === limit) break;
+					} else if (row.titleMatch) {
+						if (row.messageId === null) {
+							matches.set(row.id, null);
+							if (matches.size === limit) break;
+						} else {
+							pendingTitle = row.id;
+						}
+					}
 				}
+				if (matches.size === limit) break;
 				const last = candidates.at(-1);
 				if (!last || candidates.length < batch) break;
 				// Matched or unreadable threads have no more candidates to inspect.
-				after = visible.has(last.id) && !ids.has(last.id) ? last : { ...last, messageId: null };
+				after = visible.has(last.id) && !matches.has(last.id) ? last : { ...last, messageId: null };
 			}
-			rows = ids.size
+			if (pendingTitle !== null && matches.size < limit) {
+				matches.set(pendingTitle, null);
+			}
+			rows = matches.size
 				? await store.listThreads(ctx.db, {
-						ids: [...ids],
+						ids: [...matches.keys()],
 						order: "lastActive",
 						includeDeleted: false,
 					})
@@ -1034,6 +1047,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 			return {
 				...thread,
 				need: needs.get(row.id) ?? null,
+				matchedMessageId: matches.get(row.id) ?? null,
 				lastMessagePreview: said?.preview ?? null,
 				lastSenderId: last?.senderId ?? null,
 				mentionsYou: last !== undefined && last.senderId !== ctx.actor && (said?.mentions ?? false),

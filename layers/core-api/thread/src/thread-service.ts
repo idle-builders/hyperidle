@@ -8,7 +8,7 @@ import {
 	threads,
 	type WriteExecutor,
 } from "@hyperidle/db";
-import { huddlePayloadSchema } from "@hyperidle/domain-model";
+import { appSummary, appTitle, huddlePayloadSchema } from "@hyperidle/domain-model";
 import {
 	and,
 	asc,
@@ -329,7 +329,7 @@ export function readMessageWindow(
 							...getTableColumns(messages),
 							payload: sql<string | null>`case
 				when ${messages.redactedAt} is not null or ${searchPayload}->'redacted' = 'true'::jsonb then null
-				when ${messages.type} <> 'plain' then 'Structured message'
+				when ${messages.type} <> 'plain' then coalesce(left(${displayText}, 2049), 'Structured message')
 				when ${htmlMessage} then 'HTML message'
 				when ${searchPayload}->>'format' is not null and ${searchPayload}->>'format' <> 'markdown' then 'Structured message'
 				else coalesce(left(${messageText}, 2049), 'Message')
@@ -474,18 +474,49 @@ export function appSearchPattern(query: string): string {
 	return `%${longest}%`;
 }
 
+function payloadString(field: string) {
+	return sql`case when jsonb_typeof(${searchPayload}->${field}::text) = 'string'
+		then ${searchPayload}->>${field}::text end`;
+}
+
+const displayText = sql<string | null>`case ${messages.type}
+	when 'plain' then ${messageText}
+	when 'questionnaire' then ${payloadString("question")}
+	when 'answer' then coalesce(nullif(${payloadString("option")}, ''), ${messageText})
+	when 'review' then ${payloadString("title")}
+	when 'verdict' then ${payloadString("note")}
+	end`;
+const displaySubtitle = sql<string | null>`case when ${messages.type} = 'questionnaire'
+	then ${payloadString("title")} end`;
+const displayHtml = sql<boolean>`coalesce(${messages.type} = 'plain' and ${htmlMessage}, false)`;
+const searchDisplay = { text: displayText, subtitle: displaySubtitle, html: displayHtml };
+
+export function matchingDisplayText(
+	row: { text: string | null; subtitle: string | null; html: boolean },
+	query: string,
+): string | undefined {
+	const fields =
+		row.html && row.text ? [appSummary(row.text), appTitle(row.text)] : [row.text, row.subtitle];
+	const needle = query.toLowerCase();
+	return fields.find((field): field is string => field?.toLowerCase().includes(needle) === true);
+}
+
 function matchingApp(pattern: string) {
-	return and(htmlMessage, searchMatch(messageText, pattern));
+	return and(displayHtml, searchMatch(displayText, pattern));
 }
 
 function matchingPlainText(pattern: string) {
-	return and(sql`not ${htmlMessage}`, searchMatch(messageText, pattern));
+	return and(
+		sql`not ${displayHtml}`,
+		or(searchMatch(displayText, pattern), searchMatch(displaySubtitle, pattern)),
+	);
 }
 
 interface ThreadSearchCursor {
 	readonly lastActiveAt: string;
 	readonly id: string;
-	readonly messageId?: string | null;
+	readonly messageId: string | null;
+	readonly messageAt: string | null;
 }
 
 /** Title hits use host access. Only members can search message content. */
@@ -506,14 +537,15 @@ export function searchConversations(
 			lastActiveAt: threads.lastActiveAt,
 			participants: threads.participants,
 			messageId: sql<string | null>`${messages.id}`,
-			appText: sql<string | null>`case when ${htmlMessage} then ${messageText} end`,
+			messageAt: sql<string | null>`${messages.createdAt}`,
+			...searchDisplay,
+			titleMatch,
 		})
 		.from(threads)
 		.leftJoin(
 			messages,
 			and(
 				eq(messages.threadId, threads.id),
-				sql`not ${titleMatch}`,
 				searchParticipant(actor),
 				liveMessage,
 				or(matchingPlainText(pattern), matchingApp(appPattern)),
@@ -526,13 +558,21 @@ export function searchConversations(
 				after &&
 					or(
 						sql`(${threads.lastActiveAt}, ${threads.id}) < (${after.lastActiveAt}, ${after.id})`,
-						after.messageId != null
-							? and(eq(threads.id, after.id), sql`${messages.id} > ${after.messageId}`)
+						after.messageId != null && after.messageAt != null
+							? and(
+									eq(threads.id, after.id),
+									sql`(${messages.createdAt}, ${messages.id}) > (${after.messageAt}, ${after.messageId})`,
+								)
 							: undefined,
 					),
 			),
 		)
-		.orderBy(desc(threads.lastActiveAt), desc(threads.id), asc(messages.id))
+		.orderBy(
+			desc(threads.lastActiveAt),
+			desc(threads.id),
+			asc(messages.createdAt),
+			asc(messages.id),
+		)
 		.limit(limit);
 }
 
@@ -557,8 +597,7 @@ export function searchParticipantContent(
 			lastActiveAt: threads.lastActiveAt,
 			messageId: sql<string | null>`${messages.id}`,
 			messageAt: sql<string | null>`${messages.createdAt}`,
-			text: messageText,
-			html: htmlMessage,
+			...searchDisplay,
 		})
 		.from(threads)
 		.leftJoin(
@@ -593,10 +632,17 @@ export function firstConversationSearchTexts(exec: HyperIdleDb, threadIds: strin
 	return exec
 		.selectDistinctOn([messages.threadId], {
 			threadId: messages.threadId,
-			text: messageText,
-			html: htmlMessage,
+			text: displayText,
+			html: displayHtml,
 		})
 		.from(messages)
-		.where(and(inArray(messages.threadId, threadIds), liveMessage, sql`${messageText} is not null`))
+		.where(
+			and(
+				inArray(messages.threadId, threadIds),
+				liveMessage,
+				or(eq(messages.type, "plain"), eq(messages.type, "answer")),
+				sql`${displayText} is not null`,
+			),
+		)
 		.orderBy(asc(messages.threadId), asc(messages.createdAt), asc(messages.id));
 }

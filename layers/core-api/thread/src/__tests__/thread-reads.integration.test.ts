@@ -81,10 +81,18 @@ test("reads bounded pages and exact detail from a live conversation", async ({ d
 			payload: JSON.stringify({ text: "Review content" }),
 		})
 		.where(eq(messages.id, "1038"));
-	const refreshed = await read({ limit: 2 });
+	await db
+		.update(messages)
+		.set({
+			type: "answer",
+			payload: JSON.stringify({ option: "Day 7", resolvesMessageId: "internal-id" }),
+		})
+		.where(eq(messages.id, "1037"));
+	const refreshed = await read({ limit: 3 });
 	expect(refreshed.rows.map((row) => row.payload)).toEqual([
 		{ text: "HTML message" },
 		{ text: "Structured message" },
+		{ text: "Day 7" },
 	]);
 	expect((await read({ around: "0002" })).headMessageId).toBe("1039");
 	expect((await read({ around: "0002" })).rows.find((row) => row.id === "0002")?.payload).toEqual({

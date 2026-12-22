@@ -9,8 +9,9 @@ import {
 import { SYSTEM_ACTOR_ID } from "@hyperidle/domain-model";
 import { eq } from "drizzle-orm";
 import { expect } from "vitest";
-import { test } from "../__testing__/test-fixtures.js";
+import { createServiceTestApp, test } from "../__testing__/test-fixtures.js";
 import { buildCoreActions } from "../actions/compose.js";
+import { disposeApp } from "../app.js";
 
 const reader = "mixed-search-reader";
 const owner = "mixed-search-owner";
@@ -281,4 +282,173 @@ test("session notes follow direct conversation membership and system document re
 	expect.soft(await run(reader, "direct")).toMatchObject({ ok: true, data: [] });
 	expect.soft(await run(SYSTEM_ACTOR_ID)).toMatchObject({ ok: true, data: [] });
 	expect(await run(owner, "direct")).toMatchObject({ ok: true, data: [{ id: "direct" }] });
+});
+
+test("both search endpoints point to the visible structured message", async ({
+	app,
+	db,
+	eventBus,
+	asPerson,
+}) => {
+	await seedSearch(db);
+	await asPerson(reader);
+	await db.update(threads).set({ title: "Planning title" }).where(eq(threads.id, "readable-a"));
+	const cases = [
+		{
+			type: "questionnaire",
+			payload: {
+				title: "A question",
+				question: "When should we ship?",
+				options: ["Day 7", "hidden unselected"],
+			},
+			query: "should we ship",
+		},
+		{
+			type: "answer",
+			payload: { option: "Day 7", resolvesMessageId: "hidden reference" },
+			query: "Day 7",
+		},
+		{ type: "answer", payload: { text: "After lunch" }, query: "after lunch" },
+		{
+			type: "review",
+			payload: { title: "Release review", reasoning: ["hidden reason"] },
+			query: "Release review",
+		},
+		{ type: "verdict", payload: { note: "Fix the header" }, query: "Fix the header" },
+		{ type: "answer", payload: { option: "hidden payload", redacted: true }, query: null },
+		{ type: "answer", payload: { option: "hidden column" }, query: null, redactedAt: newer },
+		{ type: "answer", payload: { option: "hidden deletion" }, query: null, deletedAt: newer },
+	] as const;
+	await db.insert(messages).values(
+		cases.map(({ type, payload, ...row }, index) => ({
+			id: `structured-${index}`,
+			clientKey: `structured-${index}`,
+			threadId: "readable-a",
+			senderId: reader,
+			createdAt: newer,
+			type,
+			payload: JSON.stringify(payload),
+			redactedAt: "redactedAt" in row ? row.redactedAt : null,
+			deletedAt: "deletedAt" in row ? row.deletedAt : null,
+		})),
+	);
+	async function search(text: string, server = app) {
+		const find = await server.request(`/api/search?q=${encodeURIComponent(text)}`);
+		const action = await server.request("/api/actions/search_threads", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ text }),
+		});
+		expect(find.status).toBe(200);
+		expect(action.status).toBe(200);
+		return [(await find.json()).conversations, (await action.json()).data];
+	}
+	for (const [index, row] of cases.entries()) {
+		if (row.query === null) continue;
+		const [find, action] = await search(row.query);
+		const match = { id: "readable-a", matchedMessageId: `structured-${index}` };
+		expect(find).toMatchObject([
+			{ ...match, snippet: expect.stringMatching(new RegExp(row.query, "i")) },
+		]);
+		expect(action).toMatchObject([match]);
+	}
+	expect(await search("A question")).toMatchObject([
+		[{ id: "readable-a", snippet: "A question", matchedMessageId: "structured-0" }],
+		[{ id: "readable-a", matchedMessageId: "structured-0" }],
+	]);
+	expect(await search("hidden")).toEqual([[], []]);
+	expect(await search("Planning title")).toMatchObject([
+		[{ id: "readable-a", matchedMessageId: null }],
+		[{ id: "readable-a", matchedMessageId: null }],
+	]);
+	const listing = await app.request("/api/actions/search_threads", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({}),
+	});
+	expect(listing.status).toBe(200);
+	expect(
+		((await listing.json()).data as { matchedMessageId: string | null }[]).every(
+			(row) => row.matchedMessageId === null,
+		),
+	).toBe(true);
+
+	await disposeApp(app);
+	const { app: restarted } = await createServiceTestApp(db, eventBus);
+	try {
+		await asPerson(reader, restarted);
+		expect(await search("Day 7", restarted)).toMatchObject([
+			[{ id: "readable-a", snippet: "Day 7", matchedMessageId: "structured-1" }],
+			[{ id: "readable-a", matchedMessageId: "structured-1" }],
+		]);
+	} finally {
+		await disposeApp(restarted);
+	}
+});
+
+test("title fallback waits for real message matches across decoy pages and enforces literal titles", async ({
+	app,
+	db,
+	asPerson,
+}) => {
+	await seedSearch(db);
+	await asPerson(reader);
+	const base = {
+		hostKind: "document",
+		hostId: "readable-doc",
+		initiatorId: reader,
+		participants: JSON.stringify([reader]),
+		createdAt: older,
+	};
+	await db.insert(threads).values([
+		{ ...base, id: "title-and-msg", title: "Day 7 plan", lastActiveAt: "2025-01-05T00:00:00.000Z" },
+		{ ...base, id: "title-only", title: "Day 7 notes", lastActiveAt: "2025-01-04T00:00:00.000Z" },
+		{ ...base, id: "non-literal", title: "**Day** 7", lastActiveAt: "2025-01-03T00:00:00.000Z" },
+	]);
+	const decoys = (threadId: string, count: number) =>
+		Array.from({ length: count }, (_, i) => ({
+			id: `${threadId}-decoy-${String(i).padStart(2, "0")}`,
+			clientKey: `${threadId}-decoy-${i}`,
+			threadId,
+			senderId: reader,
+			createdAt: older,
+			type: "plain" as const,
+			payload: JSON.stringify({ text: '<p title="Day 7">Other</p>', format: "html" }),
+		}));
+	await db.insert(messages).values([
+		...decoys("title-and-msg", 55),
+		{
+			id: "title-and-msg-answer",
+			clientKey: "title-and-msg-answer",
+			threadId: "title-and-msg",
+			senderId: reader,
+			createdAt: newer,
+			type: "answer",
+			payload: JSON.stringify({ option: "Day 7" }),
+		},
+		...decoys("title-only", 55),
+		...decoys("non-literal", 2),
+	]);
+
+	const findRes = await app.request(`/api/search?q=${encodeURIComponent("Day 7")}`);
+	const actionRes = await app.request("/api/actions/search_threads", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ text: "Day 7" }),
+	});
+	expect(findRes.status).toBe(200);
+	expect(actionRes.status).toBe(200);
+	const findHits = (await findRes.json()).conversations;
+	const actionHits = (await actionRes.json()).data;
+
+	expect(findHits).toMatchObject([
+		{ id: "title-and-msg", snippet: "Day 7", matchedMessageId: "title-and-msg-answer" },
+		{ id: "title-only", snippet: "Day 7 notes", matchedMessageId: null },
+	]);
+	expect(findHits).toHaveLength(2);
+	expect(actionHits).toMatchObject([
+		{ id: "title-and-msg", matchedMessageId: "title-and-msg-answer" },
+		{ id: "title-only", matchedMessageId: null },
+	]);
+	expect(actionHits).toHaveLength(2);
 });
