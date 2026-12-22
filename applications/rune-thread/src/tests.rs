@@ -198,13 +198,14 @@ fn load_enforces_status_no_redirect_size_cap_and_wire_contract() {
     ] {
         assert_eq!(exchange(status, "", body.as_bytes()), Err(UNAVAILABLE));
     }
+    assert_eq!(exchange("503 Unavailable", "", b""), Err(OFFLINE));
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     target.set_nonblocking(true).unwrap();
     let location = format!(
         "Location: http://{}/other\r\n",
         target.local_addr().unwrap()
     );
-    assert_eq!(exchange("302 Found", &location, b""), Err(UNAVAILABLE));
+    assert_eq!(exchange("302 Found", &location, b""), Err(INVALID));
     assert_eq!(
         target.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -227,6 +228,8 @@ fn reader() -> Runtime<State> {
     page.title = "Confidential plan title".into();
     page.rows = (0..35)
         .map(|i| Message {
+            sender: "u".into(),
+            client_key: None,
             id: i.to_string(),
             author: "Mira".into(),
             agent: false,
@@ -234,10 +237,7 @@ fn reader() -> Runtime<State> {
         })
         .collect();
     let mut rt = Runtime::new(
-        State {
-            page: Ok(page),
-            updates: None,
-        },
+        State::new(Ok(page)),
         view,
         (640., 480.),
         Env::new(false, 2.),
@@ -248,6 +248,8 @@ fn reader() -> Runtime<State> {
 
 fn append(rt: &mut Runtime<State>, id: &str) {
     rt.state.page.as_mut().unwrap().rows.push(Message {
+        sender: "u".into(),
+        client_key: None,
         id: id.into(),
         author: "Río".into(),
         agent: true,
@@ -337,7 +339,7 @@ fn follows_tail_but_preserves_keyboard_selection_and_position_above_it() {
 
 #[test]
 fn clears_protected_content_and_selection_on_errors_redaction_and_deletion() {
-    for err in [INVALID, "Local server unavailable"] {
+    for err in [INVALID, OFFLINE] {
         let mut rt = reader();
         let _ = select_visible_body(&mut rt, None);
         deliver(&mut rt, Err(err));
@@ -416,4 +418,206 @@ fn rejects_ambiguous_rows_and_uses_the_server_title() {
     }
     let blank = fixture().replace(r#""title":null"#, r#""title":" ""#);
     assert_eq!(decode(&blank, "t").unwrap().title, "Plan");
+}
+
+#[test]
+fn a_lost_ack_keeps_one_exact_draft_until_confirmed() {
+    let mut rt = reader();
+    let (tx, rx) = mpsc::channel();
+    rt.state.sender = Some(tx);
+    let click = |rt: &mut Runtime<State>, id: &str| {
+        settle(rt);
+        let (x, y) = rt.find(id).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    };
+    let draft = "Hello 東京 🌿\nSecond line";
+    rt.state.draft = TextEdit::new(draft);
+    rt.invalidate();
+    click(&mut rt, "send");
+    let first = rx.try_recv().unwrap();
+    assert_eq!(first.text, draft);
+    assert!(rt.find("send").is_none());
+    first.reply.send(Receipt::Uncertain).unwrap();
+    rt.update(|s, t| {
+        poll(s, 0., t);
+    });
+    click(&mut rt, "retry");
+    let retry = rx.try_recv().unwrap();
+    assert_eq!((retry.key, retry.text), (first.key, first.text));
+    retry.reply.send(Receipt::Sent).unwrap();
+    rt.update(|s, t| {
+        poll(s, 0., t);
+    });
+    assert_eq!(rt.state.draft.text, "");
+    assert!(matches!(rt.state.delivery, Delivery::Editing));
+}
+
+#[test]
+fn draft_survives_refresh_but_is_cleared_on_denial() {
+    let mut rt = reader();
+    rt.state.draft = TextEdit::new("Private note");
+    rt.state.draft.set_selection(0, 7);
+    append(&mut rt, "new");
+    assert_eq!(rt.state.draft.selected(), "Private");
+    deliver(&mut rt, Err(UNAVAILABLE));
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.find("draft").is_none());
+}
+
+#[test]
+fn long_history_opens_at_latest_and_keeps_the_start_stable() {
+    let mut rt = reader();
+    let page = rt.state.page.as_mut().unwrap();
+    let mut row = page.rows[0].clone();
+    for i in 35..1000 {
+        row.id = i.to_string();
+        page.rows.push(row.clone());
+    }
+    let snapshot = rt.state.page.clone();
+    rt.state.page = Err(UNAVAILABLE);
+    deliver(&mut rt, snapshot);
+    assert!(rt.find("body-0").is_none());
+    assert!(rt.find("body-999").is_some());
+    let start = rt.state.start;
+    let mut next = rt.state.page.clone().unwrap();
+    row.id = "1000".into();
+    next.rows.push(row);
+    deliver(&mut rt, Ok(next));
+    assert_eq!(rt.state.start, start);
+    let (x, y) = rt.find("earlier").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(rt.state.start, 840);
+    assert!(rt.find("body-840").is_some());
+    assert!((0.0..480.).contains(&rt.find("body-920").unwrap().1));
+    rt.wheel(200., 220., 20000.);
+    settle(&mut rt);
+    rt.wheel(200., 220., -400.);
+    settle(&mut rt);
+    let before = rt.find("body-846").unwrap();
+    let mut next = rt.state.page.clone().unwrap();
+    next.rows.remove(840);
+    deliver(&mut rt, Ok(next));
+    assert!((rt.find("body-846").unwrap().1 - before.1).abs() < 0.5);
+    let (x, y) = rt.find("latest").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(rt.state.start, 920);
+    assert!(rt.scroll_offset_f64("timeline").unwrap().1 > 2000.);
+}
+
+#[test]
+fn compose_through_an_incoming_message_and_correct_a_refused_draft() {
+    let mut rt = reader();
+    let (tx, rx) = mpsc::channel();
+    rt.state.sender = Some(tx);
+    let (x, y) = rt.find("draft").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("Hello");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.key_up(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.ime(rune::Ime::Preedit("に".into(), Some((0, 3)), vec![]));
+    append(&mut rt, "during");
+    assert!(rt.state.draft.is_composing());
+    rt.state.submit();
+    assert!(rx.try_recv().is_err());
+    rt.ime(rune::Ime::Commit("日本".into()));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Hello\n日本");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    settle(&mut rt);
+    let sent = rx.try_recv().unwrap();
+    sent.reply.send(Receipt::Refused("Check text")).unwrap();
+    rt.update(|s, t| {
+        poll(s, 0., t);
+    });
+    assert_eq!(rt.state.draft.text, sent.text);
+    rt.state.draft.insert("!");
+    rt.state.submit();
+    let edited = rx.try_recv().unwrap();
+    assert_ne!(edited.key, sent.key);
+    edited.reply.send(Receipt::Denied).unwrap();
+    rt.update(|s, t| {
+        poll(s, 0., t);
+    });
+    assert!(rt.state.draft.text.is_empty());
+    assert_eq!(rt.state.page, Err(UNAVAILABLE));
+}
+
+#[test]
+fn blank_and_overlong_drafts_cannot_send() {
+    let mut s = State::new(decode(&fixture(), "t"));
+    for text in [" \n ".to_string(), "🌿".repeat(8193)] {
+        s.draft = TextEdit::new(text);
+        assert!(!s.valid());
+    }
+    s.draft = TextEdit::new("🌿".repeat(8192));
+    assert!(s.valid());
+}
+#[test]
+fn a_denial_takes_precedence_over_a_transient_outage() {
+    let mut rt = reader();
+    rt.state.draft = TextEdit::new("unsent");
+    let restored = rt.state.page.clone();
+    deliver(&mut rt, Err(OFFLINE));
+    assert!(rt.find("history").is_none());
+    deliver(&mut rt, restored);
+    assert_eq!(rt.state.draft.text, "unsent");
+    let slot = Arc::new(Mutex::new(None));
+    rt.state.updates = Some(Arc::downgrade(&slot));
+    assert!(!publish(&slot, Err(OFFLINE)));
+    assert!(publish(&slot, Err(UNAVAILABLE)));
+    assert!(publish(&slot, rt.state.page.clone()));
+    rt.update(|s, tx| {
+        poll(s, 0., tx);
+    });
+    assert!(rt.state.draft.text.is_empty());
+}
+
+#[test]
+fn long_drafts_scroll_to_caret_and_can_be_discarded_after_uncertain_delivery() {
+    let mut rt = reader();
+    let (x, y) = rt.find("draft").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten");
+    settle(&mut rt);
+    assert!(rt.scroll_offset_f64("draft-scroll").unwrap().1 > 0.);
+    rt.state.delivery = Delivery::Uncertain("test-retry".into());
+    rt.invalidate();
+    settle(&mut rt);
+    let (x, y) = rt.find("discard").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.find("draft").is_some());
+}
+
+#[test]
+fn a_refreshed_message_only_confirms_its_own_sender_and_exact_draft() {
+    let page = decode(&captured_thread(), CAPTURED_ID).unwrap();
+    let row = &page.rows[0];
+    let key = row.client_key.as_deref().unwrap();
+    assert!(page.confirms(&row.sender, key, &row.body));
+    assert!(!page.confirms(&page.rows[1].sender, key, &row.body));
+    assert!(!page.confirms(&row.sender, "another-key", &row.body));
+    assert!(!page.confirms(&row.sender, key, "edited"));
 }
