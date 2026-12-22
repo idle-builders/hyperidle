@@ -254,11 +254,11 @@ const liveMessage = and(
 
 export async function findResolution(
 	db: HyperIdleDb,
-	request: Message,
+	request: Pick<Message, "id" | "threadId">,
 	type: "answer" | "verdict",
 ) {
 	const [row] = await db
-		.select()
+		.select({ senderId: messages.senderId, type: messages.type, payload: messages.payload })
 		.from(messages)
 		.where(
 			and(

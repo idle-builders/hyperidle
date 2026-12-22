@@ -389,12 +389,27 @@ test("reads only the live resolution linked to a resolved request", async ({ db 
 			payload: JSON.stringify({ resolvesMessageId: "request", option: "Day 7" }),
 		},
 	]);
-	const read = () =>
-		reads.readMessage(ctxFor(db, "ada"), { threadId: "t", messageId: "request" }, threadDeps());
+	const read = (actor = "ada") =>
+		reads.readMessage(ctxFor(db, actor), { threadId: "t", messageId: "request" }, threadDeps());
 	expect(await read()).toMatchObject({
 		ok: true,
 		data: { resolution: { authorName: "ben", summary: "Answered: Day 7" } },
 	});
-	await db.update(messages).set({ redactedAt: createdAt }).where(eq(messages.id, "reply"));
+	expect(await read("outside")).toMatchObject({ ok: false, problems: [{ code: "not_found" }] });
+	await db.update(messages).set({ redactedAt: createdAt }).where(eq(messages.id, "request"));
+	expect(await read()).not.toHaveProperty("data.resolution");
+	await db.update(messages).set({ redactedAt: null }).where(eq(messages.id, "request"));
+	await db
+		.update(messages)
+		.set({ payload: JSON.stringify({ resolvesMessageId: "request", option: "   " }) })
+		.where(eq(messages.id, "reply"));
+	expect(await read()).not.toHaveProperty("data.resolution");
+	await db
+		.update(messages)
+		.set({
+			redactedAt: createdAt,
+			payload: JSON.stringify({ resolvesMessageId: "request", option: "Day 7" }),
+		})
+		.where(eq(messages.id, "reply"));
 	expect(await read()).not.toHaveProperty("data.resolution");
 });
