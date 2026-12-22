@@ -45,6 +45,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         commands: Some(commands),
         updates: None,
         find: Default::default(),
+        conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
         delivery: None,

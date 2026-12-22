@@ -29,12 +29,20 @@ impl Session {
     }
 }
 
+pub const IDENTITY_CHANGED: &str =
+    "Workspace identity changed. Close and reopen this window to reconnect.";
+
 pub type Status = Result<Session, &'static str>;
 pub enum Command {
     Visible(bool),
     You(Session, crate::you::Request, crate::you::Reply),
     Bind((Session, String, String)),
     Read(Session, Query, Reply),
+    Conversation(
+        Session,
+        crate::conversation::Request,
+        crate::conversation::Reply,
+    ),
     Task(Session, String, task::Request, task::Reply),
     Deliver(Session, Scope, Record, bool, Sender<Receipt>),
 }
@@ -67,9 +75,7 @@ pub fn run(
                 .as_ref()
                 .is_some_and(|(workspace, user)| (workspace, user) != identity)
             {
-                return Err(
-                    "Workspace identity changed. Close and reopen this window to reconnect.",
-                );
+                return Err(IDENTITY_CHANGED);
             }
             if !session.user.is_empty() {
                 expected = Some((session.link.workspace.clone(), session.user.clone()));
@@ -136,6 +142,29 @@ pub fn run(
                     }
                 } else {
                     Ok(Output::Authentication)
+                };
+                let _ = reply.send(result);
+                wake();
+            }
+            Ok(Command::Conversation(session, request, reply)) => {
+                use crate::conversation::{Failure, Request};
+                let verified = || {
+                    !session.user.is_empty()
+                        && status.as_ref() == Ok(&session)
+                        && health(&client, &profile).as_ref() == Ok(&session)
+                };
+                let result = if verified() {
+                    let creating = matches!(request, Request::Create(..));
+                    let result = request.run(&client, &session.link, &session.user);
+                    if verified() {
+                        result
+                    } else if creating {
+                        Err(Failure::Unknown)
+                    } else {
+                        Err(Failure::Unavailable)
+                    }
+                } else {
+                    Err(Failure::Unavailable)
                 };
                 let _ = reply.send(result);
                 wake();

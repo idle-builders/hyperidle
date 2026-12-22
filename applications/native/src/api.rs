@@ -116,6 +116,80 @@ mod tests {
     }
 
     #[test]
+    fn create_conversation_posts_members_and_uses_nested_thread_id() {
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let (port, server) = serve_once(
+            "200 OK",
+            "",
+            r#"{"ok":true,"data":{"thread":{"id":"new"}}}"#,
+        );
+        let result = crate::conversation::create(
+            &client,
+            &link(port),
+            vec!["person".into(), "agent".into()],
+            "  Plans  ",
+        );
+        assert_eq!(result, Ok("new".into()));
+        let raw = server.join().unwrap();
+        assert!(raw.starts_with("POST /api/actions/adjust_thread "));
+        assert!(raw.contains("X-API-Key: k\r\n"));
+        let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            json(body),
+            json(r#"{"members":["person","agent"],"title":"Plans"}"#)
+        );
+    }
+
+    #[test]
+    fn conversation_search_returns_named_people_and_agents_except_self() {
+        use crate::conversation::{Output, Request as ConversationRequest};
+
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let (port, server) = serve_once(
+            "200 OK",
+            "",
+            r#"{"ok":true,"data":[{"id":"self","name":"Me","kind":"human","status":"active"},{"id":"p","name":"Pat","kind":"human","status":"active"},{"id":"p","name":"Pat Duplicate","kind":"human","status":"active"},{"id":"a","name":"Pat Bot","kind":"ai","status":"active"},{"id":"ret","name":"Old Bot","kind":"ai","status":"retired"},{"id":"sys","name":"HyperIdle","kind":"ai","role":"system","status":"active"},{"id":"run1","name":"Claude Run","kind":"ai","run":true,"status":"active"},{"id":"blank","name":" ","kind":"ai","status":"active"}]}"#,
+        );
+        let result = ConversationRequest::Search(" Pat ".into()).run(&client, &link(port), "self");
+        assert!(matches!(result, Ok(Output::Members(members)) if members.len() == 2));
+        let raw = server.join().unwrap();
+        assert!(raw.starts_with("POST /api/actions/search_users "));
+        assert!(raw.ends_with(r#"{"name":"Pat"}"#));
+
+        let (port, server) = serve_once("200 OK", "", r#"{"ok":true,"data":[]}"#);
+        assert!(matches!(
+            ConversationRequest::Search("   ".into()).run(&client, &link(port), "self"),
+            Ok(Output::Members(members)) if members.is_empty()
+        ));
+        let raw = server.join().unwrap();
+        assert!(raw.ends_with("{}"));
+    }
+
+    #[test]
+    fn malformed_create_reply_is_unknown_and_blank_title_is_omitted() {
+        use crate::conversation::{Failure, create};
+
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let (port, server) = serve_once("200 OK", "", r#"{"ok":true,"data":{"thread":{"id":""}}}"#);
+        assert_eq!(
+            create(&client, &link(port), vec!["p".into()], " "),
+            Err(Failure::Unknown)
+        );
+        let raw = server.join().unwrap();
+        assert!(raw.ends_with(r#"{"members":["p"]}"#));
+
+        // Pre-send contract checks fail locally without hitting the server.
+        assert_eq!(
+            create(&client, &link(1), vec![], "Plans"),
+            Err(Failure::Unavailable)
+        );
+        assert_eq!(
+            create(&client, &link(1), vec!["p".into()], &"a".repeat(513)),
+            Err(Failure::Unavailable)
+        );
+    }
+
+    #[test]
     fn reader_uses_authenticated_discovery_window_and_detail_routes() {
         use crate::reader::{Failure, Output, Query, Window};
 

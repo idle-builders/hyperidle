@@ -17,11 +17,11 @@ const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const INVALID: &str = "Unexpected workspace response.";
 
-fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+pub(crate) fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field)?.as_str()
 }
 
-fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(
         fields
             .into_iter()
@@ -171,7 +171,12 @@ pub enum Failure {
     Other,
 }
 
-fn post(client: &Client, link: &Connection, path: &str, body: Value) -> Result<Value, Failure> {
+pub(crate) fn post(
+    client: &Client,
+    link: &Connection,
+    path: &str,
+    body: Value,
+) -> Result<Value, Failure> {
     let request = Request::post(format!("http://127.0.0.1:{}{}", link.port, path))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
@@ -603,6 +608,7 @@ impl State {
             return true;
         }
         if !self.you.open
+            && !self.conversation.open
             && tx.window_visible()
             && self.reader.pending.is_none()
             && self.reader.next.is_none_or(|next| Instant::now() >= next)
@@ -667,6 +673,9 @@ pub fn button(key: impl Into<String>, label: &str) -> El {
 }
 
 pub fn view(state: &State, base: El) -> El {
+    if state.conversation.open {
+        return crate::conversation::view(state, base);
+    }
     if state.find.active {
         return crate::find::view(state, base);
     }
@@ -700,6 +709,9 @@ pub fn view(state: &State, base: El) -> El {
         return base
             .child(button("open-you", "You").on_press(|s: &mut State| s.open_you()))
             .child(button("open-find", "Find").on_press(State::show_find))
+            .child(
+                button("new-conversation", "New conversation").on_press(State::open_conversation),
+            )
             .child(
                 text("Recent conversations")
                     .font(TextStyle::new(19., 650.))
@@ -878,6 +890,7 @@ fn select_during_refresh() {
         composer: Default::default(),
         delivery: None,
         find: Default::default(),
+        conversation: Default::default(),
         reader: Reader {
             thread: Some("t".into()),
             page: Some(page),
@@ -957,6 +970,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
         commands: Some(commands),
         updates: None,
         find: Default::default(),
+        conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
         delivery: None,
@@ -1009,6 +1023,7 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
         composer: Default::default(),
         delivery: None,
         find: Default::default(),
+        conversation: Default::default(),
         reader: Reader {
             thread: Some("t".into()),
             pending: Some((

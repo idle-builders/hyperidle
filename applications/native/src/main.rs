@@ -3,6 +3,7 @@ mod api;
 mod app;
 mod asks;
 mod composer;
+mod conversation;
 mod decision;
 mod draft;
 mod find;
@@ -33,6 +34,7 @@ struct State {
     commands: Option<Sender<Command>>,
     reader: reader::Reader,
     find: find::Find,
+    conversation: conversation::Panel,
     tasks: task::Panel,
     you: you::Panel,
     composer: composer::Composer,
@@ -111,6 +113,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             tx.focus("name", false);
         }
         if state.status != status {
+            state.suspend_conversation(&status);
             state.suspend_you(&status);
             state.suspend_reader();
             state.suspend_composer(&status);
@@ -119,6 +122,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         state.status = status;
         if switched {
             state.resume_you();
+            state.resume_conversation();
         }
         state.notice = next_notice;
         state.pending &= !finished;
@@ -130,6 +134,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         .is_ok_and(|session| !session.user.is_empty())
     {
         changed |= state.poll_you(tx);
+        changed |= state.poll_conversation(tx);
         changed |= state.poll_reader(tx);
     }
     changed |= state.poll_delivery(tx);
@@ -168,6 +173,13 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         Ok(session) if !session.user.is_empty() => reader::view(
             state,
             base.on_key_preview(|s: &mut State, event, tx| {
+                if s.conversation.open {
+                    if matches!(event.key, rune::Key::Escape) && !s.conversation.preediting() {
+                        s.cancel_conversation(tx);
+                        return true;
+                    }
+                    return false;
+                }
                 if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
                     if s.find.active {
                         tx.focus("find-query", false);
@@ -244,6 +256,7 @@ fn launch() -> Result<(), &'static str> {
         company: TextEdit::default(),
         commands: None,
         find: Default::default(),
+        conversation: Default::default(),
         reader: reader::Reader::default(),
         tasks: Default::default(),
         you: Default::default(),
@@ -257,6 +270,7 @@ fn launch() -> Result<(), &'static str> {
         match event {
             WillSleep | ScreenLocked | SessionInactive => {
                 s.visibility(false);
+                s.suspend_conversation(&Err("Reconnecting…"));
                 s.suspend_you(&Err("Reconnecting…"));
                 s.suspend_reader();
                 s.suspend_composer(&Err("Reconnecting…"));

@@ -2,6 +2,8 @@
 
 Use a disposable profile. This development build reads and sends messages in local conversations. It leaves your existing desktop app and its data alone. Keep the profile private. It contains a local API key.
 
+Cargo builds and tests the Rune window. The full development launcher also starts the Node workspace server and runner.
+
 Install Node 24, Rust 1.100.1 and the Apple Command Line Tools. From the repository root run
 
 ```sh
@@ -11,7 +13,13 @@ npm run dev:native
 
 Keep the printed profile path. Enter Ada, press Tab, enter Studio and press Return. Expect one “runner started” line. Open **Getting started**. Return inserts a line break and Command-Return sends. After a lost reply, reopen the conversation to check delivery. **Retry** uses the original message key. Discarding a local draft cannot recall a delivered message.
 
-Command-Q closes the window and leaves the host and runner working. In a second terminal use the printed path to rebuild and reopen the window.
+Command-Q closes the window and leaves the host and runner working. For Rust development, rebuild and reopen just the window with Cargo. Use the printed profile path in a second terminal at the repository root.
+
+```sh
+cargo run --locked --manifest-path applications/native/Cargo.toml -- --profile /tmp/hi-XXXXXX
+```
+
+If the host might have stopped, use the launcher to start it if needed and open the window.
 
 ```sh
 npm run dev:native -- --profile /tmp/hi-XXXXXX
@@ -27,7 +35,9 @@ Run `npm run dev:native -- --demo` for a fresh Harbor Studio workspace. It runs 
 npm run dev:native -- --advance /tmp/hi-XXXXXX
 ```
 
-Run that command after each of these actions in **You**.
+To check conversation creation, open **New conversation** from Recent. Choose Sam and Mira, give the conversation a title and create it. Type straight into the message field. Send with Command-Return. Reopen the profile and check that the same conversation contains one copy of your message.
+
+For the trial reminder, run the advance command after each of these actions in **You**.
 
 1. Answer **Reminder timing** with **Day 7**. Leave **Tone** open.
 2. Reject **Trial reminder** with “Name the billing day explicitly.”
