@@ -226,8 +226,28 @@ function extractShareRepoOf(
 interface BakedTranscriptRow {
 	readonly senderId: string;
 	readonly senderName?: string;
+	readonly senderIsAgent?: boolean;
 	readonly payload: string;
 	readonly type: string;
+}
+
+function parseTaskExtras(request: AgentSessionRequest): {
+	readonly taskNotes?: string;
+	readonly taskReferences?: readonly string[];
+} {
+	if (!request.payloadJson) return {};
+	const payload = JSON.parse(request.payloadJson) as unknown;
+	if (!payload || typeof payload !== "object") return {};
+	const rawNotes = (payload as { taskNotes?: unknown }).taskNotes;
+	const rawRefs = (payload as { taskReferences?: unknown }).taskReferences;
+	const taskNotes = typeof rawNotes === "string" && rawNotes.trim() ? rawNotes : undefined;
+	const taskReferences = Array.isArray(rawRefs)
+		? rawRefs.filter((ref): ref is string => typeof ref === "string" && ref.trim().length > 0)
+		: undefined;
+	return {
+		...(taskNotes ? { taskNotes } : {}),
+		...(taskReferences && taskReferences.length > 0 ? { taskReferences } : {}),
+	};
 }
 
 /**
@@ -260,28 +280,36 @@ function mapTranscriptToMessages(
 	for (const row of rows) {
 		if (row.type !== "plain") continue;
 
-		let parsed: { text?: string; notice?: unknown };
+		let parsed: { text?: string; notice?: unknown; redacted?: boolean; format?: string } | null;
 		try {
-			parsed = JSON.parse(row.payload) as { text?: string; notice?: unknown };
+			parsed = JSON.parse(row.payload) as typeof parsed;
 		} catch {
 			continue;
 		}
-		if (parsed.notice !== undefined) continue;
+		if (!parsed || parsed.notice !== undefined || parsed.redacted || parsed.format === "html")
+			continue;
 		if (typeof parsed.text !== "string" || parsed.text.trim() === "") continue;
 
 		const role: "user" | "assistant" = row.senderId === agentId ? "assistant" : "user";
 		// In a conversation with several people and agents, each line names its author and the
 		// handle (`@<id>`) that reaches them, so an agent can answer the one who asked.
+		const alreadyLabeled =
+			(row.senderName && parsed.text.startsWith(`${row.senderName} (@${row.senderId}`)) ||
+			parsed.text.startsWith(`@${row.senderId} `);
 		const content =
-			role === "user" ? `${authorLabel(row.senderName, row.senderId)} ${parsed.text}` : parsed.text;
+			role === "user" && !alreadyLabeled
+				? `${authorLabel(row.senderName, row.senderId, row.senderIsAgent)} ${parsed.text}`
+				: parsed.text;
 		result.push({ role, content });
 	}
 	return result;
 }
 
-/** "Name (@id):" — how a conversation line names its author for an agent. */
-function authorLabel(name: string | undefined, id: string): string {
-	return name ? `${name} (@${id}):` : `@${id}:`;
+/** "Name (@id, person|agent):" — how a conversation line names its author for an agent. */
+function authorLabel(name: string | undefined, id: string, isAgent?: boolean): string {
+	const kind = isAgent === undefined ? "" : isAgent ? ", agent" : ", person";
+	if (name) return `${name} (@${id}${kind}):`;
+	return kind ? `@${id} (${kind.slice(2)}):` : `@${id}:`;
 }
 
 async function ensureClaimedRequest(
@@ -649,6 +677,7 @@ async function consumeAgentSessionRequest(
 	const claimedRequest = await ensureClaimedRequest(deps.db, request, options, ports);
 	const sourceCorrelation = parseCorrelation(claimedRequest);
 	const contextBundle = parseBakedContextBundle(claimedRequest);
+	const { taskNotes, taskReferences } = parseTaskExtras(claimedRequest);
 	const agentConfig = parseBakedAgentConfig(claimedRequest);
 	const callingThreadId = extractCallingThreadId(claimedRequest.payloadJson);
 	const shareRepoOf = extractShareRepoOf(claimedRequest.payloadJson);
@@ -664,6 +693,8 @@ async function consumeAgentSessionRequest(
 		...(options.modelTier ? { modelTier: options.modelTier } : {}),
 		...(options.sessionWorkflow ? { sessionWorkflow: options.sessionWorkflow } : {}),
 		...(contextBundle ? { contextBundle } : {}),
+		...(taskNotes ? { taskNotes } : {}),
+		...(taskReferences ? { taskReferences } : {}),
 		...(agentConfig ? { agentConfig } : {}),
 		...(callingThreadId ? { callingThreadId } : {}),
 		...(transcript ? { transcript } : {}),

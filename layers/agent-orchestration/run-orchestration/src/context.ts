@@ -238,6 +238,7 @@ function buildTaskSection(context: SessionContextData): string {
 		"## Task",
 		"",
 		`**Title:** ${context.task.title}`,
+		`**Task ID:** \`${context.task.id}\``,
 		`**Description:** ${description}`,
 		"",
 	];
@@ -282,7 +283,7 @@ function buildTaskSection(context: SessionContextData): string {
 		// Show root-first so the agent sees the big goal before the immediate parent.
 		for (const ancestor of context.ancestors) {
 			const detail = ancestor.description ? ` — ${ancestor.description}` : "";
-			parts.push(`- **${ancestor.title}**${detail}`);
+			parts.push(`- **${ancestor.title}** (\`${ancestor.id}\`)${detail}`);
 		}
 		parts.push("");
 	}
@@ -659,14 +660,17 @@ function writeContextBundle(
 	sessionId: string,
 	bundle: Extract<BakedContextBundle, { kind: "task" }>,
 	previousSessionNotes?: string | null,
+	preserveWork = false,
 ): ContextAssemblyResult {
 	const start = performance.now();
 
 	const notesPath = path.join(sandboxPath, "work/task-notes.md");
-	const keepNotes = previousSessionNotes == null && fs.existsSync(notesPath);
+	const keepNotes = (preserveWork || previousSessionNotes == null) && fs.existsSync(notesPath);
 	cleanDirectory(path.join(sandboxPath, "context"));
 	cleanDirectory(path.join(sandboxPath, "knowledge"));
-	cleanDirectory(path.join(sandboxPath, "work"), keepNotes ? notesPath : undefined);
+	if (!preserveWork) {
+		cleanDirectory(path.join(sandboxPath, "work"), keepNotes ? notesPath : undefined);
+	}
 	cleanDirectory(path.join(sandboxPath, ".fabric"));
 	createDirectoryStructure(sandboxPath);
 	if (!keepNotes) fs.writeFileSync(notesPath, previousSessionNotes ?? "");
@@ -723,6 +727,8 @@ interface AssembleAgentContextInput {
 	 * left off. Absent (or null/empty) when there is no prior session.
 	 */
 	readonly previousSessionNotes?: string | null;
+	/** Preserve existing `work/` artifacts and notes when refreshing context for a resumed session. */
+	readonly preserveWork?: boolean;
 }
 
 interface AgentContextAssemblyOutcome {
@@ -812,6 +818,7 @@ function assembleAgentContext(input: AssembleAgentContextInput): AgentContextAss
 		input.sessionId,
 		input.contextBundle,
 		input.previousSessionNotes,
+		input.preserveWork,
 	);
 	return {
 		itemCount: result.itemCount,

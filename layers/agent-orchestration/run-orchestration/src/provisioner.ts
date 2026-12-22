@@ -346,6 +346,7 @@ interface SessionLifecycleContextAssembly {
 		readonly sourceCorrelation: AgentSessionSourceCorrelation | null;
 		readonly contextBundle?: BakedContextBundle;
 		readonly previousSessionNotes?: string | null;
+		readonly preserveWork?: boolean;
 	}): Promise<SessionLifecycleContextAssemblyOutcome>;
 	beginAgentWriteback(input: {
 		readonly sandboxPath: string;
@@ -451,6 +452,95 @@ function requiresSendMessageReturn(params: ProvisionSessionParams): boolean {
 	return params.taskId == null && params.callingThreadId != null;
 }
 
+const MAX_CONVERSATION_SECTION_CHARS = 10_000;
+const MAX_TASK_CONTEXT_SECTION_CHARS = 12_000;
+const MAX_TASK_DESCRIPTION_CHARS = 4_000;
+const MAX_TASK_INSTRUCTION_CHARS = 12_000;
+const MAX_TASK_NOTES_CHARS = 2_000;
+const MAX_HANDOVER_NOTES_CHARS = 4_000;
+const MAX_RESUME_INSTRUCTION_CHARS = 18_000;
+
+function clipPromptText(text: string, max: number): string {
+	if (max <= 0) return "";
+	if (text.length <= max) return text;
+	if (max === 1) return "…";
+	let end = max - 1;
+	const code = text.charCodeAt(end - 1);
+	if (end > 0 && code >= 0xd800 && code <= 0xdbff) end--;
+	return `${text.slice(0, end)}…`;
+}
+
+function buildConversationSection(transcript: ProvisionSessionParams["transcript"]): string {
+	if (!transcript || transcript.length === 0) return "";
+	const header =
+		"## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.";
+	const lines = transcript.map((m) => (m.role === "user" ? m.content : `You: ${m.content}`));
+	return clipPromptText(`${header}\n${lines.join("\n")}`, MAX_CONVERSATION_SECTION_CHARS);
+}
+
+function boundTaskBundle(
+	bundle: Extract<BakedContextBundle, { kind: "task" }>,
+): Extract<BakedContextBundle, { kind: "task" }> {
+	return {
+		...bundle,
+		task: {
+			...bundle.task,
+			title: clipPromptText(bundle.task.title, 512),
+			description: bundle.task.description
+				? clipPromptText(bundle.task.description, MAX_TASK_DESCRIPTION_CHARS)
+				: null,
+			doneWhen: bundle.task.doneWhen.slice(0, 30).map((line) => ({
+				...line,
+				what: clipPromptText(line.what, 400),
+				how: line.how ? clipPromptText(line.how, 300) : null,
+			})),
+			reasons: bundle.task.reasons.slice(0, 30).map((reason) => ({
+				...reason,
+				what: clipPromptText(reason.what, 400),
+				why: reason.why ? clipPromptText(reason.why, 400) : null,
+			})),
+		},
+		ancestors: bundle.ancestors.slice(0, 8).map((ancestor) => ({
+			...ancestor,
+			title: clipPromptText(ancestor.title, 256),
+			description: ancestor.description ? clipPromptText(ancestor.description, 400) : null,
+			doneWhen: ancestor.doneWhen.slice(0, 12).map((line) => ({
+				...line,
+				what: clipPromptText(line.what, 300),
+				how: line.how ? clipPromptText(line.how, 200) : null,
+			})),
+		})),
+	};
+}
+
+function buildTaskContextSection(
+	bundle: ProvisionSessionParams["contextBundle"],
+	extras?: Pick<ProvisionSessionParams, "taskNotes" | "taskReferences">,
+): string {
+	if (bundle?.kind !== "task") return "";
+	const bounded = boundTaskBundle(bundle);
+	const refs = (extras?.taskReferences ?? [])
+		.slice(0, 20)
+		.map((ref) => `- ${clipPromptText(ref, 200)}`);
+	const taskNotes = extras?.taskNotes?.trim()
+		? clipPromptText(extras.taskNotes.trim(), MAX_TASK_NOTES_CHARS)
+		: "";
+	const handoverNotes = bundle.handoverNotes?.trim()
+		? clipPromptText(bundle.handoverNotes.trim(), MAX_HANDOVER_NOTES_CHARS)
+		: "";
+	return clipPromptText(
+		[
+			buildTaskSection(sessionContextDataFromBundle(bounded)),
+			refs.length > 0 && `## Explicit references\n\n${refs.join("\n")}`,
+			taskNotes && `## Task notes\n\n${taskNotes}`,
+			handoverNotes && `## Handover notes\n\n${handoverNotes}`,
+		]
+			.filter(Boolean)
+			.join("\n\n"),
+		MAX_TASK_CONTEXT_SECTION_CHARS,
+	);
+}
+
 function assembleRequestPrompt(
 	_db: RunnerDb,
 	params: ProvisionSessionParams,
@@ -475,19 +565,17 @@ function assembleRequestPrompt(
 	// prompt of the most user-facing session is a rough edge, not a
 	// requirement; a transcript-bearing session already carries its own
 	// context in the `## Conversation` section below.
-	const sourceSection = params.transcript
-		? "## Session request\nYou are replying in an ongoing conversation."
-		: params.requestContext
-			? `## Session request\nSource kind: ${params.requestContext.sourceKind}\nSource ID: ${params.requestContext.sourceId}\nCorrelation: ${JSON.stringify(params.requestContext.sourceCorrelation)}`
-			: "## Session request\nTask-free session request";
+	const sourceSection =
+		params.transcript && !params.taskId
+			? "## Session request\nYou are replying in an ongoing conversation."
+			: params.requestContext
+				? `## Session request\nSource kind: ${params.requestContext.sourceKind}\nSource ID: ${params.requestContext.sourceId}\nCorrelation: ${JSON.stringify(params.requestContext.sourceCorrelation)}`
+				: "## Session request\nTask-free session request";
 
 	// The `## Conversation` section renders the session's calling-thread
 	// transcript, when one was baked for it, so any agent kind can see the
 	// conversation it is replying within.
-	const conversationSection =
-		params.transcript && params.transcript.length > 0
-			? `## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\n${params.transcript.map((m) => (m.role === "user" ? m.content : `You: ${m.content}`)).join("\n")}`
-			: "";
+	const conversationSection = buildConversationSection(params.transcript);
 
 	// A one-line reminder when this
 	// session's only satisfying return action is `send_message`, not the trio.
@@ -506,20 +594,15 @@ function assembleRequestPrompt(
 		? `When you are done, call \`${sendMessageToolName}\` to answer in this conversation.`
 		: "";
 
-	const taskContext =
-		params.taskId && params.contextBundle?.kind === "task"
-			? sessionContextDataFromBundle(params.contextBundle)
-			: undefined;
-
 	return Promise.resolve(
 		[
 			systemPromptText,
 			sourceSection,
 			conversationSection,
 			sendMessageOrientation,
-			taskContext && buildTaskSection(taskContext),
+			buildTaskContextSection(params.contextBundle, params),
 			toolSection,
-			taskContext && WORKSPACE_SECTION,
+			params.contextBundle?.kind === "task" && WORKSPACE_SECTION,
 		]
 			.filter(Boolean)
 			.join("\n\n"),
@@ -735,6 +818,8 @@ interface ProvisionSessionParams {
 	 * `assistant_turn` turns.
 	 */
 	readonly contextBundle?: BakedContextBundle;
+	readonly taskNotes?: string;
+	readonly taskReferences?: readonly string[];
 	/**
 	 * The target agent's
 	 * runnable-CONFIG snapshot, baked at EMIT time by every per-kind resolver
@@ -1094,6 +1179,7 @@ async function prepareSession(
 					sourceCorrelation: params.requestContext?.sourceCorrelation ?? null,
 					contextBundle: params.contextBundle,
 					previousSessionNotes,
+					preserveWork: params.resume !== undefined,
 				})
 			: undefined;
 
@@ -1175,24 +1261,54 @@ async function prepareSession(
  */
 function composeTaskInstruction(params: ProvisionSessionParams): string | undefined {
 	const bundle = params.contextBundle;
-	if (bundle?.kind !== "task") return undefined;
-	const { title, description } = bundle.task;
-	const parts = [`Your task: ${title}`];
-	if (description) parts.push(description);
+	if (!params.taskId || bundle?.kind !== "task") return undefined;
+	const { id, title, description, doneWhen, reasons } = bundle.task;
+	const parts = [`Your task (${id}): ${clipPromptText(title, 512)}`];
+	if (description) parts.push(clipPromptText(description, 8_000));
+	if (doneWhen.length > 0) {
+		const lines = doneWhen.slice(0, 20).map((line) => {
+			const stateLabel =
+				line.state === "met" ? "[met]" : line.state === "failed" ? "[failed]" : "[ ]";
+			const byLabel = line.by === "review" ? " (needs review)" : "";
+			return `- ${stateLabel} ${clipPromptText(line.what, 300)}${byLabel}`;
+		});
+		parts.push(`Done when:\n${lines.join("\n")}`);
+	}
+	if (reasons.length > 0) {
+		const lines = reasons.slice(0, 20).map((reason) => {
+			const kindLabel = reason.kind === "decision" ? "Decision" : "Assumption";
+			const whyPart = reason.why ? ` — ${clipPromptText(reason.why, 300)}` : "";
+			return `- [${reason.state}] ${kindLabel}: ${clipPromptText(reason.what, 300)}${whyPart}`;
+		});
+		parts.push(`Decisions and assumptions:\n${lines.join("\n")}`);
+	}
 	if (bundle.ancestors.length > 0) {
 		// The goal chain this task serves, root first — a leaf task read alone can
 		// be followed to the letter and still miss the point of the work above it.
 		const chain = bundle.ancestors
+			.slice(0, 8)
 			.map((a) => {
-				const openLines = a.doneWhen.filter((l) => l.state === "open" || l.state === "failed");
+				const openLines = a.doneWhen
+					.filter((l) => l.state === "open" || l.state === "failed")
+					.slice(0, 8);
 				const summary =
-					openLines.length > 0 ? ` (done when: ${openLines.map((l) => l.what).join("; ")})` : "";
-				return `${a.title}${summary}`;
+					openLines.length > 0
+						? ` (done when: ${openLines.map((l) => clipPromptText(l.what, 200)).join("; ")})`
+						: "";
+				return `${clipPromptText(a.title, 200)} (${a.id})${summary}`;
 			})
 			.join(" → ");
 		parts.push(`This serves: ${chain}`);
 	}
-	return parts.join("\n\n");
+	if (params.taskReferences && params.taskReferences.length > 0) {
+		parts.push(
+			`References: ${params.taskReferences
+				.slice(0, 12)
+				.map((ref) => clipPromptText(ref, 160))
+				.join("; ")}`,
+		);
+	}
+	return clipPromptText(parts.join("\n\n"), MAX_TASK_INSTRUCTION_CHARS);
 }
 
 function runSession(
@@ -1571,10 +1687,22 @@ async function runAdmittedSession(
 	// on errors.
 	try {
 		if (!aborted) {
+			const resumeInstruction = params.resume
+				? clipPromptText(
+						[
+							buildVerdictMessage(params.resume),
+							buildConversationSection(params.transcript),
+							buildTaskContextSection(params.contextBundle, params),
+						]
+							.filter(Boolean)
+							.join("\n\n"),
+						MAX_RESUME_INSTRUCTION_CHARS,
+					)
+				: undefined;
 			if (params.resume?.harnessSessionId && harness.resumeSession) {
 				harnessHandle = await harness.resumeSession(
 					params.resume.harnessSessionId,
-					buildVerdictMessage(params.resume),
+					resumeInstruction ?? "",
 					{
 						// Phase 4 adopted the original session's directory, so this IS it.
 						...resumeConfig,
@@ -1582,9 +1710,10 @@ async function runAdmittedSession(
 				);
 			} else {
 				// @lore: resume-fallback — when adapter lacks resumeSession, deliver the message as the opening instruction of a fresh session so the agent still receives it
-				const startConfig = params.resume
-					? { ...sessionStartConfig, instruction: buildVerdictMessage(params.resume) }
-					: sessionStartConfig;
+				const startConfig =
+					resumeInstruction !== undefined
+						? { ...sessionStartConfig, instruction: resumeInstruction }
+						: sessionStartConfig;
 				harnessHandle = await harness.startSession(startConfig as SessionConfig);
 			}
 			// @lore: immediate harnessSessionId write — verdicts can arrive before a new or resumed process ends

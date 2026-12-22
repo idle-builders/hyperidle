@@ -56,6 +56,8 @@ export interface RunContextBundle {
 	/** Opaque pass-through — `session-lifecycle`-owned `RegistrySessionWorkflow`. Never inspected here. */
 	readonly sessionWorkflow?: unknown;
 	readonly contextBundle?: BakedContextBundle;
+	readonly taskNotes?: string;
+	readonly taskReferences?: readonly string[];
 	readonly agentConfig?: BakedAgentRunnableConfig;
 	readonly callingThreadId?: string;
 	readonly transcript?: readonly ConversationMessage[];

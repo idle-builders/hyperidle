@@ -14,6 +14,7 @@ import { type HyperIdleDb, tasks, teams, threads, users } from "@hyperidle/db";
 import { EventBus } from "@hyperidle/event-bus";
 import type { SessionConfig } from "@hyperidle/harness-protocol";
 import type { RunnerDb } from "@hyperidle/runner-db";
+import { queueResume, queueRun } from "@hyperidle/session-requests";
 import { afterEach, describe, vi } from "vitest";
 import {
 	buildRunningHarnessPorts,
@@ -27,6 +28,8 @@ import {
 } from "../__testing__/test-fixtures.js";
 import { createContextAssembler } from "../context.js";
 import { createProvisioner } from "../provisioner.js";
+import { runSession } from "../runtime.js";
+import { buildTestPorts } from "./test-ports.js";
 
 /**
  * Phase 6 calls assembleAgentContext whenever params.requestContext is set
@@ -311,87 +314,323 @@ describe("generic transcript delivery", () => {
 		);
 	});
 
-	test("a durable task delivers its instruction and workspace context", async ({
+	test.for(["fresh", "native resume", "fresh fallback"] as const)(
+		"a durable task delivers workspace context at %s",
+		async (mode, { db, runnerDb }) => {
+			await seedAgent(db, "agent-instruction-1");
+			await seedTask(db, "task-instruction-1");
+			const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "ba10-instruction-"));
+			sandboxDirs.push(sandboxPath);
+			vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
+
+			const captured: { sessionConfig?: SessionConfig; sandboxPath?: string } = {};
+			const base = buildDeps(runnerDb, captured);
+			let delivered = "";
+			const stop = new Error("captured harness input");
+			const startSession = vi.fn(async (config: SessionConfig) => {
+				delivered = mode === "fresh" ? (config.assembledPrompt ?? "") : (config.instruction ?? "");
+				throw stop;
+			});
+			const resumeSession = vi.fn(async (_id: string, instruction: string) => {
+				delivered = instruction;
+				throw stop;
+			});
+			const deps: ProvisionSessionDeps = {
+				...base,
+				onBeforeHarnessStart: (ctx) => {
+					base.onBeforeHarnessStart?.(ctx);
+				},
+				adapterPool: {
+					...base.adapterPool,
+					select: () => ({
+						id: "trial-adapter",
+						meta: { name: "Trial", type: undefined, modelProviders: [], maxConcurrent: 5 },
+						adapter: {
+							...rejectingHarnessAdapter(),
+							startSession,
+							...(mode === "native resume" ? { resumeSession } : {}),
+						},
+					}),
+				},
+			};
+
+			// The durable shape: a requestContext IS present, which is the production
+			// path and precisely the case that used to fall through to a task-free prompt.
+			const params = {
+				...baseParams("agent-instruction-1"),
+				taskId: "task-instruction-1",
+				transcript: [
+					{
+						role: "user",
+						content:
+							"Tess (@tess, person) → Builder (@builder, agent) answered questionnaire q1: When? Answer: Day 7",
+					},
+					{
+						role: "user",
+						content:
+							"Tess (@tess, person) → Builder (@builder, agent) gave a verdict on review r2: reject — Show the first charge.",
+					},
+				],
+				...(mode === "fresh"
+					? {}
+					: {
+							resume: {
+								sessionId: "previous",
+								harnessSessionId: "native",
+								threadId: "thread-trial",
+								agentId: "agent-instruction-1",
+								decision: "decline" as const,
+								note: "Show the first charge.",
+							},
+						}),
+				contextBundle: {
+					kind: "task",
+					task: {
+						id: "task-instruction-1",
+						title: "Write the trial reminder email",
+						description: "Draft the reminder for monthly trial customers.",
+						state: "in_progress",
+						doneWhen: [
+							{
+								id: "d1",
+								what: "State the date and amount of the first charge",
+								by: "review",
+								state: "open",
+								how: null,
+							},
+						],
+						reasons: [
+							{
+								id: "r1",
+								kind: "decision",
+								what: "Keep the first charge visible",
+								state: "made",
+								why: "Customers need to know when their trial becomes paid",
+							},
+						],
+					},
+					ancestors: [],
+					agent: { id: "agent-instruction-1", name: "Builder", role: "builder" },
+					team: { id: "team-1", name: "Team" },
+					documents: [],
+					handoverNotes: "Use the trial email draft in the shared folder.",
+				},
+				requestContext: {
+					requestId: "req-1",
+					sourceKind: "task",
+					sourceId: "task-instruction-1",
+					sourceCorrelation: { taskId: "task-instruction-1", teamId: "team-1" },
+				},
+			} satisfies ProvisionSessionParams;
+
+			const transcript = [
+				...params.transcript.map(({ content }) => ({
+					senderId: "tess",
+					senderName: "Tess",
+					senderIsAgent: false,
+					type: "plain",
+					payload: JSON.stringify({ text: content }),
+				})),
+				{
+					senderId: "scout",
+					senderName: "Scout",
+					senderIsAgent: true,
+					type: "plain",
+					payload: JSON.stringify({ text: "Check pricing doc [refs: document:doc-pricing]" }),
+				},
+			];
+			const taskNotes = "Keep the reminder under three sentences.";
+			const taskReferences = ["source document: doc-pricing", "attachment document: doc-copy"];
+			const request = params.resume
+				? await queueResume(runnerDb, {
+						reviewMessageId: "r2",
+						idempotencyKey: "review-r2",
+						resume: { ...params.resume, taskId: params.taskId, agentConfig: params.agentConfig },
+						transcript,
+						contextBundle: params.contextBundle,
+						taskNotes,
+						taskReferences,
+					})
+				: await queueRun(
+						runnerDb,
+						{
+							defaultAgentId: params.agentId,
+							sourceKind: "task",
+							sourceId: params.taskId,
+							streamId: `task:${params.taskId}`,
+							teamId: params.contextBundle.team.id,
+							taskId: params.taskId,
+							sourceCorrelation: params.requestContext.sourceCorrelation,
+							agentConfig: params.agentConfig,
+							transcript,
+							contextBundle: params.contextBundle,
+							taskNotes,
+							taskReferences,
+						},
+						"trial-start",
+					);
+			await expect(
+				runSession(
+					{
+						db: runnerDb,
+						runtime: deps,
+						ports: { ...buildTestPorts(), sessionProvisioner: undefined },
+						composition: {
+							context: { filesystems: { startWatcher: () => ({ stop: () => {} }) } },
+							provisioner: buildTaskHarnessPorts(),
+						},
+					},
+					{ mode: "durable", request },
+				),
+			).rejects.toBe(stop);
+
+			expect(resumeSession).toHaveBeenCalledTimes(mode === "native resume" ? 1 : 0);
+			expect(startSession).toHaveBeenCalledTimes(mode === "native resume" ? 0 : 1);
+			expect(delivered).toContain("questionnaire q1: When? Answer: Day 7");
+			expect(delivered).toContain("verdict on review r2: reject — Show the first charge.");
+			expect(delivered).toContain("Tess (@tess, person) → Builder (@builder, agent)");
+			expect(delivered).not.toContain("Tess (@tess, person): Tess (@tess, person)");
+			expect(delivered).toContain(
+				"Scout (@scout, agent): Check pricing doc [refs: document:doc-pricing]",
+			);
+			expect(delivered).toContain("State the date and amount of the first charge");
+			expect(delivered).toContain("Customers need to know when their trial becomes paid");
+			expect(delivered).toContain("Use the trial email draft in the shared folder.");
+			expect(delivered).toContain("Keep the reminder under three sentences.");
+			expect(delivered).toContain("source document: doc-pricing");
+
+			for (const filename of ["AGENTS.md", "CLAUDE.md"]) {
+				const prompt = fs.readFileSync(path.join(captured.sandboxPath ?? "", filename), "utf8");
+				expect.soft(prompt).toContain("State the date and amount of the first charge");
+				expect.soft(prompt).toContain("Use the trial email draft in the shared folder.");
+				expect.soft(prompt).toContain("Keep the reminder under three sentences.");
+				expect.soft(prompt).toContain("source document: doc-pricing");
+				expect
+					.soft(prompt)
+					.toContain(
+						"[made] Decision: Keep the first charge visible — Customers need to know when their trial becomes paid",
+					);
+				expect.soft(prompt).toContain("## Workspace");
+				expect.soft(prompt).toContain("work/` -- Your working area");
+			}
+			const instruction = captured.sessionConfig?.instruction ?? "";
+			expect(instruction, "the agent must be told the task's title").toContain(
+				"Write the trial reminder email",
+			);
+			expect(instruction, "and what the task actually asks for").toContain(
+				"Draft the reminder for monthly trial customers.",
+			);
+			expect(instruction, "and the task's own completion criteria").toContain(
+				"State the date and amount of the first charge",
+			);
+			expect(instruction, "and the task's own decisions/reasons").toContain(
+				"Customers need to know when their trial becomes paid",
+			);
+			expect(instruction, "and explicit task references").toContain("source document: doc-pricing");
+			expect(instruction, "raw correlation JSON is not an instruction").not.toContain(
+				"sourceCorrelation",
+			);
+		},
+	);
+
+	test("native resume refreshes task context while preserving existing work/ artifacts and bounds oversized inputs", async ({
 		db,
 		runnerDb,
 	}) => {
-		await seedAgent(db, "agent-instruction-1");
-		await seedTask(db, "task-instruction-1");
-		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "ba10-instruction-"));
-		sandboxDirs.push(sandboxPath);
-		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
+		await seedAgent(db, "agent-resume-work");
+		await seedTask(db, "task-resume-work");
+		const spacesDir = fs.mkdtempSync(path.join(os.tmpdir(), "ba10-resume-work-"));
+		const resumeSandbox = path.join(spacesDir, "existing-sandbox");
+		fs.mkdirSync(path.join(resumeSandbox, "work/artifacts"), { recursive: true });
+		fs.writeFileSync(path.join(resumeSandbox, "work/artifacts/draft.md"), "in-progress draft");
+		fs.writeFileSync(path.join(resumeSandbox, "work/task-notes.md"), "current session notes");
+		sandboxDirs.push(spacesDir);
+		vi.stubEnv("HYPERIDLE_SPACES_DIR", spacesDir);
 
-		const provisioner = createProvisioner(buildTaskHarnessPorts());
-		const captured: { sessionConfig?: SessionConfig; sandboxPath?: string } = {};
-		const deps = buildDeps(runnerDb, captured);
-
-		// The durable shape: a requestContext IS present, which is the production
-		// path and precisely the case that used to fall through to a task-free prompt.
-		const params = {
-			...baseParams("agent-instruction-1"),
-			taskId: "task-instruction-1",
+		let delivered = "";
+		const stop = new Error("captured resume");
+		const resumeSession = vi.fn(async (_id: string, instruction: string) => {
+			delivered = instruction;
+			throw stop;
+		});
+		const base = buildDeps(runnerDb, {});
+		const deps: ProvisionSessionDeps = {
+			...base,
+			onBeforeHarnessStart: undefined,
+			adapterPool: {
+				...base.adapterPool,
+				select: () => ({
+					id: "resume-adapter",
+					meta: { name: "Resume", type: undefined, modelProviders: [], maxConcurrent: 5 },
+					adapter: { ...rejectingHarnessAdapter(), resumeSession },
+				}),
+			},
+		};
+		const request = await queueResume(runnerDb, {
+			reviewMessageId: "r-big",
+			idempotencyKey: "review-r-big",
+			resume: {
+				sessionId: "prev",
+				harnessSessionId: "native-prev",
+				sandboxPath: resumeSandbox,
+				threadId: "thread-big",
+				agentId: "agent-resume-work",
+				taskId: "task-resume-work",
+				decision: "decline",
+				note: "Clarify charge date.",
+				agentConfig: baseParams("agent-resume-work").agentConfig,
+			},
+			taskNotes: "n".repeat(10_000),
 			contextBundle: {
 				kind: "task",
 				task: {
-					id: "task-instruction-1",
-					title: "Write the proof file",
-					description: "Create a file called proof.txt containing exactly OK.",
+					id: "task-resume-work",
+					title: "Oversized task",
+					description: "d".repeat(30_000),
 					state: "in_progress",
 					doneWhen: [
 						{
 							id: "d1",
-							what: "Verify the trailing newline",
+							what: "Name the exact billing date",
 							by: "review",
 							state: "open",
 							how: null,
 						},
 					],
-					reasons: [
-						{
-							id: "r1",
-							kind: "decision",
-							what: "Use plain text",
-							state: "made",
-							why: "Downstream parser expects plain text",
-						},
-					],
+					reasons: [],
 				},
 				ancestors: [],
-				agent: { id: "agent-instruction-1", name: "Builder", role: "builder" },
+				agent: { id: "agent-resume-work", name: "Builder", role: "builder" },
 				team: { id: "team-1", name: "Team" },
 				documents: [],
-				handoverNotes: null,
+				handoverNotes: "old ended-session notes",
 			},
-			requestContext: {
-				requestId: "req-1",
-				sourceKind: "task",
-				sourceId: "task-instruction-1",
-				sourceCorrelation: { taskId: "task-instruction-1", teamId: "team-1" },
-			},
-		} satisfies ProvisionSessionParams;
+		});
+		const { contextAssembly: _unused, ...provisionerPorts } = buildTaskHarnessPorts();
+		await expect(
+			runSession(
+				{
+					db: runnerDb,
+					runtime: deps,
+					ports: { ...buildTestPorts(), sessionProvisioner: undefined },
+					composition: {
+						context: { filesystems: { startWatcher: () => ({ stop: () => {} }) } },
+						provisioner: provisionerPorts,
+					},
+				},
+				{ mode: "durable", request },
+			),
+		).rejects.toBe(stop);
 
-		const admitted = await provisioner.admit(deps, params);
-		await provisioner.run(deps, params, admitted);
-
-		for (const filename of ["AGENTS.md", "CLAUDE.md"]) {
-			const prompt = fs.readFileSync(path.join(captured.sandboxPath ?? "", filename), "utf8");
-			expect.soft(prompt).toContain("Verify the trailing newline");
-			expect
-				.soft(prompt)
-				.toContain("[made] Decision: Use plain text — Downstream parser expects plain text");
-			expect.soft(prompt).toContain("## Workspace");
-			expect.soft(prompt).toContain("work/` -- Your working area");
-		}
-		const instruction = captured.sessionConfig?.instruction ?? "";
-		expect(instruction, "the agent must be told the task's title").toContain(
-			"Write the proof file",
+		expect(fs.readFileSync(path.join(resumeSandbox, "work/artifacts/draft.md"), "utf8")).toBe(
+			"in-progress draft",
 		);
-		expect(instruction, "and what the task actually asks for").toContain(
-			"Create a file called proof.txt containing exactly OK.",
+		expect(fs.readFileSync(path.join(resumeSandbox, "work/task-notes.md"), "utf8")).toBe(
+			"current session notes",
 		);
-		expect(instruction, "raw correlation JSON is not an instruction").not.toContain(
-			"sourceCorrelation",
-		);
+		expect(delivered).toContain("Clarify charge date.");
+		expect(delivered).toContain("Name the exact billing date");
+		expect(delivered.length).toBeLessThanOrEqual(18_000);
 	});
 
 	test("the instruction is delivered whole, not truncated", async ({ db, runnerDb }) => {

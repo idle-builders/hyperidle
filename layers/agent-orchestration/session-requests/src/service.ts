@@ -531,12 +531,18 @@ function queueResumeInternal(
 	reviewMessageId: string,
 	resume: BakedSessionResumeRequest,
 	idempotencyKey: string,
+	context?: Pick<BakedRunRequest, "transcript" | "contextBundle" | "taskNotes" | "taskReferences">,
 ): Promise<AgentSessionRequest> {
+	const teamId =
+		context?.contextBundle?.kind === "task"
+			? context.contextBundle.team.id
+			: (resume.agentConfig?.teamId ?? undefined);
 	const requestInput = agentSessionRequestInputSchema.parse({
 		sourceKind: "review_resume",
 		sourceId: reviewMessageId,
 		streamId: `review_resume:${reviewMessageId}`,
 		agentId: resume.agentId,
+		...(teamId ? { teamId } : {}),
 		taskId: resume.taskId ?? null,
 		promptMode: "resume",
 		idempotencyKey,
@@ -547,6 +553,10 @@ function queueResumeInternal(
 		},
 		// @lore: callingThreadId in resume — the thread the verdict came in; where the agent's answer belongs; absent → resumed agent's silence reaches nobody
 		payloadJson: JSON.stringify({
+			...(context?.transcript !== undefined ? { transcript: context.transcript } : {}),
+			...(context?.contextBundle !== undefined ? { contextBundle: context.contextBundle } : {}),
+			...(context?.taskNotes !== undefined ? { taskNotes: context.taskNotes } : {}),
+			...(context?.taskReferences !== undefined ? { taskReferences: context.taskReferences } : {}),
 			resume,
 			callingThreadId: resume.threadId,
 			...(resume.agentConfig ? { agentConfig: resume.agentConfig } : {}),
@@ -575,6 +585,8 @@ function queueRunInternal(
 		// baked transcript/contextBundle/agentConfig/callingThreadId/resume ride payloadJson onto the created AgentSessionRequest; model override is NOT baked (dispatch reads it live from agent_run_config)
 		...(baked.transcript !== undefined ||
 		baked.contextBundle !== undefined ||
+		baked.taskNotes !== undefined ||
+		baked.taskReferences !== undefined ||
 		baked.agentConfig !== undefined ||
 		baked.callingThreadId !== undefined ||
 		baked.resume !== undefined ||
@@ -583,6 +595,8 @@ function queueRunInternal(
 					payloadJson: JSON.stringify({
 						...(baked.transcript !== undefined ? { transcript: baked.transcript } : {}),
 						...(baked.contextBundle !== undefined ? { contextBundle: baked.contextBundle } : {}),
+						...(baked.taskNotes !== undefined ? { taskNotes: baked.taskNotes } : {}),
+						...(baked.taskReferences !== undefined ? { taskReferences: baked.taskReferences } : {}),
 						...(baked.agentConfig !== undefined ? { agentConfig: baked.agentConfig } : {}),
 						// The session's calling thread id.
 						...(baked.callingThreadId !== undefined
@@ -683,10 +697,16 @@ export type BakedRunRequest = {
 		readonly senderId: string;
 		/** The author's display name, so the agent can tell who said what. */
 		readonly senderName?: string;
+		/** Whether the author is an AI agent (true) or a person (false). */
+		readonly senderIsAgent?: boolean;
 		readonly payload: string;
 		readonly type: string;
 	}>;
 	readonly contextBundle?: BakedContextBundle;
+	/** Task-level notes from the task record, kept separate from session handover notes. */
+	readonly taskNotes?: string;
+	/** Explicit entity references attached to the task (source document, attachments, dependencies, review). */
+	readonly taskReferences?: readonly string[];
 	readonly agentConfig?: BakedAgentRunnableConfig;
 	/** The thread the session answers in. Absent for task-free runs. */
 	readonly callingThreadId?: string;
@@ -817,9 +837,14 @@ export function queueResume(
 		readonly reviewMessageId: string;
 		readonly resume: BakedSessionResumeRequest;
 		readonly idempotencyKey: string;
-	},
+	} & Pick<BakedRunRequest, "transcript" | "contextBundle" | "taskNotes" | "taskReferences">,
 ) {
-	return queueResumeInternal(db, input.reviewMessageId, input.resume, input.idempotencyKey);
+	return queueResumeInternal(db, input.reviewMessageId, input.resume, input.idempotencyKey, {
+		transcript: input.transcript,
+		contextBundle: input.contextBundle,
+		taskNotes: input.taskNotes,
+		taskReferences: input.taskReferences,
+	});
 }
 export function findSessionRequest(
 	exec: RunnerDb,

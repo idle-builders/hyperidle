@@ -29,7 +29,7 @@ export type ReviewVerdictOutcome =
 	/** No session filed this review. Nothing to resume, and nothing wrong. */
 	| { readonly status: "not_a_review_session" }
 	/** A session filed it but cannot be brought back. The human has to be told. */
-	| { readonly status: "not_resumable"; readonly reason: string };
+	| { readonly status: "not_resumable"; readonly reason: string; readonly taskId?: string };
 
 export interface ReviewSessionLink {
 	readonly reviewMessageId: string;
@@ -131,14 +131,15 @@ export async function recordReviewVerdict(
 		}
 	}
 
+	const taskId = session.taskId ?? input.taskId;
 	if (!session.harnessSessionId) {
 		return {
 			status: "not_resumable",
 			reason: `the harness never reported an id for session ${link.sessionId}, so it cannot be resumed`,
+			...(taskId !== undefined ? { taskId } : {}),
 		};
 	}
 
-	const taskId = session.taskId ?? input.taskId;
 	await enqueue({
 		reviewMessageId: input.reviewMessageId,
 		// One resume per verdict on one review. A second verdict on the same review
