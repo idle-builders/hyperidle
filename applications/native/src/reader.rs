@@ -133,6 +133,7 @@ impl Page {
 
 #[derive(Clone)]
 pub enum Window {
+    Follow,
     Latest,
     Before(Cursor),
     After(Cursor),
@@ -167,7 +168,7 @@ fn post(client: &Client, link: &Connection, path: &str, body: Value) -> Result<V
     let response = client.send(&request).map_err(|_| Failure::Other)?;
     let status = response.status();
     if matches!(status, 401 | 403 | 404) {
-        return Err(Failure::Denied);
+        return Err(Failure::Other);
     }
     let bytes = response
         .read_to_end_limited(8 * 1024 * 1024)
@@ -185,7 +186,7 @@ fn post(client: &Client, link: &Connection, path: &str, body: Value) -> Result<V
         .and_then(|p| p.first());
     Err(match problem.and_then(|p| string(p, "code")) {
         Some("anchor_missing") => Failure::Anchor,
-        Some("not_found" | "no_person") => Failure::Denied,
+        Some("not_found") if status == 422 => Failure::Denied,
         Some("message_too_large") => Failure::TooLarge,
         _ => Failure::Other,
     })
@@ -229,7 +230,7 @@ impl Query {
                     ("limit".into(), (LIMIT as u64).into()),
                 ];
                 let selector = match window {
-                    Window::Latest => None,
+                    Window::Latest | Window::Follow => None,
                     Window::Before(cursor) => Some(("before", cursor.json())),
                     Window::After(cursor) => Some(("after", cursor.json())),
                     Window::Refresh { anchor, .. } => Some(("around", anchor.as_str().into())),
@@ -262,6 +263,9 @@ impl Query {
                 {
                     return Err(Failure::Other);
                 }
+                if redacted(message) {
+                    return Err(Failure::Denied);
+                }
                 Ok(Output::Detail(display(message).into()))
             }
         }
@@ -272,6 +276,7 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 #[derive(Default)]
 pub struct Reader {
+    scrolled_up: bool,
     thread: Option<String>,
     recent: Vec<(String, String)>,
     page: Option<Page>,
@@ -283,7 +288,65 @@ pub struct Reader {
     notice: Option<&'static str>,
 }
 
+impl Reader {
+    #[cfg(test)]
+    pub fn test_thread() -> Self {
+        Self {
+            thread: Some("thread".into()),
+            page: Page::parse(
+                json(r#"{"thread":{"id":"thread","computedTitle":"Thread"},"rows":[]}"#).unwrap(),
+                "thread",
+            ),
+            ..Self::default()
+        }
+    }
+
+    fn following(&self, tx: &Tx) -> bool {
+        !self.scrolled_up
+            && self.detail.is_none()
+            && tx.text_selection().is_none()
+            && self.page.as_ref().is_some_and(|page| page.newer.is_none())
+    }
+
+    pub fn can_compose(&self) -> bool {
+        self.page.is_some() && self.detail.is_none()
+    }
+
+    pub fn is_thread(&self, thread: &str) -> bool {
+        self.thread.as_deref() == Some(thread)
+    }
+}
+
 impl State {
+    pub fn suspend_reader(&mut self) {
+        self.reader = Reader {
+            thread: self.reader.thread.take(),
+            ..Reader::default()
+        };
+    }
+
+    pub fn thread_denied(&mut self, cleared: bool) {
+        self.reader = Reader {
+            notice: Some(if cleared {
+                "Conversation unavailable."
+            } else {
+                "Conversation unavailable. Could not clear its local draft."
+            }),
+            ..Reader::default()
+        };
+        self.read(Query::Recent);
+    }
+
+    pub fn refresh_after_send(&mut self, thread: &str) {
+        if self.reader.is_thread(thread) {
+            if self.reader.can_compose() && self.reader.queued.is_none() {
+                self.read(Query::Window(thread.to_owned(), Window::Latest));
+            } else {
+                self.reader.next = None;
+            }
+        }
+    }
+
     fn read(&mut self, query: Query) {
         if self.reader.pending.is_some() {
             self.reader.queued = Some(query);
@@ -303,6 +366,7 @@ impl State {
 
     fn navigate(&mut self, query: Query) {
         self.reader = Reader::default();
+        self.composer = Default::default();
         if let Query::Window(id, _) = &query {
             self.reader.thread = Some(id.clone());
         }
@@ -321,14 +385,18 @@ impl State {
                 });
         if let Some(result) = result {
             let (query, _) = self.reader.pending.take().unwrap();
+            if matches!(result, Err(Failure::Denied | Failure::Anchor)) {
+                tx.clear_text_selection();
+            }
             let reader = &mut self.reader;
             reader.failures = if result.is_ok() {
                 0
             } else {
                 (reader.failures + 1).min(4)
             };
-            reader.next =
-                Some(Instant::now() + Duration::from_secs((2 << reader.failures).min(30)));
+            let delay = Duration::from_secs((2 << reader.failures).min(30));
+            reader.next = Some(Instant::now() + delay);
+            tx.wake_after(delay);
             if result.is_ok() && reader.notice == Some(INVALID) {
                 reader.notice = None;
             }
@@ -337,9 +405,17 @@ impl State {
                     reader.recent = recent;
                 }
                 (Query::Window(_, mode), Ok(Output::Page(page))) => {
+                    if matches!(mode, Window::Follow) && !reader.following(tx) {
+                        reader.next = None;
+                        if let Some(query) = reader.queued.take() {
+                            self.read(query);
+                        }
+                        return true;
+                    }
                     if !matches!(mode, Window::Refresh { .. }) {
                         tx.scroll_to_bottom("messages");
                     }
+                    let thread = reader.thread.clone().unwrap();
                     reader.page = Some(page);
                     if let Some((id, _)) = &reader.detail {
                         let still_visible = reader
@@ -357,6 +433,7 @@ impl State {
                             reader.detail = None;
                         }
                     }
+                    self.open_composer(&thread);
                 }
                 (Query::Detail(_, id), Ok(Output::Detail(body))) => {
                     let opening = reader.detail.is_none();
@@ -392,12 +469,24 @@ impl State {
                     reader.recent.clear();
                     reader.notice = Some("Workspace access unavailable.");
                 }
+                (Query::Detail(thread, _), Err(Failure::Denied)) => {
+                    // A disappearing message says nothing about access to the thread.
+                    reader.page = None;
+                    reader.detail = None;
+                    reader.notice = Some("Message unavailable.");
+                    reader.queued = Some(Query::Window(thread, Window::Latest));
+                }
                 (_, Err(Failure::Denied)) => {
-                    self.reader = Reader {
-                        notice: Some("Conversation unavailable."),
-                        ..Reader::default()
-                    };
-                    self.read(Query::Recent);
+                    let cleared = self
+                        .status
+                        .as_ref()
+                        .ok()
+                        .zip(self.reader.thread.as_deref())
+                        .is_none_or(|(session, thread)| {
+                            session.scope(thread).clear(&self.profile).is_ok()
+                        });
+                    self.composer = Default::default();
+                    self.thread_denied(cleared);
                     return true;
                 }
                 (Query::Detail(_, _), Err(Failure::TooLarge)) => {
@@ -416,10 +505,14 @@ impl State {
             }
             return true;
         }
-        if self.reader.pending.is_none()
+        if tx.window_visible()
+            && self.reader.pending.is_none()
             && self.reader.next.is_none_or(|next| Instant::now() >= next)
         {
             let query = match (&self.reader.thread, &self.reader.page) {
+                (Some(id), _) if self.reader.following(tx) => {
+                    Query::Window(id.clone(), Window::Follow)
+                }
                 (Some(id), page) => {
                     let mode = page
                         .as_ref()
@@ -450,7 +543,7 @@ impl State {
     }
 }
 
-fn button(key: impl Into<String>, label: &str) -> El {
+pub fn button(key: impl Into<String>, label: &str) -> El {
     el().key(key.into())
         .role("button")
         .label(label.to_owned())
@@ -587,6 +680,10 @@ pub fn view(state: &State, base: El) -> El {
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
+        .on_scroll_offset_state(|s: &mut State, pos, tx| {
+            s.reader.scrolled_up = pos.max[1] - pos.offset[1] > 1.5;
+            tx.live_only();
+        })
         .child(list);
     base = base.child(controls).child(timeline);
     if let Some((id, body)) = &reader.detail {
@@ -617,7 +714,11 @@ pub fn view(state: &State, base: El) -> El {
                     ),
             );
     }
-    base
+    if reader.can_compose() {
+        base.child(crate::composer::view(state))
+    } else {
+        base
+    }
 }
 
 #[cfg(test)]
@@ -634,6 +735,8 @@ fn select_during_refresh() {
         company: TextEdit::default(),
         commands: None,
         updates: None,
+        composer: Default::default(),
+        delivery: None,
         reader: Reader {
             thread: Some("t".into()),
             page: Some(page),
@@ -673,4 +776,57 @@ fn select_during_refresh() {
     });
     rt.frame(0.);
     assert_eq!(rt.take_copy_request().as_deref(), Some(before.as_str()));
+}
+
+#[cfg(test)]
+#[test]
+fn a_missing_detail_does_not_delete_the_conversation_draft() {
+    use crate::{
+        app::Session,
+        draft::{Record, new_key},
+        local::Connection,
+    };
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    std::fs::create_dir(&profile).unwrap();
+    let session = Session {
+        link: Connection {
+            workspace: "w".into(),
+            boot: "b".into(),
+            port: 1,
+            key: "k".into(),
+        },
+        user: "u".into(),
+    };
+    let scope = session.scope("thread");
+    let record = Record {
+        text: "Independent draft".into(),
+        key: None,
+    };
+    scope.save(&profile, &record).unwrap();
+    let (commands, _) = mpsc::channel();
+    let mut state = State {
+        profile: profile.clone(),
+        status: Ok(session),
+        notice: None,
+        pending: false,
+        name: Default::default(),
+        company: Default::default(),
+        commands: Some(commands),
+        updates: None,
+        reader: Reader::test_thread(),
+        composer: Default::default(),
+        delivery: None,
+    };
+    state.open_composer("thread");
+    let (reply, rx) = mpsc::channel();
+    state.reader.pending = Some((Query::Detail("thread".into(), "m".into()), rx));
+    reply.send(Err(Failure::Denied)).unwrap();
+    let mut rt = rune::Runtime::new(state, crate::view, (720., 580.), rune::Env::new(false, 2.));
+    rt.update(|s, tx| {
+        s.poll_reader(tx);
+    });
+    assert!(rt.state.reader.page.is_none());
+    let remaining = scope.load(&profile).unwrap();
+    std::fs::remove_dir_all(profile).unwrap();
+    assert_eq!(remaining, Some(record));
 }

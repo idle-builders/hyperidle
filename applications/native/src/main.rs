@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 mod api;
 mod app;
+mod composer;
+mod draft;
 mod local;
 mod reader;
+mod send;
 
 use app::{Command, Status};
 use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, el, text, text_input};
@@ -23,10 +26,18 @@ struct State {
     company: TextEdit,
     commands: Option<Sender<Command>>,
     reader: reader::Reader,
+    composer: composer::Composer,
+    delivery: Option<composer::Delivery>,
     updates: Option<Receiver<Update>>,
 }
 
 impl State {
+    fn visibility(&self, visible: bool) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::Visible(visible));
+        }
+    }
+
     fn ready(&self) -> bool {
         !self.pending
             && self.status.as_ref().is_ok_and(|s| s.user.is_empty())
@@ -65,30 +76,33 @@ fn setup(state: &mut State, wake: rune::Waker) {
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if let Some(updates) = &state.updates {
-        for (status, notice, finished) in updates.try_iter() {
-            let next_notice = if state.pending && !finished {
-                state.notice
-            } else {
-                notice
-            };
-            if !finished && state.status == status && state.notice == next_notice {
-                continue;
-            }
-            if state.status.is_err()
-                && status.as_ref().is_ok_and(|s| s.user.is_empty())
-                && state.name.text.is_empty()
-            {
-                tx.focus("name", false);
-            }
-            if state.status != status {
-                state.reader = reader::Reader::default();
-            }
-            state.status = status;
-            state.notice = next_notice;
-            state.pending &= !finished;
-            changed = true;
+    while let Some((status, notice, finished)) = state
+        .updates
+        .as_ref()
+        .and_then(|updates| updates.try_recv().ok())
+    {
+        let next_notice = if state.pending && !finished {
+            state.notice
+        } else {
+            notice
+        };
+        if !finished && state.status == status && state.notice == next_notice {
+            continue;
         }
+        if state.status.is_err()
+            && status.as_ref().is_ok_and(|s| s.user.is_empty())
+            && state.name.text.is_empty()
+        {
+            tx.focus("name", false);
+        }
+        if state.status != status {
+            state.suspend_reader();
+            state.composer = composer::Composer::default();
+        }
+        state.status = status;
+        state.notice = next_notice;
+        state.pending &= !finished;
+        changed = true;
     }
     if state
         .status
@@ -97,6 +111,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     {
         changed |= state.poll_reader(tx);
     }
+    changed |= state.poll_delivery(tx);
+    state.reconcile_composer();
     changed
 }
 
@@ -120,8 +136,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let base = col()
         .w_full()
         .h_full()
-        .padding(32.)
-        .gap(16.)
+        .padding(20.)
+        .gap(9.)
         .fill(Color::srgb(0xf7f5ef))
         .child(text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink));
     match &state.status {
@@ -191,7 +207,26 @@ fn launch() -> Result<(), &'static str> {
         company: TextEdit::default(),
         commands: None,
         reader: reader::Reader::default(),
+        composer: composer::Composer::default(),
+        delivery: None,
         updates: None,
+    })
+    .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
+    .on_power(|s: &mut State, event, tx| {
+        use rune::PowerEvent::*;
+        match event {
+            WillSleep | ScreenLocked | SessionInactive => {
+                s.visibility(false);
+                s.suspend_reader();
+                s.composer = Default::default();
+                tx.clear_text_selection();
+                s.status = Err("Reconnecting…");
+            }
+            DidWake { user: true } | ScreenUnlocked | SessionActive => {
+                s.visibility(tx.window_visible())
+            }
+            _ => {}
+        }
     })
     .args(std::iter::empty::<String>())
     .run();
@@ -207,3 +242,6 @@ fn main() {
 
 #[cfg(test)]
 mod reader_tests;
+
+#[cfg(test)]
+mod composer_tests;

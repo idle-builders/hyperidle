@@ -1,6 +1,6 @@
 # Run the native launcher on macOS
 
-Use a disposable profile. This development build stops at **Workspace connected**. It leaves your existing desktop app and its data alone. Keep the profile private. It contains a local API key.
+Use a disposable profile. This development build reads and sends messages in local conversations. It leaves your existing desktop app and its data alone. Keep the profile private. It contains a local API key.
 
 From the repository root with Node 24 and Rust 1.100.1 installed, run
 
@@ -18,6 +18,8 @@ cargo run --locked --release --manifest-path applications/native/Cargo.toml -- -
 ```
 
 Enter Ada, press Tab, enter Studio and press Return. Expect one “runner started” line in the host terminal. Quit the window with Command-Q and run the same Cargo command. Setup should stay closed and the runner should stay alive.
+
+Open **Getting started**. Return inserts a line break and Command-Return sends. Drafts stay in the local profile, scoped to your workspace, account and conversation. After a lost reply, reopen the conversation to check delivery. **Retry** uses the original message key. Discarding a local draft cannot recall a delivered message.
 
 Press Ctrl-C in the host terminal. The window should show “Reconnecting…” and the runner should drain before the workspace shuts down. Restart the host with the same profile. The window should reconnect automatically even if the port changes.
 

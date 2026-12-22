@@ -1,7 +1,9 @@
 use crate::{
     api,
+    draft::{Record, Scope},
     local::{Connection, connection},
     reader::{Failure, Query, Reply},
+    send::{Receipt, deliver},
 };
 use rune_http::{Client, ClientConfig, ProxyConfig};
 use std::{
@@ -12,14 +14,26 @@ use std::{
 
 #[derive(Clone, PartialEq)]
 pub struct Session {
-    link: Connection,
+    pub(crate) link: Connection,
     pub user: String,
+}
+
+impl Session {
+    pub fn scope(&self, thread: &str) -> Scope {
+        Scope {
+            workspace: self.link.workspace.clone(),
+            user: self.user.clone(),
+            thread: thread.into(),
+        }
+    }
 }
 
 pub type Status = Result<Session, &'static str>;
 pub enum Command {
+    Visible(bool),
     Bind((Session, String, String)),
     Read(Session, Query, Reply),
+    Deliver(Session, Scope, Record, bool, Sender<Receipt>),
 }
 
 fn health(client: &Client, profile: &Path) -> Status {
@@ -42,6 +56,7 @@ pub fn run(
     let mut delay = 4;
     let mut notice = None;
     let mut finished = false;
+    let mut visible = true;
     loop {
         let status = health(&client, &profile).and_then(|session| {
             let identity = (&session.link.workspace, &session.user);
@@ -74,7 +89,18 @@ pub fn run(
             break;
         }
         wake();
-        match commands.recv_timeout(Duration::from_secs(wait)) {
+        let receive = || commands.recv().map_err(|_| RecvTimeoutError::Disconnected);
+        let mut next = if visible {
+            commands.recv_timeout(Duration::from_secs(wait))
+        } else {
+            receive()
+        };
+        while matches!(next, Ok(Command::Visible(false))) {
+            visible = false;
+            next = receive();
+        }
+        match next {
+            Ok(Command::Visible(show)) => visible = show,
             Ok(Command::Bind((session, name, company))) => {
                 finished = true;
                 notice = Some(
@@ -100,12 +126,36 @@ pub fn run(
                     if health(&client, &profile).as_ref() == Ok(&session) {
                         result
                     } else {
-                        Err(Failure::Denied)
+                        Err(Failure::Other)
                     }
                 } else {
-                    Err(Failure::Denied)
+                    Err(Failure::Other)
                 };
                 let _ = reply.send(result);
+                wake();
+            }
+            Ok(Command::Deliver(session, scope, record, lookup, reply)) => {
+                let mut receipt = Receipt::Unknown;
+                if !session.user.is_empty()
+                    && session.scope(&scope.thread) == scope
+                    && status.as_ref() == Ok(&session)
+                    && let Some(key) = &record.key
+                    && health(&client, &profile).as_ref() == Ok(&session)
+                {
+                    receipt = deliver(
+                        &client,
+                        &session.link,
+                        &scope.user,
+                        &scope.thread,
+                        key,
+                        &record.text,
+                        lookup,
+                    );
+                    if health(&client, &profile).as_ref() != Ok(&session) {
+                        receipt = Receipt::Unknown;
+                    }
+                }
+                let _ = reply.send(receipt);
                 wake();
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -251,9 +301,15 @@ mod tests {
         assert_eq!(s3.user, "u-ada");
         assert!(finished && notice.is_none());
 
+        cmd_tx.send(Command::Visible(false)).unwrap();
+        assert!(matches!(
+            upd_rx.recv_timeout(Duration::from_millis(2250)),
+            Err(RecvTimeoutError::Timeout)
+        ));
         // 6. Identity mismatch after bound is refused
         *user.lock().unwrap() = "u-other".into();
-        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        cmd_tx.send(Command::Visible(true)).unwrap();
+        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(
             status.err(),
             Some("Workspace identity changed. Close and reopen this window to reconnect.")
