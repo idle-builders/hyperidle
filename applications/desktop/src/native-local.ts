@@ -84,8 +84,9 @@ function socketIsLive(path: string): Promise<boolean> {
 
 async function run() {
 	const arg = process.argv[2];
-	if (!(arg && isAbsolute(arg)) || process.argv.length !== 3) {
-		throw new Error("Pass one absolute scratch profile path");
+	const createDemo = process.argv.length === 4 && process.argv[3] === "--demo";
+	if (!(arg && isAbsolute(arg) && (process.argv.length === 3 || createDemo))) {
+		throw new Error("Pass an absolute scratch profile path and optionally --demo");
 	}
 	const profile = resolve(arg);
 	if (!stat(profile)) mkdirSync(profile, { mode: 0o700 });
@@ -95,12 +96,10 @@ async function run() {
 	const socketPath = join(profile, "host.sock");
 	if (Buffer.byteLength(join(profile, "runner", "runner.sock")) >= 104)
 		throw new Error("Profile path is too long for a Unix socket");
-	if (readdirSync(profile).length && !stat(marker)?.isFile()) {
+	const empty = readdirSync(profile).length === 0;
+	if (createDemo && !empty) throw new Error("Demo setup requires an empty profile");
+	if (!(empty || stat(marker)?.isFile())) {
 		throw new Error("Refusing a nonempty directory without a workspace-id");
-	}
-	const workspaceId = privateFile(marker, randomUUID());
-	if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(workspaceId)) {
-		throw new Error("Invalid workspace-id");
 	}
 	chmodSync(profile, 0o700);
 
@@ -144,6 +143,19 @@ async function run() {
 	process.on("SIGTERM", requestStop);
 	process.on("SIGUSR2", restartRunner);
 	try {
+		const entries = readdirSync(profile).filter((name) => name !== "host.lock");
+		if (createDemo && entries.length > 0) throw new Error("Demo setup requires an empty profile");
+		if (entries.length > 0 && !stat(marker)?.isFile()) {
+			throw new Error("Refusing a nonempty directory without a workspace-id");
+		}
+		const demoPath = join(profile, "demo");
+		if (createDemo) writeFileSync(demoPath, "1", { mode: 0o600, flag: "wx" });
+		const demo = Boolean(stat(demoPath));
+		if (demo && privateFile(demoPath, "1") !== "1") throw new Error("Invalid demo marker");
+		const workspaceId = privateFile(marker, randomUUID());
+		if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(workspaceId)) {
+			throw new Error("Invalid workspace-id");
+		}
 		if (await socketIsLive(socketPath)) throw new Error("Profile already has a host");
 		rmSync(discovery, { force: true });
 		rmSync(socketPath, { force: true });
@@ -210,7 +222,7 @@ async function run() {
 		process.stderr.write(`Native workspace ready on port ${port} (host PID ${process.pid})\n`);
 
 		while (!stop.signal.aborted) {
-			if (restartRequested) {
+			if (!demo && restartRequested) {
 				const health = await fetch(`${url}/api/health/auth`, {
 					headers: { "X-API-Key": key },
 					signal: AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]),
