@@ -329,6 +329,7 @@ export function readMessageWindow(
 							...getTableColumns(messages),
 							payload: sql<string | null>`case
 				when ${messages.redactedAt} is not null or ${searchPayload}->'redacted' = 'true'::jsonb then null
+				when ${messages.type} = 'questionnaire' then left(concat_ws(' — ', ${displaySubtitle}, ${displayText}), 2049)
 				when ${messages.type} <> 'plain' then coalesce(left(${displayText}, 2049), 'Structured message')
 				when ${htmlMessage} then 'HTML message'
 				when ${searchPayload}->>'format' is not null and ${searchPayload}->>'format' <> 'markdown' then 'Structured message'

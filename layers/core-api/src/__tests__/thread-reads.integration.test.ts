@@ -294,7 +294,7 @@ test("thread reads project only visible content for the authenticated caller", a
 		ok: true,
 		data: {
 			thread: { id: "task-thread", computedTitle: "Trial email" },
-			rows: [{ id: "t1", type: "review", payload: { text: "Structured message" } }],
+			rows: [{ id: "t1", type: "review", payload: { text: "Trial email" } }],
 			older: null,
 			newer: { id: "t1", createdAt },
 			headMessageId: "t2",
