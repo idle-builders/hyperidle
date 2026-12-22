@@ -1071,6 +1071,66 @@ describe("send_message — the wake rule", () => {
 		expect(rows.filter((r) => r.kind === "changed")).toHaveLength(0);
 	});
 
+	test.for([
+		{ handle: "Avery", otherName: "Jordan" },
+		{ handle: "agent-z", otherName: "Avery" },
+	])(
+		"retrying @$handle wakes only the chosen agent once",
+		async ({ handle, otherName }, { db, eventBus }) => {
+			await seedTeam(db, "mention-retry-team");
+			await seedHuman(db, "mention-retry-sender", "mention-retry-team");
+			await seedAgent(db, "agent-z", "mention-retry-team");
+			await seedAgent(db, "agent-a", "mention-retry-team");
+			await db.update(users).set({ name: "Avery" }).where(eq(users.id, "agent-z"));
+			await db.update(users).set({ name: otherName }).where(eq(users.id, "agent-a"));
+			const threadId = await seedTaskWithThread(db, "mention-retry-task", "mention-retry-team");
+			await db
+				.update(threads)
+				.set({ participants: JSON.stringify(["mention-retry-sender", "agent-z", "agent-a"]) })
+				.where(eq(threads.id, threadId));
+
+			const input = { threadId, text: `@${handle} please look`, clientKey: "mention-retry" };
+			const send = (body: typeof input) =>
+				callAs<{ message: { id: string } }>(
+					"send_message",
+					body,
+					"mention-retry-sender",
+					db,
+					eventBus,
+				);
+			const first = await send(input);
+			expect(first.status).toBe(200);
+			expect((await send(input)).body).toMatchObject({
+				ok: true,
+				data: { message: { id: first.body.data?.message.id } },
+			});
+			expect((await send({ ...input, text: "@agent-a please look" })).body).toMatchObject({
+				ok: false,
+				problems: [{ code: "idempotency_conflict" }],
+			});
+
+			const rows = await db.select().from(messages).where(eq(messages.threadId, threadId));
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.id).toBe(first.body.data?.message.id);
+			expect(JSON.parse(rows[0]?.payload ?? "{}")).toMatchObject({
+				refs: [
+					{
+						kind: "mention",
+						identityId: "agent-z",
+						displayName: "Avery",
+						sourceText: `@${handle}`,
+					},
+				],
+			});
+			const chosen = await listInboxRows(db, { userId: "agent-z" });
+			const other = await listInboxRows(db, { userId: "agent-a" });
+			expect(chosen.filter((row) => row.reason === "message")).toMatchObject([
+				{ key: `message:${rows[0]?.id}`, objectId: threadId },
+			]);
+			expect(other.filter((row) => row.reason === "message")).toHaveLength(0);
+		},
+	);
+
 	test("two mentioned agents each get one inbox row for the message", async ({ db, eventBus }) => {
 		await seedTeam(db, "wk-6");
 		await seedHuman(db, "wk-human-6", "wk-6");
