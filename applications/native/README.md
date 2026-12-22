@@ -2,26 +2,38 @@
 
 Use a disposable profile. This development build reads and sends messages in local conversations. It leaves your existing desktop app and its data alone. Keep the profile private. It contains a local API key.
 
-From the repository root with Node 24 and Rust 1.100.1 installed, run
+Install Node 24, Rust 1.100.1 and the Apple Command Line Tools. From the repository root run
 
 ```sh
 npm ci
-profile=$(mktemp -d /tmp/hyperidle-XXXXXX)
-echo "$profile"
-node --import tsx applications/desktop/src/native-local.ts "$profile"
+npm run dev:native
 ```
 
-Wait for “Native workspace ready”. In a second terminal at the repository root, substitute the printed absolute path.
+Keep the printed profile path. Enter Ada, press Tab, enter Studio and press Return. Expect one “runner started” line. Open **Getting started**. Return inserts a line break and Command-Return sends. After a lost reply, reopen the conversation to check delivery. **Retry** uses the original message key. Discarding a local draft cannot recall a delivered message.
+
+Command-Q closes the window and leaves the host and runner working. In a second terminal use the printed path to rebuild and reopen the window.
 
 ```sh
-cargo run --locked --release --manifest-path applications/native/Cargo.toml -- --profile /tmp/hyperidle-XXXXXX
+npm run dev:native -- --profile /tmp/hi-XXXXXX
 ```
 
-Enter Ada, press Tab, enter Studio and press Return. Expect one “runner started” line in the host terminal. Quit the window with Command-Q and run the same Cargo command. Setup should stay closed and the runner should stay alive.
+Ctrl-C in the terminal that started the host drains the runner and stops the workspace. The same reopen command restarts a stopped profile. To reset, start without a path. The old profile stays on disk until you remove it or macOS clears temporary files.
 
-Open **Getting started**. Return inserts a line break and Command-Return sends. Drafts stay in the local profile, scoped to your workspace, account and conversation. After a lost reply, reopen the conversation to check delivery. **Retry** uses the original message key. Discarding a local draft cannot recall a delivered message.
+## Try the demo without model calls
 
-Press Ctrl-C in the host terminal. The window should show “Reconnecting…” and the runner should drain before the workspace shuts down. Restart the host with the same profile. The window should reconnect automatically even if the port changes.
+Run `npm run dev:native -- --demo` for a fresh Harbor Studio workspace. It runs the real local service with the runner disabled, including after restart. Keep the terminal open. In another terminal replace the example path with the one it printed.
+
+```sh
+npm run dev:native -- --advance /tmp/hi-XXXXXX
+```
+
+Run that command after each of these actions in **You**.
+
+1. Answer **Reminder timing** with **Day 7**. Leave **Tone** open.
+2. Reject **Trial reminder** with “Name the billing day explicitly.”
+3. Compare **Revised trial reminder** with the original. Approve once the text names day 10.
+
+The final advance finishes the task. Reopen with `--profile` and search for Day 7 with Command-F. Expect one answer and an open Tone question. To start over, use `--demo` again.
 
 If the runner exits unexpectedly, check the host log. Once the cause is fixed, send SIGUSR2 to the printed host PID to start a replacement. If the profile key is lost, use a new scratch directory. Keep the original directory intact.
 

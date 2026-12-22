@@ -6,9 +6,9 @@ Use `rust` as the integration branch. Ship from `main` until cutover. Keep the [
 
 ## 1. Give every developer a real local app
 
-Today [two terminals](../../applications/native/README.md) start a scratch host and a Rune window. The host owns authenticated loopback HTTP and migrated PGlite. After first setup it launches the runner with its own database and spaces. Reading, writing, task delegation, You, text review and Find already work together. Keep this path and make it reproducible from a clean checkout.
+[Run the local app](../../applications/native/README.md) with `npm run dev:native` to start a scratch host and a Rune window. The host owns authenticated loopback HTTP and migrated PGlite. After first setup it launches the runner with its own database and spaces. Reading, writing, task delegation, You, text review and Find already work together. Keep this path and make it reproducible from a clean checkout.
 
-The commands below are proposed interfaces. Start with the first three work items. Each has a separate Sol brief and a local acceptance check.
+Use the following checks when changing the developer launcher or the handoff flow.
 
 | Work item and owner | Deliverable | Drive it by hand |
 | --- | --- | --- |
