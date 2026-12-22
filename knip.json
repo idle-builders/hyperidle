@@ -66,6 +66,7 @@
 		"applications/desktop": {
 			"entry": [
 				"src/preload.ts!",
+				"src/native-local.ts!",
 				"__scripts__/bundle.ts!",
 				"__scripts__/check-native.ts!",
 				"__scripts__/gen-tray-icon.mjs!"
