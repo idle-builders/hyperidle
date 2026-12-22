@@ -1,9 +1,11 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const root = resolve(import.meta.dirname, "../../..");
+const UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
 function launch(label: string, command: string, args: string[], cwd: string) {
 	const child = spawn(command, args, {
@@ -11,10 +13,19 @@ function launch(label: string, command: string, args: string[], cwd: string) {
 		detached: true,
 		stdio: ["ignore", "inherit", "inherit"],
 	});
-	const done = new Promise<string | undefined>((resolve) => {
-		child.once("error", (error) => resolve(`${label} failed to launch: ${error.message}`));
+	let spawned = false;
+	child.once("spawn", () => {
+		spawned = true;
+	});
+	const done = new Promise<{ spawned: boolean; error?: string }>((resolve) => {
+		child.once("error", (error) =>
+			resolve({ spawned, error: `${label} failed to launch: ${error.message}` }),
+		);
 		child.once("close", (code, signal) =>
-			resolve(code === 0 ? undefined : `${label} stopped (${signal ?? `exit ${code}`})`),
+			resolve({
+				spawned,
+				error: code === 0 ? undefined : `${label} stopped (${signal ?? `exit ${code}`})`,
+			}),
 		);
 	});
 	return { child, done };
@@ -29,23 +40,142 @@ function stopGroup(child: ChildProcess, signal: NodeJS.Signals) {
 	}
 }
 
-async function waitForHost(profile: string, stop: AbortSignal) {
+async function privateFile(profile: string, name: string) {
+	const path = join(profile, name);
+	const info = await lstat(path);
+	if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.mode & 0o077) {
+		throw new Error(`Expected a private profile file: ${name}`);
+	}
+	return (await readFile(path, "utf8")).trim();
+}
+
+async function workspaceId(profile: string) {
+	const id = await privateFile(profile, "workspace-id");
+	if (!UUID_RE.test(id)) {
+		throw new Error("Invalid workspace-id");
+	}
+	return id;
+}
+
+async function existingProfile(path: string) {
+	const info = await lstat(resolve(path));
+	if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 0o077) {
+		throw new Error("Expected an existing private scratch profile");
+	}
+	const profile = await realpath(path);
+	await workspaceId(profile);
+	return profile;
+}
+
+async function readBootId(profile: string) {
+	try {
+		const parsed = JSON.parse(await privateFile(profile, "connection.json")) as unknown;
+		if (
+			parsed &&
+			typeof parsed === "object" &&
+			"bootId" in parsed &&
+			typeof parsed.bootId === "string"
+		) {
+			return parsed.bootId;
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
+async function hasHost(profile: string, signal: AbortSignal) {
+	signal.throwIfAborted();
+	const socketPath = join(profile, "host.sock");
+	try {
+		const info = await lstat(socketPath);
+		if (!info.isSocket() || info.uid !== process.getuid?.()) {
+			throw new Error("Expected a private profile socket");
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+	signal.throwIfAborted();
+	return await new Promise<boolean>((resolve, reject) => {
+		const socket = createConnection({ path: socketPath, signal });
+		socket.setTimeout(2000, () => socket.destroy(new Error("Host socket timed out")));
+		socket.once("connect", () => {
+			socket.destroy();
+			resolve(true);
+		});
+		socket.once("error", (error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT" || error.code === "ECONNREFUSED") resolve(false);
+			else reject(error);
+		});
+	});
+}
+
+async function waitForHost(
+	profile: string,
+	stop: AbortSignal,
+	options: { owned: boolean; excludeBootId?: string },
+) {
 	const deadline = AbortSignal.any([stop, AbortSignal.timeout(60_000)]);
 	while (!deadline.aborted) {
-		try {
-			const { port } = JSON.parse(await readFile(join(profile, "connection.json"), "utf8"));
-			if (Number.isInteger(port) && port > 0 && port <= 65535) {
-				const key = (await readFile(join(profile, "key"), "utf8")).trim();
-				const response = await fetch(`http://127.0.0.1:${port}/api/health/auth`, {
-					headers: { "X-API-Key": key },
-					redirect: "error",
-					signal: AbortSignal.any([deadline, AbortSignal.timeout(2000)]),
-				});
-				const health = await response.json();
-				if (response.ok && health.status === "ok" && typeof health.userId === "string") return;
+		const live = await hasHost(profile, deadline).catch((error) => {
+			if (deadline.aborted) return false;
+			throw error;
+		});
+		if (deadline.aborted) break;
+		if (!live) {
+			if (!options.owned) throw new Error("Native host stopped before becoming ready");
+		} else {
+			try {
+				const discovery = await privateFile(profile, "connection.json");
+				const parsed = JSON.parse(discovery) as unknown;
+				if (parsed && typeof parsed === "object") {
+					const {
+						port,
+						protocol,
+						bootId,
+						workspaceId: discoveredId,
+					} = parsed as Record<string, unknown>;
+					if (
+						protocol === 1 &&
+						typeof bootId === "string" &&
+						UUID_RE.test(bootId) &&
+						bootId !== options.excludeBootId &&
+						discoveredId === (await workspaceId(profile)) &&
+						typeof port === "number" &&
+						Number.isInteger(port) &&
+						port > 0 &&
+						port <= 65535
+					) {
+						const key = await privateFile(profile, "key");
+						if (/^[!-~]+$/.test(key)) {
+							const response = await fetch(`http://127.0.0.1:${port}/api/health/auth`, {
+								headers: { "X-API-Key": key },
+								redirect: "error",
+								signal: AbortSignal.any([deadline, AbortSignal.timeout(2000)]),
+							});
+							if (response.ok) {
+								const health = (await response.json()) as unknown;
+								if (
+									health &&
+									typeof health === "object" &&
+									"status" in health &&
+									health.status === "ok" &&
+									"userId" in health &&
+									typeof health.userId === "string" &&
+									discovery === (await privateFile(profile, "connection.json")) &&
+									(await hasHost(profile, deadline))
+								)
+									return;
+							} else {
+								await response.body?.cancel().catch(() => undefined);
+							}
+						}
+					}
+				}
+			} catch {
+				// Discovery and authenticated health may become available at different times.
 			}
-		} catch {
-			// Discovery and authenticated health may become available at different times.
 		}
 		await delay(250, undefined, { signal: deadline }).catch(() => undefined);
 	}
@@ -53,49 +183,92 @@ async function waitForHost(profile: string, stop: AbortSignal) {
 	throw new Error("Native host timed out waiting for authenticated readiness");
 }
 
+async function drain(processes: ReturnType<typeof launch>[]) {
+	if (processes.length === 0) return;
+	for (const { child } of processes) stopGroup(child, "SIGTERM");
+	const timeout = setTimeout(() => {
+		for (const { child } of processes) stopGroup(child, "SIGKILL");
+	}, 30_000);
+	try {
+		await Promise.all(processes.map(({ done }) => done));
+	} finally {
+		clearTimeout(timeout);
+	}
+}
+
 async function run(args: string[]) {
 	const demo = args.length === 1 && args[0] === "--demo";
-	if (args.length && !demo) throw new Error("Usage: npm run dev:native -- [--demo]");
+	const [option, path] = args;
+	const advance =
+		args.length === 2 && option === "--advance" && path !== undefined && path.length > 0;
+	const reopen =
+		args.length === 2 && option === "--profile" && path !== undefined && path.length > 0;
+	if (args.length && !(demo || advance || reopen)) {
+		throw new Error("Usage: npm run dev:native -- [--demo | --profile PATH | --advance PATH]");
+	}
 	if (process.platform !== "darwin") throw new Error("Native development requires macOS");
 	if (Number(process.versions.node.split(".")[0]) < 24)
 		throw new Error("Node 24 or later is required");
-	if (spawnSync("cargo", ["--version"], { stdio: "ignore" }).status !== 0) {
+	if (!advance && spawnSync("cargo", ["--version"], { stdio: "ignore" }).status !== 0) {
 		throw new Error("Cargo is unavailable. Install Rust or add Cargo to PATH.");
 	}
 
-	const profile = await mkdtemp("/tmp/hi-");
+	const profile = advance || reopen ? await existingProfile(path) : await mkdtemp("/tmp/hi-");
 	process.stdout.write(`Native profile: ${profile}\n`);
 	const nativeDir = join(root, "applications/native");
 	const targetDir = resolve(nativeDir, process.env.CARGO_TARGET_DIR || "target");
+	const demoModule = "./native-demo.js";
+	const interrupted = Symbol("interrupted");
 	const stop = new AbortController();
-	let interrupted = false;
-	const interrupt = () => {
-		interrupted = true;
-		stop.abort();
-	};
+	const interrupt = () => stop.abort(interrupted);
 	process.on("SIGINT", interrupt);
 	process.on("SIGTERM", interrupt);
-	const host = launch(
-		"Native host",
-		process.execPath,
-		[
-			"--import",
-			"tsx",
-			join(root, "applications/desktop/src/native-local.ts"),
-			profile,
-			...(demo ? ["--demo"] : []),
-		],
-		root,
-	);
-	void host.done.then((error) => stop.abort(new Error(error ?? "Native host exited")));
+	let host: ReturnType<typeof launch> | undefined;
+	let hostAborted = false;
 	let build: ReturnType<typeof launch> | undefined;
 	let window: ReturnType<typeof launch> | undefined;
-	const cancelled = new Promise<never>((_, reject) => {
-		stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true });
+	const cancelled = new Promise<void>((resolve) => {
+		stop.signal.addEventListener("abort", () => resolve(), { once: true });
 	});
 
 	try {
-		await Promise.race([waitForHost(profile, stop.signal), cancelled]);
+		if (advance) {
+			await privateFile(profile, "demo");
+			if (!(await hasHost(profile, stop.signal)))
+				throw new Error("Open the demo profile before advancing it");
+			await waitForHost(profile, stop.signal, { owned: false });
+			stop.signal.throwIfAborted();
+			const { advanceDemo } = await import(demoModule);
+			await advanceDemo(profile);
+			return;
+		}
+
+		let previousBootId: string | undefined;
+		if (!(await hasHost(profile, stop.signal))) {
+			previousBootId = await readBootId(profile);
+			host = launch(
+				"Native host",
+				process.execPath,
+				[
+					"--import",
+					"tsx",
+					join(root, "applications/desktop/src/native-local.ts"),
+					profile,
+					...(demo ? ["--demo"] : []),
+				],
+				root,
+			);
+			void host.done.then(({ error }) => {
+				if (!stop.signal.aborted) {
+					hostAborted = true;
+					stop.abort(new Error(error ?? "Native host exited"));
+				}
+			});
+		}
+		await waitForHost(profile, stop.signal, {
+			owned: Boolean(host),
+			excludeBootId: previousBootId,
+		});
 		process.stdout.write("Native host ready\n");
 		build = launch(
 			"Native window build",
@@ -103,13 +276,14 @@ async function run(args: string[]) {
 			["build", "--locked", "--target-dir", targetDir],
 			nativeDir,
 		);
-		const buildError = await Promise.race([build.done, cancelled]);
-		if (buildError) throw new Error(buildError);
+		const buildResult = await Promise.race([build.done, cancelled]);
+		stop.signal.throwIfAborted();
 		build = undefined;
+		if (buildResult?.error) throw new Error(buildResult.error);
 
 		if (demo) {
-			const demoModule = "./native-demo.js";
-			await import(demoModule).then((module) => module.seedDemo(profile));
+			const { seedDemo } = await import(demoModule);
+			await seedDemo(profile);
 		}
 		stop.signal.throwIfAborted();
 		window = launch(
@@ -118,24 +292,35 @@ async function run(args: string[]) {
 			["--profile", profile],
 			nativeDir,
 		);
-		const windowError = await Promise.race([window.done, cancelled]);
+		const windowResult = await Promise.race([window.done, cancelled]);
+		stop.signal.throwIfAborted();
 		window = undefined;
-		if (windowError) throw new Error(windowError);
-		process.stdout.write("Native host is still running. Press Ctrl-C to stop it.\n");
-		await cancelled;
-	} catch (error) {
-		if (!interrupted) throw error;
-	} finally {
-		if (build) stopGroup(build.child, "SIGTERM");
-		if (window) stopGroup(window.child, "SIGTERM");
-		stopGroup(host.child, "SIGTERM");
-		const [hostError] = await Promise.all([host.done, build?.done, window?.done]);
-		if (interrupted && hostError) {
-			process.stderr.write(`${hostError}\n`);
-			process.exitCode = 1;
+		if (windowResult?.error) {
+			if (!(windowResult.spawned && host)) throw new Error(windowResult.error);
+			process.stderr.write(`${windowResult.error}\n`);
 		}
-		process.off("SIGINT", interrupt);
-		process.off("SIGTERM", interrupt);
+		if (host) {
+			process.stdout.write("Native host is still running. Press Ctrl-C to stop it.\n");
+			await cancelled;
+			stop.signal.throwIfAborted();
+		}
+	} catch (error) {
+		if (error !== interrupted) throw error;
+	} finally {
+		try {
+			if (host) stopGroup(host.child, "SIGTERM");
+			const [hostResult] = await Promise.all([
+				host?.done,
+				drain([build, window].filter((child) => child !== undefined)),
+			]);
+			if (!hostAborted && hostResult?.error) {
+				process.stderr.write(`${hostResult.error}\n`);
+				process.exitCode = 1;
+			}
+		} finally {
+			process.off("SIGINT", interrupt);
+			process.off("SIGTERM", interrupt);
+		}
 	}
 }
 
