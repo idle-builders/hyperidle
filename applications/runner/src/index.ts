@@ -47,6 +47,8 @@ import { Hono } from "hono";
 import { WebSocket } from "ws";
 import { createPendingReportRetrier } from "./pending-report-retrier.js";
 
+export class RunnerVersionMismatch extends Error {}
+
 export interface StartRunnerDeps {
 	/** The server this runner talks to. */
 	readonly serverUrl: string;
@@ -574,12 +576,12 @@ export async function startRunner(deps: StartRunnerDeps): Promise<RunnerHandle> 
 					if (body.version && !versionFits(deps.clientVersion, body.version)) {
 						const msg = `Please update HyperIdle to work with this server. (runner: ${deps.clientVersion}, server: ${body.version})`;
 						deps.notifyDesktop?.(msg);
-						throw new Error(msg);
+						throw new RunnerVersionMismatch(msg);
 					}
 				}
 			} catch (err) {
 				if (startup.signal.aborted) return;
-				if (err instanceof Error && err.message.startsWith("Please update")) throw err;
+				if (err instanceof RunnerVersionMismatch) throw err;
 				// Health check failed — proceed; a later action will surface the error naturally.
 				logger.warn("version pre-check skipped: health unreachable", {
 					error: err instanceof Error ? err.message : String(err),

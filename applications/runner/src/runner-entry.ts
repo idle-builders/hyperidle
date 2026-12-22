@@ -6,6 +6,7 @@
  *   HYPERIDLE_API_KEY     — the person's API key
  *   HYPERIDLE_DATA_DIR    — directory for runner-db and logs
  * Optional: HYPERIDLE_SPACES_DIR overrides the agent spaces directory.
+ * Native host: HYPERIDLE_PARENT_FD=3 enables pipe lifetime and runner.sock ownership.
  *
  * IPC (Electron utilityProcess.fork):
  *   Receives  { type: "shutdown" }
@@ -14,10 +15,12 @@
  *             → replies { type: "state", reqId: string, held: boolean, movedAway: boolean }
  */
 
+import type { Server, Socket } from "node:net";
 import { bootAgentExecution } from "@hyperidle/agent-execution";
 import { createLogger } from "@hyperidle/diagnostics";
 import { makeUncaughtExceptionHandler, makeUnhandledRejectionHandler } from "./crash-handlers.js";
-import { resolveFreePort, startRunner } from "./index.js";
+import { RunnerVersionMismatch, resolveFreePort, startRunner } from "./index.js";
+import { claimRunnerSocket, watchNativeParent } from "./native-lifetime.js";
 import { connectRunnerControl, notifyDesktop } from "./runner-control.js";
 import { runnerSpacesDirDefault } from "./runner-spaces-default.js";
 
@@ -47,55 +50,92 @@ if (devSpacesDefault !== undefined) {
 void (async () => {
 	logger.info("runner starting", { serverUrl, dataDir });
 
-	// Resolve the MCP bridge port first so agentExecution's mcpBaseUrl matches
-	// the port the bridge server will actually listen on.
-	const mcpPort = await resolveFreePort();
-	const mcpBaseUrl = `http://127.0.0.1:${mcpPort}`;
-	const agentExecution = await bootAgentExecution({ mcpBaseUrl });
+	const parentFd = process.env.HYPERIDLE_PARENT_FD;
+	delete process.env.HYPERIDLE_PARENT_FD;
+	const lifetime = new AbortController();
+	process.on("SIGTERM", () => lifetime.abort("SIGTERM"));
+	process.on("SIGINT", () => lifetime.abort("SIGINT"));
 
-	const runner = await startRunner({
-		serverUrl,
-		personKey,
-		dataDir,
-		agentExecution,
-		mcpPort,
-		notifyDesktop,
-		clientVersion: process.env.HYPERIDLE_VERSION,
-	});
-	try {
-		await runner.start();
-	} catch (err) {
-		// @lore: version mismatch exits 0 — the supervisor in main.ts only restarts on non-zero exit; a clean exit stops the restart loop.
-		if (err instanceof Error && err.message.startsWith("Please update")) {
-			logger.warn("runner stopped: version mismatch", { error: err.message });
-			process.exit(0);
-		}
-		throw err;
+	let pipe: Socket | undefined;
+	let owner: Server | undefined;
+	let agentExecution: Awaited<ReturnType<typeof bootAgentExecution>> | undefined;
+	let runner: Awaited<ReturnType<typeof startRunner>> | undefined;
+	let stopping = false;
+
+	function drainAndExit(signal: string, code = 0): void {
+		if (stopping) return;
+		stopping = true;
+		logger.info("runner shutting down", { signal });
+		void (async () => {
+			try {
+				try {
+					try {
+						await runner?.stop();
+					} finally {
+						await agentExecution?.dispose();
+					}
+				} finally {
+					if (owner) await new Promise<void>((resolve) => owner?.close(() => resolve()));
+					pipe?.destroy();
+				}
+				logger.info("runner stopped");
+				process.exit(code);
+			} catch (error) {
+				logger.error("runner stop error", { error: String(error) });
+				process.exit(1);
+			}
+		})();
 	}
 
-	const shutdown = connectRunnerControl(runner, logger, (signal) => {
-		logger.info("runner shutting down", { signal });
-		runner
-			.stop()
-			.then(() => {
-				agentExecution.dispose();
-				logger.info("runner stopped");
-				process.exit(0);
-			})
-			.catch((err: unknown) => {
-				agentExecution.dispose();
-				logger.error("runner stop error", {
-					error: err instanceof Error ? err.message : String(err),
-				});
-				process.exit(1);
-			});
-	});
+	try {
+		if (parentFd !== undefined) {
+			pipe = watchNativeParent(parentFd, (reason) => lifetime.abort(reason));
+			// Yield past one I/O poll so an already-closed parent pipe aborts before claiming runner.sock.
+			await new Promise((resolve) => setImmediate(resolve));
+			lifetime.signal.throwIfAborted();
+			owner = await claimRunnerSocket(dataDir, lifetime.signal);
+		}
+		lifetime.signal.throwIfAborted();
 
-	process.on("SIGTERM", () => shutdown("SIGTERM"));
-	process.on("SIGINT", () => shutdown("SIGINT"));
+		// Resolve the MCP bridge port first so agentExecution's mcpBaseUrl matches
+		// the port the bridge server will actually listen on.
+		const mcpPort = await resolveFreePort();
+		lifetime.signal.throwIfAborted();
 
-	logger.info("runner started", {
-		held: runner.heldAgentIds().length,
-		movedAway: runner.movedAwayAgentIds().length,
-	});
+		agentExecution = await bootAgentExecution({ mcpBaseUrl: `http://127.0.0.1:${mcpPort}` });
+		lifetime.signal.throwIfAborted();
+
+		runner = await startRunner({
+			serverUrl,
+			personKey,
+			dataDir,
+			agentExecution,
+			mcpPort,
+			notifyDesktop,
+			clientVersion: process.env.HYPERIDLE_VERSION,
+		});
+
+		const stop = connectRunnerControl(runner, logger, (signal) => drainAndExit(signal));
+		lifetime.signal.addEventListener("abort", () => stop(String(lifetime.signal.reason)), {
+			once: true,
+		});
+		lifetime.signal.throwIfAborted();
+
+		await runner.start();
+		if (lifetime.signal.aborted || stopping) return;
+
+		logger.info("runner started", {
+			held: runner.heldAgentIds().length,
+			movedAway: runner.movedAwayAgentIds().length,
+		});
+	} catch (err) {
+		if (lifetime.signal.aborted) return drainAndExit(String(lifetime.signal.reason));
+		if (err instanceof RunnerVersionMismatch) {
+			logger.warn("runner stopped: version mismatch", { error: err.message });
+			// Electron treats exit 0 as "stop restarting"; native host checks 78 for version refusal.
+			return drainAndExit("version mismatch", pipe ? 78 : 0);
+		}
+		logger.error("runner start error", { error: String(err) });
+		return drainAndExit("start failed", 1);
+	}
 })();
