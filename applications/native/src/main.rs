@@ -138,6 +138,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         changed |= state.poll_reader(tx);
     }
     changed |= state.poll_delivery(tx);
+    changed |= state.poll_mentions(tx);
     changed |= state.poll_tasks();
     state.reconcile_composer();
     changed

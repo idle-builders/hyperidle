@@ -1,11 +1,14 @@
 use crate::{
     State,
     app::Command,
+    conversation::{Failure, Member, Output, Request},
     draft::{Record, Scope, new_key},
     reader::button,
     send::Receipt,
 };
-use rune::{Color, El, TextEdit, TextStyle, Tx, auto_grow, col, row, text, text_input};
+use rune::{
+    Color, El, Key, KeyEvent, TextEdit, TextStyle, Tx, auto_grow, col, row, text, text_input,
+};
 use std::sync::mpsc::{self, Receiver};
 
 const SAVE_FAILED: &str = "Could not save this message locally.";
@@ -17,10 +20,171 @@ pub struct Composer {
     scope: Option<Scope>,
     edit: TextEdit,
     pending: Option<Record>,
+    mentions: Mentions,
     checked: bool,
     delivered: bool,
     confirm_discard: bool,
     notice: Option<&'static str>,
+}
+
+type SearchReply = Result<Output, Failure>;
+
+#[derive(Default)]
+struct Mentions {
+    focused: bool,
+    dismissed: Option<usize>,
+    selected: usize,
+    requested: String,
+    pending: Option<Receiver<SearchReply>>,
+    results: Option<Result<Vec<Member>, Failure>>,
+}
+
+impl Mentions {
+    fn result(&self, query: &str) -> Option<&Result<Vec<Member>, Failure>> {
+        (self.requested == query)
+            .then_some(self.results.as_ref())
+            .flatten()
+    }
+}
+
+pub(super) fn mention_query(edit: &TextEdit) -> Option<(usize, &str)> {
+    let (start, end) = edit.range();
+    if start != end || edit.is_composing() {
+        return None;
+    }
+    let before = &edit.text[..start];
+    let at = before.rfind('@')?;
+    let query = &before[at + 1..];
+    if !before[..at]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace)
+        || query.len() > 100
+        || query.chars().any(char::is_control)
+        || query.starts_with(char::is_whitespace)
+        || query
+            .chars()
+            .zip(query.chars().skip(1))
+            .any(|(a, b)| a.is_whitespace() && b.is_whitespace())
+    {
+        return None;
+    }
+    Some((at, query))
+}
+
+pub(super) fn insert_mention(edit: &mut TextEdit, at: usize, handle: &str) {
+    let (_, focus) = edit.range();
+    let end = focus + usize::from(edit.text[focus..].starts_with(' '));
+    edit.set_selection(at, end);
+    edit.insert(&format!("@{handle} "));
+}
+
+impl Composer {
+    fn active_mention(&self) -> Option<(usize, &str)> {
+        let (at, query) = mention_query(&self.edit)?;
+        (self.pending.is_none() && self.mentions.dismissed != Some(at)).then_some((at, query))
+    }
+}
+
+impl State {
+    pub fn poll_mentions(&mut self, tx: &Tx) -> bool {
+        let composer = &mut self.composer;
+        if let Some(at) = composer.mentions.dismissed
+            && composer.edit.text.as_bytes().get(at) != Some(&b'@')
+        {
+            composer.mentions.dismissed = None;
+        }
+        let focused = tx.focus_within("message-draft-scroll")
+            && self.reader.can_compose()
+            && !self.conversation.open
+            && !self.find.active
+            && !self.tasks.is_open()
+            && !self.you.open;
+        let mut changed = composer.mentions.focused != focused;
+        composer.mentions.focused = focused;
+        let query = if focused {
+            composer
+                .active_mention()
+                .map(|(_, query)| query.trim().to_owned())
+        } else {
+            None
+        };
+        let mentions = &mut composer.mentions;
+        if let Some(pending) = &mentions.pending {
+            let result = match pending.try_recv() {
+                Ok(Ok(Output::Members(members))) => Ok(members),
+                Err(mpsc::TryRecvError::Empty) => return changed,
+                _ => Err(Failure::Unavailable),
+            };
+            mentions.pending = None;
+            mentions.selected = 0;
+            mentions.results = Some(result);
+            changed = true;
+        }
+        let query = query.unwrap_or_default();
+        if query == mentions.requested {
+            return changed;
+        }
+        mentions.selected = 0;
+        mentions.requested = query.clone();
+        mentions.results = None;
+        if !query.is_empty() {
+            if let (Ok(session), Some(commands)) = (&self.status, &self.commands)
+                && !session.user.is_empty()
+            {
+                let (reply, response) = mpsc::channel();
+                if commands
+                    .send(Command::Conversation(
+                        session.clone(),
+                        Request::SearchAgents(query),
+                        reply,
+                    ))
+                    .is_ok()
+                {
+                    mentions.pending = Some(response);
+                } else {
+                    mentions.results = Some(Err(Failure::Unavailable));
+                }
+            } else {
+                mentions.results = Some(Err(Failure::Unavailable));
+            }
+        }
+        true
+    }
+
+    fn mention_key(&mut self, event: &KeyEvent) -> bool {
+        let composer = &mut self.composer;
+        let Some((at, query)) = composer.active_mention() else {
+            return false;
+        };
+        if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
+            return false;
+        }
+        if event.key == Key::Escape {
+            composer.mentions.dismissed = Some(at);
+            composer.mentions.selected = 0;
+            return true;
+        }
+        let Some(Ok(options)) = composer.mentions.result(query.trim()) else {
+            return false;
+        };
+        if options.is_empty() {
+            return false;
+        }
+        let selected = composer.mentions.selected.min(options.len() - 1);
+        match event.key {
+            Key::Down => composer.mentions.selected = (selected + 1) % options.len(),
+            Key::Up => composer.mentions.selected = (selected + options.len() - 1) % options.len(),
+            Key::Enter | Key::Tab => {
+                insert_mention(&mut composer.edit, at, options[selected].mention_handle());
+                composer.mentions.dismissed = Some(at);
+                composer.mentions.selected = 0;
+                self.save_edit();
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 pub struct Delivery {
@@ -88,6 +252,7 @@ impl State {
             _ => false,
         };
         if same {
+            self.composer.mentions = Mentions::default();
             self.composer.checked = false;
             self.composer.confirm_discard = false;
         } else {
@@ -99,6 +264,11 @@ impl State {
         let composer = &mut self.composer;
         if composer.edit.is_composing() || composer.pending.is_some() {
             return;
+        }
+        if let Some(at) = composer.mentions.dismissed
+            && mention_query(&composer.edit).is_none_or(|(current, _)| current != at)
+        {
+            composer.mentions.dismissed = None;
         }
         if let Some(scope) = &composer.scope {
             let record = Record {
@@ -141,6 +311,7 @@ impl State {
             composer.notice = Some(SAVE_FAILED);
             return;
         }
+        composer.mentions = Mentions::default();
         composer.pending = Some(record.clone());
         composer.notice = None;
         self.start_delivery(scope, record, false);
@@ -312,6 +483,7 @@ pub fn view(state: &State) -> El {
                             (s.composer.scope.is_some() && s.composer.pending.is_none())
                                 .then_some(&mut s.composer.edit)
                         })
+                        .on_key_preview(|s: &mut State, event, _| s.mention_key(event))
                         .on_input_change(|s: &mut State, _| s.save_edit())
                         .on_submit(|s: &mut State, _| s.submit_message())
                         .color(Color::srgb(0x282622))
@@ -329,6 +501,36 @@ pub fn view(state: &State) -> El {
                         .on_press(|s: &mut State| s.submit_message()),
                 ),
             );
+        if composer.mentions.focused
+            && let Some((_, query)) = composer.active_mention()
+        {
+            let mentions = &composer.mentions;
+            if let Some(Ok(options)) = mentions.result(query.trim())
+                && !options.is_empty()
+            {
+                let selected = mentions.selected.min(options.len() - 1);
+                let mut list = col().key("agent-mentions").gap(3.);
+                for (index, member) in options.iter().enumerate() {
+                    let marker = if index == selected { "› " } else { "  " };
+                    list = list.child(
+                        text(format!("{marker}{}", member.mention_label()))
+                            .key(format!("agent-mention-{}", member.id)),
+                    );
+                }
+                panel = panel.child(list);
+            } else {
+                let label = if query.trim().is_empty() {
+                    "Type an agent name."
+                } else {
+                    match mentions.result(query.trim()) {
+                        Some(Ok(_)) => "No matching agents.",
+                        Some(Err(_)) => "Agent search unavailable.",
+                        None => "Searching for agents…",
+                    }
+                };
+                panel = panel.child(text(label).color(muted).key("agent-mention-status"));
+            }
+        }
         if composer.edit.text.encode_utf16().count() > 16_384 {
             panel = panel.child(text("Message is too long.").color(muted));
         }

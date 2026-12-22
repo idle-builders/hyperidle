@@ -8,16 +8,45 @@ use crate::{
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::Client;
 use rune_json::Value;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+};
+
+pub(crate) const MENTION_SEARCH_LIMIT: usize = 50;
+const MENTION_RESULT_LIMIT: usize = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Member {
-    id: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    handle: String,
     agent: bool,
 }
 
 impl Member {
+    #[cfg(test)]
+    pub(crate) fn test_agent(id: &str, name: &str, handle: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            handle: handle.into(),
+            agent: true,
+        }
+    }
+
+    pub(crate) fn mention_handle(&self) -> &str {
+        &self.handle
+    }
+
+    pub(crate) fn mention_label(&self) -> String {
+        if self.handle == self.name {
+            format!("@{}", self.handle)
+        } else {
+            format!("{} (@{})", self.name, self.handle)
+        }
+    }
+
     fn label(&self) -> String {
         format!(
             "{} ({})",
@@ -27,8 +56,18 @@ impl Member {
     }
 }
 
+fn safe_mention_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && raw == trimmed
+        && !raw.contains('@')
+        && !raw.chars().any(char::is_control)
+        && raw.encode_utf16().count() == raw.to_lowercase().encode_utf16().count()
+}
+
 pub enum Request {
     Search(String),
+    SearchAgents(String),
     Create(Vec<String>, String),
 }
 
@@ -47,33 +86,77 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 impl Request {
     pub fn run(self, client: &Client, link: &Connection, user: &str) -> Result<Output, Failure> {
+        let agents_only = matches!(&self, Self::SearchAgents(_));
         match self {
-            Self::Search(name) => {
+            Self::Search(name) | Self::SearchAgents(name) => {
                 let name = name.trim();
-                let body = if name.is_empty() {
+                let body = if agents_only {
+                    if name.is_empty() {
+                        return Ok(Output::Members(Vec::new()));
+                    }
+                    object([
+                        ("name", name.into()),
+                        ("limit", (MENTION_SEARCH_LIMIT as u64).into()),
+                    ])
+                } else if name.is_empty() {
                     object([])
                 } else {
                     object([("name", name.into())])
                 };
                 let data = post(client, link, "/api/actions/search_users", body)
                     .map_err(|_| Failure::Unavailable)?;
+                let rows = data.as_array().ok_or(Failure::Unavailable)?;
+                let capped = agents_only && rows.len() >= MENTION_SEARCH_LIMIT;
+                let mut name_counts: HashMap<String, usize> = HashMap::new();
+                let mut id_owners: HashMap<String, Option<&str>> = HashMap::new();
+                if agents_only {
+                    let mut seen_ids = HashSet::new();
+                    for row in rows {
+                        if string(row, "role") == Some("system") {
+                            continue;
+                        }
+                        if let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) {
+                            if !seen_ids.insert(id) {
+                                continue;
+                            }
+                            id_owners
+                                .entry(id.to_lowercase())
+                                .and_modify(|owner| {
+                                    if *owner != Some(id) {
+                                        *owner = None;
+                                    }
+                                })
+                                .or_insert(Some(id));
+                        }
+                        if row.get("run").and_then(Value::as_bool) != Some(true)
+                            && let Some(raw_name) = string(row, "name")
+                        {
+                            let key = raw_name.trim().to_lowercase();
+                            if !key.is_empty() {
+                                *name_counts.entry(key).or_default() += 1;
+                            }
+                        }
+                    }
+                }
                 let mut members: Vec<Member> = Vec::new();
-                for row in data.as_array().ok_or(Failure::Unavailable)? {
+                for row in rows {
                     let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) else {
                         continue;
                     };
-                    let Some(name) = string(row, "name")
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty())
-                    else {
+                    let Some(raw_name) = string(row, "name") else {
                         continue;
                     };
+                    let trimmed = raw_name.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
                     let agent = match string(row, "kind") {
                         Some("human") => false,
                         Some("ai") => true,
                         _ => continue,
                     };
-                    if id == user
+                    if (agents_only && !agent)
+                        || id == user
                         || string(row, "status") == Some("retired")
                         || string(row, "role") == Some("system")
                         || row.get("run").and_then(Value::as_bool) == Some(true)
@@ -81,11 +164,38 @@ impl Request {
                     {
                         continue;
                     }
+                    let handle = if agents_only {
+                        let lower = trimmed.to_lowercase();
+                        let unique = !capped
+                            && safe_mention_name(raw_name)
+                            && name_counts.get(&lower).copied().unwrap_or(0) == 1
+                            && !id_owners
+                                .get(&lower)
+                                .is_some_and(|owner| *owner != Some(id));
+                        if unique { trimmed } else { id }
+                    } else {
+                        id
+                    };
                     members.push(Member {
                         id: id.into(),
-                        name: name.into(),
+                        name: trimmed.into(),
+                        handle: handle.into(),
                         agent,
                     });
+                }
+                if agents_only {
+                    let query = name.to_lowercase();
+                    members.sort_by_key(|member| {
+                        let lower = member.name.to_lowercase();
+                        if lower == query {
+                            0_u8
+                        } else if lower.starts_with(&query) {
+                            1_u8
+                        } else {
+                            2_u8
+                        }
+                    });
+                    members.truncate(MENTION_RESULT_LIMIT);
                 }
                 Ok(Output::Members(members))
             }
@@ -214,7 +324,7 @@ impl State {
         let creating = matches!(request, Request::Create(..));
         let searching = match &request {
             Request::Search(query) => Some(query.clone()),
-            Request::Create(..) => None,
+            Request::Create(..) | Request::SearchAgents(_) => None,
         };
         let (reply, response) = mpsc::channel();
         if commands
@@ -588,6 +698,7 @@ mod tests {
         Member {
             id: id.into(),
             name: name.into(),
+            handle: id.into(),
             agent,
         }
     }

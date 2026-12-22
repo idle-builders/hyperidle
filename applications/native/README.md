@@ -37,6 +37,8 @@ npm run dev:native -- --advance /tmp/hi-XXXXXX
 
 To check conversation creation, open **New conversation** from Recent. Choose Sam and Mira, give the conversation a title and create it. Type straight into the message field. Send with Command-Return. Reopen the profile and check that the same conversation contains one copy of your message.
 
+To mention an agent, type `@a` in **Trial reminder**. Move between Mira and Rowan with the arrow keys. Escape closes the list without changing the draft. Use Return or Tab to insert a choice, then Command-Return to send. The demo stores the mention without running an agent.
+
 For the trial reminder, run the advance command after each of these actions in **You**.
 
 1. Answer **Reminder timing** with **Day 7**. Leave **Tone** open.

@@ -166,6 +166,98 @@ mod tests {
     }
 
     #[test]
+    fn mention_search_uses_unambiguous_names_and_falls_back_to_ids_when_ambiguous() {
+        use crate::conversation::{MENTION_SEARCH_LIMIT, Output, Request};
+
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        // Unambiguous names use @Name; collisions with humans, self, retired, other agents,
+        // another user's id, or padded/unsafe names fall back to @id. System and run rows
+        // do not create name collisions (matching mention-resolver.ts).
+        let (port, server) = serve_once(
+            "200 OK",
+            "",
+            r#"{"ok":true,"data":[
+                {"id":"5da661a5-412b-4ce3-b486-d8ca0bfba719","name":"Mira","kind":"ai","status":"active"},
+                {"id":"5da661a5-412b-4ce3-b486-d8ca0bfba719","name":"Mira","kind":"ai","status":"active"},
+                {"id":"sys-mira","name":"Mira","kind":"ai","role":"system","status":"active"},
+                {"id":"run-mira","name":"Mira","kind":"ai","run":true,"status":"active"},
+                {"id":"human-pat","name":"Pat","kind":"human","status":"active"},
+                {"id":"agent-pat","name":"pat","kind":"ai","status":"active"},
+                {"id":"self","name":"Sam","kind":"human","status":"active"},
+                {"id":"agent-sam","name":"Sam","kind":"ai","status":"active"},
+                {"id":"retired-old","name":"Old","kind":"ai","status":"retired"},
+                {"id":"agent-old","name":"Old","kind":"ai","status":"active"},
+                {"id":"agent-ada-1","name":"Ada","kind":"ai","status":"active"},
+                {"id":"agent-ada-2","name":"ada","kind":"ai","status":"active"},
+                {"id":"nova","name":"Nova Prime","kind":"human","status":"active"},
+                {"id":"agent-nova","name":"Nova","kind":"ai","status":"active"},
+                {"id":"agent-padded","name":" Padded ","kind":"ai","status":"active"}
+            ]}"#,
+        );
+        let Ok(Output::Members(members)) =
+            Request::SearchAgents("a".into()).run(&client, &link(port), "self")
+        else {
+            panic!("expected agent mention results");
+        };
+        let raw = server.join().unwrap();
+        assert!(raw.starts_with("POST /api/actions/search_users "));
+        assert!(
+            raw.ends_with(&format!(r#"{{"name":"a","limit":{MENTION_SEARCH_LIMIT}}}"#)),
+            "{raw}"
+        );
+        assert!(!raw.contains(r#""kind""#), "{raw}");
+
+        let by_id = |id: &str| members.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(members.len(), 8);
+        assert_eq!(
+            by_id("5da661a5-412b-4ce3-b486-d8ca0bfba719").mention_handle(),
+            "Mira"
+        );
+        assert_eq!(
+            by_id("5da661a5-412b-4ce3-b486-d8ca0bfba719").mention_label(),
+            "@Mira"
+        );
+        for (id, expected_label) in [
+            ("agent-pat", "pat (@agent-pat)"),
+            ("agent-sam", "Sam (@agent-sam)"),
+            ("agent-old", "Old (@agent-old)"),
+            ("agent-ada-1", "Ada (@agent-ada-1)"),
+            ("agent-ada-2", "ada (@agent-ada-2)"),
+            ("agent-nova", "Nova (@agent-nova)"),
+            ("agent-padded", "Padded (@agent-padded)"),
+        ] {
+            assert_eq!(by_id(id).mention_handle(), id);
+            assert_eq!(by_id(id).mention_label(), expected_label);
+        }
+
+        // Capped search (rows.len() == MENTION_SEARCH_LIMIT) falls back to @id for every agent
+        // and ranks exact -> prefix -> contains before capping displayed options to 8.
+        let mut capped_rows = vec![
+            r#"{"id":"u-contains","name":"Admira","kind":"ai","status":"active"}"#.to_owned(),
+            r#"{"id":"u-prefix","name":"Mira Bot","kind":"ai","status":"active"}"#.to_owned(),
+            r#"{"id":"u-exact","name":"Mira","kind":"ai","status":"active"}"#.to_owned(),
+        ];
+        for i in 0..(MENTION_SEARCH_LIMIT - 3) {
+            capped_rows.push(format!(
+                r#"{{"id":"u-extra-{i}","name":"Extra {i}","kind":"ai","status":"active"}}"#
+            ));
+        }
+        let body = format!(r#"{{"ok":true,"data":[{}]}}"#, capped_rows.join(","));
+        let (port, server) = serve_once("200 OK", "", &body);
+        let Ok(Output::Members(capped)) =
+            Request::SearchAgents("mira".into()).run(&client, &link(port), "self")
+        else {
+            panic!("expected capped agent mention results");
+        };
+        server.join().unwrap();
+        assert_eq!(capped.len(), 8);
+        assert_eq!(capped[0].id, "u-exact");
+        assert_eq!(capped[1].id, "u-prefix");
+        assert_eq!(capped[2].id, "u-contains");
+        assert!(capped.iter().all(|m| m.mention_handle() == m.id));
+    }
+
+    #[test]
     fn malformed_create_reply_is_unknown_and_blank_title_is_omitted() {
         use crate::conversation::{Failure, create};
 
