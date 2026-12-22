@@ -2,8 +2,9 @@
 mod api;
 mod app;
 mod local;
+mod reader;
 
-use app::{Bind, Status};
+use app::{Command, Status};
 use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, el, text, text_input};
 use std::{
     path::PathBuf,
@@ -20,7 +21,8 @@ struct State {
     pending: bool,
     name: TextEdit,
     company: TextEdit,
-    commands: Option<Sender<Bind>>,
+    commands: Option<Sender<Command>>,
+    reader: reader::Reader,
     updates: Option<Receiver<Update>>,
 }
 
@@ -39,11 +41,11 @@ impl State {
             && let (Ok(session), Some(tx)) = (&self.status, &self.commands)
         {
             self.pending = tx
-                .send((
+                .send(Command::Bind((
                     session.clone(),
                     self.name.text.trim().into(),
                     self.company.text.trim().into(),
-                ))
+                )))
                 .is_ok();
             if self.pending {
                 self.notice = None;
@@ -79,11 +81,21 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             {
                 tx.focus("name", false);
             }
+            if state.status != status {
+                state.reader = reader::Reader::default();
+            }
             state.status = status;
             state.notice = next_notice;
             state.pending &= !finished;
             changed = true;
         }
+    }
+    if state
+        .status
+        .as_ref()
+        .is_ok_and(|session| !session.user.is_empty())
+    {
+        changed |= state.poll_reader(tx);
     }
     changed
 }
@@ -114,9 +126,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink));
     match &state.status {
         Err(message) => base.child(text(*message).color(muted).wrap()),
-        Ok(session) if !session.user.is_empty() => {
-            base.child(text("Workspace connected").color(ink))
-        }
+        Ok(session) if !session.user.is_empty() => reader::view(state, base),
         Ok(_) => {
             let enabled = state.ready();
             let label = if state.pending {
@@ -170,7 +180,7 @@ fn launch() -> Result<(), &'static str> {
     AppSpec {
         setup: Some(setup),
         poll: Some(poll),
-        ..AppSpec::without_init("HyperIdle", (460., 370.), view)
+        ..AppSpec::without_init("HyperIdle", (720., 580.), view)
     }
     .with_state(State {
         profile,
@@ -180,6 +190,7 @@ fn launch() -> Result<(), &'static str> {
         name: TextEdit::default(),
         company: TextEdit::default(),
         commands: None,
+        reader: reader::Reader::default(),
         updates: None,
     })
     .args(std::iter::empty::<String>())
@@ -193,3 +204,6 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod reader_tests;

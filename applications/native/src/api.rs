@@ -78,9 +78,30 @@ mod tests {
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let _ = stream.write_all(reply.as_bytes());
-            String::from_utf8_lossy(&buf[..n]).into_owned()
+            let mut bytes = Vec::new();
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buf[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (key, value) = line.split_once(':')?;
+                            key.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8(bytes).unwrap()
         });
         (port, handle)
     }
@@ -91,6 +112,61 @@ mod tests {
             boot: "5da661a5-412b-4ce3-b486-d8ca0bfba719".into(),
             port,
             key: "k".into(),
+        }
+    }
+
+    #[test]
+    fn reader_uses_authenticated_discovery_window_and_detail_routes() {
+        use crate::reader::{Failure, Output, Query, Window};
+
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        for (query, path, payload, body, status) in [
+            (
+                Query::Recent,
+                "actions/search_threads",
+                r#""mine":true"#,
+                r#"{"ok":true,"data":[{"id":"t","computedTitle":"Title"}]}"#,
+                "200 OK",
+            ),
+            (
+                Query::Window("t".into(), Window::Latest),
+                "reads/read_thread_window",
+                r#""limit":40"#,
+                r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Title"},"rows":[],"older":null,"newer":null,"headMessageId":null}}"#,
+                "200 OK",
+            ),
+            (
+                Query::Detail("t".into(), "m".into()),
+                "reads/read_message",
+                r#""messageId":"m""#,
+                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"plain","payload":{"text":"Exact <text>"}}}}"#,
+                "200 OK",
+            ),
+            (
+                Query::Detail("t".into(), "m".into()),
+                "reads/read_message",
+                r#""messageId":"m""#,
+                r#"{"ok":false,"problems":[{"code":"not_found","message":"Not found"}]}"#,
+                "422 Unprocessable Content",
+            ),
+        ] {
+            let (port, handle) = serve_once(status, "", body);
+            let result = query.load(&client, &link(port));
+            let raw = handle.join().unwrap();
+            assert!(raw.starts_with(&format!("POST /api/{path} ")));
+            assert!(raw.contains("X-API-Key: k\r\n"));
+            assert!(raw.contains(payload), "{raw}");
+            match query {
+                Query::Recent => assert_eq!(
+                    result,
+                    Ok(Output::Recent(vec![("t".into(), "Title".into())]))
+                ),
+                Query::Window(..) => assert!(matches!(result, Ok(Output::Page(_)))),
+                Query::Detail(..) if status.starts_with("200") => {
+                    assert_eq!(result, Ok(Output::Detail("Exact <text>".into())))
+                }
+                Query::Detail(..) => assert_eq!(result, Err(Failure::Denied)),
+            }
         }
     }
 

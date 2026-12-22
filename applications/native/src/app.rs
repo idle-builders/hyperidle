@@ -1,6 +1,7 @@
 use crate::{
     api,
     local::{Connection, connection},
+    reader::{Failure, Query, Reply},
 };
 use rune_http::{Client, ClientConfig, ProxyConfig};
 use std::{
@@ -16,7 +17,10 @@ pub struct Session {
 }
 
 pub type Status = Result<Session, &'static str>;
-pub type Bind = (Session, String, String);
+pub enum Command {
+    Bind((Session, String, String)),
+    Read(Session, Query, Reply),
+}
 
 fn health(client: &Client, profile: &Path) -> Status {
     let link = connection(profile)?;
@@ -29,7 +33,7 @@ fn health(client: &Client, profile: &Path) -> Status {
 
 pub fn run(
     profile: PathBuf,
-    commands: Receiver<Bind>,
+    commands: Receiver<Command>,
     updates: Sender<crate::Update>,
     wake: impl Fn(),
 ) {
@@ -71,7 +75,7 @@ pub fn run(
         }
         wake();
         match commands.recv_timeout(Duration::from_secs(wait)) {
-            Ok((session, name, company)) => {
+            Ok(Command::Bind((session, name, company))) => {
                 finished = true;
                 notice = Some(
                     if !session.user.is_empty()
@@ -86,6 +90,23 @@ pub fn run(
                         }
                     },
                 );
+            }
+            Ok(Command::Read(session, query, reply)) => {
+                let result = if !session.user.is_empty()
+                    && status.as_ref() == Ok(&session)
+                    && health(&client, &profile).as_ref() == Ok(&session)
+                {
+                    let result = query.load(&client, &session.link);
+                    if health(&client, &profile).as_ref() == Ok(&session) {
+                        result
+                    } else {
+                        Err(Failure::Denied)
+                    }
+                } else {
+                    Err(Failure::Denied)
+                };
+                let _ = reply.send(result);
+                wake();
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -188,7 +209,7 @@ mod tests {
 
         // 2. Failed bind: 400 validation error
         cmd_tx
-            .send((s1.clone(), "Ada".into(), "Studio".into()))
+            .send(Command::Bind((s1.clone(), "Ada".into(), "Studio".into())))
             .unwrap();
         let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(status.is_ok() && finished && notice == Some(api::BAD_START));
@@ -196,7 +217,7 @@ mod tests {
         // 3. Failed bind: 500 server error leaves unbound with uncertain notice
         *start_mode.lock().unwrap() = "500";
         cmd_tx
-            .send((s1.clone(), "Ada".into(), "Studio".into()))
+            .send(Command::Bind((s1.clone(), "Ada".into(), "Studio".into())))
             .unwrap();
         let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(
@@ -209,7 +230,9 @@ mod tests {
         // 4. Boot change invalidates stale bind without posting to /api/start
         let hits_before = start_hits.load(Ordering::SeqCst);
         write_ready(&profile, BOOT2, port);
-        cmd_tx.send((s1, "Ada".into(), "Studio".into())).unwrap();
+        cmd_tx
+            .send(Command::Bind((s1, "Ada".into(), "Studio".into())))
+            .unwrap();
         let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s2 = status.expect("reconnected session on new boot");
         assert_eq!(start_hits.load(Ordering::SeqCst), hits_before);
@@ -220,7 +243,9 @@ mod tests {
 
         // 5. Dropped reply after server bound recovers via health check to connected
         *start_mode.lock().unwrap() = "drop_after_bind";
-        cmd_tx.send((s2, "Ada".into(), "Studio".into())).unwrap();
+        cmd_tx
+            .send(Command::Bind((s2, "Ada".into(), "Studio".into())))
+            .unwrap();
         let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s3 = status.expect("bound session after dropped reply");
         assert_eq!(s3.user, "u-ada");
