@@ -56,6 +56,7 @@ async function connect(profile: string) {
 	async function request(route: string, input: object, actorKey = key.trim()) {
 		const response = await fetch(`http://127.0.0.1:${port}/api/${route}`, {
 			method: "POST",
+			redirect: "error",
 			headers: { "X-API-Key": actorKey, "Content-Type": "application/json" },
 			body: JSON.stringify(input),
 			signal: AbortSignal.timeout(15_000),
@@ -65,7 +66,7 @@ async function connect(profile: string) {
 		}
 		const body = await response.json();
 		if (!response.ok || body.ok === false) {
-			throw new Error(`Demo ${route} failed (${response.status}): ${JSON.stringify(body)}`);
+			throw new Error(`Demo ${route} failed (${response.status})`);
 		}
 		return body;
 	}

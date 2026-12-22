@@ -3,6 +3,7 @@ import { lstat, mkdtemp, readFile, realpath } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { advanceDemo, seedDemo } from "./native-demo.js";
 
 const root = resolve(import.meta.dirname, "../../..");
 const UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
@@ -69,19 +70,10 @@ async function existingProfile(path: string) {
 
 async function readBootId(profile: string) {
 	try {
-		const parsed = JSON.parse(await privateFile(profile, "connection.json")) as unknown;
-		if (
-			parsed &&
-			typeof parsed === "object" &&
-			"bootId" in parsed &&
-			typeof parsed.bootId === "string"
-		) {
-			return parsed.bootId;
-		}
+		return JSON.parse(await privateFile(profile, "connection.json"))?.bootId as unknown;
 	} catch {
 		return undefined;
 	}
-	return undefined;
 }
 
 async function hasHost(profile: string, signal: AbortSignal) {
@@ -111,71 +103,52 @@ async function hasHost(profile: string, signal: AbortSignal) {
 	});
 }
 
+async function authenticated(profile: string, signal: AbortSignal, previousBoot?: unknown) {
+	const discovery = await privateFile(profile, "connection.json");
+	const { port, protocol, bootId, workspaceId: id } = JSON.parse(discovery);
+	if (
+		protocol !== 1 ||
+		typeof bootId !== "string" ||
+		!UUID_RE.test(bootId) ||
+		bootId === previousBoot ||
+		id !== (await workspaceId(profile)) ||
+		!Number.isInteger(port) ||
+		port < 1 ||
+		port > 65535
+	)
+		return false;
+	const key = await privateFile(profile, "key");
+	if (!/^[!-~]+$/.test(key)) return false;
+	const response = await fetch(`http://127.0.0.1:${port}/api/health/auth`, {
+		headers: { "X-API-Key": key },
+		redirect: "error",
+		signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+	});
+	if (!response.ok) {
+		await response.body?.cancel();
+		return false;
+	}
+	const health = await response.json();
+	return (
+		health?.status === "ok" &&
+		typeof health.userId === "string" &&
+		discovery === (await privateFile(profile, "connection.json")) &&
+		(await hasHost(profile, signal))
+	);
+}
+
 async function waitForHost(
 	profile: string,
 	stop: AbortSignal,
-	options: { owned: boolean; excludeBootId?: string },
+	options: { owned: boolean; excludeBootId?: unknown },
 ) {
 	const deadline = AbortSignal.any([stop, AbortSignal.timeout(60_000)]);
 	while (!deadline.aborted) {
-		const live = await hasHost(profile, deadline).catch((error) => {
-			if (deadline.aborted) return false;
-			throw error;
-		});
-		if (deadline.aborted) break;
-		if (!live) {
-			if (!options.owned) throw new Error("Native host stopped before becoming ready");
-		} else {
-			try {
-				const discovery = await privateFile(profile, "connection.json");
-				const parsed = JSON.parse(discovery) as unknown;
-				if (parsed && typeof parsed === "object") {
-					const {
-						port,
-						protocol,
-						bootId,
-						workspaceId: discoveredId,
-					} = parsed as Record<string, unknown>;
-					if (
-						protocol === 1 &&
-						typeof bootId === "string" &&
-						UUID_RE.test(bootId) &&
-						bootId !== options.excludeBootId &&
-						discoveredId === (await workspaceId(profile)) &&
-						typeof port === "number" &&
-						Number.isInteger(port) &&
-						port > 0 &&
-						port <= 65535
-					) {
-						const key = await privateFile(profile, "key");
-						if (/^[!-~]+$/.test(key)) {
-							const response = await fetch(`http://127.0.0.1:${port}/api/health/auth`, {
-								headers: { "X-API-Key": key },
-								redirect: "error",
-								signal: AbortSignal.any([deadline, AbortSignal.timeout(2000)]),
-							});
-							if (response.ok) {
-								const health = (await response.json()) as unknown;
-								if (
-									health &&
-									typeof health === "object" &&
-									"status" in health &&
-									health.status === "ok" &&
-									"userId" in health &&
-									typeof health.userId === "string" &&
-									discovery === (await privateFile(profile, "connection.json")) &&
-									(await hasHost(profile, deadline))
-								)
-									return;
-							} else {
-								await response.body?.cancel().catch(() => undefined);
-							}
-						}
-					}
-				}
-			} catch {
-				// Discovery and authenticated health may become available at different times.
-			}
+		if (await hasHost(profile, deadline)) {
+			// Discovery and authenticated health may become available at different times.
+			if (await authenticated(profile, deadline, options.excludeBootId).catch(() => false)) return;
+		} else if (!options.owned) {
+			throw new Error("Native host stopped before becoming ready");
 		}
 		await delay(250, undefined, { signal: deadline }).catch(() => undefined);
 	}
@@ -217,7 +190,6 @@ async function run(args: string[]) {
 	process.stdout.write(`Native profile: ${profile}\n`);
 	const nativeDir = join(root, "applications/native");
 	const targetDir = resolve(nativeDir, process.env.CARGO_TARGET_DIR || "target");
-	const demoModule = "./native-demo.js";
 	const interrupted = Symbol("interrupted");
 	const stop = new AbortController();
 	const interrupt = () => stop.abort(interrupted);
@@ -238,12 +210,11 @@ async function run(args: string[]) {
 				throw new Error("Open the demo profile before advancing it");
 			await waitForHost(profile, stop.signal, { owned: false });
 			stop.signal.throwIfAborted();
-			const { advanceDemo } = await import(demoModule);
 			await advanceDemo(profile);
 			return;
 		}
 
-		let previousBootId: string | undefined;
+		let previousBootId: unknown;
 		if (!(await hasHost(profile, stop.signal))) {
 			previousBootId = await readBootId(profile);
 			host = launch(
@@ -282,7 +253,6 @@ async function run(args: string[]) {
 		if (buildResult?.error) throw new Error(buildResult.error);
 
 		if (demo) {
-			const { seedDemo } = await import(demoModule);
 			await seedDemo(profile);
 		}
 		stop.signal.throwIfAborted();
