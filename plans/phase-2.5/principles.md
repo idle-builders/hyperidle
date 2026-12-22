@@ -20,6 +20,14 @@ Build for founders and small teams. HyperIdle itself must be sustainable as an o
 10. **Make mistakes cheap to correct.** If a person resolves the wrong comment, let them undo it where it happened. When an effect cannot be undone, make its scope clear before acting. Prefer a quick correction over a routine confirmation.
 11. **The product must save more effort than it creates.** Count setup, maintenance and recovery. Useful defaults should work for one person on day one. Collaboration should add leverage without creating an administrator's job.
 
+## Three ways the principles can fail
+
+**One question under a hundred updates.** In the [current app test](evidence.md#one-real-question-and-100-routine-updates) the waiting count stayed right, the sidebar said “Growth asks” while Builder’s question was still open, and one incoming message pulled the answer out of view. Progress belongs to the thread. The question belongs to its asker. Where I am reading belongs to me. Judge all three separately.
+
+**Fifty good results followed by one bad one.** Scrutiny should fit the consequence of a mistake. Let a cheap, reversible edit proceed and keep correction close. For a pricing decision, surface the assumption, exact change and evidence that could contradict it. A string of successes does not prove this result. Do not make every small edit pay the cost of reviewing a billing change.
+
+**Three agents agree because they copied one guess.** Growth assumes every trial has a card. Builder changes checkout. Support drafts an email. Three consistent outputs still rest on one unchecked premise. A useful handoff carries that uncertainty forward. If the premise falls, a person can see which results depend on it, change course once and verify what recovered. Unrelated work continues.
+
 ## What those principles should feel like
 
 These are examples for discussion. They do not approve features or prescribe a screen.
@@ -41,7 +49,7 @@ These are examples for discussion. They do not approve features or prescribe a s
 ## What this asks of maintainers
 
 - **Trust people and agents.** Let teams change their practices themselves. Add a narrow checkpoint only by choice or to solve an observed problem.
-- **Keep ownership affordable.** Aim for zero dependencies where the experience is equally good. Never make users pay for a lower package count. Require both substantial use and a capability genuinely hard to maintain ourselves. Account for the cost of our own replacements. Building our own tools is a candidate when it improves the user experience enough to justify ongoing upkeep.
+- **Keep ownership affordable.** Minimize what the team must keep working over time, including code we write ourselves. User experience wins a tradeoff. A smaller dependency count alone never justifies a rewrite.
 - **Make the next change obvious.** A fresh agent or contributor can find a rule, change it and prove it from the repository alone. Keep one home per rule. Verify the real experience.
 - **Make speed last.** Test normal use with years of history and bursts of activity. More past work should not slow today's typing, navigation or decisions.
 
@@ -54,3 +62,8 @@ These are examples for discussion. They do not approve features or prescribe a s
 Give a person the same two decisions in two realistic workspaces. In one, a single agent made ten updates. In the other, ten agents made a hundred. Include a superseded review, a failed attempt that recovered and a completed result worth finding later. Ask the person to locate both decisions, explain their consequences, inspect the changed evidence, answer one, deliberately defer the other and resume a draft.
 
 Pass only if both decisions stay visible until handled, no obsolete request looks current, no extra interruption or required drill-down comes from routine activity, and answers reach the intended sessions. Time to first correct action and time away from the draft should stay within normal variation for the same task. Measure that variation before setting a percentage. Use matched tasks, swap the order between participants and count unrelated items opened. If both versions are slow, both need work. Repeat with no pending decisions and with many genuinely independent asks. With no asks, verify the person can confidently leave. Under overload, verify they can identify consequences and recover deferred work. Never optimize a count by hiding work. This is a proposed test, not a measured result.
+
+
+## Standing founder preference, separate from the principles
+
+Aim toward zero dependencies after user experience and lifetime maintenance cost. Each should see substantial use and offer something genuinely hard to maintain ourselves. If neither buying nor building meets the experience and maintenance goals, make that conflict explicit. Writing our own framework remains an option for later discussion. No technology choice follows from this draft.

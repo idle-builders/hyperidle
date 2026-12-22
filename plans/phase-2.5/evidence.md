@@ -17,6 +17,22 @@ One interaction check by the author, no study participants. I drove the existing
 
 Reproduce on a disposable demo via [the smoke guide](../../.claude/skills/smoke-test/SKILL.md). Start at /people/me. Inspect the trial-end review first. Return to You, choose the card question, answer and reload before searching. Never use live team data for this exercise.
 
+## One real question and 100 routine updates
+
+Second disposable Northwind demo, same product code and viewport. I opened the conversation for “Decide when the card is taken” with two messages. Builder had asked when to collect the card. I typed a reply without sending. Using the local action API and the two demo agent identities, I alternated Builder and Growth posting numbered “Trial totals unchanged” messages, first 10 then 90 more. The server returned 12 then 102 messages. No new question was added.
+
+| Check | Observed in the running UI |
+| --- | --- |
+| Is the original answer reachable without a hunt? | At the start the top of the “Test both” button was 584 CSS pixels from the viewport top. After 10 posts it was 272 pixels above it. After 100 it was 7,975 pixels above it. |
+| Is the right person asking? | The original question still named Builder. The sidebar said “Growth asks” after 100, “Builder asks” after 101, then “Growth asks” after 102. Only the speaker of routine updates changed. |
+| Can I resume from “Waiting for you”? | Four requests remained. The question moved to the top and looked recent. Selecting it returned to the thread bottom with the answer still 7,975 pixels above the viewport. |
+| Can I finish a thought? | Reply kept keyboard focus and the typed text through the 100 updates. On returning via You, the reply field was empty. This checks the visible draft, not whether a copy exists elsewhere. |
+| Can I read in peace? | After 102 posts I scrolled to the question. The button was visible at 649 pixels. One further routine message moved the conversation from scroll offset 0 to 8,881, hiding the answer. |
+
+**Implication.** A correct badge count is insufficient. Test whether a person can reach the exact unresolved question, see who asked it and finish answering without being displaced. If reading at the end, following new activity can still be useful. The key distinction is what the person is doing.
+
+This was scripted traffic through the running product with two synthetic senders, not independent model work. No measured human speedup, long-history benchmark, actual agent steering or release regression claim. Pixel positions illustrate displacement in one viewport, not a proposed pixel budget.
+
 ## What the research changes
 
 ### 1. Leaving and returning are part of the job
@@ -60,6 +76,12 @@ In a 199-person experiment, some interventions that slowed acceptance of AI advi
 [METR's 2026 update](https://metr.org/blog/2026-02-24-uplift-update/) explains why selection effects and concurrent work complicate estimates of developer speed. A universal AI productivity multiplier would be unjustified.
 
 **Test.** Record active human time, elapsed time to usable result, agent waiting time, corrections and abandoned tasks separately. Include setup and cleanup. A quick approval followed by 30 minutes repairing an error is slower than a careful two-minute review.
+
+### 8. Rare mistakes and long queues deserve different tests
+
+[Wolfe, Horowitz and Kenner](https://www.nature.com/articles/435439a) found rare targets were easier to miss in a visual search experiment. That is a reason to test rare bad approvals, not proof that code reviewers behave identically. A [2025 systematic review of medical decision fatigue](https://pubmed.ncbi.nlm.nih.gov/40591577/) found mixed evidence. Its setting differs from ours. Do not assume that judgment collapses after a fixed number of decisions.
+
+**Two tests.** First, vary where a single wrong revision appears in a run of otherwise correct results. Measure false approvals and unjustified rejections, including a run with no error. Second, compare small and large queues with genuine competing choices. Can people identify what expires first, what blocks others, what can wait and what they deliberately set aside? Keep difficulty comparable and rotate the order. Choosing to defer a low-value decision can be correct.
 
 ## A fair comparison
 
