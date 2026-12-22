@@ -28,6 +28,7 @@ import {
 	huddlePayloadSchema,
 	type Identity,
 	IdentitySchema,
+	isRedactedPayload,
 	type Message,
 	MessageSchema,
 	type MessageType,
@@ -43,6 +44,7 @@ import {
 	type SendMessageInput,
 	type SendMessageOutput,
 	SYSTEM_ACTOR_ID,
+	SYSTEM_ACTOR_NAME,
 	searchThreads as searchThreadsDeclaration,
 	sendMessage as sendMessageDeclaration,
 	sendMessageInvariants,
@@ -216,29 +218,24 @@ async function askedBy(db: WriteExecutor, threadId: string, senderId: string): P
 	return askers;
 }
 
-function rowToMessage(row: {
-	id: string;
-	threadId: string;
-	senderId: string;
-	type: string;
-	payload: string;
-	clientKey: string;
-	resolvedAt: string | null;
-	deletedAt: string | null;
-	redactedAt: string | null;
-	createdAt: string;
-}): Message {
-	return MessageSchema.parse({
+function messageFields(row: Omit<MessageRow, "payload">) {
+	return {
 		id: row.id,
 		threadId: row.threadId,
 		senderId: row.senderId,
 		type: row.type,
-		payload: JSON.parse(row.payload) as unknown,
 		clientKey: row.clientKey,
 		resolvedAt: row.resolvedAt,
 		deletedAt: row.deletedAt,
 		redactedAt: row.redactedAt,
 		createdAt: row.createdAt,
+	};
+}
+
+function rowToMessage(row: MessageRow): Message {
+	return MessageSchema.parse({
+		...messageFields(row),
+		payload: JSON.parse(row.payload) as unknown,
 	});
 }
 
@@ -302,7 +299,7 @@ function readPreview(
 
 function documentTitleLookup(
 	ctx: ActionContext,
-	deps: ThreadActionsDeps,
+	deps: Pick<ThreadActionsDeps, "searchDocuments">,
 ): (db: HyperIdleDb, ids: readonly string[]) => Promise<ReadonlyMap<string, string>> {
 	return async (_db, ids) => {
 		if (ids.length === 0) return new Map();
@@ -311,7 +308,7 @@ function documentTitleLookup(
 	};
 }
 
-function titleLookups(ctx: ActionContext, deps: ThreadActionsDeps): TitleLadderDeps {
+function titleLookups(ctx: ActionContext, deps: ThreadReadDeps): TitleLadderDeps {
 	return {
 		listUserNames: async (d, ids) => {
 			const rows = await deps.users.listByIds(d, ids);
@@ -334,7 +331,7 @@ function isEndedRun(user: User): boolean {
 async function computeComputedTitle(
 	ctx: ActionContext,
 	row: Parameters<typeof rowToThread>[0],
-	deps: ThreadActionsDeps,
+	deps: ThreadReadDeps,
 ): Promise<string> {
 	const titles = await resolveThreadTitles(
 		ctx.db,
@@ -530,6 +527,160 @@ function threadNotFound(id: string): Problem {
 	return { code: "not_found", message: `Thread ${id} not found` };
 }
 
+type ThreadReadDeps = Pick<
+	ThreadActionsDeps,
+	"readableDocumentIds" | "taskTitles" | "searchDocuments"
+> & { users: Pick<ThreadActionsDeps["users"], "listByIds"> };
+
+async function findReadableThread(
+	ctx: ActionContext,
+	id: string,
+	deps: Pick<ThreadReadDeps, "readableDocumentIds">,
+) {
+	const row = await store.findThread(ctx.db, { id, includeDeleted: false });
+	if (
+		row &&
+		canReadThread(ctx.actor, {
+			hostKind: row.hostKind as HostKind,
+			members: parseParticipants(row.participants),
+			documentReadable: await canReadDocumentHost(
+				deps,
+				ctx.db,
+				ctx.actor,
+				row.hostKind,
+				row.hostId,
+			),
+		})
+	)
+		return row;
+}
+
+const readNotFound = {
+	ok: false,
+	problems: [{ code: "not_found", message: "Not found" }],
+} as const;
+
+type WindowInput = {
+	id: string;
+	around?: string;
+	before?: store.MessageCursor;
+	after?: store.MessageCursor;
+	limit?: number;
+};
+
+function authorNameFor(senderId: string, users: ReadonlyMap<string, User>, actor: string): string {
+	const user = users.get(senderId);
+	if (user?.name.trim()) return user.name;
+	if (senderId === SYSTEM_ACTOR_ID) return SYSTEM_ACTOR_NAME;
+	return user?.ownerUserId === actor ? "Assistant" : "Unknown participant";
+}
+
+function displayMessage(
+	row: Omit<MessageRow, "payload"> & { payload: string | null },
+	ctx: ActionContext,
+	users: ReadonlyMap<string, User>,
+	preview: boolean,
+) {
+	const { clientKey, deletedAt: _deletedAt, ...fields } = messageFields(row);
+	let payload: unknown = { redacted: true };
+	let truncated = false;
+	if (row.redactedAt === null && row.payload !== null) {
+		if (preview) {
+			let text = row.payload.slice(0, 2048);
+			truncated = text.length < row.payload.length;
+			if (truncated && /[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+			payload = { text };
+		} else {
+			try {
+				const original: unknown = JSON.parse(row.payload);
+				if (!isRedactedPayload(original)) payload = original;
+			} catch {
+				payload = { text: "Message" };
+			}
+		}
+	}
+	return {
+		...fields,
+		authorName: authorNameFor(row.senderId, users, ctx.actor),
+		...(ctx.actor === row.senderId ? { clientKey } : {}),
+		payload,
+		truncated,
+	};
+}
+
+async function authorUsers(
+	ctx: ActionContext,
+	rows: readonly Pick<MessageRow, "senderId">[],
+	deps: ThreadReadDeps,
+) {
+	const ids = [...new Set(rows.map((row) => row.senderId))];
+	const users = ids.length ? await deps.users.listByIds(ctx.db, ids) : [];
+	return new Map(users.map((user) => [user.id, user]));
+}
+
+type WindowView = {
+	thread: { id: string; computedTitle: string };
+	rows: ReturnType<typeof displayMessage>[];
+	older: store.MessageCursor | null;
+	newer: store.MessageCursor | null;
+	headMessageId: string | null;
+};
+
+export async function readThreadWindow(
+	ctx: ActionContext,
+	input: WindowInput,
+	deps: ThreadReadDeps,
+): Promise<ActionResult<WindowView>> {
+	const limit = input.limit ?? 40;
+	if (
+		[input.around, input.before, input.after].filter(Boolean).length > 1 ||
+		!Number.isInteger(limit) ||
+		limit < 1 ||
+		limit > 80
+	) {
+		return {
+			ok: false,
+			problems: [{ code: "invalid_input", message: "Invalid window selector or limit" }],
+		};
+	}
+
+	const thread = await findReadableThread(ctx, input.id, deps);
+	if (!thread) return readNotFound;
+
+	const window = await store.readMessageWindow(ctx.db, thread.id, input, limit);
+	if (!window) {
+		return {
+			ok: false,
+			problems: [{ code: "anchor_missing", message: "Message anchor not found" }],
+		};
+	}
+	const [users, computedTitle] = await Promise.all([
+		authorUsers(ctx, window.rows, deps),
+		computeComputedTitle(ctx, thread, deps),
+	]);
+	return {
+		ok: true,
+		data: {
+			...window,
+			thread: { id: thread.id, computedTitle },
+			rows: window.rows.map((row) => displayMessage(row, ctx, users, true)),
+		},
+	};
+}
+
+export async function readMessage(
+	ctx: ActionContext,
+	input: { threadId: string; messageId: string },
+	deps: ThreadReadDeps,
+): Promise<ActionResult<{ message: ReturnType<typeof displayMessage> }>> {
+	const thread = await findReadableThread(ctx, input.threadId, deps);
+	if (!thread) return readNotFound;
+	const row = await store.findMessage(ctx.db, { threadId: thread.id, id: input.messageId });
+	if (!row || row.deletedAt !== null) return readNotFound;
+	const users = await authorUsers(ctx, [row], deps);
+	return { ok: true, data: { message: displayMessage(row, ctx, users, false) } };
+}
+
 /** Join the run in the task transaction and publish the change after it commits. */
 export async function addRunToThread(
 	exec: WriteExecutor,
@@ -644,28 +795,8 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 		ctx: ActionContext,
 		input: OpenThreadInput,
 	): Promise<{ ok: true; data: ThreadView } | { ok: false; problems: readonly Problem[] }> {
-		const row = await store.findThread(ctx.db, { id: input.id });
-		const members = row ? parseParticipants(row.participants) : [];
-		if (
-			!row ||
-			row.deletedAt !== null ||
-			!canReadThread(ctx.actor, {
-				hostKind: row.hostKind as HostKind,
-				members,
-				documentReadable: await canReadDocumentHost(
-					deps,
-					ctx.db,
-					ctx.actor,
-					row.hostKind,
-					row.hostId,
-				),
-			})
-		) {
-			return {
-				ok: false,
-				problems: [{ code: "not_found", message: `Thread ${input.id} not found` }],
-			};
-		}
+		const row = await findReadableThread(ctx, input.id, deps);
+		if (!row) return { ok: false, problems: [threadNotFound(input.id)] };
 
 		return { ok: true, data: await assembleThreadView(ctx, row) };
 	}

@@ -9,7 +9,20 @@ import {
 	type WriteExecutor,
 } from "@hyperidle/db";
 import { huddlePayloadSchema } from "@hyperidle/domain-model";
-import { and, asc, desc, eq, gte, inArray, isNull, like, or, type SQL, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	getTableColumns,
+	gte,
+	inArray,
+	isNull,
+	like,
+	or,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 import { isRelayAllowed } from "./huddle-operations.js";
 
 // =============================================================================
@@ -221,6 +234,128 @@ export function listMessages(exec: WriteExecutor, f: MessageFilter): Promise<Mes
 	return q;
 }
 
+// Older rows store JSON in text columns. Guard each cast, including malformed
+// UTF escapes that PostgreSQL's JSONB parser rejects.
+function searchJson(column: typeof messages.payload | typeof threads.participants): SQL {
+	return sql`case when pg_input_is_valid(${column}, 'jsonb') then ${column}::jsonb end`;
+}
+
+const searchPayload = searchJson(messages.payload);
+const messageText = sql<
+	string | null
+>`case when jsonb_typeof(${searchPayload}->'text') = 'string' then ${searchPayload}->>'text' end`;
+const htmlMessage = sql<boolean>`coalesce(${searchPayload}->>'format' = 'html', false)`;
+const liveMessage = and(
+	isNull(messages.deletedAt),
+	isNull(messages.redactedAt),
+	sql`${searchPayload}->'redacted' is distinct from 'true'::jsonb`,
+);
+
+export type MessageCursor = Pick<Message, "createdAt" | "id">;
+
+const messageCursor = { id: messages.id, createdAt: messages.createdAt };
+
+function cursorPage(
+	exec: WriteExecutor,
+	threadId: string,
+	dir: "asc" | "desc",
+	limit: number,
+	cursor?: MessageCursor,
+) {
+	const order = dir === "asc" ? asc : desc;
+	const comparison = dir === "asc" ? sql.raw(">") : sql.raw("<");
+	return exec
+		.select(messageCursor)
+		.from(messages)
+		.where(
+			and(
+				eq(messages.threadId, threadId),
+				isNull(messages.deletedAt),
+				cursor &&
+					sql`(${messages.createdAt}, ${messages.id}) ${comparison} (${cursor.createdAt}, ${cursor.id})`,
+			),
+		)
+		.orderBy(order(messages.createdAt), order(messages.id))
+		.limit(limit);
+}
+
+export function readMessageWindow(
+	db: HyperIdleDb,
+	threadId: string,
+	input: { around?: string; before?: MessageCursor; after?: MessageCursor },
+	limit: number,
+) {
+	return db.transaction(
+		async (tx) => {
+			let page: MessageCursor[];
+			if (input.around !== undefined) {
+				const [anchor] = await tx
+					.select(messageCursor)
+					.from(messages)
+					.where(
+						and(
+							eq(messages.id, input.around),
+							eq(messages.threadId, threadId),
+							isNull(messages.deletedAt),
+						),
+					)
+					.limit(1);
+				if (!anchor) return undefined;
+
+				const earlier = limit > 1 ? await cursorPage(tx, threadId, "desc", limit - 1, anchor) : [];
+				const later = limit > 1 ? await cursorPage(tx, threadId, "asc", limit - 1, anchor) : [];
+				const earlierCount = Math.min(
+					earlier.length,
+					Math.max(Math.floor(limit / 2), limit - 1 - later.length),
+				);
+				page = [
+					...later.slice(0, limit - 1 - earlierCount).reverse(),
+					anchor,
+					...earlier.slice(0, earlierCount),
+				];
+			} else if (input.after) {
+				page = (await cursorPage(tx, threadId, "asc", limit, input.after)).reverse();
+			} else {
+				page = await cursorPage(tx, threadId, "desc", limit, input.before);
+			}
+
+			const first = page[0];
+			const last = page.at(-1);
+			const [head] = await cursorPage(tx, threadId, "desc", 1);
+			const [tail] = last ? await cursorPage(tx, threadId, "asc", 1) : [];
+			const rows = page.length
+				? await tx
+						.select({
+							...getTableColumns(messages),
+							payload: sql<string | null>`case
+				when ${messages.redactedAt} is not null or ${searchPayload}->'redacted' = 'true'::jsonb then null
+				when ${messages.type} <> 'plain' then 'Structured message'
+				when ${htmlMessage} then 'HTML message'
+				when ${searchPayload}->>'format' is not null and ${searchPayload}->>'format' <> 'markdown' then 'Structured message'
+				else coalesce(left(${messageText}, 2049), 'Message')
+			end`,
+						})
+						.from(messages)
+						.where(
+							inArray(
+								messages.id,
+								page.map(({ id }) => id),
+							),
+						)
+						.orderBy(desc(messages.createdAt), desc(messages.id))
+						.limit(limit)
+				: [];
+			return {
+				rows,
+				older: last && last.id !== tail?.id ? last : null,
+				newer: first && first.id !== head?.id ? first : null,
+				headMessageId: head?.id ?? null,
+			};
+		},
+		{ isolationLevel: "repeatable read", accessMode: "read only" },
+	);
+}
+
 /** The live huddle message in a thread, if any (type "huddle", payload.endedAt null). */
 export async function findLiveHuddleForThread(
 	exec: HyperIdleDb,
@@ -319,23 +454,6 @@ export function listLastMessagePerThread(
 // =============================================================================
 // Joined / aggregate surfaces
 // =============================================================================
-
-// Older rows store JSON in text columns. Guard each cast, including malformed
-// UTF escapes that PostgreSQL's JSONB parser rejects.
-function searchJson(column: typeof messages.payload | typeof threads.participants): SQL {
-	return sql`case when pg_input_is_valid(${column}, 'jsonb') then ${column}::jsonb end`;
-}
-
-const searchPayload = searchJson(messages.payload);
-const messageText = sql<
-	string | null
->`case when jsonb_typeof(${searchPayload}->'text') = 'string' then ${searchPayload}->>'text' end`;
-const htmlMessage = sql<boolean>`coalesce(${searchPayload}->>'format' = 'html', false)`;
-const liveMessage = and(
-	isNull(messages.deletedAt),
-	isNull(messages.redactedAt),
-	sql`${searchPayload}->'redacted' is distinct from 'true'::jsonb`,
-);
 
 function searchParticipant(actor: string) {
 	const participants = searchJson(threads.participants);

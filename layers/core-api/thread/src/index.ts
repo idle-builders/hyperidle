@@ -8,6 +8,8 @@ export {
 	addRunToThread,
 	createThreadActions,
 	readableThreadRows,
+	readMessage,
+	readThreadWindow,
 	type ThreadActionsDeps,
 } from "./thread-actions.js";
 export type {
