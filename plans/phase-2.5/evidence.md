@@ -23,7 +23,7 @@ Second disposable Northwind demo, same product code and viewport. I opened the c
 
 | Check | Observed in the running UI |
 | --- | --- |
-| Is the original answer reachable without a hunt? | At the start the top of the “Test both” button was 584 CSS pixels from the viewport top. After 10 posts it was 272 pixels above it. After 100 it was 7,975 pixels above it. |
+| Is the original answer reachable without a hunt? | The initial browser snapshot placed the top of “Test both” 584 CSS pixels below the viewport top. After 10 posts it was 272 pixels above it. After 100 it was 7,975 pixels above it. |
 | Is the right person asking? | The original question still named Builder. The sidebar said “Growth asks” after 100, “Builder asks” after 101, then “Growth asks” after 102. Only the speaker of routine updates changed. |
 | Can I resume from “Waiting for you”? | Four requests remained. The question moved to the top and looked recent. Selecting it returned to the thread bottom with the answer still 7,975 pixels above the viewport. |
 | Can I finish a thought? | Reply kept keyboard focus and the typed text through the 100 updates. On returning via You, the reply field was empty. This checks the visible draft, not whether a copy exists elsewhere. |
@@ -61,7 +61,7 @@ In a 199-person experiment, some interventions that slowed acceptance of AI advi
 
 ### 5. Monitoring many agents and steering them are separate skills
 
-[ParallelPilot, 2026](https://arxiv.org/abs/2609.33113), a preprint with a 16-person short-task comparison, reports lower tracking effort and higher throughput without a significant improvement in perceived control or redirection success. Small coding studies cannot establish effects for a founder managing support, pricing and product work.
+[ParallelPilot, 2026](https://arxiv.org/abs/2609.33113), a preprint with a 16-person short-task comparison, reports lower tracking effort and higher throughput without a significant improvement in how much control participants felt they had or how successfully they felt they could redirect agents. Small coding studies cannot establish effects for a founder managing support, pricing and product work.
 
 **Test.** Halfway through parallel work, change “collect the card up front” to “test both”. Can the person identify affected work, redirect it once and tell which agents actually adopted the change? Count obsolete outputs, unrelated work interrupted and instructions repeated.
 
