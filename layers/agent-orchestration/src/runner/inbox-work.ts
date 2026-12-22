@@ -44,6 +44,21 @@ import {
 	stopRetryForSession,
 } from "@hyperidle/session-requests";
 import { type CoreDoor, DoorError } from "./core-door.js";
+import {
+	clipText,
+	formatDecisionLine,
+	speakerLabel,
+	threadTranscript,
+	visiblePayload,
+} from "./thread-transcript.js";
+
+const MAX_RELAY_MESSAGE_CHARS = 2_000;
+const MAX_TASK_NOTES_CHARS = 2_000;
+
+interface TaskContextExtras {
+	readonly taskNotes?: string;
+	readonly taskReferences?: readonly string[];
+}
 
 const logger = createLogger({ pkg: "agent-orchestration.runner" });
 
@@ -186,12 +201,17 @@ async function queueThreadTurn(
 	senderId: string,
 	/** Said to the agent after the conversation, in the words a resumed session reads. */
 	said?: string,
+	taskContext?: Extract<BakedContextBundle, { kind: "task" }>,
+	taskExtras?: TaskContextExtras,
 ): Promise<void> {
 	const me = selfRow(agent);
 	const threadId = thread.thread.id;
 	const teamId = me.teams[0]?.id;
-	const messageText = messageOf(row).payload.text;
-	const nameOf = (id: string): string | undefined => thread.members.find((m) => m.id === id)?.name;
+	const payload = visiblePayload(thread.messages.find((message) => message.id === messageId));
+	const messageText =
+		payload?.format === "html" || payload?.notice !== undefined ? undefined : payload?.text;
+	const senderMember = thread.members.find((m) => m.id === senderId);
+	const boundedSaid = said ? clipText(said, MAX_RELAY_MESSAGE_CHARS) : undefined;
 	const shareRepoOf = await shareRepoOfThread(deps, agent, threadId);
 	await queue(
 		deps,
@@ -205,38 +225,41 @@ async function queueThreadTurn(
 			sourceCorrelation: { threadId, messageId, userId: senderId, agentId: me.id },
 			...(shareRepoOf ? { shareRepoOf } : {}),
 			transcript: [
-				...[...thread.messages].reverse().map((m) => ({
-					senderId: m.senderId,
-					senderName: nameOf(m.senderId),
-					payload: JSON.stringify(m.payload),
-					type: m.type,
-				})),
-				...(said
+				...threadTranscript(thread, messageId),
+				...(boundedSaid
 					? [
 							{
 								senderId,
-								senderName: nameOf(senderId),
-								payload: JSON.stringify({ text: said }),
+								senderName: senderMember?.name,
+								...(senderMember ? { senderIsAgent: senderMember.isAgent } : {}),
+								payload: JSON.stringify({ text: boundedSaid }),
 								type: "plain",
 							},
 						]
 					: []),
 			],
 			callingThreadId: threadId,
-			...(me.run
+			...(taskContext
 				? {
-						contextBundle: {
-							kind: "thread",
-							documents: await documentsFor(
-								deps,
-								agent,
-								said ?? (typeof messageText === "string" ? messageText : ""),
-								teamId,
-								[senderId],
-							),
-						},
+						contextBundle: taskContext,
+						...(taskExtras?.taskNotes ? { taskNotes: taskExtras.taskNotes } : {}),
+						...(taskExtras?.taskReferences ? { taskReferences: taskExtras.taskReferences } : {}),
 					}
-				: {}),
+				: me.run
+					? {
+							contextBundle: {
+								kind: "thread",
+								documents: await documentsFor(
+									deps,
+									agent,
+									boundedSaid ??
+										(typeof messageText === "string" ? messageText.slice(0, 1_000) : ""),
+									teamId,
+									[senderId],
+								),
+							},
+						}
+					: {}),
 			agentConfig: await agentConfigOf(deps, agent),
 		},
 		row,
@@ -250,6 +273,7 @@ async function openThread(
 ): Promise<ThreadView> {
 	const opened = await deps.door.call<ThreadView>(agent.key, "open_thread", { id: threadId });
 	must<ThreadView>(opened, "the thread");
+	if (opened.data.thread.deletedAt !== null) throw new NothingToDo("the thread was deleted");
 	return opened.data;
 }
 
@@ -283,13 +307,18 @@ async function actOnMessage(
 	if (!(threadId && senderId)) throw new NothingToDo("the row names no thread");
 	const message = messageOf(row);
 	const thread = await openThread(deps, agent, threadId);
-	const text = message.payload.text;
-	if (message.type === "plain" && typeof text === "string") {
-		const sender = thread.members.find((m) => m.id === senderId)?.name ?? senderId;
+	const current = thread.messages.find((m) => m.id === message.id);
+	const payload = visiblePayload(current);
+	if (!(current && payload) || current.senderId !== senderId) {
+		throw new NothingToDo("the message is no longer visible");
+	}
+	const text = payload.format === "html" || payload.notice !== undefined ? undefined : payload.text;
+	if (current.type === "plain" && typeof text === "string") {
+		const sender = speakerLabel(thread, senderId);
 		const delivered = await sessionRunRegistry.deliverToConversation(
 			me.id,
 			threadId,
-			`${sender} (@${senderId}) wrote in the conversation: ${text}`,
+			`${sender} wrote in the conversation: ${clipText(text, MAX_RELAY_MESSAGE_CHARS)}`,
 		);
 		if (delivered === "delivered") return;
 	}
@@ -298,7 +327,7 @@ async function actOnMessage(
 	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
 	// If the last finished session in this thread has a harness id and sandbox, resume it
 	// rather than starting a cold new turn — the agent continues where it left off.
-	if (message.type === "plain" && typeof text === "string") {
+	if (current.type === "plain" && typeof text === "string") {
 		const resumable = await findResumableSessionForThread(deps.db, me.id, threadId);
 		const task = resumable?.taskId
 			? await deps.door.call<TaskView>(agent.key, "open_task", { id: resumable.taskId })
@@ -310,11 +339,16 @@ async function actOnMessage(
 			WORKABLE_TASK_STATES.has(ownedTask.state) &&
 			ownedTask.paused === null;
 		if (resumable && (!resumable.taskId || canResumeTask)) {
-			const sender = thread.members.find((m) => m.id === senderId)?.name ?? senderId;
+			const sender = speakerLabel(thread, senderId);
 			const agentConfig = await agentConfigOf(deps, agent);
 			const teamId = me.teams[0]?.id;
 			const shareRepoOf = canResumeTask ? null : await shareRepoOfThread(deps, agent, threadId);
 			if (canResumeTask) await throwIfStreamBusy(deps, me.id, `task:${ownedTask.id}`);
+			const contextBundle =
+				canResumeTask && task?.ok
+					? await taskContextFor(deps, agent, task.data, thread)
+					: undefined;
+			const taskExtras = canResumeTask && task?.ok ? taskExtrasFor(task.data) : undefined;
 			await queue(
 				deps,
 				{
@@ -342,6 +376,10 @@ async function actOnMessage(
 					userId: senderId,
 					...(shareRepoOf ? { shareRepoOf } : {}),
 					callingThreadId: threadId,
+					transcript: threadTranscript(thread, message.id),
+					...(contextBundle ? { contextBundle } : {}),
+					...(taskExtras?.taskNotes ? { taskNotes: taskExtras.taskNotes } : {}),
+					...(taskExtras?.taskReferences ? { taskReferences: taskExtras.taskReferences } : {}),
 					agentConfig,
 					resume: {
 						sessionId: resumable.id,
@@ -352,7 +390,9 @@ async function actOnMessage(
 						...(resumable.taskId ? { taskId: resumable.taskId } : {}),
 						agentConfig,
 						decision: "message",
-						answer: { text: `${sender} (@${senderId}) wrote in the conversation: ${text}` },
+						answer: {
+							text: `${sender} wrote in the conversation: ${clipText(text, MAX_RELAY_MESSAGE_CHARS)}`,
+						},
 					},
 				},
 				row,
@@ -366,7 +406,10 @@ async function actOnMessage(
 /** The person's verdict or answer, as the session that asked reads it. */
 function replyOf(message: ReturnType<typeof messageOf>): SessionResumeReply {
 	const { payload } = message;
-	if (message.type === "verdict") {
+	if (
+		message.type === "verdict" &&
+		(payload.decision === "approve" || payload.decision === "reject")
+	) {
 		return {
 			decision: payload.decision === "approve" ? "approve" : "decline",
 			...(typeof payload.note === "string" ? { note: payload.note } : {}),
@@ -378,7 +421,9 @@ function replyOf(message: ReturnType<typeof messageOf>): SessionResumeReply {
 			: typeof payload.text === "string"
 				? { text: payload.text }
 				: undefined;
-	return { decision: "answer", ...(answer ? { answer } : {}) };
+	if (message.type !== "answer" || !answer)
+		throw new NothingToDo("the decision has no valid reply");
+	return { decision: "answer", answer };
 }
 
 /** An answer to the agent's review or question: back into the session that asked, or a new turn. */
@@ -393,32 +438,67 @@ async function actOnReviewAnswered(
 	if (!(reviewMessageId && threadId && decidedBy)) throw new NothingToDo("the row names no review");
 	const reply = messageOf(row);
 	const thread = await openThread(deps, agent, threadId);
+	const me = selfRow(agent);
 	const asked = thread.messages.find((m) => m.id === reviewMessageId);
-	const askedTaskId = (asked?.payload as { readonly taskId?: unknown } | undefined)?.taskId;
+	const answered = thread.messages.find((m) => m.id === reply.id);
+	const target = visiblePayload(asked);
+	const payload = visiblePayload(answered);
+	const validPair =
+		(asked?.type === "review" && answered?.type === "verdict") ||
+		(asked?.type === "questionnaire" && answered?.type === "answer");
+	if (
+		!validPair ||
+		asked?.senderId !== me.id ||
+		answered?.senderId !== decidedBy ||
+		!target ||
+		!payload ||
+		payload.resolvesMessageId !== reviewMessageId
+	) {
+		throw new NothingToDo("the decision or its target is no longer visible");
+	}
+	const decision = replyOf({ id: answered.id, type: answered.type, payload });
+	const askedTaskId = asked.type === "review" ? target.taskId : undefined;
+	const transcript = threadTranscript(thread, reply.id);
+	const decisionLine = formatDecisionLine(thread, reply.id);
+
 	const outcome = await recordReviewVerdict(
 		deps.db,
 		{
-			...replyOf(reply),
+			...decision,
 			reviewMessageId,
 			threadId,
 			...(typeof askedTaskId === "string" ? { taskId: askedTaskId } : {}),
 			agentConfig: await agentConfigOf(deps, agent),
 		},
-		(resume) => queueResume(deps.db, resume),
-		(sessionId, text) => sessionRunRegistry.deliverToSession(sessionId, text),
+		async (input) => {
+			const resolved = await decisionTaskContext(deps, agent, input.resume.taskId, thread);
+			return queueResume(deps.db, {
+				...input,
+				transcript,
+				...(resolved?.contextBundle ? { contextBundle: resolved.contextBundle } : {}),
+				...(resolved?.taskNotes ? { taskNotes: resolved.taskNotes } : {}),
+				...(resolved?.taskReferences ? { taskReferences: resolved.taskReferences } : {}),
+			});
+		},
+		(sessionId, text) =>
+			sessionRunRegistry.deliverToSession(
+				sessionId,
+				decisionLine ? `${text}\n\n${decisionLine}` : text,
+			),
 	);
 	if (outcome.status === "queued") return;
 	// No session can take it back, so the agent reads the answer in a new turn.
 	// Same hold-back rule as messages and task runs: one turn at a time in the thread.
-	const me = selfRow(agent);
 	await throwIfStreamBusy(deps, me.id, `thread:${threadId}`);
 	logger.info("answer starts a new turn", { reviewMessageId, outcome: outcome.status });
 	// Core left an approved task open for the session that asked; with none coming back, the agent
 	// closes it here — by core's own rule, only when every line of it is met.
-	if (typeof askedTaskId === "string" && replyOf(reply).decision === "approve") {
-		const asked = await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId });
-		const allMet = asked.ok && asked.data.task.doneWhen.every((l) => l.state === "met");
-		if (asked.ok && asked.data.task.state === "in_progress" && allMet) {
+	if (typeof askedTaskId === "string" && decision.decision === "approve") {
+		const askedTask = await deps.door.call<TaskView>(agent.key, "open_task", { id: askedTaskId });
+		const task = askedTask.ok ? askedTask.data.task : undefined;
+		const ownsOrUnassigned = !task?.ownerAgentId || task.ownerAgentId === me.id;
+		const allMet = task ? task.doneWhen.every((l) => l.state === "met") : false;
+		if (task && ownsOrUnassigned && task.state === "in_progress" && allMet) {
 			const closed = await deps.door.call(agent.key, "edit_task", {
 				id: askedTaskId,
 				state: "done",
@@ -428,6 +508,12 @@ async function actOnReviewAnswered(
 			}
 		}
 	}
+	const fallbackTask = await decisionTaskContext(
+		deps,
+		agent,
+		outcome.status === "not_resumable" ? (outcome.taskId ?? askedTaskId) : askedTaskId,
+		thread,
+	);
 	await queueThreadTurn(
 		deps,
 		agent,
@@ -435,7 +521,9 @@ async function actOnReviewAnswered(
 		thread,
 		reply.id,
 		decidedBy,
-		buildVerdictMessage(replyOf(reply)),
+		buildVerdictMessage(decision),
+		fallbackTask?.contextBundle,
+		fallbackTask,
 	);
 }
 
@@ -460,43 +548,15 @@ async function actOnTaskRun(
 		throw new NothingToDo("a run on the task is waiting");
 	// A local handoff must let the prior owner release the checkout and publish its notes.
 	await throwIfStreamBusy(deps, undefined, `task:${task.id}`);
-	const team = me.teams.find((t) => t.id === task.teamId);
-	const people = new Set(me.ownerUserId ? [me.ownerUserId] : []);
-	if (team && task.threadId) {
-		const thread = await deps.door.call<ThreadView>(agent.key, "open_thread", {
-			id: task.threadId,
-		});
-		if (thread.ok) {
-			for (const member of thread.data.members) {
-				if (!member.isAgent) people.add(member.id);
-			}
-		}
-	}
-	const contextBundle: BakedContextBundle | undefined = team
-		? {
-				kind: "task",
-				task: {
-					id: task.id,
-					title: task.title,
-					description: task.description,
-					state: task.state,
-					doneWhen: task.doneWhen,
-					reasons: task.reasons,
-				},
-				ancestors: ancestors.map((a) => ({
-					id: a.id,
-					title: a.title,
-					description: a.description,
-					doneWhen: a.doneWhen,
-				})),
-				agent: { id: me.id, name: me.name, role: me.role },
-				team: { id: team.id, name: team.name },
-				documents: await documentsFor(deps, agent, task.description ?? task.title, task.teamId, [
-					...people,
-				]),
-				handoverNotes: await handoverNotesFor(deps, agent, task.id),
-			}
+	const thread = task.threadId
+		? await deps.door.call<ThreadView>(agent.key, "open_thread", { id: task.threadId })
 		: undefined;
+	const readableThread =
+		thread?.ok && thread.data.thread?.id === task.threadId && thread.data.thread.deletedAt === null
+			? thread.data
+			: undefined;
+	const contextBundle = await taskContextFor(deps, agent, { task, ancestors }, readableThread);
+	const taskExtras = taskExtrasFor(opened.data);
 	await queue(
 		deps,
 		{
@@ -513,10 +573,113 @@ async function actOnTaskRun(
 			},
 			agentConfig: await agentConfigOf(deps, agent),
 			callingThreadId: task.threadId,
+			...(readableThread ? { transcript: threadTranscript(readableThread) } : {}),
 			...(contextBundle ? { contextBundle } : {}),
+			...(taskExtras.taskNotes ? { taskNotes: taskExtras.taskNotes } : {}),
+			...(taskExtras.taskReferences ? { taskReferences: taskExtras.taskReferences } : {}),
 		},
 		row,
 	);
+}
+
+function taskExtrasFor(view: TaskView): TaskContextExtras {
+	const { task } = view;
+	const taskNotes =
+		typeof task.notes === "string" && task.notes.trim()
+			? clipText(task.notes.trim(), MAX_TASK_NOTES_CHARS)
+			: undefined;
+	const refs: string[] = [];
+	if (typeof task.sourceDocumentId === "string" && task.sourceDocumentId.trim()) {
+		refs.push(`source document: ${task.sourceDocumentId}`);
+	}
+	if (Array.isArray(view.attachments)) {
+		for (const docId of view.attachments.slice(0, 10)) {
+			if (typeof docId === "string" && docId.trim()) refs.push(`attachment document: ${docId}`);
+		}
+	}
+	if (typeof task.dependencies === "string" && task.dependencies.trim()) {
+		try {
+			const depsList = JSON.parse(task.dependencies) as unknown;
+			if (Array.isArray(depsList)) {
+				for (const depId of depsList.slice(0, 10)) {
+					if (typeof depId === "string" && depId.trim()) refs.push(`depends on task: ${depId}`);
+				}
+			}
+		} catch {
+			// Ignore malformed dependency JSON rather than leaking raw storage strings.
+		}
+	}
+	if (typeof task.reviewMessageId === "string" && task.reviewMessageId.trim()) {
+		refs.push(`review message: ${task.reviewMessageId}`);
+	}
+	if (typeof task.threadId === "string" && task.threadId.trim()) {
+		refs.push(`task thread: ${task.threadId}`);
+	}
+	return {
+		...(taskNotes ? { taskNotes } : {}),
+		...(refs.length > 0 ? { taskReferences: refs } : {}),
+	};
+}
+
+async function decisionTaskContext(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	taskId: unknown,
+	thread?: ThreadView,
+): Promise<
+	| ({
+			readonly contextBundle?: Extract<BakedContextBundle, { kind: "task" }>;
+	  } & TaskContextExtras)
+	| undefined
+> {
+	if (typeof taskId !== "string") return undefined;
+	const opened = await deps.door.call<TaskView>(agent.key, "open_task", { id: taskId });
+	if (!opened.ok || opened.data.task.id !== taskId) return undefined;
+	const me = selfRow(agent);
+	if (opened.data.task.ownerAgentId && opened.data.task.ownerAgentId !== me.id) return undefined;
+	const contextBundle = await taskContextFor(deps, agent, opened.data, thread);
+	if (!contextBundle) return undefined;
+	return { contextBundle, ...taskExtrasFor(opened.data) };
+}
+
+async function taskContextFor(
+	deps: InboxWorkDeps,
+	agent: HeldAgent,
+	{ task, ancestors }: Pick<TaskView, "task" | "ancestors">,
+	thread?: ThreadView,
+): Promise<Extract<BakedContextBundle, { kind: "task" }> | undefined> {
+	const me = selfRow(agent);
+	const team = me.teams.find((t) => t.id === task.teamId);
+	const people = new Set(me.ownerUserId ? [me.ownerUserId] : []);
+	for (const member of thread?.members ?? []) {
+		if (!member.isAgent) people.add(member.id);
+	}
+	const visibleDescription = task.descriptionFormat === "html" ? null : task.description;
+	return team
+		? {
+				kind: "task",
+				task: {
+					id: task.id,
+					title: task.title,
+					description: visibleDescription,
+					state: task.state,
+					doneWhen: task.doneWhen,
+					reasons: task.reasons,
+				},
+				ancestors: ancestors.map((a) => ({
+					id: a.id,
+					title: a.title,
+					description: a.descriptionFormat === "html" ? null : a.description,
+					doneWhen: a.doneWhen,
+				})),
+				agent: { id: me.id, name: me.name, role: me.role },
+				team: { id: team.id, name: team.name },
+				documents: await documentsFor(deps, agent, visibleDescription ?? task.title, task.teamId, [
+					...people,
+				]),
+				handoverNotes: await handoverNotesFor(deps, agent, task.id),
+			}
+		: undefined;
 }
 
 /** The notes the newest ended run on the task left, wherever it ran. */

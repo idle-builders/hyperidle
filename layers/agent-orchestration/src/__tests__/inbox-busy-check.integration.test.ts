@@ -6,6 +6,7 @@
 
 import type { InboxRowView, UserView } from "@hyperidle/domain-model";
 import type { HarnessAdapter } from "@hyperidle/harness-protocol";
+import { recordReviewSession } from "@hyperidle/run-orchestration";
 import { agentSessionRequests, type RunnerDb, sessions } from "@hyperidle/runner-db";
 import { sessionRunRegistry } from "@hyperidle/session-requests";
 import { eq } from "drizzle-orm";
@@ -83,23 +84,89 @@ function makeDoor(ownerAgentId: string | null = null): CoreDoor {
 							createdAt: NOW,
 						},
 						members: [
-							{ id: "person-busycheck", name: "Person", avatarUrl: null },
-							{ id: AGENT_ID, name: "Builder", avatarUrl: null },
+							{ id: "person-busycheck", name: "Person", isAgent: false },
+							{ id: AGENT_ID, name: "Builder", isAgent: true },
 						],
 						messages: [
 							{
-								id: "review-msg-busycheck",
-								threadId: THREAD_ID,
+								id: "message",
+								senderId: "person-busycheck",
+								type: "plain",
+								payload: { text: "Following up" },
+							},
+							{
+								id: "verdict",
 								senderId: "person-busycheck",
 								type: "verdict",
-								payload: { decision: "approve" },
-								createdAt: NOW,
-								editedAt: null,
-								deletedAt: null,
-								resolvesMessageId: null,
-								parentMessageId: null,
+								payload: {
+									decision: "reject",
+									resolvesMessageId: "review-msg-busycheck",
+									note: "Show the first charge.",
+								},
 							},
-						],
+							{
+								id: "review-msg-busycheck",
+								senderId: AGENT_ID,
+								type: "review",
+								payload: {
+									title: "Trial email",
+									reasoning: [],
+									reviewer: "person-busycheck",
+								},
+							},
+							{
+								id: "answer",
+								senderId: "person-busycheck",
+								type: "answer",
+								payload: {
+									resolvesMessageId: "question",
+									option: "Day 7",
+									privateField: "hidden-payload",
+								},
+							},
+							{
+								id: "question",
+								senderId: AGENT_ID,
+								type: "questionnaire",
+								payload: {
+									title: "Reminder",
+									question: "When should the reminder go out?",
+									options: ["Day 7", "Day 9"],
+								},
+							},
+							{
+								id: "html",
+								senderId: AGENT_ID,
+								type: "plain",
+								payload: { format: "html", text: "hidden-html" },
+							},
+							{
+								id: "deleted",
+								senderId: AGENT_ID,
+								type: "plain",
+								deletedAt: NOW,
+								payload: { text: "hidden-deleted" },
+							},
+							{
+								id: "redacted",
+								senderId: AGENT_ID,
+								type: "plain",
+								redactedAt: NOW,
+								payload: { text: "hidden-redacted" },
+							},
+							{
+								id: "masked",
+								senderId: AGENT_ID,
+								type: "plain",
+								payload: { redacted: true, text: "hidden-masked" },
+							},
+						].map((message) => ({
+							threadId: THREAD_ID,
+							createdAt: NOW,
+							deletedAt: null,
+							redactedAt: null,
+							...message,
+						})),
 						headMessageId: "review-msg-busycheck",
 						hostTitle: null,
 					} as O,
@@ -208,7 +275,7 @@ const reviewAnsweredRow: InboxRowView = {
 		actor: "person-busycheck",
 		before: null,
 		after: {
-			messageId: "review-msg-busycheck",
+			messageId: "verdict",
 			type: "verdict",
 			payload: { decision: "approve" },
 		},
@@ -448,4 +515,252 @@ test("a task handed away stops its run's held process", async ({ runnerDb, event
 	expect(aborts).toEqual(["return"]);
 	const [row] = await runnerDb.select().from(sessions).where(eq(sessions.id, "session-held"));
 	expect(row?.state).toBe("done");
+});
+
+test.for([false, true])(
+	"bakes visible trial email decisions for dispatch (linked session: %s)",
+	async (linked, { runnerDb, eventBus }) => {
+		if (linked) {
+			await runnerDb.insert(sessions).values({
+				id: "trial-session",
+				agentId: AGENT_ID,
+				taskId: TASK_ID,
+				modelTier: "workhorse",
+				startedAt: NOW,
+				state: "done",
+				harnessSessionId: "native-trial-session",
+			});
+			await recordReviewSession(
+				runnerDb,
+				{ reviewMessageId: "review-msg-busycheck", sessionId: "trial-session" },
+				NOW,
+			);
+		}
+		await actOnInboxRow(
+			{ db: runnerDb, eventBus, door: makeDoor() },
+			makeAgent(),
+			reviewAnsweredRow,
+		);
+		const [request] = await runnerDb.select().from(agentSessionRequests);
+		expect(request?.sourceKind).toBe(linked ? "review_resume" : "assistant");
+		const payload = request?.payloadJson ?? "";
+		expect(payload).toContain(
+			"Person (@person-busycheck, person) → Builder (@agent-busycheck, agent)",
+		);
+		expect(payload).toContain(
+			"questionnaire question (Reminder): When should the reminder go out?",
+		);
+		expect(payload).toContain("Answer: Day 7");
+		expect(payload).toContain("review review-msg-busycheck (Trial email), addressed to Person");
+		expect(payload).toContain("Show the first charge.");
+		expect(payload).not.toContain("hidden-");
+		expect(payload).not.toContain("Day 9");
+	},
+);
+
+test("task handoff carries prior corrections, explicit refs, task notes, speaker kinds, and excludes HTML/hidden data", async ({
+	runnerDb,
+	eventBus,
+}) => {
+	const baseDoor = makeDoor(AGENT_ID);
+	const door: CoreDoor = {
+		async call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+			if (action === "open_task") {
+				const res = await baseDoor.call<Record<string, unknown>>(key, action, input);
+				if (!res.ok) return res as DoorResult<O>;
+				const task = res.data.task as Record<string, unknown>;
+				return {
+					ok: true,
+					data: {
+						...res.data,
+						attachments: ["doc-brief"],
+						task: {
+							...task,
+							description: "<html><body>hidden-task-html</body></html>",
+							descriptionFormat: "html",
+							notes: "Keep billing copy concise.",
+							sourceDocumentId: "doc-source",
+							dependencies: JSON.stringify(["task-dep-1"]),
+							reviewMessageId: "review-r2",
+						},
+					} as O,
+				};
+			}
+			if (action === "open_thread") {
+				return {
+					ok: true,
+					data: {
+						thread: {
+							id: THREAD_ID,
+							hostKind: "task",
+							hostId: TASK_ID,
+							initiatorId: "person-busycheck",
+							members: [AGENT_ID, "agent-researcher", "person-busycheck"],
+							title: null,
+							computedTitle: "Busy check thread",
+							pinned: false,
+							resolvedAt: null,
+							deletedAt: null,
+							lastActiveAt: NOW,
+							createdAt: NOW,
+						},
+						members: [
+							{ id: "person-busycheck", name: "Tess", isAgent: false },
+							{ id: "agent-researcher", name: "Scout", isAgent: true },
+							{ id: AGENT_ID, name: "Builder", isAgent: true },
+						],
+						messages: [
+							{
+								id: "msg-ref",
+								senderId: "agent-researcher",
+								type: "plain",
+								payload: {
+									text: "Confirmed day 10 charge rule.",
+									refs: [
+										{ kind: "document", id: "doc-pricing" },
+										{ kind: "task", id: "task-pricing" },
+									],
+									anchor: {
+										id: "pin-1",
+										review: "review-r1",
+										part: "copy",
+										label: "Billing line",
+									},
+								},
+							},
+							{
+								id: "review-r2",
+								senderId: AGENT_ID,
+								type: "review",
+								payload: {
+									title: "Trial email v2",
+									reasoning: ["Added billing date"],
+									previousReviewId: "review-r1",
+									changed: ["Day 10 billing added"],
+									producedItemId: "doc-email-draft",
+									taskId: TASK_ID,
+									reviewer: "person-busycheck",
+								},
+							},
+							{
+								id: "verdict-hidden-target",
+								senderId: "person-busycheck",
+								type: "verdict",
+								payload: {
+									decision: "reject",
+									resolvesMessageId: "review-redacted",
+									note: "hidden-verdict-on-redacted",
+								},
+							},
+							{
+								id: "review-redacted",
+								senderId: AGENT_ID,
+								type: "review",
+								redactedAt: NOW,
+								payload: { title: "hidden-redacted-review", reasoning: [] },
+							},
+							{
+								id: "long-chatter",
+								senderId: "person-busycheck",
+								type: "plain",
+								payload: { text: "z".repeat(4_000) },
+							},
+						].map((message) => ({
+							threadId: THREAD_ID,
+							createdAt: NOW,
+							deletedAt: null,
+							redactedAt: null,
+							...message,
+						})),
+						headMessageId: "msg-ref",
+						hostTitle: null,
+					} as O,
+				};
+			}
+			return baseDoor.call<O>(key, action, input);
+		},
+	};
+
+	await actOnInboxRow({ db: runnerDb, eventBus, door }, makeAgent(), taskRunRow);
+	const [request] = await runnerDb.select().from(agentSessionRequests);
+	const parsed = JSON.parse(request?.payloadJson ?? "{}") as {
+		contextBundle?: { kind?: string; task?: { description: string | null } };
+		taskNotes?: string;
+		taskReferences?: string[];
+		transcript?: Array<{ senderId: string; senderIsAgent?: boolean; payload: string }>;
+	};
+	expect(parsed.contextBundle?.task?.description).toBeNull();
+	expect(parsed.taskNotes).toBe("Keep billing copy concise.");
+	expect(parsed.taskReferences).toEqual(
+		expect.arrayContaining([
+			"source document: doc-source",
+			"attachment document: doc-brief",
+			"depends on task: task-dep-1",
+			"review message: review-r2",
+			`task thread: ${THREAD_ID}`,
+		]),
+	);
+	const raw = request?.payloadJson ?? "";
+	expect(raw).toContain("revising review review-r1");
+	expect(raw).toContain("Day 10 billing added");
+	expect(raw).toContain("document:doc-email-draft");
+	expect(raw).toContain("document:doc-pricing");
+	expect(raw).toContain("task:task-pricing");
+	expect(raw).toContain("anchor: review:review-r1 part:copy (Billing line)");
+	expect(raw).not.toContain("hidden-");
+	const scoutRow = parsed.transcript?.find((row) => row.senderId === "agent-researcher");
+	expect(scoutRow?.senderIsAgent).toBe(true);
+	const totalTranscriptText = (parsed.transcript ?? []).reduce((sum, row) => {
+		const body = JSON.parse(row.payload) as { text?: string };
+		return sum + (body.text?.length ?? 0);
+	}, 0);
+	expect(totalTranscriptText).toBeLessThanOrEqual(8_000);
+});
+
+test("rejects withdrawn review reply and withheld task context when task moved to another owner", async ({
+	runnerDb,
+	eventBus,
+}) => {
+	const baseDoor = makeDoor("other-agent");
+	let withdrawTarget = true;
+	const door: CoreDoor = {
+		async call<O>(key: string, action: string, input: unknown): Promise<DoorResult<O>> {
+			if (action === "open_thread") {
+				const res = await baseDoor.call<Record<string, unknown>>(key, action, input);
+				if (!res.ok) return res as DoorResult<O>;
+				const messages = (res.data.messages as Array<Record<string, unknown>>).map((m) =>
+					withdrawTarget && m.id === "review-msg-busycheck"
+						? { ...m, type: "plain", payload: { text: "Withdrawn." } }
+						: m,
+				);
+				return { ok: true, data: { ...res.data, messages } as O };
+			}
+			return baseDoor.call<O>(key, action, input);
+		},
+	};
+
+	await actOnInboxRow({ db: runnerDb, eventBus, door }, makeAgent(), reviewAnsweredRow);
+	expect(await countQueuedRequests(runnerDb)).toBe(0);
+
+	// Now keep the review valid, but the task belongs to "other-agent":
+	// the old owner's fallback turn must NOT receive the new owner's task bundle.
+	withdrawTarget = false;
+	await runnerDb.insert(sessions).values({
+		id: "moved-session",
+		agentId: AGENT_ID,
+		taskId: TASK_ID,
+		modelTier: "workhorse",
+		startedAt: NOW,
+		state: "done",
+		harnessSessionId: "native-moved",
+	});
+	await recordReviewSession(
+		runnerDb,
+		{ reviewMessageId: "review-msg-busycheck", sessionId: "moved-session" },
+		NOW,
+	);
+	await actOnInboxRow({ db: runnerDb, eventBus, door }, makeAgent(), reviewAnsweredRow);
+	const [request] = await runnerDb.select().from(agentSessionRequests);
+	const parsed = JSON.parse(request?.payloadJson ?? "{}") as { contextBundle?: unknown };
+	expect(parsed.contextBundle).toBeUndefined();
 });
