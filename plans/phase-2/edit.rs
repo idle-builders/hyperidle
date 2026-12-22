@@ -186,6 +186,15 @@ fn phase2_page() {
     let mid = rt.scroll_offset_f64("page").unwrap().1;
     eprintln!("bytes {} scroll end {end} mid {mid}", doc.len());
     assert_eq!(rt.state.draft.selected(), &doc[a..b]);
+    let [_, y, _, h] = rt.input_caret("doc").unwrap();
+    let center = rt.find("page").unwrap().1;
+    eprintln!("focus y={y} center={center} height={h}");
+    rt.update(|_, tx| tx.scroll_to_y("page", mid as f32 + y + h / 2. - center));
+    settle(&mut rt);
+    let actual = rt.input_caret("doc").unwrap()[1];
+    eprintln!("new y={actual}");
+    assert!((actual + h / 2. - center).abs() < 2.);
+    assert_eq!(rt.state.draft.selected(), &doc[a..b]);
     rt.paste("## Replacement\n");
     settle(&mut rt);
     let after = rt.scroll_offset_f64("page").unwrap().1;
@@ -217,4 +226,31 @@ fn phase2_cross() {
     assert!(text.contains("window.") && text.contains("Message"));
     append(&mut rt, "incoming");
     assert_eq!(rt.selected_text(), Some(text));
+}
+#[test]
+fn phase2_rich_move() {
+    let mut e = TextEdit::new("A: trial\nB: trial\nC: trial\n").rich();
+    e.set_selection(12, 17);
+    e.set_mark(rune::Mark::Bold);
+    e.set_selection(9, 18);
+    assert!(e.drag_selection_to(0, false));
+    for (i, expected) in ["BAC", "ABC", "BAC"].iter().enumerate() {
+        if i == 1 {
+            e.undo();
+        } else if i == 2 {
+            e.redo();
+        }
+        assert_eq!(
+            e.text,
+            expected
+                .chars()
+                .map(|c| format!("{c}: trial\n"))
+                .collect::<String>()
+        );
+        for (row, label) in expected.chars().enumerate() {
+            let at = row * 9 + 3;
+            e.set_selection(at, at + 5);
+            assert_eq!(e.has_mark(&rune::Mark::Bold), label == 'B');
+        }
+    }
 }
