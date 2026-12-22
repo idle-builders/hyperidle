@@ -1,6 +1,6 @@
 # Phase 2C · Can Rune carry the desktop?
 
-**Keep Rune as the leading candidate. Use everyday document editing to decide.** No result justifies building a new UI framework. The strongest remaining reason to switch would be everyday writing or navigation that cannot be made usable without owning a second editor or a lasting framework fork. A separate WebKit window for HTML or calls does not answer that question.
+**Choose Rune for the Mac desktop design. Phase 2 is complete.** The messaging pilot and the document experiment cover the everyday English writing and review loop well enough to design around Rune. Both use the pinned framework without a fork. Building a UI framework would give us more to maintain without solving the hardest remaining problem, keeping feedback attached to the right revision.
 
 Tested on Apple Silicon, macOS 15.7.1, product d96ac3c11, [pilot 3541bbf1d](https://github.com/idle-builders/hyperidle/commit/3541bbf1df73f25cbb8abee7ec0a56d1b7db0b60), Rune 307a983e. The probes run independently. No production migration or integrated desktop is implied.
 
@@ -24,11 +24,22 @@ bash plans/phase-2/run.sh
 
 The script extracts the pinned pilot into a disposable cache, adds the seven tests, runs the silent call and both artifact fixtures, and prints the results directory. Check sample.png for the selected Option B. The synthetic layout assertions depend on Mac font metrics. The native accessibility check was separate.
 
-## One remaining toolkit decision
+## The editor decision
 
-Use an English document from the demo. Open the rendered content, change formatting, move a paragraph with a comment past a similar one, jump back to that comment, undo, redo, save and reopen. Compare the stored Markdown and the visible result. A changed passage must keep the right comment or explicitly lose its attachment. Check that an incoming edit leaves the person’s place intact.
+In the native Mac window I opened the [demo trial document](../../tools/setup/src/demo-world/documents.ts), followed Growth’s comment to “Most cancellations happen on day 13.”, made it bold, moved its bullet up, undid and redid the move, saved, reopened and found the same passage. The saved Markdown had the right order and formatting. Move up is a button that invokes Rune’s selection move. This did not exercise a drag handle.
 
-Choose Rune if this stays straightforward with its existing editing controls and a small amount of product code. If it requires owning a second rich editor or a long-lived fork, compare the same task in an OS text view before deciding. No generic framework work in this test.
+The [312-line experiment](editor/editor.rs) includes the UI, file storage and a deliberately small Markdown converter. Rune handles text editing, formatting and undo. We still own paragraph semantics. The first attempt moved the text but displaced a bullet onto a blank line. The experiment restores block types in the same undo group and temporarily adds a newline when moving the last line. It refuses moves across headings because one such move lost bold formatting.
+
+[Two runtime tests](editor/tests.rs) compare the exact Markdown, reload into fresh state and check keyboard undo for the last-line case. A simulated incoming file edit preserves selection and prevents a stale save. Reopen explicitly loads the newer file. Native automation timed out on the final conflict check, so the conflict and last-line results are headless only.
+
+The fixture supports plain paragraphs, level-two headings, bullets and inline bold. One fixed comment follows a unique exact quote. Changed or duplicate quotes ask for reattachment. This cannot establish identity across arbitrary edits. Before shipping document editing, test real saved Markdown, revision-aware comments, concurrent saves and long-document navigation together. File comparison here is a demonstration, with no atomic server write.
+
+After fetching the pilot as above, run from the repository root. The script uses the pilot’s locked dependencies and writes a scratch draft under a new cache directory.
+
+```sh
+bash plans/phase-2/editor/run.sh
+bash plans/phase-2/editor/run.sh open
+```
 
 ## Verify with the features that need it
 
