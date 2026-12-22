@@ -32,7 +32,11 @@ npm run verify:release           # verify + test:full + test:integration (incl. 
 | E2E (Playwright) | — | — | `npm run test:e2e` |
 | Harness (real binaries + real LLM) | — | — | `npm run test:integration:harness` |
 
-The per-merge lane runs only the affected slice. The full unfiltered run at release is the backstop. E2E runs only on your machine, as part of `verify:release` or by hand.
+On `main`, CI runs affected tests with a full run at release. On `rust`, every push and PR targeting the branch runs `npm run verify`, `npm run test:full` and `npm run test:integration:service`. The local `npm run test` shortcut still compares against `origin/main`.
+
+Both branches also run **Native macOS** on Rust 1.100.1. From `applications/native`, run `cargo +1.100.1 fmt --check`, `cargo +1.100.1 test --locked` and `cargo +1.100.1 build --release --locked`. Before merging changes to a user journey, exercise it in a [disposable profile](../../../applications/native/README.md) and record the result. CI does not launch a window or call a paid model.
+
+E2E runs only on your machine, as part of `verify:release` or by hand.
 
 ## Integration Tests
 

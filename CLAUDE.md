@@ -168,6 +168,8 @@ Grep can misreport files with control characters as binary and skip them — nev
 
 ## Git
 
+**Rust migration exception.** For native migration tasks use `origin/rust` as the base and `rust` as the PR target in the instructions below. Keep each task in its own feature worktree. Never develop directly on the integration branch. Run the full [rust checks](docs/guides/developer/testing.md#where-each-lane-runs) before merging. The existing release path stays on `main`.
+
 **Strict isolation — non-negotiable.** ALWAYS work in a dedicated git worktree on a feature branch cut from fresh `origin/main`. Never edit, commit, or build in the primary checkout; never work directly on `main`. `git fetch origin && git worktree add .worktrees/<id> -b <type>/<id>-<desc> origin/main`, then work there. One worktree+branch per unit of work — no sharing, no reuse across tasks.
 
 **Worktree hygiene.** Verify `pwd` before writing — artifacts belong in the worktree, never the primary checkout. Run lint/check from the host project root, not a worktree cwd. Before committing, reject stray build artifacts (`*.d.ts`/`*.js` in source dirs, native binaries, core dumps).
