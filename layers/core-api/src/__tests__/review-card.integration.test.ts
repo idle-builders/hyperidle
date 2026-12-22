@@ -2,8 +2,8 @@
  * A task in review waits on one card: only a verdict on that card moves it, any other verdict is a
  * reply, and a card turned back into a plain message sends the task back to work.
  */
-import { type HyperIdleDb, inbox, tasks, teams, users, userTeams } from "@hyperidle/db";
-import { and, eq } from "drizzle-orm";
+import { type HyperIdleDb, inbox, messages, tasks, teams, users, userTeams } from "@hyperidle/db";
+import { and, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { describe, expect, test } from "../__testing__/test-fixtures.js";
 
@@ -117,3 +117,167 @@ describe("a task in review waits on one card", () => {
 		expect(await state(db, task.id)).toBe("in_progress");
 	});
 });
+
+test("a failed task transition or commit leaves the review open and retryable", async ({
+	db,
+	app,
+	asPerson,
+	eventBus,
+}) => {
+	await seed(db);
+	await asPerson(PERSON);
+	const task = (
+		await act(app, "edit_task", { teamId: "t-card", title: "Trial", ownerAgentId: AGENT })
+	).task as { id: string; threadId: string };
+	const id = await card(app, asPerson, task);
+	await asPerson(PERSON);
+	const body = {
+		threadId: task.threadId,
+		clientKey: "review:trial:01",
+		verdict: { decision: "reject", resolvesMessageId: id, note: "Name the date" },
+	};
+	const send = () =>
+		app.request("/api/actions/send_message", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	const wakes = () => db.select().from(inbox).where(eq(inbox.objectId, id));
+	const before = await wakes();
+	const emitted: unknown[] = [];
+	const off = eventBus.on("*", (e) => emitted.push(e));
+	await db.execute(
+		sql`CREATE FUNCTION fail_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'review fault'; END $$`,
+	);
+	try {
+		for (const trigger of [
+			sql`CREATE TRIGGER fault BEFORE UPDATE ON tasks FOR EACH ROW EXECUTE FUNCTION fail_review()`,
+			sql`CREATE CONSTRAINT TRIGGER fault AFTER UPDATE ON tasks DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_review()`,
+		]) {
+			await db.execute(trigger);
+			try {
+				expect((await send()).ok).toBe(false);
+				expect(
+					await db
+						.select({ type: messages.type, resolved: messages.resolvedAt })
+						.from(messages)
+						.where(eq(messages.threadId, task.threadId)),
+				).toEqual([{ type: "review", resolved: null }]);
+				expect(await state(db, task.id)).toBe("review");
+				expect(await wakes()).toEqual(before);
+				expect(emitted).toEqual([]);
+			} finally {
+				await db.execute(sql`DROP TRIGGER fault ON tasks`);
+			}
+		}
+		const result = await act(app, "send_message", body);
+		expect(result.verdictEffect).toBe("current");
+		expect(await act(app, "send_message", body)).toMatchObject({
+			message: result.message,
+			verdictEffect: "current",
+		});
+		expect(await state(db, task.id)).toBe("in_progress");
+		expect(await wakes()).toHaveLength(before.length + 1);
+	} finally {
+		off();
+		await db.execute(sql`DROP FUNCTION fail_review()`);
+	}
+});
+
+test("two people deciding one card create one verdict and one wake", async ({
+	db,
+	app,
+	pluginsApp,
+	asPerson,
+}) => {
+	await seed(db);
+	const other = "other-person";
+	await db.insert(users).values({
+		id: other,
+		kind: "human",
+		name: "Sam",
+		role: "member",
+		status: "active",
+		createdAt: NOW,
+	});
+	await db.insert(userTeams).values({ userId: other, teamId: "t-card" });
+	await asPerson(PERSON);
+	const task = (
+		await act(app, "edit_task", { teamId: "t-card", title: "Trial", ownerAgentId: AGENT })
+	).task as { id: string; threadId: string };
+	const id = await card(app, asPerson, task);
+	await asPerson(PERSON);
+	await asPerson(other, pluginsApp);
+	const decide = async (client: Hono, decision: string) =>
+		(
+			await client.request("/api/actions/send_message", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					threadId: task.threadId,
+					clientKey: `review:race:${decision}`,
+					verdict: { decision, resolvesMessageId: id, note: "Check billing" },
+				}),
+			})
+		).json();
+	const replies = await Promise.all([decide(app, "approve"), decide(pluginsApp, "reject")]);
+	expect(replies).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				ok: true,
+				data: expect.objectContaining({ verdictEffect: "current" }),
+			}),
+			expect.objectContaining({
+				ok: false,
+				problems: [expect.objectContaining({ code: "verdict_race" })],
+			}),
+		]),
+	);
+	expect(
+		await db
+			.select()
+			.from(messages)
+			.where(and(eq(messages.threadId, task.threadId), eq(messages.type, "verdict"))),
+	).toHaveLength(1);
+	expect(
+		await db
+			.select()
+			.from(inbox)
+			.where(and(eq(inbox.objectId, id), eq(inbox.reason, "review_answered"))),
+	).toHaveLength(1);
+});
+
+test("assigning a run alongside a verdict cannot restore the settled round", async ({
+	app,
+	db,
+	asPerson,
+}) => {
+	await seed(db);
+	await asPerson(PERSON);
+	const task = (
+		await act(app, "edit_task", { teamId: "t-card", title: "Trial", ownerAgentId: AGENT })
+	).task as { id: string; threadId: string };
+	const id = await card(app, asPerson, task);
+	await asPerson(PERSON);
+	const send = async (name: string, body: unknown) =>
+		(
+			await app.request(`/api/actions/${name}`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			})
+		).json();
+	const [reply, assignment] = await Promise.all([
+		send("send_message", {
+			threadId: task.threadId,
+			verdict: { decision: "reject", resolvesMessageId: id, note: "Name billing day" },
+		}),
+		send("edit_task", { id: task.id, startRun: true, program: "codex" }),
+	]);
+	expect(reply).toMatchObject({ ok: true, data: { verdictEffect: "current" } });
+	if (!assignment.ok) expect(assignment.problems[0].code).toBe("stale");
+	expect((await act(app, "open_task", { id: task.id })).task).toMatchObject({
+		state: "in_progress",
+		reviewMessageId: null,
+	});
+}, 10000);

@@ -357,3 +357,44 @@ test("handles empty windows, payload redaction, malformed rows, author fallback,
 		data: { rows: [], older: null, newer: null, headMessageId: "m5" },
 	});
 });
+
+test("reads only the live resolution linked to a resolved request", async ({ db }) => {
+	await seedHuman(db, "ada");
+	await seedHuman(db, "ben");
+	await seedThreadRow(db, "t", {
+		hostKind: "direct",
+		hostId: "ada",
+		initiatorId: "ada",
+		members: ["ada", "ben"],
+	});
+	const createdAt = "2026-01-01T00:00:00Z";
+	await db.insert(messages).values([
+		{
+			id: "request",
+			clientKey: "request",
+			threadId: "t",
+			senderId: "ada",
+			createdAt,
+			type: "questionnaire",
+			resolvedAt: createdAt,
+			payload: "{}",
+		},
+		{
+			id: "reply",
+			clientKey: "reply",
+			threadId: "t",
+			senderId: "ben",
+			createdAt,
+			type: "answer",
+			payload: JSON.stringify({ resolvesMessageId: "request", option: "Day 7" }),
+		},
+	]);
+	const read = () =>
+		reads.readMessage(ctxFor(db, "ada"), { threadId: "t", messageId: "request" }, threadDeps());
+	expect(await read()).toMatchObject({
+		ok: true,
+		data: { resolution: { authorName: "ben", summary: "Answered: Day 7" } },
+	});
+	await db.update(messages).set({ redactedAt: createdAt }).where(eq(messages.id, "reply"));
+	expect(await read()).not.toHaveProperty("data.resolution");
+});

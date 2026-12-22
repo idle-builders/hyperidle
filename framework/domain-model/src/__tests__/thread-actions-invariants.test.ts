@@ -11,8 +11,10 @@ import {
 	canPostToThread,
 	canReadThread,
 	canWriteThread,
+	parseMessagePayload,
 	resolvesMessageInvariants,
 	type SendMessageInput,
+	SendMessageInputSchema,
 	SYSTEM_ACTOR_ID,
 	sendMessageInvariants,
 } from "../actions/thread.js";
@@ -268,6 +270,21 @@ describe("resolvesMessageInvariants — what a verdict or an answer may resolve"
 	it.each(cases)("$name", ({ input, target, problem }) => {
 		const codes = resolvesMessageInvariants(input, target).map((p) => p.code);
 		expect(codes).toEqual(problem === null ? [] : [problem]);
+	});
+
+	it("preserves server-stamped verdictEffect on read while stripping it from write input", () => {
+		expect(
+			parseMessagePayload("verdict", {
+				decision: "approve",
+				resolvesMessageId: "r1",
+				verdictEffect: "current",
+			}),
+		).toEqual({ decision: "approve", resolvesMessageId: "r1", verdictEffect: "current" });
+		const parsed = SendMessageInputSchema.parse({
+			threadId: "t1",
+			verdict: { decision: "approve", resolvesMessageId: "r1", verdictEffect: "current" },
+		});
+		expect(parsed.verdict).toEqual({ decision: "approve", resolvesMessageId: "r1" });
 	});
 });
 

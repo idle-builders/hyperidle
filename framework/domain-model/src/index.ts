@@ -163,6 +163,7 @@ export {
 	ThreadSchema,
 	ThreadViewSchema,
 	threadParticipantsSchema,
+	verdictEffectSchema,
 	verdictPayloadSchema,
 } from "./actions/thread.js";
 export type { ThreadNeed } from "./actions/thread-need.js";
