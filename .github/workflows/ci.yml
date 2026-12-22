@@ -43,6 +43,7 @@ jobs:
       - run: npm run verify
 
       - name: Resolve affected base
+        id: affected
         if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -53,10 +54,12 @@ jobs:
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             BASE=""
           fi
-          echo "BASE=$BASE" >> "$GITHUB_ENV"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "affected base: ${BASE:-<none — full-suite fallback>}"
 
       - name: Unit + component tests
+        env:
+          BASE: ${{ steps.affected.outputs.base }}
         run: |
           if [ -n "$BASE" ]; then
             npx vitest run --changed="$BASE" --passWithNoTests
@@ -65,6 +68,8 @@ jobs:
           fi
 
       - name: Service integration tests
+        env:
+          BASE: ${{ steps.affected.outputs.base }}
         run: |
           if [ -n "$BASE" ]; then
             npx vitest run --config vitest.integration.config.ts --project service --changed="$BASE" --passWithNoTests
@@ -81,6 +86,7 @@ jobs:
         working-directory: applications/native
     steps:
       - uses: actions/checkout@v7
+      - run: test -x /usr/bin/lockf
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
       - run: cargo +1.100.1 fmt --check
       - run: cargo +1.100.1 test --locked

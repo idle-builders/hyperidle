@@ -64,6 +64,8 @@
 			"ignoreDependencies": ["cookie"]
 		},
 		"applications/desktop": {
+			// Native profile locking uses this macOS executable. The Mac CI job checks it.
+			"ignoreUnresolved": ["/usr/bin/lockf"],
 			"entry": [
 				"src/preload.ts!",
 				"src/native-local.ts!",
