@@ -1326,12 +1326,19 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 					};
 				}
 				const sameType = existing.type === candidatePayload.type;
-				// Strip server-stamped `huddle` fold mark before comparing: the client never sends it.
+				// A plain retry omits the huddle stamp and mentions resolved from text.
 				let storedPayloadStr = existing.payload;
 				if (candidatePayload.type === "plain") {
 					const stored = JSON.parse(existing.payload) as Record<string, unknown>;
-					const rest = Object.fromEntries(Object.entries(stored).filter(([k]) => k !== "huddle"));
-					storedPayloadStr = JSON.stringify(rest);
+					delete stored.huddle;
+					if (
+						input.refs === undefined &&
+						Array.isArray(stored.refs) &&
+						stored.refs.every((ref) => ref?.kind === "mention")
+					) {
+						delete stored.refs;
+					}
+					storedPayloadStr = JSON.stringify(stored);
 				}
 				const samePayload = storedPayloadStr === JSON.stringify(candidatePayload.payload);
 				if (sameType && samePayload) {

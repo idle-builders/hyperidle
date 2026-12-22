@@ -1795,7 +1795,9 @@ test("revoked document access hides the thread, even on retries", async ({ db })
 		}),
 	);
 	const post = { threadId: id, text: "@doc-thread-agent hello", clientKey: "doc-retry" };
-	expect((await run("send_message", post)).body.ok).toBe(true);
+	const original = await run("send_message", post);
+	expect(original.body.ok).toBe(true);
+	expect((await run("send_message", post)).body).toEqual(original.body);
 	expect(stageMessage).not.toHaveBeenCalled();
 	agentReadable = true;
 	expect((await run("send_message", { ...post, clientKey: "second" })).body.ok).toBe(true);
