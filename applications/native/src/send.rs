@@ -1,0 +1,387 @@
+use crate::local::{Connection, json};
+use rune_http::{Client, Request};
+use rune_json::Value;
+use std::time::Duration;
+
+#[derive(Debug, PartialEq)]
+pub enum Receipt {
+    Sent,
+    Denied,
+    Refused(&'static str),
+    Unknown,
+}
+
+pub fn deliver(
+    client: &Client,
+    link: &Connection,
+    user: &str,
+    thread: &str,
+    key: &str,
+    text: &str,
+    lookup: bool,
+) -> Receipt {
+    let mut fields = vec![
+        ("threadId".into(), thread.into()),
+        ("clientKey".into(), key.into()),
+    ];
+    let path = if lookup {
+        "reads/read_message"
+    } else {
+        fields.push(("text".into(), text.into()));
+        "actions/send_message"
+    };
+    let request = Request::post(format!("http://127.0.0.1:{}/api/{path}", link.port))
+        .header("X-API-Key", &link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(Value::Object(fields).to_string().into_bytes());
+    let Ok(response) = client.send(&request) else {
+        return Receipt::Unknown;
+    };
+    let status = response.status();
+    if !matches!(status, 200 | 400 | 422) {
+        return Receipt::Unknown;
+    }
+    let root = response
+        .read_to_end_limited(8 * 1024 * 1024)
+        .ok()
+        .and_then(|bytes| json(std::str::from_utf8(&bytes).ok()?));
+    let Some(root) = root else {
+        return Receipt::Unknown;
+    };
+    match (status, root.get("ok").and_then(Value::as_bool)) {
+        (200, Some(true)) => {
+            acknowledgement(&root, user, thread, key, text, lookup).unwrap_or(Receipt::Unknown)
+        }
+        (422, Some(false)) => refusal(&root, lookup).unwrap_or(Receipt::Unknown),
+        (400, None) if !lookup && string(&root, "code") == Some("VALIDATION_ERROR") => {
+            Receipt::Refused("Check the message and try again.")
+        }
+        _ => Receipt::Unknown,
+    }
+}
+
+fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    value.get(field)?.as_str()
+}
+
+fn valid_mention_refs(value: &Value) -> bool {
+    value.as_array().is_some_and(|refs| {
+        refs.iter().all(|item| {
+            item.as_object().is_some_and(|fields| fields.len() == 4)
+                && string(item, "kind") == Some("mention")
+                && string(item, "identityId").is_some_and(|s| !s.is_empty())
+                && string(item, "displayName").is_some_and(|s| !s.is_empty())
+                && string(item, "sourceText").is_some_and(|s| !s.is_empty())
+        })
+    })
+}
+
+fn acknowledgement(
+    root: &Value,
+    user: &str,
+    thread: &str,
+    key: &str,
+    text: &str,
+    lookup: bool,
+) -> Option<Receipt> {
+    let data = root.get("data")?;
+    let message = data.get("message")?;
+    if string(message, "id")?.trim().is_empty()
+        || string(message, "threadId")? != thread
+        || string(message, "senderId")? != user
+        || string(message, "clientKey")? != key
+    {
+        return None;
+    }
+    if !lookup {
+        let target = data.get("thread")?;
+        if string(target, "id")? != thread {
+            return None;
+        }
+        if target
+            .get("deletedAt")?
+            .as_str()
+            .is_some_and(|date| !date.is_empty())
+        {
+            return Some(Receipt::Denied);
+        }
+        if target.get("deletedAt")? != &Value::Null {
+            return None;
+        }
+    }
+    let redacted = message.get("redactedAt")?;
+    let payload = message.get("payload")?;
+    match message.get("deletedAt") {
+        Some(Value::String(date)) if !date.is_empty() => return Some(Receipt::Denied),
+        Some(Value::Null) => {}
+        None if lookup => {}
+        _ => return None,
+    }
+    if redacted.as_str().is_some_and(|date| !date.is_empty())
+        || payload.get("redacted").and_then(Value::as_bool) == Some(true)
+    {
+        return Some(Receipt::Denied);
+    }
+    if redacted != &Value::Null
+        || (lookup && message.get("truncated").and_then(Value::as_bool) != Some(false))
+        || string(message, "type")? != "plain"
+        || string(payload, "text")? != text
+        || !payload.as_object()?.iter().all(|(field, value)| {
+            field == "text"
+                || (field == "format" && value.as_str() == Some("markdown"))
+                || (field == "huddle" && value.as_str().is_some_and(|s| !s.is_empty()))
+                || (field == "refs" && valid_mention_refs(value))
+        })
+    {
+        return None;
+    }
+    Some(Receipt::Sent)
+}
+
+fn refusal(root: &Value, lookup: bool) -> Option<Receipt> {
+    let mut has_problem = false;
+    let mut denied = false;
+    let mut conflict = false;
+    let mut too_long = false;
+    for problem in root.get("problems")?.as_array()? {
+        let code = string(problem, "code")?;
+        if code.trim().is_empty() || code == "no_person" {
+            return None;
+        }
+        has_problem = true;
+        denied |= matches!(code, "not_found" | "not_a_member" | "thread_deleted");
+        conflict |= code == "idempotency_conflict";
+        too_long |= code == "text_too_long";
+    }
+    if denied {
+        return Some(Receipt::Denied);
+    }
+    if lookup || !has_problem {
+        return None;
+    }
+    Some(Receipt::Refused(if conflict {
+        "Message conflicted with an earlier send."
+    } else if too_long {
+        "Message is too long."
+    } else {
+        "Server refused the message."
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune_http::{ClientConfig, ProxyConfig};
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+
+    const MESSAGE: &str = r#"{"id":"m","threadId":"t","senderId":"u","clientKey":"rune:123","type":"plain","redactedAt":null,"payload":{"text":"hello\nworld"}}"#;
+
+    fn ack(lookup: bool, message: &str) -> String {
+        let extra = if lookup {
+            r#","truncated":false"#
+        } else {
+            r#","deletedAt":null"#
+        };
+        let message = if message == "null" {
+            message.to_owned()
+        } else {
+            format!("{}{extra}}}", message.strip_suffix('}').unwrap())
+        };
+        let thread = if lookup {
+            ""
+        } else {
+            r#","thread":{"id":"t","deletedAt":null}"#
+        };
+        format!(r#"{{"ok":true,"data":{{"message":{message}{thread}}}}}"#)
+    }
+
+    fn exchange(lookup: bool, status: u16, body: &str) -> Receipt {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = Connection {
+            workspace: "workspace".into(),
+            boot: "boot".into(),
+            port: listener.local_addr().unwrap().port(),
+            key: "test-key".into(),
+        };
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("Expected one HTTP request: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let path = if lookup { "/api/reads/read_message" } else { "/api/actions/send_message" };
+                assert_eq!(line, format!("POST {path} HTTP/1.1\r\n"));
+                let mut length = 0;
+                let mut authenticated = false;
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" { break; }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    authenticated |= line.eq_ignore_ascii_case("X-API-Key: test-key\r\n");
+                }
+                assert!(authenticated);
+                let expected = if lookup {
+                    br#"{"threadId":"t","clientKey":"rune:123"}"#.as_slice()
+                } else {
+                    br#"{"threadId":"t","clientKey":"rune:123","text":"hello\nworld"}"#.as_slice()
+                };
+                assert_eq!(length, expected.len());
+                let mut request = vec![0; length];
+                reader.read_exact(&mut request).unwrap();
+                assert_eq!(request, expected);
+                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                listener
+            });
+            let receipt = deliver(&client, &link, "u", "t", "rune:123", "hello\nworld", lookup);
+            let listener = server.join().unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            receipt
+        })
+    }
+
+    #[test]
+    fn send_requires_exact_acknowledgement() {
+        let ok = ack(false, MESSAGE);
+        assert_eq!(exchange(false, 200, &ok), Receipt::Sent);
+        let with_mentions = MESSAGE.replace(
+            r#""text":"hello\nworld""#,
+            r#""text":"hello\nworld","format":"markdown","huddle":"h1","refs":[{"kind":"mention","identityId":"u2","displayName":"Ada","sourceText":"@Ada"}]"#,
+        );
+        assert_eq!(
+            exchange(false, 200, &ack(false, &with_mentions)),
+            Receipt::Sent
+        );
+        assert_eq!(
+            exchange(true, 200, &ack(true, &with_mentions)),
+            Receipt::Sent
+        );
+        for (field, different) in [
+            (r#""senderId":"u""#, r#""senderId":"other""#),
+            (r#""threadId":"t""#, r#""threadId":"other""#),
+            ("rune:123", "rune:other"),
+            ("world", "other"),
+            (r#""text":"#, r#""format":"html","text":"#),
+            (r#""text":"#, r#""huddle":"","text":"#),
+            (
+                r#""text":"#,
+                r#""refs":[{"kind":"document","id":"d1"}],"text":"#,
+            ),
+            (r#""ok":true"#, r#""ok":false,"ok":true"#),
+        ] {
+            assert_eq!(
+                exchange(false, 200, &ok.replace(field, different)),
+                Receipt::Unknown
+            );
+        }
+        let wrong_sender_deleted_thread = ok
+            .replace(r#""senderId":"u""#, r#""senderId":"other""#)
+            .replace(
+                r#""thread":{"id":"t","deletedAt":null}"#,
+                r#""thread":{"id":"t","deletedAt":"2026-01-01T00:00:00Z"}"#,
+            );
+        assert_eq!(
+            exchange(false, 200, &wrong_sender_deleted_thread),
+            Receipt::Unknown
+        );
+        for status in [302, 401, 403, 404, 429, 500] {
+            assert_eq!(exchange(false, status, &ok), Receipt::Unknown);
+            assert_eq!(exchange(true, status, &ok), Receipt::Unknown);
+        }
+        let invalid =
+            r#"{"error":"Validation failed","code":"VALIDATION_ERROR","details":{"issues":[]}}"#;
+        assert!(matches!(exchange(false, 400, invalid), Receipt::Refused(_)));
+        assert_eq!(exchange(true, 400, invalid), Receipt::Unknown);
+        for code in ["not_found", "not_a_member", "thread_deleted"] {
+            let body = format!(r#"{{"ok":false,"problems":[{{"code":"{code}","message":"x"}}]}}"#);
+            assert_eq!(exchange(false, 422, &body), Receipt::Denied);
+        }
+        assert_eq!(
+            exchange(
+                false,
+                422,
+                r#"{"ok":false,"problems":[{"code":"no_person","message":"unbound"}]}"#,
+            ),
+            Receipt::Unknown
+        );
+        let conflict = r#"{"ok":false,"problems":[{"code":"other","message":"x"},{"code":"idempotency_conflict","message":"private"}]}"#;
+        assert_eq!(
+            exchange(false, 422, conflict),
+            Receipt::Refused("Message conflicted with an earlier send.")
+        );
+        assert_eq!(
+            exchange(false, 422, r#"{"ok":false,"problems":[{"code":" "}]}"#),
+            Receipt::Unknown
+        );
+    }
+
+    #[test]
+    fn send_lookup_distinguishes_absence_and_redaction() {
+        assert_eq!(exchange(true, 200, &ack(true, MESSAGE)), Receipt::Sent);
+        assert_eq!(exchange(true, 200, &ack(true, "null")), Receipt::Unknown);
+        assert_eq!(
+            exchange(
+                true,
+                200,
+                &ack(true, MESSAGE).replace(r#""truncated":false"#, r#""truncated":true"#),
+            ),
+            Receipt::Unknown
+        );
+        assert_eq!(
+            exchange(
+                true,
+                200,
+                &ack(true, MESSAGE).replace(
+                    r#""truncated":false"#,
+                    r#""deletedAt":"","truncated":false"#
+                ),
+            ),
+            Receipt::Unknown
+        );
+        let denied = r#"{"ok":false,"problems":[{"code":"not_found","message":"private"}]}"#;
+        assert_eq!(exchange(true, 422, denied), Receipt::Denied);
+        assert_eq!(
+            exchange(
+                true,
+                422,
+                r#"{"ok":false,"problems":[{"code":"message_too_large","message":"big"}]}"#,
+            ),
+            Receipt::Unknown
+        );
+        for message in [
+            MESSAGE.replace(
+                r#""redactedAt":null"#,
+                r#""redactedAt":"2026-01-01T00:00:00Z""#,
+            ),
+            MESSAGE.replace(r#""text":"hello\nworld""#, r#""redacted":true"#),
+        ] {
+            assert_eq!(exchange(true, 200, &ack(true, &message)), Receipt::Denied);
+        }
+    }
+}
