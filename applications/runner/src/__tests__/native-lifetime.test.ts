@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -18,6 +18,45 @@ afterEach(() => {
 });
 
 describe("native runner lifetime", () => {
+	test("runner advertises its program states and releases a half-open connection", async () => {
+		const dir = tempDir("hi-program-");
+		const states = { codex: "ready", claude: "unauthenticated" };
+		const server = await claimRunnerSocket(dir, new AbortController().signal, () => states);
+		const client = createConnection({ path: join(dir, "runner.sock"), allowHalfOpen: true });
+		try {
+			const body = await new Promise<string>((resolve, reject) => {
+				let data = "";
+				client.on("data", (chunk) => {
+					data += chunk;
+				});
+				client.once("end", () => resolve(data));
+				client.once("error", reject);
+			});
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+			expect(body).toBe(JSON.stringify(states));
+		} finally {
+			client.destroy();
+			server.close();
+		}
+	});
+	test("claimRunnerSocket closes cleanly when programs callback throws", async () => {
+		const dir = tempDir("hi-program-err-");
+		const server = await claimRunnerSocket(dir, new AbortController().signal, () => {
+			throw new Error("boom");
+		});
+		const client = createConnection({ path: join(dir, "runner.sock") });
+		try {
+			const body = await new Promise<string>((resolve) => {
+				let data = "";
+				client.on("data", (chunk) => (data += chunk));
+				client.once("close", () => resolve(data));
+			});
+			expect(body).toBe("");
+		} finally {
+			client.destroy();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
 	test("watchNativeParent rejects non-3 fd values", () => {
 		expect(() => watchNativeParent("", () => undefined)).toThrow("HYPERIDLE_PARENT_FD must be 3");
 		expect(() => watchNativeParent("4", () => undefined)).toThrow("HYPERIDLE_PARENT_FD must be 3");

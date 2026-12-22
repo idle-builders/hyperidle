@@ -46,7 +46,11 @@ export function watchNativeParent(fd: string, stop: (reason: string) => void): S
 	return pipe;
 }
 
-export async function claimRunnerSocket(dataDir: string, signal: AbortSignal): Promise<Server> {
+export async function claimRunnerSocket(
+	dataDir: string,
+	signal: AbortSignal,
+	programs?: () => Record<string, string>,
+): Promise<Server> {
 	const path = join(dataDir, "runner.sock");
 	// libuv truncates overlong Unix socket paths on macOS.
 	if (Buffer.byteLength(path) > 103) throw new Error(`Runner socket path is too long: ${path}`);
@@ -54,7 +58,15 @@ export async function claimRunnerSocket(dataDir: string, signal: AbortSignal): P
 	while (!signal.aborted) {
 		const server = createServer((connection) => {
 			connection.on("error", () => undefined);
-			connection.destroy();
+			if (!programs) {
+				connection.destroy();
+				return;
+			}
+			try {
+				connection.end(JSON.stringify(programs()), () => connection.destroy());
+			} catch {
+				connection.destroy();
+			}
 		});
 		try {
 			await new Promise<void>((resolve, reject) => {

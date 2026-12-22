@@ -60,6 +60,7 @@ void (async () => {
 	let owner: Server | undefined;
 	let agentExecution: Awaited<ReturnType<typeof bootAgentExecution>> | undefined;
 	let runner: Awaited<ReturnType<typeof startRunner>> | undefined;
+	let ready = false;
 	let stopping = false;
 
 	function drainAndExit(signal: string, code = 0): void {
@@ -93,7 +94,18 @@ void (async () => {
 			// Yield past one I/O poll so an already-closed parent pipe aborts before claiming runner.sock.
 			await new Promise((resolve) => setImmediate(resolve));
 			lifetime.signal.throwIfAborted();
-			owner = await claimRunnerSocket(dataDir, lifetime.signal);
+			owner = await claimRunnerSocket(dataDir, lifetime.signal, () => {
+				if (!ready || stopping || !agentExecution) return {};
+				return Object.fromEntries(
+					agentExecution.adapters.pool
+						.describe()
+						.filter(({ type }) => type === "codex" || type === "claude-code")
+						.map(({ type, discovery }) => [
+							type === "claude-code" ? "claude" : type,
+							discovery.disabled ? "unavailable" : discovery.state,
+						]),
+				);
+			});
 		}
 		lifetime.signal.throwIfAborted();
 
@@ -123,6 +135,7 @@ void (async () => {
 
 		await runner.start();
 		if (lifetime.signal.aborted || stopping) return;
+		ready = true;
 
 		logger.info("runner started", {
 			held: runner.heldAgentIds().length,
