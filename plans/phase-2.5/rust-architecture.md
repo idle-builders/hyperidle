@@ -17,7 +17,7 @@ Priority here means order of proof. It says nothing about usage frequency. The w
 
 ## Start here
 
-[Phase 2 chose Rune](https://github.com/idle-builders/hyperidle/tree/205594195/plans/phase-2) for everyday English reading, writing and correction. Keep rich editing native. The tests proved a small Markdown subset and a workaround for block moves. Separate WebKit experiments demonstrated a pinned interactive page and synthetic audio. They did not demonstrate a complete editor, hosted calls or full accessibility. Check those in their own slices. No standing fork.
+[Phase 2 chose Rune](../phase-2/README.md) for everyday English reading, writing and correction. Keep rich editing native. The tests proved a small Markdown subset and a workaround for block moves. Separate WebKit experiments demonstrated a pinned interactive page and synthetic audio. They did not demonstrate a complete editor, hosted calls or full accessibility. Check those in their own slices. No standing fork.
 
 1. [Processes and repository](runtime.md) defines what to start, who owns the files and what happens when something dies.
 2. [Workspace contract](contract.md) separates current HTTP examples from changes the service must make. Use it for both sides of the boundary.

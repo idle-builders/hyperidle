@@ -1,0 +1,77 @@
+<!doctype html>Local RTC probe, synthetic audio only<script>
+const SOUND_TAP = `registerProcessor("sound-tap", class extends AudioWorkletProcessor {
+	chunk = new Float32Array(1600);
+	filled = 0;
+	process(inputs) {
+		for (const sample of inputs[0][0] ?? []) {
+			this.chunk[this.filled++] = sample;
+			if (this.filled === this.chunk.length) {
+				this.port.postMessage(this.chunk);
+				this.chunk = new Float32Array(1600);
+				this.filled = 0;
+			}
+		}
+		return true;
+	}
+});`;
+const send=v=>window.webkit.messageHandlers.probe.postMessage(v), log=(...args)=>send(args.join(" "))
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+window.onunhandledrejection=e=>log("ERR",e.reason)
+const peers=[],contexts=[],tracks=[],osc=[],nodes=[],counts={},results={}
+async function tap(stream,key){
+ const c=new AudioContext({sampleRate:16000});contexts.push(c)
+ const url=URL.createObjectURL(new Blob([SOUND_TAP],{type:"text/javascript"}))
+ await c.audioWorklet.addModule(url);URL.revokeObjectURL(url)
+ const n=new AudioWorkletNode(c,"sound-tap",{numberOfOutputs:0})
+ n.port.onmessage=({data:x})=>{
+   if(key==='tx0')send(Array.from(x))
+   const peak=Math.max(...x.map(Math.abs))
+   const hz=x.reduce((n,s,i)=>n+(s>=0&&x[i-1]<0),0)*10
+   counts[key]=(counts[key]||0)+1;results[key]=[hz,Math.round(peak*100)]
+ }
+ c.createMediaStreamSource(stream).connect(n);nodes.push(n); await c.resume()
+}
+async function main(){
+ log("secure",isSecureContext,"rtc",typeof RTCPeerConnection,"worklet",typeof AudioWorkletNode)
+ for(let i=0;i<2;i++){
+   const p=new RTCPeerConnection({iceServers:[]});peers.push(p)
+   p.onconnectionstatechange=()=>log("state",i,p.connectionState)
+   const c=new AudioContext();contexts.push(c)
+   const o=c.createOscillator(),d=c.createMediaStreamDestination()
+   o.frequency.value=i?880:440;o.connect(d);o.start();osc.push(o);nodes.push(d);await c.resume()
+   const track=d.stream.getAudioTracks()[0];tracks.push(track);p.addTrack(track,d.stream)
+   await tap(d.stream,`tx${i}`)
+   p.ontrack=e=>tap(e.streams[0],`rx${i}`)
+ }
+ const [a,b]=peers,queue=[[],[]]
+ for(const [i,p] of peers.entries()) p.onicecandidate=({candidate:x})=>{
+   if(!x)return
+   const t=peers[1-i]
+   if(t.remoteDescription)t.addIceCandidate(x)
+   else queue[1-i].push(x)
+ }
+ await a.setLocalDescription(await a.createOffer())
+ await b.setRemoteDescription(a.localDescription)
+ await b.setLocalDescription(await b.createAnswer())
+ await a.setRemoteDescription(b.localDescription)
+ for(let i=0;i<2;i++) for(const x of queue[i])await peers[i].addIceCandidate(x)
+ function report(phase){
+    log(phase,JSON.stringify(counts),JSON.stringify(results),contexts.map(c=>c.state))
+    const muted=phase==="mute0"
+    if(phase.startsWith("closed"))return
+    for(const [k,hz] of Object.entries({tx0:muted?0:440,rx1:muted?0:440,tx1:880,rx0:880})){
+      if(!results[k]||counts[k]<10||Math.abs(results[k][0]-hz)>20||
+        (hz?results[k][1]<10:results[k][1]>1))throw Error(`bad tone ${k}`)
+    }
+ }
+ await wait(3000);report("active")
+ tracks[0].enabled=false;await wait(1300);report("mute0")
+ tracks[0].enabled=true;await wait(1200);report("resume")
+ for (const p of peers) p.close(); for (const t of tracks) t.stop(); for (const o of osc) o.stop();
+ await Promise.all(contexts.map(c=>c.close()))
+ await wait(200);report("closed");const before=JSON.stringify(counts);await wait(500);report("closed+500ms")
+ if(before!==JSON.stringify(counts)||contexts.some(c=>c.state!=="closed")||peers.some(p=>p.connectionState!=="closed")||tracks.some(t=>t.readyState!=="ended"))throw Error("shutdown")
+ log("END",peers.map(p=>p.connectionState),tracks.map(t=>t.readyState))
+}
+main().catch(e=>log("ERR",e.name,e.message,e.stack))
+</script>

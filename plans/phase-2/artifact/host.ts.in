@@ -1,0 +1,33 @@
+import { ask, readTold, POINTER } from "../../../layers/core-ui/src/page-pointer"
+import { APP_SANDBOX, appSrcdoc } from "../../../layers/core-ui/src/app-frame"
+const el=document.createElement("iframe")
+el.setAttribute("sandbox",APP_SANDBOX)
+el.style.cssText="display:block;border:none;width:580px;height:250px"
+const out:any=(window as any).out={}
+const artifact=`<style>body{font:18px system-ui;padding:10px} button{display:block;width:50%;height:50px;background:#166869;color:white;border:none;font:inherit} p{font-size:24px}</style>
+<button id="add">Add seat</button><p id="total">1 seat · $20</p>
+<script>
+const report=data=>parent.parent.postMessage({kind:"probe",data},"*")
+const btn=document.getElementById('add')
+btn.onclick=()=>{document.getElementById("total").textContent="2 seats · $40";report({total:document.getElementById("total").textContent})}
+let isolated=false
+try {void parent.document.body} catch {isolated=true}
+report({isolated,rtc:typeof RTCPeerConnection,host:typeof window.webkit?.messageHandlers})
+document.addEventListener("securitypolicyviolation",e=>report({blocked:e.effectiveDirective}))
+fetch("data:text/plain,local").then(()=>report({fetch:"allowed"})).catch(()=>report({fetch:"denied"}))
+<\/script>`
+const w=()=>el.contentWindow!.frames[0]
+addEventListener("message",e=>{
+ if(e.source!==w())return
+ if(e.data.kind==="probe"){Object.assign(out,e.data.data);out.origin=e.origin;return}
+ const m=readTold(e.data);if(!m)return
+ if(m.told==="point"){
+  out[m.for]=m
+  ask(w(),{ask:"where",selectors:[m.selector]})
+ }
+ if(m.told==="where" && m.at["#add"])out[el.offsetWidth]=m.at["#add"]
+ if(m.told==="size" && !out.height){out.height=m.height;ask(w(),{ask:"point",for:"click",x:36,y:36})}
+})
+;(window as any).narrow=()=>{el.style.width="320px";requestAnimationFrame(()=>requestAnimationFrame(()=>ask(w(),{ask:"point",for:"hover",x:36,y:36})))}
+el.srcdoc=appSrcdoc(POINTER+artifact)
+document.body.appendChild(el)

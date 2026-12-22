@@ -4,6 +4,8 @@
 
 [Phase 3 implementation guide](../plans/phase-2.5/rust-architecture.md) — proposed Rust desktop, separate from the shipping architecture.
 
+[Native migration sequence](../plans/phase-2.5/migration.md)
+
 - `product/` — what HyperIdle is, how work flows, how knowledge compounds
 - `guides/user/` — end-user guide: how to use the app
 - `guides/developer/` — contributor guide: getting started, commands, testing, mock data, linting
