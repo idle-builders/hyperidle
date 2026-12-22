@@ -3,6 +3,7 @@ mod api;
 mod app;
 mod composer;
 mod draft;
+mod find;
 mod local;
 mod reader;
 mod send;
@@ -28,6 +29,7 @@ struct State {
     company: TextEdit,
     commands: Option<Sender<Command>>,
     reader: reader::Reader,
+    find: find::Find,
     tasks: task::Panel,
     composer: composer::Composer,
     delivery: Option<composer::Delivery>,
@@ -146,7 +148,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink));
     match &state.status {
         Err(message) => base.child(text(*message).color(muted).wrap()),
-        Ok(session) if !session.user.is_empty() => reader::view(state, base),
+        Ok(session) if !session.user.is_empty() => reader::view(
+            state,
+            base.on_key_preview(|s: &mut State, event, tx| {
+                if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
+                    if s.find.active {
+                        tx.focus("find-query", false);
+                    } else {
+                        s.show_find(tx);
+                    }
+                    return true;
+                }
+                false
+            }),
+        ),
         Ok(_) => {
             let enabled = state.ready();
             let label = if state.pending {
@@ -210,6 +225,7 @@ fn launch() -> Result<(), &'static str> {
         name: TextEdit::default(),
         company: TextEdit::default(),
         commands: None,
+        find: Default::default(),
         reader: reader::Reader::default(),
         tasks: Default::default(),
         composer: composer::Composer::default(),

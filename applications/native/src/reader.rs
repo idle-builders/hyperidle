@@ -43,12 +43,22 @@ pub fn display(row: &Value) -> &str {
     if redacted(row) {
         return "Message removed";
     }
-    if string(row, "type") != Some("plain") {
-        return "Unsupported message";
-    }
     let Some(payload) = row.get("payload") else {
         return "Message unavailable";
     };
+    let visible = match string(row, "type") {
+        Some("plain") => None,
+        Some("answer") => Some("option"),
+        Some("questionnaire") => Some("question"),
+        Some("review") => Some("title"),
+        Some("verdict") => Some("note"),
+        _ => return "Unsupported message",
+    };
+    if let Some(field) = visible {
+        return string(payload, field)
+            .or_else(|| string(payload, "text"))
+            .unwrap_or("Structured message");
+    }
     match string(payload, "format") {
         Some("html") => "HTML message",
         None | Some("markdown") => string(payload, "text").unwrap_or("Message unavailable"),
@@ -57,9 +67,7 @@ pub fn display(row: &Value) -> &str {
 }
 
 fn expandable(row: &Value) -> bool {
-    string(row, "type") == Some("plain")
-        && !redacted(row)
-        && row.get("truncated").and_then(Value::as_bool) == Some(true)
+    !redacted(row) && row.get("truncated").and_then(Value::as_bool) == Some(true)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,9 +139,10 @@ impl Page {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Window {
     Follow,
+    Match(String),
     Latest,
     Before(Cursor),
     After(Cursor),
@@ -144,9 +153,10 @@ pub enum Window {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Query {
     Recent,
+    Find(String),
     Window(String, Window),
     Detail(String, String),
 }
@@ -195,6 +205,7 @@ fn post(client: &Client, link: &Connection, path: &str, body: Value) -> Result<V
 #[derive(Debug, PartialEq)]
 pub enum Output {
     Recent(Vec<(String, String)>),
+    Found(Vec<crate::find::Hit>),
     Page(Page),
     Detail(String),
 }
@@ -202,6 +213,7 @@ pub enum Output {
 impl Query {
     pub fn load(&self, client: &Client, link: &Connection) -> Result<Output, Failure> {
         match self {
+            Self::Find(query) => crate::find::load(client, link, query).map(Output::Found),
             Self::Recent => {
                 let data = post(
                     client,
@@ -233,7 +245,9 @@ impl Query {
                     Window::Latest | Window::Follow => None,
                     Window::Before(cursor) => Some(("before", cursor.json())),
                     Window::After(cursor) => Some(("after", cursor.json())),
-                    Window::Refresh { anchor, .. } => Some(("around", anchor.as_str().into())),
+                    Window::Match(anchor) | Window::Refresh { anchor, .. } => {
+                        Some(("around", anchor.as_str().into()))
+                    }
                 };
                 fields.extend(selector.map(|(key, value)| (key.into(), value)));
                 let data = post(
@@ -245,6 +259,14 @@ impl Query {
                 let mut page = Page::parse(data, id).ok_or(Failure::Other)?;
                 if let Window::Refresh { ceiling, .. } = window {
                     page.retain_through(ceiling);
+                }
+                if let Window::Match(anchor) = window
+                    && !page
+                        .rows
+                        .iter()
+                        .any(|row| string(row, "id") == Some(anchor) && !redacted(row))
+                {
+                    return Err(Failure::Anchor);
                 }
                 Ok(Output::Page(page))
             }
@@ -277,6 +299,7 @@ pub type Reply = Sender<Result<Output, Failure>>;
 #[derive(Default)]
 pub struct Reader {
     scrolled_up: bool,
+    matched: Option<String>,
     thread: Option<String>,
     recent: Vec<(String, String)>,
     page: Option<Page>,
@@ -302,7 +325,8 @@ impl Reader {
     }
 
     fn following(&self, tx: &Tx) -> bool {
-        !self.scrolled_up
+        self.matched.is_none()
+            && !self.scrolled_up
             && self.detail.is_none()
             && tx.text_selection().is_none()
             && self.page.as_ref().is_some_and(|page| page.newer.is_none())
@@ -320,6 +344,7 @@ impl Reader {
 impl State {
     pub fn suspend_reader(&mut self) {
         self.tasks = Default::default();
+        self.find.purge();
         self.reader = Reader {
             thread: self.reader.thread.take(),
             ..Reader::default()
@@ -327,6 +352,7 @@ impl State {
     }
 
     pub fn thread_denied(&mut self, cleared: bool) {
+        self.find.purge();
         let attempt_removed = self
             .status
             .as_ref()
@@ -382,7 +408,7 @@ impl State {
         }
     }
 
-    fn navigate(&mut self, query: Query) {
+    pub fn navigate(&mut self, query: Query) {
         self.save_edit();
         self.tasks = Default::default();
         self.reader = Reader::default();
@@ -405,6 +431,17 @@ impl State {
                 });
         if let Some(result) = result {
             let (query, _) = self.reader.pending.take().unwrap();
+            if let Query::Find(query) = query {
+                self.find.finish(
+                    query,
+                    result.and_then(|output| match output {
+                        Output::Found(hits) => Ok(hits),
+                        _ => Err(Failure::Other),
+                    }),
+                    tx,
+                );
+                return true;
+            }
             if matches!(result, Err(Failure::Denied | Failure::Anchor)) {
                 tx.clear_text_selection();
             }
@@ -432,8 +469,26 @@ impl State {
                         }
                         return true;
                     }
-                    if !matches!(mode, Window::Refresh { .. }) {
-                        tx.scroll_to_bottom("messages");
+                    match &mode {
+                        Window::Match(id) => {
+                            reader.matched = Some(id.clone());
+                            tx.scroll_into_view(format!("body-{id}"));
+                        }
+                        Window::Refresh { .. } => {
+                            if reader.matched.as_ref().is_some_and(|id| {
+                                !page
+                                    .rows
+                                    .iter()
+                                    .any(|row| string(row, "id") == Some(id) && !redacted(row))
+                            }) {
+                                reader.matched = None;
+                                reader.notice = Some("The matching message is unavailable.");
+                            }
+                        }
+                        _ => {
+                            reader.matched = None;
+                            tx.scroll_to_bottom("messages");
+                        }
                     }
                     let thread = reader.thread.clone().unwrap();
                     reader.page = Some(page);
@@ -473,6 +528,7 @@ impl State {
                 ) => {
                     reader.page = None;
                     reader.detail = None;
+                    reader.matched = None;
                     reader.notice =
                         Some("A message was removed. Your reading position may have changed.");
                     let fallback = match neighbor {
@@ -484,6 +540,11 @@ impl State {
                         None => Window::Latest,
                     };
                     reader.queued.get_or_insert(Query::Window(id, fallback));
+                }
+                (Query::Window(id, Window::Match(_)), Err(Failure::Anchor)) => {
+                    reader.notice =
+                        Some("The matching message is unavailable. Showing latest messages.");
+                    reader.queued = Some(Query::Window(id, Window::Latest));
                 }
                 (Query::Recent, Err(Failure::Denied)) => {
                     reader.recent.clear();
@@ -525,7 +586,8 @@ impl State {
             }
             return true;
         }
-        if tx.window_visible()
+        if !self.find.active
+            && tx.window_visible()
             && self.reader.pending.is_none()
             && self.reader.next.is_none_or(|next| Instant::now() >= next)
         {
@@ -538,7 +600,14 @@ impl State {
                         .as_ref()
                         .and_then(|p| {
                             let ceiling = Cursor::parse(p.rows.first()?)?;
-                            let index = (LIMIT / 2 - 1).min(p.rows.len() - 1);
+                            let index = self
+                                .reader
+                                .matched
+                                .as_ref()
+                                .and_then(|id| {
+                                    p.rows.iter().position(|row| string(row, "id") == Some(id))
+                                })
+                                .unwrap_or_else(|| (LIMIT / 2 - 1).min(p.rows.len() - 1));
                             let anchor = string(&p.rows[index], "id")?.into();
                             let neighbor = p
                                 .rows
@@ -576,8 +645,14 @@ pub fn button(key: impl Into<String>, label: &str) -> El {
 }
 
 pub fn view(state: &State, base: El) -> El {
+    if state.find.active {
+        return crate::find::view(state, base);
+    }
     let reader = &state.reader;
     let mut base = base;
+    if state.find.can_go_back() {
+        base = base.child(button("back-to-find", "Back to search").on_press(State::show_find));
+    }
     if let Some(notice) = reader.notice {
         base = base.child(text(notice).color(Color::srgb(MUTED)).wrap());
     }
@@ -598,6 +673,7 @@ pub fn view(state: &State, base: El) -> El {
             list = list.child(text(label).color(Color::srgb(MUTED)));
         }
         return base
+            .child(button("open-find", "Find").on_press(State::show_find))
             .child(
                 text("Recent conversations")
                     .font(TextStyle::new(19., 650.))
@@ -613,7 +689,10 @@ pub fn view(state: &State, base: El) -> El {
     };
 
     base = base.child(
-        button("recent", "All conversations").on_press(|s: &mut State| s.navigate(Query::Recent)),
+        button("recent", "All conversations").on_press(|s: &mut State| {
+            s.find = Default::default();
+            s.navigate(Query::Recent);
+        }),
     );
     let Some(page) = &reader.page else {
         return base.child(text("Loading conversation…").color(Color::srgb(MUTED)));
@@ -694,6 +773,9 @@ pub fn view(state: &State, base: El) -> El {
                     .wrap()
                     .color(Color::srgb(INK)),
             );
+        if reader.matched.as_deref() == Some(id) {
+            item = item.fill(Color::srgb(0xffedb4));
+        }
         if expandable(message) {
             let query = Query::Detail(string(message, "threadId").unwrap().into(), id.into());
             item = item.child(
@@ -768,6 +850,7 @@ fn select_during_refresh() {
         updates: None,
         composer: Default::default(),
         delivery: None,
+        find: Default::default(),
         reader: Reader {
             thread: Some("t".into()),
             page: Some(page),
@@ -845,6 +928,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
         company: Default::default(),
         commands: Some(commands),
         updates: None,
+        find: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
         delivery: None,
@@ -861,4 +945,66 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
     let remaining = scope.load(&profile).unwrap();
     std::fs::remove_dir_all(profile).unwrap();
     assert_eq!(remaining, Some(record));
+}
+
+#[cfg(test)]
+#[test]
+fn anchored_answer_scrolls_into_the_headless_viewport() {
+    let rows = (0..40)
+        .map(|index| {
+            format!(
+                r#"{{"id":"m{index}","threadId":"t","createdAt":"now","type":"answer","payload":{{"text":"Day {index}"}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let page = Page::parse(
+        json(&format!(
+            r#"{{"thread":{{"id":"t","computedTitle":"Trial"}},"rows":[{rows}]}}"#
+        ))
+        .unwrap(),
+        "t",
+    )
+    .unwrap();
+    let (reply, response) = mpsc::channel();
+    let state = State {
+        profile: Default::default(),
+        status: Err(""),
+        notice: None,
+        pending: false,
+        name: Default::default(),
+        company: Default::default(),
+        commands: None,
+        updates: None,
+        tasks: Default::default(),
+        composer: Default::default(),
+        delivery: None,
+        find: Default::default(),
+        reader: Reader {
+            thread: Some("t".into()),
+            pending: Some((
+                Query::Window("t".into(), Window::Match("m17".into())),
+                response,
+            )),
+            ..Default::default()
+        },
+    };
+    reply.send(Ok(Output::Page(page))).unwrap();
+    let height = 580.;
+    let mut rt = rune::Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., height),
+        rune::Env::new(false, 2.),
+    );
+    rt.update(|s, tx| assert!(s.poll_reader(tx)));
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    let (_, y) = rt.find("body-m17").expect("matching answer is laid out");
+    assert!(
+        (0. ..height).contains(&y),
+        "match is outside the viewport: {y}"
+    );
+    assert_eq!(rt.state.reader.matched.as_deref(), Some("m17"));
 }

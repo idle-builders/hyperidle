@@ -45,6 +45,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-native"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-http",
+ "rune-json",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -637,15 +646,6 @@ dependencies = [
  "rune-motion",
  "rune-objc",
  "rune-unicode",
-]
-
-[[package]]
-name = "hyperidle-native"
-version = "0.1.0"
-dependencies = [
- "rune",
- "rune-http",
- "rune-json",
 ]
 
 [[package]]

@@ -157,6 +157,7 @@ mod tests {
             assert!(raw.contains("X-API-Key: k\r\n"));
             assert!(raw.contains(payload), "{raw}");
             match query {
+                Query::Find(..) => unreachable!(),
                 Query::Recent => assert_eq!(
                     result,
                     Ok(Output::Recent(vec![("t".into(), "Title".into())]))
@@ -168,6 +169,50 @@ mod tests {
                 Query::Detail(..) => assert_eq!(result, Err(Failure::Denied)),
             }
         }
+    }
+
+    #[test]
+    fn find_get_and_anchored_window_use_visible_answer() {
+        use crate::reader::{Failure, Output, Query, Window, display};
+
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let search = Query::Find("Day 7 & %".into());
+        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7","matchedMessageId":"answer"},{"id":"s","title":"Day 7","snippet":"Day 7","matchedMessageId":null}]}"#;
+        let (port, server) = serve_once("200 OK", "", body);
+        let Ok(Output::Found(hits)) = search.load(&client, &link(port)) else {
+            panic!("expected conversation hits");
+        };
+        assert_eq!(
+            hits[0].window(),
+            Query::Window("t".into(), Window::Match("answer".into()))
+        );
+        assert_eq!(hits[1].window(), Query::Window("s".into(), Window::Latest));
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /api/search?q=Day%207%20%26%20%25 "));
+        assert!(request.contains("X-API-Key: k\r\n"));
+
+        let (port, server) = serve_once("403 Forbidden", "", body);
+        assert_eq!(search.load(&client, &link(port)), Err(Failure::Denied));
+        server.join().unwrap();
+
+        let body = r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Trial"},"rows":[{"id":"answer","threadId":"t","createdAt":"now","type":"answer","payload":{"text":"Day 7"}}]}}"#;
+        let anchored = hits[0].window();
+        let (port, server) = serve_once("200 OK", "", body);
+        let Ok(Output::Page(page)) = anchored.load(&client, &link(port)) else {
+            panic!("expected a window containing the answer");
+        };
+        assert_eq!(display(&page.rows[0]), "Day 7");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /api/reads/read_thread_window "));
+        assert!(request.contains(r#""around":"answer""#));
+
+        let (port, server) = serve_once(
+            "200 OK",
+            "",
+            &body.replace(r#""text":"Day 7""#, r#""redacted":true"#),
+        );
+        assert_eq!(anchored.load(&client, &link(port)), Err(Failure::Anchor));
+        server.join().unwrap();
     }
 
     #[test]

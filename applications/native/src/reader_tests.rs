@@ -37,3 +37,15 @@ fn burst_keeps_existing_rows_at_equal_timestamps_and_announces_newer() {
     assert_eq!(refreshed.rows, original.rows);
     assert_eq!(refreshed.newer, Cursor::parse(&original.rows[0]));
 }
+
+#[test]
+fn search_answer_renders_visible_preview_and_full_option() {
+    for payload in [
+        r#"{"text":"Day 7"}"#,
+        r#"{"option":"Day 7","resolvesMessageId":"hidden"}"#,
+    ] {
+        let row =
+            crate::local::json(&format!(r#"{{"type":"answer","payload":{payload}}}"#)).unwrap();
+        assert_eq!(crate::reader::display(&row), "Day 7");
+    }
+}
