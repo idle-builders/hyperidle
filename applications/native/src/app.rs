@@ -4,6 +4,7 @@ use crate::{
     local::{Connection, connection},
     reader::{Failure, Query, Reply},
     send::{Receipt, deliver},
+    task,
 };
 use rune_http::{Client, ClientConfig, ProxyConfig};
 use std::{
@@ -33,6 +34,7 @@ pub enum Command {
     Visible(bool),
     Bind((Session, String, String)),
     Read(Session, Query, Reply),
+    Task(Session, String, task::Request, task::Reply),
     Deliver(Session, Scope, Record, bool, Sender<Receipt>),
 }
 
@@ -131,6 +133,27 @@ pub fn run(
                 } else {
                     Err(Failure::Other)
                 };
+                let _ = reply.send(result);
+                wake();
+            }
+            Ok(Command::Task(session, thread, request, reply)) => {
+                use crate::task_api::Failure;
+                let mut result = Err(Failure::Unavailable);
+                if !session.user.is_empty()
+                    && status.as_ref() == Ok(&session)
+                    && health(&client, &profile).as_ref() == Ok(&session)
+                {
+                    result = request.run(&profile, &session, &thread);
+                    // A confirmed create has already cleared its on-disk guard. Losing
+                    // the next health check must not make the form sendable again.
+                    if !matches!(
+                        result,
+                        Ok(crate::task::Output::Created(_) | crate::task::Output::Uncertain(_))
+                    ) && health(&client, &profile).as_ref() != Ok(&session)
+                    {
+                        result = Err(Failure::Unavailable);
+                    }
+                }
                 let _ = reply.send(result);
                 wake();
             }

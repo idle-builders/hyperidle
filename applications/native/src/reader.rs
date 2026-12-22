@@ -319,6 +319,7 @@ impl Reader {
 
 impl State {
     pub fn suspend_reader(&mut self) {
+        self.tasks = Default::default();
         self.reader = Reader {
             thread: self.reader.thread.take(),
             ..Reader::default()
@@ -326,6 +327,19 @@ impl State {
     }
 
     pub fn thread_denied(&mut self, cleared: bool) {
+        let attempt_removed = self
+            .status
+            .as_ref()
+            .ok()
+            .zip(self.reader.thread.as_deref())
+            .is_none_or(|(session, thread)| {
+                session
+                    .scope(&format!("task-creation:{thread}"))
+                    .clear(&self.profile)
+                    .is_ok()
+            });
+        let cleared = cleared && attempt_removed;
+        self.tasks = Default::default();
         self.reader = Reader {
             notice: Some(if cleared {
                 "Conversation unavailable."
@@ -370,6 +384,7 @@ impl State {
 
     fn navigate(&mut self, query: Query) {
         self.save_edit();
+        self.tasks = Default::default();
         self.reader = Reader::default();
         self.composer = Default::default();
         if let Query::Window(id, _) = &query {
@@ -610,7 +625,17 @@ pub fn view(state: &State, base: El) -> El {
             .wrap(),
     );
 
-    let mut controls = row().gap(8.);
+    if state.tasks.is_open() {
+        return crate::task::view(state, base);
+    }
+    let task_thread = id.clone();
+    let mut controls = row()
+        .gap(8.)
+        .child(
+            button("thread-tasks", "Tasks").on_press(move |s: &mut State, tx: &mut Tx| {
+                s.open_tasks(task_thread.clone(), tx);
+            }),
+        );
     if let Some(cursor) = page.older.clone() {
         let id = id.clone();
         controls = controls.child(button("earlier", "Earlier").on_press(move |s: &mut State| {
@@ -732,6 +757,7 @@ fn select_during_refresh() {
     use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
     let page = Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"Read this sentence with care."}}]}"#).unwrap(),"t").unwrap();
     let state = State {
+        tasks: Default::default(),
         profile: Default::default(),
         status: Err(""),
         notice: None,
@@ -810,6 +836,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
     scope.save(&profile, &record).unwrap();
     let (commands, _) = mpsc::channel();
     let mut state = State {
+        tasks: Default::default(),
         profile: profile.clone(),
         status: Ok(session),
         notice: None,

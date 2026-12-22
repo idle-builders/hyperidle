@@ -6,6 +6,8 @@ mod draft;
 mod local;
 mod reader;
 mod send;
+mod task;
+mod task_api;
 
 use app::{Command, Status};
 use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, el, text, text_input};
@@ -26,6 +28,7 @@ struct State {
     company: TextEdit,
     commands: Option<Sender<Command>>,
     reader: reader::Reader,
+    tasks: task::Panel,
     composer: composer::Composer,
     delivery: Option<composer::Delivery>,
     updates: Option<Receiver<Update>>,
@@ -112,6 +115,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         changed |= state.poll_reader(tx);
     }
     changed |= state.poll_delivery(tx);
+    changed |= state.poll_tasks();
     state.reconcile_composer();
     changed
 }
@@ -207,6 +211,7 @@ fn launch() -> Result<(), &'static str> {
         company: TextEdit::default(),
         commands: None,
         reader: reader::Reader::default(),
+        tasks: Default::default(),
         composer: composer::Composer::default(),
         delivery: None,
         updates: None,

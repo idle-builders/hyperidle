@@ -34,6 +34,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     let scope = session.scope("thread");
     let (commands, requests) = mpsc::channel();
     let mut state = State {
+        tasks: Default::default(),
         profile: profile.clone(),
         status: Ok(session),
         notice: None,
@@ -159,5 +160,22 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     unrelated.clear(&profile).unwrap();
     runtime.state.save_edit();
     assert_eq!(unrelated.load(&profile).unwrap(), None);
+    let attempt = runtime
+        .state
+        .status
+        .as_ref()
+        .unwrap()
+        .scope("task-creation:thread");
+    attempt
+        .save(
+            &profile,
+            &crate::draft::Record {
+                text: "Private brief".into(),
+                key: None,
+            },
+        )
+        .unwrap();
+    runtime.state.thread_denied(true);
+    assert!(attempt.load(&profile).unwrap().is_none());
     fs::remove_dir_all(profile).unwrap();
 }
