@@ -25,12 +25,12 @@ impl Hit {
     fn parse(value: &Value) -> Option<Self> {
         let string = |key| value.get(key)?.as_str().map(str::to_owned);
         Some(Self {
-            id: string("id")?,
+            id: string("id").filter(|id| !id.is_empty())?,
             title: string("title")?,
             snippet: string("snippet")?,
             message: match value.get("matchedMessageId")? {
                 Value::Null => None,
-                value => Some(value.as_str()?.to_owned()),
+                value => Some(value.as_str().filter(|id| !id.is_empty())?.to_owned()),
             },
         })
     }
@@ -87,6 +87,20 @@ impl Find {
         self.return_to.is_some()
     }
 
+    pub fn clear_return(&mut self) {
+        self.return_to = None;
+    }
+
+    pub fn active_query(&self) -> Option<&str> {
+        self.active
+            .then(|| {
+                self.submitted
+                    .as_deref()
+                    .filter(|submitted| self.query() == Some(*submitted))
+            })
+            .flatten()
+    }
+
     pub fn purge(&mut self) {
         self.result = None;
         self.submitted = None;
@@ -119,6 +133,7 @@ impl Find {
 impl State {
     fn submit_find(&mut self) {
         let Some(query) = self.find.query().map(str::to_owned) else {
+            self.find.purge();
             return;
         };
         self.find.result = None;
@@ -154,6 +169,10 @@ pub fn view(state: &State, base: El) -> El {
                 .child(
                     field(&find.edit, "find-query", "Find in conversations")
                         .on_edit(|s: &mut State| &mut s.find.edit)
+                        .on_input_change(|s: &mut State, _| {
+                            s.find.purge();
+                            s.find.clear_return();
+                        })
                         .on_submit(|s: &mut State, _| s.submit_find()),
                 )
                 .child(button("submit-find", "Search").on_press(|s: &mut State| s.submit_find())),
@@ -211,4 +230,45 @@ pub fn view(state: &State, base: El) -> El {
             .scroll(ScrollSpec::default())
             .child(results),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_parses_title_only_rejects_empty_and_expires_or_drops_stale_results() {
+        assert!(Hit::parse(&json(r#"{"id":"s","title":"T","snippet":"S"}"#).unwrap()).is_none());
+        let title_only = Hit::parse(
+            &json(r#"{"id":"s","title":"Day 7","snippet":"Day 7","matchedMessageId":null}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            title_only.window(),
+            Query::Window("s".into(), Window::Latest)
+        );
+        assert!(
+            Hit::parse(
+                &json(r#"{"id":"s","title":"T","snippet":"S","matchedMessageId":""}"#).unwrap()
+            )
+            .is_none()
+        );
+
+        let mut find = Find {
+            active: true,
+            edit: TextEdit::new("Day 7"),
+            submitted: Some("Day 7".into()),
+            ..Default::default()
+        };
+        assert_eq!(find.active_query(), Some("Day 7"));
+        find.finish("Day 7".into(), Ok(vec![title_only]), &mut Tx::default());
+        assert!(matches!(find.result, Some(Ok(ref hits)) if hits.len() == 1));
+        find.finish("Day 7".into(), Err(Failure::Denied), &mut Tx::default());
+        assert_eq!(find.result, Some(Err(Failure::Denied)));
+        find.purge();
+        assert_eq!(find.active_query(), None);
+        find.finish("Day 7".into(), Ok(vec![]), &mut Tx::default());
+        assert_eq!(find.result, None);
+    }
 }

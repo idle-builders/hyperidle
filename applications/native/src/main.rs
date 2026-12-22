@@ -172,6 +172,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     if s.find.active {
                         tx.focus("find-query", false);
                     } else {
+                        s.find.clear_return();
                         s.show_find(tx);
                     }
                     return true;

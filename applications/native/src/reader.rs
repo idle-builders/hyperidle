@@ -55,8 +55,10 @@ pub fn display(row: &Value) -> &str {
         _ => return "Unsupported message",
     };
     if let Some(field) = visible {
-        return string(payload, field)
-            .or_else(|| string(payload, "text"))
+        let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
+        return non_empty(field)
+            .or_else(|| non_empty("text"))
+            .or_else(|| (field == "question").then(|| non_empty("title")).flatten())
             .unwrap_or("Structured message");
     }
     match string(payload, "format") {
@@ -288,7 +290,17 @@ impl Query {
                 if redacted(message) {
                     return Err(Failure::Denied);
                 }
-                Ok(Output::Detail(display(message).into()))
+                let detail = if string(message, "type") == Some("questionnaire")
+                    && let Some(payload) = message.get("payload")
+                    && let (Some(title), Some(question)) = (
+                        string(payload, "title").filter(|s| !s.is_empty()),
+                        string(payload, "question").filter(|s| !s.is_empty()),
+                    ) {
+                    format!("{title} — {question}")
+                } else {
+                    display(message).into()
+                };
+                Ok(Output::Detail(detail))
             }
         }
     }
@@ -357,6 +369,7 @@ impl State {
 
     pub fn thread_denied(&mut self, cleared: bool) {
         self.find.purge();
+        self.find.clear_return();
         let attempt_removed = self
             .status
             .as_ref()
@@ -435,17 +448,6 @@ impl State {
                 });
         if let Some(result) = result {
             let (query, _) = self.reader.pending.take().unwrap();
-            if let Query::Find(query) = query {
-                self.find.finish(
-                    query,
-                    result.and_then(|output| match output {
-                        Output::Found(hits) => Ok(hits),
-                        _ => Err(Failure::Other),
-                    }),
-                    tx,
-                );
-                return true;
-            }
             if matches!(result, Err(Failure::Denied | Failure::Anchor)) {
                 tx.clear_text_selection();
             }
@@ -462,6 +464,14 @@ impl State {
                 reader.notice = None;
             }
             match (query, result) {
+                (Query::Find(query), result) => self.find.finish(
+                    query,
+                    result.and_then(|output| match output {
+                        Output::Found(hits) => Ok(hits),
+                        _ => Err(Failure::Other),
+                    }),
+                    tx,
+                ),
                 (_, Ok(Output::Recent(recent))) => {
                     reader.recent = recent;
                 }
@@ -476,7 +486,8 @@ impl State {
                     match &mode {
                         Window::Match(id) => {
                             reader.matched = Some(id.clone());
-                            tx.scroll_into_view(format!("body-{id}"));
+                            tx.release_stick_bottom("messages");
+                            tx.scroll_center_in_instant("messages", format!("message-{id}"));
                         }
                         Window::Refresh { .. } => {
                             if reader.matched.as_ref().is_some_and(|id| {
@@ -581,6 +592,7 @@ impl State {
                 (_, _) => {
                     reader.page = None;
                     reader.detail = None;
+                    reader.matched = None;
                     reader.recent.clear();
                     reader.notice = Some(INVALID);
                 }
@@ -590,12 +602,17 @@ impl State {
             }
             return true;
         }
-        if !self.find.active
-            && !self.you.open
+        if !self.you.open
             && tx.window_visible()
             && self.reader.pending.is_none()
             && self.reader.next.is_none_or(|next| Instant::now() >= next)
         {
+            if self.find.active {
+                if let Some(query) = self.find.active_query().map(str::to_owned) {
+                    self.read(Query::Find(query));
+                }
+                return false;
+            }
             let query = match (&self.reader.thread, &self.reader.page) {
                 (Some(id), _) if self.reader.following(tx) => {
                     Query::Window(id.clone(), Window::Follow)
@@ -666,7 +683,10 @@ pub fn view(state: &State, base: El) -> El {
         for (id, title) in &reader.recent {
             let id = id.clone();
             list = list.child(button(format!("thread-{id}"), title).on_press(
-                move |s: &mut State| s.navigate(Query::Window(id.clone(), Window::Latest)),
+                move |s: &mut State| {
+                    s.find.clear_return();
+                    s.navigate(Query::Window(id.clone(), Window::Latest));
+                },
             ));
         }
         if reader.recent.is_empty() && reader.notice.is_none() {
@@ -1010,10 +1030,18 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
     for _ in 0..60 {
         rt.frame(1. / 60.);
     }
-    let (_, y) = rt.find("body-m17").expect("matching answer is laid out");
+    let elements = rt.elements();
+    let rect = |key| {
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap()
+            .rect
+    };
+    let (vp, card) = (rect("messages"), rect("message-m17"));
     assert!(
-        (0. ..height).contains(&y),
-        "match is outside the viewport: {y}"
+        card[1] >= vp[1] && card[1] + card[3] <= vp[1] + vp[3],
+        "{card:?} outside {vp:?}"
     );
     assert_eq!(rt.state.reader.matched.as_deref(), Some("m17"));
 }
