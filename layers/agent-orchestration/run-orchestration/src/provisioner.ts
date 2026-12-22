@@ -38,7 +38,7 @@ import {
 	buildProvisioningPlan,
 	type HeldConnectionsReaderPort,
 } from "./connection-provisioning.js";
-import { sessionContextDataFromBundle } from "./context.js";
+import { buildTaskSection, sessionContextDataFromBundle, WORKSPACE_SECTION } from "./context.js";
 import {
 	ConcurrencyLimitError,
 	GitMountError,
@@ -441,7 +441,7 @@ interface SessionLifecyclePorts {
 /**
  * True for a task-free session whose only satisfying return action is
  * `send_message` — one line, shared by the prompt orientation
- * (`assembleTaskFreePrompt`) and the enforced gate (`requiredReturnActions`
+ * (`assembleRequestPrompt`) and the enforced gate (`requiredReturnActions`
  * below) so the two can never drift apart. A session that replies into a
  * calling thread (the assistant) resolves `true`. A
  * task-bound session (task_run) must hand its task over with `edit_task`
@@ -451,7 +451,7 @@ function requiresSendMessageReturn(params: ProvisionSessionParams): boolean {
 	return params.taskId == null && params.callingThreadId != null;
 }
 
-function assembleTaskFreePrompt(
+function assembleRequestPrompt(
 	_db: RunnerDb,
 	params: ProvisionSessionParams,
 	systemPromptText: string,
@@ -506,8 +506,21 @@ function assembleTaskFreePrompt(
 		? `When you are done, call \`${sendMessageToolName}\` to answer in this conversation.`
 		: "";
 
+	const taskContext =
+		params.taskId && params.contextBundle?.kind === "task"
+			? sessionContextDataFromBundle(params.contextBundle)
+			: undefined;
+
 	return Promise.resolve(
-		[systemPromptText, sourceSection, conversationSection, sendMessageOrientation, toolSection]
+		[
+			systemPromptText,
+			sourceSection,
+			conversationSection,
+			sendMessageOrientation,
+			taskContext && buildTaskSection(taskContext),
+			toolSection,
+			taskContext && WORKSPACE_SECTION,
+		]
 			.filter(Boolean)
 			.join("\n\n"),
 	);
@@ -792,11 +805,11 @@ interface ProvisionSessionResult {
 
 // @lore: gate push-back — deny carries only the blocked-rule fact; instruction lives in the prompt; deny with next-step refused by model as suspected injection
 
-export function reviewOrientation(sendMessageToolName: string, createTaskToolName: string): string {
+export function reviewOrientation(sendMessageToolName: string, editTaskToolName: string): string {
 	return `
 
 ## When work needs a person
-Nothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling \`${sendMessageToolName}\` with a \`review\`: a \`title\`, short \`reasoning\` points — what you have done, what you want to do next and why — the \`parts\` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and \`flags\` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a \`text\` part with its Markdown in \`body\`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a \`review\` (or a \`questionnaire\` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an \`anchor\` — reply with the same anchor. After a reject, send the next round as a new review with \`previousReviewId\` and what \`changed\`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call \`${createTaskToolName}\` first and do the work on it before sending a review.`;
+Nothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling \`${sendMessageToolName}\` with a \`review\`: a \`title\`, short \`reasoning\` points — what you have done, what you want to do next and why — the \`parts\` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and \`flags\` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a \`text\` part with its Markdown in \`body\`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a \`review\` (or a \`questionnaire\` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an \`anchor\` — reply with the same anchor. After a reject, send the next round as a new review with \`previousReviewId\` and what \`changed\`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call \`${editTaskToolName}\` first and do the work on it before sending a review.`;
 }
 
 /** How a run on a task finishes: it owns the task until it hands it over. */
@@ -942,7 +955,7 @@ async function prepareSession(
 	const toolName = literalToolNamerForAdapterType(selectedAdapter.meta.type);
 	const systemPromptText = `${agentConfig.persona ?? ""}${reviewOrientation(
 		toolName("send_message"),
-		toolName("create_task"),
+		toolName("edit_task"),
 	)}${params.taskId ? handOverOrientation(toolName("edit_task"), toolName("send_message"), params.taskId) : ""}\n\nYour handle is @${params.agentId}: anyone who writes it in a message reaches you, and you reach others by writing theirs.`;
 
 	// ── Phases 4-7 (wrapped): spawn workspace → insert session row →
@@ -1287,14 +1300,9 @@ async function runAdmittedSession(
 			sandboxPath,
 		}));
 	} else {
-		// Every durable session (the
-		// primary production path — `requestContext` is always set by
-		// `consumeAgentSessionRequest`) already took this generic, db-free
-		// branch for every durable session source kind — this is also the graceful fallback for a
-		// task session whose emit-time resolver hasn't been wired with the optional contextBundle
-		// deps yet (`getTeamById`/`assembleSessionKnowledge`), so a wiring gap
-		// degrades to a plain prompt instead of crashing the session.
-		assembledPrompt = await assembleTaskFreePrompt(
+		// Keep request and conversation context for durable sessions. A missing
+		// task bundle still allows the session to start with the available context.
+		assembledPrompt = await assembleRequestPrompt(
 			db,
 			params,
 			systemPromptText,

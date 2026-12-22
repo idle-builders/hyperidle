@@ -25,6 +25,7 @@ import {
 	type SessionLifecyclePorts,
 	test,
 } from "../__testing__/test-fixtures.js";
+import { createContextAssembler } from "../context.js";
 import { createProvisioner } from "../provisioner.js";
 
 /**
@@ -50,14 +51,11 @@ describe("generic transcript delivery", () => {
 		}
 	});
 
-	/**
-	 * The task-backed variant. A session with a task assembles agent context and a
-	 * prompt, which the task-free scenarios above deliberately forbid — the two new
-	 * tests below assert on `instruction`, which is composed from the task and does
-	 * not depend on either.
-	 */
 	function buildTaskHarnessPorts(): SessionLifecyclePorts {
 		const base = buildHarnessPorts();
+		const assembler = createContextAssembler({
+			filesystems: { startWatcher: () => ({ stop: () => {} }) },
+		});
 		return {
 			...base,
 			contextAssembly: {
@@ -67,7 +65,8 @@ describe("generic transcript delivery", () => {
 					durationMs: 0,
 					manifestPath: "",
 				}),
-				assemblePrompt: async () => ({ assembledPrompt: "context", personaToolsTokens: 0 }),
+				assemblePrompt: assembler.assemblePrompt,
+				writeSandboxAgentsMd: assembler.writeSandboxAgentsMd,
 			},
 		};
 	}
@@ -131,7 +130,7 @@ describe("generic transcript delivery", () => {
 
 	function buildDeps(
 		runnerDb: RunnerDb,
-		captured: { sessionConfig?: SessionConfig },
+		captured: { sessionConfig?: SessionConfig; sandboxPath?: string },
 	): ProvisionSessionDeps {
 		return {
 			db: runnerDb,
@@ -153,6 +152,7 @@ describe("generic transcript delivery", () => {
 			},
 			onBeforeHarnessStart: (ctx) => {
 				captured.sessionConfig = ctx.sessionConfig;
+				captured.sandboxPath = ctx.sandboxPath;
 				return "abort";
 			},
 		};
@@ -311,11 +311,10 @@ describe("generic transcript delivery", () => {
 		);
 	});
 
-	/**
-	 * A task session's instruction is the task.
-	 *
-	 */
-	test("a task session is instructed with the task itself", async ({ db, runnerDb }) => {
+	test("a durable task delivers its instruction and workspace context", async ({
+		db,
+		runnerDb,
+	}) => {
 		await seedAgent(db, "agent-instruction-1");
 		await seedTask(db, "task-instruction-1");
 		const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), "ba10-instruction-"));
@@ -323,7 +322,7 @@ describe("generic transcript delivery", () => {
 		vi.stubEnv("HYPERIDLE_SPACES_DIR", sandboxPath);
 
 		const provisioner = createProvisioner(buildTaskHarnessPorts());
-		const captured: { sessionConfig?: SessionConfig } = {};
+		const captured: { sessionConfig?: SessionConfig; sandboxPath?: string } = {};
 		const deps = buildDeps(runnerDb, captured);
 
 		// The durable shape: a requestContext IS present, which is the production
@@ -338,13 +337,30 @@ describe("generic transcript delivery", () => {
 					title: "Write the proof file",
 					description: "Create a file called proof.txt containing exactly OK.",
 					state: "in_progress",
-					doneWhen: [],
-					reasons: [],
+					doneWhen: [
+						{
+							id: "d1",
+							what: "Verify the trailing newline",
+							by: "review",
+							state: "open",
+							how: null,
+						},
+					],
+					reasons: [
+						{
+							id: "r1",
+							kind: "decision",
+							what: "Use plain text",
+							state: "made",
+							why: "Downstream parser expects plain text",
+						},
+					],
 				},
 				ancestors: [],
 				agent: { id: "agent-instruction-1", name: "Builder", role: "builder" },
 				team: { id: "team-1", name: "Team" },
-				knowledge: [],
+				documents: [],
+				handoverNotes: null,
 			},
 			requestContext: {
 				requestId: "req-1",
@@ -352,11 +368,20 @@ describe("generic transcript delivery", () => {
 				sourceId: "task-instruction-1",
 				sourceCorrelation: { taskId: "task-instruction-1", teamId: "team-1" },
 			},
-		} as unknown as ProvisionSessionParams;
+		} satisfies ProvisionSessionParams;
 
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);
 
+		for (const filename of ["AGENTS.md", "CLAUDE.md"]) {
+			const prompt = fs.readFileSync(path.join(captured.sandboxPath ?? "", filename), "utf8");
+			expect.soft(prompt).toContain("Verify the trailing newline");
+			expect
+				.soft(prompt)
+				.toContain("[made] Decision: Use plain text — Downstream parser expects plain text");
+			expect.soft(prompt).toContain("## Workspace");
+			expect.soft(prompt).toContain("work/` -- Your working area");
+		}
 		const instruction = captured.sessionConfig?.instruction ?? "";
 		expect(instruction, "the agent must be told the task's title").toContain(
 			"Write the proof file",
@@ -397,7 +422,8 @@ describe("generic transcript delivery", () => {
 				ancestors: [],
 				agent: { id: "agent-instruction-2", name: "Builder", role: "builder" },
 				team: { id: "team-1", name: "Team" },
-				knowledge: [],
+				documents: [],
+				handoverNotes: null,
 			},
 			requestContext: {
 				requestId: "req-2",
@@ -405,7 +431,7 @@ describe("generic transcript delivery", () => {
 				sourceId: "task-instruction-2",
 				sourceCorrelation: { taskId: "task-instruction-2", teamId: "team-1" },
 			},
-		} as unknown as ProvisionSessionParams;
+		} satisfies ProvisionSessionParams;
 
 		const admitted = await provisioner.admit(deps, params);
 		await provisioner.run(deps, params, admitted);

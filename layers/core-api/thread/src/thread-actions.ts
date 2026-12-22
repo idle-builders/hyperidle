@@ -1192,7 +1192,7 @@ export function createThreadActions(deps: ThreadActionsDeps): readonly Action[] 
 						{
 							code: "review_requires_task",
 							message:
-								"A review belongs to a task. Create the task first (create_task), do the work on it, then send the review with its taskId.",
+								"A review belongs to a task. Create the task first (edit_task), do the work on it, then send the review with its taskId.",
 						},
 					],
 				};

@@ -890,4 +890,4 @@ export function createContextAssembler(ports: ContextAssemblyPorts): ContextAsse
 }
 
 export type { AssembleAgentContextInput, SessionContextData };
-export { sessionContextDataFromBundle };
+export { buildTaskSection, sessionContextDataFromBundle, WORKSPACE_SECTION };
