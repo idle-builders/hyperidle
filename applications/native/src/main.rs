@@ -1,0 +1,195 @@
+#![forbid(unsafe_code)]
+mod api;
+mod app;
+mod local;
+
+use app::{Bind, Status};
+use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, el, text, text_input};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+};
+
+type Update = (Status, Option<&'static str>, bool);
+
+struct State {
+    profile: PathBuf,
+    status: Status,
+    notice: Option<&'static str>,
+    pending: bool,
+    name: TextEdit,
+    company: TextEdit,
+    commands: Option<Sender<Bind>>,
+    updates: Option<Receiver<Update>>,
+}
+
+impl State {
+    fn ready(&self) -> bool {
+        !self.pending
+            && self.status.as_ref().is_ok_and(|s| s.user.is_empty())
+            && [&self.name, &self.company].iter().all(|field| {
+                field.preedit().is_none()
+                    && (1..=80).contains(&field.text.trim().encode_utf16().count())
+            })
+    }
+
+    fn submit(&mut self) {
+        if self.ready()
+            && let (Ok(session), Some(tx)) = (&self.status, &self.commands)
+        {
+            self.pending = tx
+                .send((
+                    session.clone(),
+                    self.name.text.trim().into(),
+                    self.company.text.trim().into(),
+                ))
+                .is_ok();
+            if self.pending {
+                self.notice = None;
+            }
+        }
+    }
+}
+
+fn setup(state: &mut State, wake: rune::Waker) {
+    let (commands, rx) = mpsc::channel();
+    let (tx, updates) = mpsc::channel();
+    let profile = state.profile.clone();
+    state.commands = Some(commands);
+    state.updates = Some(updates);
+    thread::spawn(move || app::run(profile, rx, tx, move || wake()));
+}
+
+fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(updates) = &state.updates {
+        for (status, notice, finished) in updates.try_iter() {
+            let next_notice = if state.pending && !finished {
+                state.notice
+            } else {
+                notice
+            };
+            if !finished && state.status == status && state.notice == next_notice {
+                continue;
+            }
+            if state.status.is_err()
+                && status.as_ref().is_ok_and(|s| s.user.is_empty())
+                && state.name.text.is_empty()
+            {
+                tx.focus("name", false);
+            }
+            state.status = status;
+            state.notice = next_notice;
+            state.pending &= !finished;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn field(edit: &TextEdit, key: &'static str, label: &'static str) -> El {
+    text_input(edit, TextStyle::new(15., 400.))
+        .single_line()
+        .key(key)
+        .label(label)
+        .placeholder(label, Color::srgb(0x655e53))
+        .color(Color::srgb(0x282622))
+        .padding(10.)
+        .radius(6.)
+        .fill(Color::srgb(0xffffff))
+        .w_full()
+}
+
+fn view(state: &State, _: &mut Cx<State>) -> El {
+    let ink = Color::srgb(0x282622);
+    let muted = Color::srgb(0x655e53);
+    let paper = Color::srgb(0xffffff);
+    let base = col()
+        .w_full()
+        .h_full()
+        .padding(32.)
+        .gap(16.)
+        .fill(Color::srgb(0xf7f5ef))
+        .child(text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink));
+    match &state.status {
+        Err(message) => base.child(text(*message).color(muted).wrap()),
+        Ok(session) if !session.user.is_empty() => {
+            base.child(text("Workspace connected").color(ink))
+        }
+        Ok(_) => {
+            let enabled = state.ready();
+            let label = if state.pending {
+                "Setting up…"
+            } else {
+                "Start workspace"
+            };
+            base.child(
+                text("Set up your workspace")
+                    .font(TextStyle::new(18., 550.))
+                    .color(ink),
+            )
+            .child(
+                field(&state.name, "name", "Your name")
+                    .on_edit(|s: &mut State| &mut s.name)
+                    .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("company", false)),
+            )
+            .child(
+                field(&state.company, "company", "Company name")
+                    .on_edit(|s: &mut State| &mut s.company)
+                    .on_submit(|s: &mut State, _| s.submit()),
+            )
+            .child(
+                el().key("start")
+                    .role("button")
+                    .label(label)
+                    .focusable(enabled)
+                    .disabled(!enabled)
+                    .px(14.)
+                    .py(10.)
+                    .radius(7.)
+                    .fill(Color::srgb(if enabled { 0x17604f } else { 0xe9e5dc }))
+                    .child(text(label).color(if enabled { paper } else { muted }))
+                    .on_press(|s: &mut State| s.submit()),
+            )
+            .child(text(state.notice.unwrap_or("")).color(muted).wrap())
+        }
+    }
+}
+
+fn launch() -> Result<(), &'static str> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [flag, profile] = args.as_slice() else {
+        return Err(local::PROFILE);
+    };
+    if flag != "--profile" {
+        return Err(local::PROFILE);
+    }
+    let profile = PathBuf::from(profile);
+    let _window = local::WindowLock::acquire(&profile)?;
+    AppSpec {
+        setup: Some(setup),
+        poll: Some(poll),
+        ..AppSpec::without_init("HyperIdle", (460., 370.), view)
+    }
+    .with_state(State {
+        profile,
+        status: Err("Connecting to workspace…"),
+        notice: None,
+        pending: false,
+        name: TextEdit::default(),
+        company: TextEdit::default(),
+        commands: None,
+        updates: None,
+    })
+    .args(std::iter::empty::<String>())
+    .run();
+    Ok(())
+}
+
+fn main() {
+    if let Err(message) = launch() {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,243 @@
+use crate::{
+    api,
+    local::{Connection, connection},
+};
+use rune_http::{Client, ClientConfig, ProxyConfig};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    time::Duration,
+};
+
+#[derive(Clone, PartialEq)]
+pub struct Session {
+    link: Connection,
+    pub user: String,
+}
+
+pub type Status = Result<Session, &'static str>;
+pub type Bind = (Session, String, String);
+
+fn health(client: &Client, profile: &Path) -> Status {
+    let link = connection(profile)?;
+    let user = api::request(client, &link, None)?;
+    if connection(profile)? != link {
+        return Err(api::OFFLINE);
+    }
+    Ok(Session { link, user })
+}
+
+pub fn run(
+    profile: PathBuf,
+    commands: Receiver<Bind>,
+    updates: Sender<crate::Update>,
+    wake: impl Fn(),
+) {
+    let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+    let mut expected = None;
+    let mut delay = 4;
+    let mut notice = None;
+    let mut finished = false;
+    loop {
+        let status = health(&client, &profile).and_then(|session| {
+            let identity = (&session.link.workspace, &session.user);
+            if expected
+                .as_ref()
+                .is_some_and(|(workspace, user)| (workspace, user) != identity)
+            {
+                return Err(
+                    "Workspace identity changed. Close and reopen this window to reconnect.",
+                );
+            }
+            if !session.user.is_empty() {
+                expected = Some((session.link.workspace.clone(), session.user.clone()));
+                notice = None;
+            }
+            Ok(session)
+        });
+        let wait = if status.is_ok() {
+            delay = 4;
+            2
+        } else {
+            let wait = delay;
+            delay = (delay * 2).min(30);
+            wait
+        };
+        if updates
+            .send((status.clone(), notice, std::mem::take(&mut finished)))
+            .is_err()
+        {
+            break;
+        }
+        wake();
+        match commands.recv_timeout(Duration::from_secs(wait)) {
+            Ok((session, name, company)) => {
+                finished = true;
+                notice = Some(
+                    if !session.user.is_empty()
+                        || status.as_ref() != Ok(&session)
+                        || connection(&profile).as_ref() != Ok(&session.link)
+                    {
+                        "Connection changed. Check the workspace before trying again."
+                    } else {
+                        match api::request(&client, &session.link, Some((&name, &company))) {
+                            Err(api::BAD_START) => api::BAD_START,
+                            _ => "Checking whether setup finished. If this stays here, try again.",
+                        }
+                    },
+                );
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::TcpListener,
+        os::unix::{fs::DirBuilderExt, net::UnixListener},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+    };
+
+    const ID: &str = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+    const BOOT2: &str = "6ea761a5-412b-4ce3-b486-d8ca0bfba719";
+
+    fn write_ready(profile: &Path, boot: &str, port: u16) {
+        fs::write(
+            profile.join("connection.json"),
+            format!(r#"{{"workspaceId":"{ID}","bootId":"{boot}","protocol":1,"port":{port}}}"#),
+        )
+        .unwrap();
+    }
+
+    fn http(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn failed_bind_boot_change_reconnect_and_identity_mismatch() {
+        let profile = std::env::temp_dir().join(format!("hi-app-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&profile);
+        fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        fs::write(profile.join("workspace-id"), ID).unwrap();
+        fs::write(profile.join("key"), "test-key").unwrap();
+        let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        write_ready(&profile, ID, port);
+
+        let user = Arc::new(Mutex::new(String::new()));
+        let start_mode = Arc::new(Mutex::new("400"));
+        let start_hits = Arc::new(AtomicUsize::new(0));
+        let (u_srv, m_srv, h_srv) = (user.clone(), start_mode.clone(), start_hits.clone());
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /api/health/auth") {
+                    let body =
+                        format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
+                    let _ = stream.write_all(&http("200 OK", &body));
+                } else if req.starts_with("POST /api/start") {
+                    h_srv.fetch_add(1, Ordering::SeqCst);
+                    match *m_srv.lock().unwrap() {
+                        "400" => {
+                            let _ = stream.write_all(&http("400 Bad Request", "{}"));
+                        }
+                        "500" => {
+                            let _ = stream.write_all(&http("500 Internal Server Error", "{}"));
+                        }
+                        "drop_after_bind" => {
+                            *u_srv.lock().unwrap() = "u-ada".into();
+                            drop(stream);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (upd_tx, upd_rx) = mpsc::channel();
+        let worker = {
+            let p = profile.clone();
+            thread::spawn(move || run(p, cmd_rx, upd_tx, || {}))
+        };
+
+        // 1. Initial connect: unbound
+        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let s1 = status.expect("initial unbound session");
+        assert!(s1.user.is_empty() && notice.is_none() && !finished);
+
+        // 2. Failed bind: 400 validation error
+        cmd_tx
+            .send((s1.clone(), "Ada".into(), "Studio".into()))
+            .unwrap();
+        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(status.is_ok() && finished && notice == Some(api::BAD_START));
+
+        // 3. Failed bind: 500 server error leaves unbound with uncertain notice
+        *start_mode.lock().unwrap() = "500";
+        cmd_tx
+            .send((s1.clone(), "Ada".into(), "Studio".into()))
+            .unwrap();
+        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            status.as_ref().is_ok_and(|s| s.user.is_empty())
+                && finished
+                && notice
+                    == Some("Checking whether setup finished. If this stays here, try again.")
+        );
+
+        // 4. Boot change invalidates stale bind without posting to /api/start
+        let hits_before = start_hits.load(Ordering::SeqCst);
+        write_ready(&profile, BOOT2, port);
+        cmd_tx.send((s1, "Ada".into(), "Studio".into())).unwrap();
+        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let s2 = status.expect("reconnected session on new boot");
+        assert_eq!(start_hits.load(Ordering::SeqCst), hits_before);
+        assert!(
+            finished
+                && notice == Some("Connection changed. Check the workspace before trying again.")
+        );
+
+        // 5. Dropped reply after server bound recovers via health check to connected
+        *start_mode.lock().unwrap() = "drop_after_bind";
+        cmd_tx.send((s2, "Ada".into(), "Studio".into())).unwrap();
+        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let s3 = status.expect("bound session after dropped reply");
+        assert_eq!(s3.user, "u-ada");
+        assert!(finished && notice.is_none());
+
+        // 6. Identity mismatch after bound is refused
+        *user.lock().unwrap() = "u-other".into();
+        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            status.err(),
+            Some("Workspace identity changed. Close and reopen this window to reconnect.")
+        );
+
+        // 7. Clean worker shutdown when commands channel closes
+        drop(cmd_tx);
+        drop(upd_rx);
+        worker.join().unwrap();
+        let _ = fs::remove_dir_all(profile);
+    }
+}

@@ -147,6 +147,7 @@
 			"**",
 			"!**/node_modules",
 			"!**/dist",
+			"!applications/*/target",
 			"!**/.astro",
 			"!**/*.astro",
 			"!**/*.db",
