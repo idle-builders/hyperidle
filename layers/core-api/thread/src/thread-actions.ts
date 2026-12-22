@@ -686,18 +686,25 @@ type ReadMessageInput =
 	| { readonly threadId: string; readonly messageId: string; readonly clientKey?: never }
 	| { readonly threadId: string; readonly clientKey: string; readonly messageId?: never };
 
-function resolutionSummary(row: MessageRow): string | undefined {
-	const payload = parseJson(row.payload);
-	if (!payload || typeof payload !== "object") return;
+function livePayload(raw: string): Record<string, unknown> | null {
+	const p = parseJson(raw);
+	return p && typeof p === "object" && !Array.isArray(p) && !isRedactedPayload(p)
+		? (p as Record<string, unknown>)
+		: null;
+}
+
+function resolutionSummary(row: Pick<MessageRow, "type" | "payload">): string | undefined {
+	const payload = livePayload(row.payload);
+	if (!payload) return;
 	if (row.type === "answer") {
-		if ("option" in payload && typeof payload.option === "string")
+		if (typeof payload.option === "string" && payload.option.trim())
 			return `Answered: ${payload.option}`;
-		if ("text" in payload && typeof payload.text === "string") return `Answered: ${payload.text}`;
+		if (typeof payload.text === "string" && payload.text.trim()) return `Answered: ${payload.text}`;
 	}
-	if (row.type === "verdict" && "decision" in payload) {
+	if (row.type === "verdict") {
 		if (payload.decision === "approve") return "Approved";
 		if (payload.decision === "reject") {
-			if ("note" in payload && typeof payload.note === "string" && payload.note.trim()) {
+			if (typeof payload.note === "string" && payload.note.trim()) {
 				return `Rejected: ${payload.note}`;
 			}
 			return "Rejected";
@@ -746,10 +753,7 @@ export async function readMessage(
 	const resolutionType =
 		row.type === "questionnaire" ? "answer" : row.type === "review" ? "verdict" : null;
 	const reply =
-		resolutionType &&
-		row.resolvedAt !== null &&
-		row.redactedAt === null &&
-		!isRedactedPayload(parseJson(row.payload))
+		resolutionType && row.resolvedAt && row.redactedAt === null && livePayload(row.payload)
 			? await store.findResolution(ctx.db, row, resolutionType)
 			: undefined;
 	const summary = reply && resolutionSummary(reply);

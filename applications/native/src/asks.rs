@@ -296,21 +296,26 @@ fn detail(data: &Value, thread_id: &str, message_id: &str) -> Option<Detail> {
         Value::String(date) if !date.is_empty() => Some(date.clone()),
         _ => return None,
     };
+    let resolution = if matches!(content, Content::Unavailable) {
+        None
+    } else {
+        resolved_at
+            .as_ref()
+            .and_then(|_| data.get("resolution"))
+            .and_then(|r| {
+                Some(Resolution {
+                    author_name: field(r, "authorName").filter(|s| !s.trim().is_empty())?,
+                    summary: field(r, "summary").filter(|s| !s.trim().is_empty())?,
+                })
+            })
+    };
     Some(Detail {
         thread_id: thread_id.into(),
         message_id: message_id.into(),
         sender_id: field(row, "senderId")?,
         author_name: field(row, "authorName")?,
         created_at: field(row, "createdAt")?,
-        resolution: resolved_at
-            .as_ref()
-            .and_then(|_| data.get("resolution"))
-            .and_then(|r| {
-                Some(Resolution {
-                    author_name: field(r, "authorName")?,
-                    summary: field(r, "summary")?,
-                })
-            }),
+        resolution,
         resolved_at,
         content,
     })
