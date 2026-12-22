@@ -15,6 +15,10 @@ Priority here means order of proof. It says nothing about usage frequency. The w
 | Next, durable knowledge | Write and review a document in place, correct a passage, recover a conflicting edit, reuse the decision through Find or Ask. | A task ends while the reason for a choice remains useful. Principles 5, 6, 8, 12. | Keep original Markdown, stable document identity, revision, quoted context and source links. A review can refer to an earlier version. |
 | Extend proven paths | Teams, agent setup, program choice, folders and services, Move here, workflows including loop-back, follows and plugin install, detach and restore. | Each extends who does the work or how it starts. Build the second real caller before generalizing. Principles 7–10, 13. | A scheduled action can run with no window. An installed program advertises its name and abilities. A plugin contributes editable team material. |
 
+## What should block the framework choice?
+
+Apply the [five priorities](../../docs/principles.md#our-priorities-in-order). Focus on everyday English writing, reading and correction. A demonstrated failure that makes those tasks hard warrants a pause. Test VoiceOver with the actual interface and physical audio with working calls. Neither requires a separate sign-off to choose the UI framework.
+
 ## Before building the first journey
 
 **Try the interactions most likely to rule Rune out.** In the existing pilot, test these with representative existing content. None of these tests requires a full feature port.

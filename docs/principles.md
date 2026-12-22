@@ -2,6 +2,16 @@
 
 **Make it as easy as possible for people and agents to do excellent work together.** On a strong senior team, people work independently because they share a goal and know when to bring each other in. HyperIdle should make that possible even when a new teammate or agent joins halfway through.
 
+## Our priorities, in order
+
+1. **Exceptional everyday usability.**
+2. **Simple, robust implementation.**
+3. **Low maintenance and minimal dependencies.**
+4. **Easy development for humans and agents.**
+5. **Solve real problems when they arise.**
+
+Use this order when priorities compete. The detailed principles below explain how to apply it.
+
 Build for founders and small teams. HyperIdle itself must be sustainable as an open-source hobby project. Nobody should have to administer it as a second job. For example, a person should be able to leave for lunch, return to a hundred changes, answer two questions and carry on. When there really are a hundred independent decisions, show that honestly.
 
 [Current app walkthrough, research and counterexamples](../plans/phase-2.5/evidence.md)
