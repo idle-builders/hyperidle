@@ -341,6 +341,15 @@ function sumTokensActual(rows: readonly Task[]): number | null {
 }
 
 export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
+	return buildTaskActions(deps).actions;
+}
+
+/** Lock before staging thread writes, then call the returned publisher after commit. */
+export function createReviewStage(deps: TaskActionsDeps) {
+	return buildTaskActions(deps).stageReview;
+}
+
+function buildTaskActions(deps: TaskActionsDeps) {
 	async function openTaskRun(
 		ctx: ActionContext,
 		input: { id: string },
@@ -516,11 +525,11 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		);
 		const killed: { readonly id: string; readonly fromState: string; readonly row: Change }[] = [];
 		for (const t of deepestFirst) {
-			const { before, after } = diffFields(t.id, t, { state: "killed" });
+			const { before, after } = diffFields(t.id, t, { state: "killed", reviewMessageId: null });
 			await taskDb.transition(tx, "task", {
 				id: t.id,
 				guard: { field: "state", equals: t.state },
-				patch: { state: "killed", updatedAt: now },
+				patch: { state: "killed", reviewMessageId: null, updatedAt: now },
 			});
 			const row = await deps.changes.appendChange(tx, {
 				id: randomUUID(),
@@ -658,10 +667,12 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		}
 	}
 
-	async function editTaskRun(
+	async function stageTaskEdit(
 		ctx: ActionContext,
 		input: EditTaskInput,
-	): Promise<{ ok: true; data: TaskView } | { ok: false; problems: readonly Problem[] }> {
+		staged?: { tx: WriteExecutor; task: Task },
+	): Promise<ActionResult<{ publish: () => void; finish: () => Promise<void>; taskId: string }>> {
+		const exec = staged?.tx ?? ctx.db;
 		if (
 			!ctx.internal &&
 			(input.workflowId !== undefined ||
@@ -680,7 +691,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			};
 		}
 		// -- 1. load prev --------------------------------------------------------
-		const prev = input.id ? ((await taskDb.get(ctx.db, "task", input.id)) ?? null) : null;
+		const prev =
+			staged?.task ?? (input.id ? ((await taskDb.get(exec, "task", input.id)) ?? null) : null);
 		if (input.id && !prev) {
 			return {
 				ok: false,
@@ -692,7 +704,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		/** A new part of a paused task is paused with it. */
 		let parentPaused: DomainTask["paused"] = null;
 		if (!prev && input.parentTaskId) {
-			const parent = await taskDb.get(ctx.db, "task", input.parentTaskId);
+			const parent = await taskDb.get(exec, "task", input.parentTaskId);
 			if (!parent) {
 				return {
 					ok: false,
@@ -745,13 +757,13 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			// Auto-park only when the task CAN still reach hold — a task already
 			// in_progress keeps its state; adding a dependency to it is not rewound.
 			canTransitionTaskState(prev.state as DomainTask["state"], "hold") &&
-			(await taskDb.hasUnfinishedDependency(ctx.db, input.dependencies))
+			(await taskDb.hasUnfinishedDependency(exec, input.dependencies))
 		) {
 			resolvedState = "hold";
 		} else if (
 			!prev &&
 			dependencyIds.length > 0 &&
-			(await taskDb.hasUnfinishedDependency(ctx.db, dependencyIds))
+			(await taskDb.hasUnfinishedDependency(exec, dependencyIds))
 		) {
 			resolvedState = "hold";
 		}
@@ -810,7 +822,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					path: "parentTaskId",
 				});
 			} else {
-				const subtree = await taskDb.listSubtreeIds(ctx.db, prev.id);
+				const subtree = await taskDb.listSubtreeIds(exec, prev.id);
 				if (subtree.includes(input.parentTaskId)) {
 					problems.push({
 						code: "cycle",
@@ -830,7 +842,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 					});
 					continue;
 				}
-				const dep = await taskDb.get(ctx.db, "task", depId);
+				const dep = await taskDb.get(exec, "task", depId);
 				if (!dep) {
 					problems.push({
 						code: "dependency_not_found",
@@ -846,7 +858,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 						path: "dependencies",
 					});
 				}
-				if (prev && (await dependsOnTransitively(ctx.db, depId, prev.id))) {
+				if (prev && (await dependsOnTransitively(exec, depId, prev.id))) {
 					problems.push({
 						code: "cycle",
 						message: `Dependency '${depId}' already depends on this task, transitively.`,
@@ -864,7 +876,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		if (
 			wasPickup &&
 			dependencyIds.length > 0 &&
-			(await taskDb.hasUnfinishedDependency(ctx.db, dependencyIds))
+			(await taskDb.hasUnfinishedDependency(exec, dependencyIds))
 		) {
 			problems.push({
 				code: "dependency_blocked",
@@ -877,7 +889,7 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 			input.ownerAgentId !== null &&
 			input.ownerAgentId !== prev?.ownerAgentId
 		) {
-			const owner = await deps.users.getUserById(ctx.db, input.ownerAgentId);
+			const owner = await deps.users.getUserById(exec, input.ownerAgentId);
 			if (!owner) {
 				problems.push({
 					code: "owner_not_found",
@@ -940,8 +952,8 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 		const nudges: (() => void)[] = [];
 
 		let publishThreadChange: (() => void) | undefined;
-		const refusal = await ctx.db.transaction<readonly Problem[] | undefined>(async (tx) => {
-			const taskId = prev?.id ?? next.id;
+		const taskId = prev?.id ?? next.id;
+		const write = async (tx: WriteExecutor): Promise<readonly Problem[] | undefined> => {
 			if (runId) {
 				if (prev) {
 					// The task lock makes concurrent starts inspect the last committed owner.
@@ -959,7 +971,13 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 							},
 						];
 					}
-					if (current.updatedAt !== prev.updatedAt || current.ownerAgentId !== prev.ownerAgentId) {
+					if (
+						current.updatedAt !== prev.updatedAt ||
+						current.ownerAgentId !== prev.ownerAgentId ||
+						current.state !== prev.state ||
+						current.reviewMessageId !== prev.reviewMessageId ||
+						current.doneWhen !== prev.doneWhen
+					) {
 						return [{ code: "stale", message: "The task changed since you last read it." }];
 					}
 				}
@@ -1148,49 +1166,118 @@ export function createTaskActions(deps: TaskActionsDeps): readonly Action[] {
 				if (nudge) nudges.push(nudge);
 			}
 			return undefined;
-		});
+		};
+		const refusal = staged ? await write(staged.tx) : await ctx.db.transaction(write);
 		if (refusal) return { ok: false, problems: refusal };
 
 		// -- 5. after commit --------------------------------------------------------
-		publishThreadChange?.();
-		// Every change row this call appended is one object event, post
-		// commit — the main row always (a
-		// state move or any other field edit alike), each killed
-		// descendant's row flagged `cascade: true` so lifecycle propagation
-		// and the dependency watcher can tell a deliberate subtree kill from
-		// ordinary progress. When this edit dispatches the task to an agent, the
-		// main row names that agent as already woken, so its own workflow
-		// does not start a second session for the same change.
-		if (mainChangeRow) {
-			ctx.eventBus.emit(
-				objectEvent(mainChangeRow, dispatch ? { woke: [dispatch.ownerAgentId] } : undefined),
-			);
-		}
-		for (const killed of killedTasks) {
-			if (killed.id === (prev?.id ?? next.id)) continue;
-			if (killed.row) {
-				ctx.eventBus.emit(objectEvent(killed.row, { cascade: true }));
+		const publish = () => {
+			publishThreadChange?.();
+			// Every change row this call appended is one object event, post
+			// commit — the main row always (a
+			// state move or any other field edit alike), each killed
+			// descendant's row flagged `cascade: true` so lifecycle propagation
+			// and the dependency watcher can tell a deliberate subtree kill from
+			// ordinary progress. When this edit dispatches the task to an agent, the
+			// main row names that agent as already woken, so its own workflow
+			// does not start a second session for the same change.
+			if (mainChangeRow) {
+				ctx.eventBus.emit(
+					objectEvent(mainChangeRow, dispatch ? { woke: [dispatch.ownerAgentId] } : undefined),
+				);
 			}
-		}
-		for (const row of pausedParts) ctx.eventBus.emit(objectEvent(row));
-		for (const nudge of nudges) nudge();
-		if (prev && pauseMoved && next.paused === null) {
-			await resumeSubtree(ctx, prev.id);
-		}
-		for (const killed of killedTasks) {
-			await handleDependencyKilled(
-				{ actor: SYSTEM_ACTOR_ID, db: ctx.db, eventBus: ctx.eventBus, now: ctx.now },
-				killed.id,
-				editTaskRun,
-			);
-		}
-
-		return openTaskRun(ctx, { id: prev?.id ?? next.id });
+			for (const killed of killedTasks) {
+				if (killed.id === (prev?.id ?? next.id)) continue;
+				if (killed.row) {
+					ctx.eventBus.emit(objectEvent(killed.row, { cascade: true }));
+				}
+			}
+			for (const row of pausedParts) ctx.eventBus.emit(objectEvent(row));
+			for (const nudge of nudges) nudge();
+		};
+		const finish = async () => {
+			if (prev && pauseMoved && next.paused === null) {
+				await resumeSubtree(ctx, prev.id);
+			}
+			for (const killed of killedTasks) {
+				await handleDependencyKilled(
+					{ actor: SYSTEM_ACTOR_ID, db: ctx.db, eventBus: ctx.eventBus, now: ctx.now },
+					killed.id,
+					editTaskRun,
+				);
+			}
+		};
+		return { ok: true, data: { publish, finish, taskId } };
 	}
 
-	return [
-		{ declaration: searchTasksDeclaration, run: searchTasksRun } as Action,
-		{ declaration: openTaskDeclaration, run: openTaskRun } as Action,
-		{ declaration: editTaskDeclaration, run: editTaskRun } as Action,
-	];
+	async function editTaskRun(
+		ctx: ActionContext,
+		input: EditTaskInput,
+	): Promise<ActionResult<TaskView>> {
+		const result = await stageTaskEdit(ctx, input);
+		if (!result.ok) return result;
+		result.data.publish();
+		await result.data.finish();
+		return openTaskRun(ctx, { id: result.data.taskId });
+	}
+
+	async function stageReview(tx: WriteExecutor, ctx: ActionContext, taskId: string) {
+		const task = await taskDb.getTaskForUpdate(tx, taskId);
+		const currentId = task?.state === "review" ? task.reviewMessageId : null;
+		return {
+			currentId,
+			async apply(
+				reviewId: string,
+				action: "submit" | "withdraw" | "approve" | "reject",
+				agentResumes: boolean,
+			): Promise<ActionResult<() => void>> {
+				if (action !== "submit" && currentId !== reviewId) {
+					return { ok: true, data: () => undefined };
+				}
+				if (!task) {
+					return {
+						ok: false,
+						problems: [{ code: "not_found", message: `Task ${taskId} not found` }],
+					};
+				}
+				// Propagation also posts a shipping card after completing a root without review criteria.
+				if (action === "submit" && ctx.actor === SYSTEM_ACTOR_ID && task.state === "done") {
+					return { ok: true, data: () => undefined };
+				}
+				const doneWhen =
+					action === "approve"
+						? toTask(task).doneWhen.map((line) =>
+								line.by === "review" && line.state === "open"
+									? { ...line, state: "met" as const }
+									: line,
+							)
+						: undefined;
+				const result = await stageTaskEdit(
+					{ ...ctx, internal: true },
+					action === "submit"
+						? { id: taskId, state: "review", reviewMessageId: reviewId }
+						: {
+								id: taskId,
+								doneWhen,
+								state:
+									!agentResumes && doneWhen?.every((line) => line.state === "met")
+										? "done"
+										: "in_progress",
+							},
+					{ tx, task },
+				);
+				if (!result.ok) return result;
+				return { ok: true, data: result.data.publish };
+			},
+		};
+	}
+
+	return {
+		stageReview,
+		actions: [
+			{ declaration: searchTasksDeclaration, run: searchTasksRun } as Action,
+			{ declaration: openTaskDeclaration, run: openTaskRun } as Action,
+			{ declaration: editTaskDeclaration, run: editTaskRun } as Action,
+		],
+	};
 }
