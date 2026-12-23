@@ -92,13 +92,23 @@ fn main() -> Result<(), &'static str> {
         .and_then(|_| out.flush())
         .map_err(|_| "Runner readiness failed")?;
     drop(out);
+    let wake = worker.wakeup();
+    wake.notify_one();
     loop {
+        if stop.is_cancelled() {
+            break;
+        }
+        let wait = worker
+            .idle_seconds()
+            .map_err(|_| "Runner storage unavailable")?;
         if rt.block_on(async {
             tokio::select! {
-            _ = term.recv()=>true,
-            _ = interrupt.recv()=>true,
-            _ = stop.cancelled()=>true,
-            _ = tokio::time::sleep(Duration::from_secs(1))=>false
+                biased;
+                _ = term.recv() => true,
+                _ = interrupt.recv() => true,
+                _ = stop.cancelled() => true,
+                _ = wake.notified() => false,
+                _ = tokio::time::sleep(Duration::from_secs(wait)) => false,
             }
         }) {
             break;

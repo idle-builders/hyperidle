@@ -577,6 +577,7 @@ name = "hyperidle-runner"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "getrandom 0.4.4",
  "hyperidle-server",
  "hyperidle-storage",
@@ -589,6 +590,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-tungstenite",
  "tokio-util",
  "ureq",
 ]

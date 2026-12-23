@@ -8,7 +8,7 @@ use crate::{
     retry::*,
     sessions::{self, ResultOfTurn},
 };
-use hyperidle_storage::keys::load_held_agent_runner_keys;
+use hyperidle_storage::keys::{AgentRunnerKeyRow, load_held_agent_runner_keys};
 use postgres::{Client, NoTls};
 use std::{
     io,
@@ -173,7 +173,10 @@ struct Active {
     space: PathBuf,
     prior_notes: NotesSnapshot,
 }
+mod live;
 pub struct Worker {
+    live: live::Live,
+    person: String,
     owner: Owner,
     runtime: Runtime,
     local: Arc<tokio_postgres::Client>,
@@ -186,6 +189,7 @@ pub struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.live.stop(&self.runtime);
         for a in &self.active {
             a.cancel.cancel();
         }
@@ -248,6 +252,8 @@ impl Worker {
         sessions::recover(&mut db, &at)?;
         Ok(Self {
             owner,
+            person: person.to_owned(),
+            live: live::Live::default(),
             runtime,
             local: Arc::new(local),
             addr,
@@ -359,6 +365,7 @@ impl Worker {
         let executor = self.executor.clone();
         let prior_notes = NotesSnapshot::capture(&space);
         let turn_space = space.clone();
+        let ready = self.live.ready.clone();
         let turn = self.runtime.spawn(async move {
             let actions = Actions::new(
                 local,
@@ -391,6 +398,7 @@ impl Worker {
                 }
             };
             bridge.stop().await;
+            ready.notify_one();
             result
         });
         self.active.push(Active {
@@ -511,18 +519,64 @@ impl Worker {
         delivery::flush(&mut self.db, self.addr, &now, &CancellationToken::new())
             .map_err(|_| Error::Unavailable)
     }
+    pub fn wakeup(&self) -> Arc<tokio::sync::Notify> {
+        self.live.ready.clone()
+    }
+    pub fn idle_seconds(&mut self) -> Result<u64> {
+        if !self.active.is_empty() {
+            return Ok(1);
+        }
+        let row = self.db.query_one(
+            "WITH due AS (
+                SELECT coalesce(q.retry_after::timestamptz,now()) AS at
+                FROM agent_session_requests q
+                WHERE q.status='pending'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_session_requests busy
+                      WHERE busy.stream_id=q.stream_id
+                        AND busy.status='claimed'
+                        AND busy.claim_expires_at::timestamptz>=now()
+                  )
+                UNION ALL
+                SELECT claim_expires_at::timestamptz
+                FROM agent_session_requests
+                WHERE status='claimed'
+                UNION ALL
+                SELECT head.next_retry_at::timestamptz
+                FROM (
+                    SELECT DISTINCT ON (session_id) agent_id, next_retry_at
+                    FROM pending_session_reports
+                    ORDER BY session_id, sequence
+                ) head
+                JOIN agent_runner_keys k ON k.agent_id=head.agent_id
+                WHERE k.moved_away=0 AND btrim(k.agent_key)<>''
+            )
+            SELECT greatest(1,least(30,ceil(extract(epoch FROM min(at)-now()))))::bigint FROM due",
+            &[],
+        )?;
+        Ok(row.try_get::<_, i64>(0)? as u64)
+    }
+    fn sync_live(&mut self) -> Result<Vec<AgentRunnerKeyRow>> {
+        let keys = load_held_agent_runner_keys(&mut self.db)?;
+        self.live
+            .sync(&self.runtime, self.addr, &self.person, &keys);
+        Ok(keys)
+    }
     pub fn tick(&mut self) -> Result<()> {
         if let Err(err) = self.owner.check() {
+            let _ = self.sync_live();
             let _ = self.collect(false);
             return Err(map_owner_error(err));
         }
         if let Err(err) = self.owner.discover() {
+            let _ = self.sync_live();
             let _ = self.collect(false);
             let _ = self.flush();
             return Err(map_owner_error(err));
         }
         let mut pickup_err: Option<Error> = None;
-        for key in load_held_agent_runner_keys(&mut self.db)? {
+        let keys = self.sync_live()?;
+        for key in keys {
             let now = timestamp(&mut self.db, 0)?;
             match inbox::pickup(&mut self.db, self.addr, &key.agent_id, &now) {
                 Ok(_) => {}
@@ -534,6 +588,7 @@ impl Worker {
                     if let Err(err) = self.owner.check() {
                         pickup_err.get_or_insert_with(|| map_owner_error(err));
                     }
+                    let _ = self.sync_live();
                 }
                 Err(ownership::Error::Missing | ownership::Error::Unavailable) => {
                     pickup_err.get_or_insert(Error::Unavailable);
@@ -552,6 +607,7 @@ impl Worker {
         }
     }
     pub fn shutdown(mut self) -> Result<()> {
+        self.live.stop(&self.runtime);
         let mut first_err: Option<Error> = None;
         match timestamp(&mut self.db, 0) {
             Ok(at) => {

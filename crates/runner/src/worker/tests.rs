@@ -2015,3 +2015,572 @@ fn worker_usage_tokens_filters_invalid_and_serializes_counts() {
         valid
     );
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn live_inbox_wakes_and_releases_presence() {
+    let h = Harness::new("wakeup");
+    h.seed_basic_workspace();
+    let mut worker = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    let http = crate::ownership::client();
+    let call = |path: &str, input| {
+        crate::ownership::post(&http, h.addr, "person-key", path, input).unwrap()
+    };
+    let online =
+        || call("actions/search_users", json!({"ids":["bot"]}))[0]["runnerConnected"] == true;
+    assert!(!online());
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), online);
+    let ready = worker.wakeup();
+    assert_eq!(worker.idle_seconds().unwrap(), 30);
+    let mut local = h.local();
+    let request=enqueue(&mut local,&json!({"sourceKind":"task","sourceId":"later","taskId":"later","defaultAgentId":"bot","streamId":"task:later","sourceCorrelation":{"taskId":"later"}}),"later","2026-01-01T00:00:00.000Z").unwrap();
+    local.execute("UPDATE agent_session_requests SET retry_after=(now()+interval '5 seconds')::text WHERE id=$1",&[&request]).unwrap();
+    assert!((1..=5).contains(&worker.idle_seconds().unwrap()));
+    local
+        .execute(
+            "DELETE FROM agent_session_requests WHERE id=$1",
+            &[&request],
+        )
+        .unwrap();
+    let wait = |d| {
+        h._rt
+            .block_on(async { tokio::time::timeout(d, ready.notified()).await.is_ok() })
+    };
+    while wait(Duration::from_millis(150)) {}
+    h.ws().batch_execute("INSERT INTO agent_sessions(id,agent_id,state,started_at) VALUES('ws-session','bot','running','2025')").unwrap();
+    call("actions/stop_session", json!({"id":"ws-session"}));
+    assert!(wait(Duration::from_secs(2)));
+    worker.tick().unwrap();
+    assert!(
+        h.ws()
+            .query_one(
+                "SELECT read_at IS NOT NULL FROM inbox WHERE object_id='ws-session'",
+                &[]
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    worker.shutdown().unwrap();
+    wait_until(Duration::from_secs(3), || !online());
+}
+
+#[test]
+fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    use tokio_tungstenite::{accept_hdr_async, tungstenite::Message};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // 1. Forbidden response must break and reconnect, and agent socket must not send runner=1.
+    let ws_attempts = Arc::new(AtomicUsize::new(0));
+    let saw_agent_runner_flag = Arc::new(AtomicBool::new(false));
+    let saw_person_runner_flag = Arc::new(AtomicBool::new(false));
+    let ws_attempts_srv = ws_attempts.clone();
+    let agent_flag_srv = saw_agent_runner_flag.clone();
+    let person_flag_srv = saw_person_runner_flag.clone();
+    let addr = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let ws_attempts = ws_attempts_srv.clone();
+                let agent_flag = agent_flag_srv.clone();
+                let person_flag = person_flag_srv.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 2048];
+                    let Ok(n) = stream.peek(&mut peek).await else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&peek[..n]);
+                    if head.starts_with("POST /api/auth/ws-token") {
+                        let mut req_buf = [0u8; 2048];
+                        let _ = stream.read(&mut req_buf).await;
+                        let req = String::from_utf8_lossy(&req_buf);
+                        let is_agent = req.contains("bot-key");
+                        let token = if is_agent { "agent_tok" } else { "person_tok" };
+                        let body = format!(r#"{{"token":"{token}"}}"#);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    let mut uri = String::new();
+                    let Ok(mut ws) = accept_hdr_async(
+                        stream,
+                        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                            uri = req.uri().to_string();
+                            Ok(resp)
+                        },
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let is_agent = uri.contains("token=agent_tok");
+                    let has_runner = uri.contains("runner=1");
+                    if is_agent && has_runner {
+                        agent_flag.store(true, Ordering::SeqCst);
+                    }
+                    if !is_agent && has_runner {
+                        person_flag.store(true, Ordering::SeqCst);
+                    }
+                    let _ = ws
+                        .send(Message::text(json!({"type":"connected"}).to_string()))
+                        .await;
+                    if let Some(Ok(Message::Text(text))) = ws.next().await
+                        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+                    {
+                        let topic = v["topic"].as_str().unwrap_or_default();
+                        if is_agent && ws_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                            let _ = ws
+                                .send(Message::text(
+                                    json!({"type":"forbidden","error":"forbidden","topic":topic})
+                                        .to_string(),
+                                ))
+                                .await;
+                            // Keep open to ensure client breaks on forbidden instead of hanging.
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                        } else {
+                            let _ = ws
+                                .send(Message::text(
+                                    json!({"type":"subscribed","topic":topic}).to_string(),
+                                ))
+                                .await;
+                            while ws.next().await.is_some() {}
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    });
+
+    let keys = vec![AgentRunnerKeyRow {
+        agent_id: "bot".into(),
+        agent_key: "bot-key".into(),
+        moved_away: false,
+    }];
+    let mut live = super::live::Live::default();
+    live.sync(&rt, addr, "person-key", &keys);
+    wait_until(Duration::from_secs(4), || {
+        ws_attempts.load(Ordering::SeqCst) >= 2
+    });
+    assert!(
+        saw_person_runner_flag.load(Ordering::SeqCst),
+        "person socket must pass runner=1"
+    );
+    assert!(
+        !saw_agent_runner_flag.load(Ordering::SeqCst),
+        "agent socket must not pass runner=1"
+    );
+    drop(live);
+
+    // 2. HTTP 401 on ws-token must wake ready promptly so worker checks ownership.
+    let auth_hits = Arc::new(AtomicUsize::new(0));
+    let auth_hits_srv = auth_hits.clone();
+    let addr_401 = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                auth_hits_srv.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let body = r#"{"error":"Unauthorized"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    });
+    let mut live_401 = super::live::Live::default();
+    let ready_401 = live_401.ready.clone();
+    live_401.sync(&rt, addr_401, "person-key", &[]);
+    let woke = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(1), ready_401.notified())
+            .await
+            .is_ok()
+    });
+    assert!(woke, "401 on ws-token must wake worker immediately");
+    drop(live_401);
+
+    // 3. Stalled ws-token endpoint must not block runtime shutdown / drop.
+    let stalled_accepted = Arc::new(AtomicBool::new(false));
+    let stalled_accepted_srv = stalled_accepted.clone();
+    let stall_rt = tokio::runtime::Runtime::new().unwrap();
+    let addr_stall = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                stalled_accepted_srv.store(true, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    // Hold open without replying.
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                });
+            }
+        });
+        addr
+    });
+    let mut live_stall = super::live::Live::default();
+    live_stall.sync(&stall_rt, addr_stall, "person-key", &[]);
+    wait_until(Duration::from_secs(2), || {
+        stalled_accepted.load(Ordering::SeqCst)
+    });
+    let drop_start = Instant::now();
+    drop(live_stall);
+    drop(stall_rt);
+    assert!(
+        drop_start.elapsed() < Duration::from_secs(1),
+        "dropping Live + Runtime blocked on stalled ws-token for {:?}",
+        drop_start.elapsed()
+    );
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn fallback_timer_respects_head_of_line_reports_and_claimed_streams() {
+    let h = Harness::new("fallback_timer");
+    h.seed_basic_workspace();
+    let mut worker = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    let mut local = h.local();
+
+    // Idle with no local work -> 30s fallback.
+    assert_eq!(worker.idle_seconds().unwrap(), 30);
+
+    // Head report for session S is backed off 20s; a second queued report for the SAME session
+    // with next_retry_at in the past is blocked behind the head and must not cause 1s spinning.
+    local
+        .batch_execute(
+            "INSERT INTO pending_session_reports(session_id,agent_id,payload_json,created_at,next_retry_at,attempt_count) VALUES
+             ('sess-blocked','bot','{}',(now()-interval '10 seconds')::text,(now()+interval '20 seconds')::text,1),
+             ('sess-blocked','bot','{}',(now()-interval '5 seconds')::text,(now()-interval '5 seconds')::text,0);",
+        )
+        .unwrap();
+    let wait_reports = worker.idle_seconds().unwrap();
+    assert!(
+        (15..=20).contains(&wait_reports),
+        "blocked follow-up report caused busy timer: {wait_reports}s"
+    );
+    local
+        .execute(
+            "DELETE FROM pending_session_reports WHERE session_id='sess-blocked'",
+            &[],
+        )
+        .unwrap();
+
+    // Pending request on a stream that already has an unexpired claimed row must wait for claim_expires_at,
+    // not spin at 1s.
+    local
+        .batch_execute(
+            "INSERT INTO agent_session_requests(
+                id,source_kind,source_id,stream_id,task_id,agent_id,prompt_mode,
+                source_correlation_json,idempotency_key,status,claimed_by,claimed_at,
+                claim_token,claim_expires_at,created_at,updated_at
+             ) VALUES (
+                'claimed-1','task','task-1','task:stream-busy','task-1','bot','task',
+                '{\"taskId\":\"task-1\"}','k-claimed','claimed','other',now()::text,
+                'tok-1',(now()+interval '15 seconds')::text,now()::text,now()::text
+             );
+             INSERT INTO agent_session_requests(
+                id,source_kind,source_id,stream_id,task_id,agent_id,prompt_mode,
+                source_correlation_json,idempotency_key,status,created_at,updated_at
+             ) VALUES (
+                'pending-1','task','task-1','task:stream-busy','task-1','bot','task',
+                '{\"taskId\":\"task-1\"}','k-pending','pending',now()::text,now()::text
+             );",
+        )
+        .unwrap();
+    let wait_claimed = worker.idle_seconds().unwrap();
+    assert!(
+        (10..=15).contains(&wait_claimed),
+        "pending row behind unexpired claim caused busy timer: {wait_claimed}s"
+    );
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn key_movement_drops_presence_even_when_discover_fails_and_reclaims_cleanly() {
+    let h = Harness::new("key_move_live");
+    h.seed_basic_workspace();
+    // Add a second human so we can query presence even while person's key is temporarily broken.
+    h.ws()
+        .execute(
+            "INSERT INTO users(id,name,kind,role,status,created_at,key_hash)
+             VALUES('observer','Observer','human','member','active','2025',encode(sha256('obs-key'),'hex'))",
+            &[],
+        )
+        .unwrap();
+    let mut worker = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    let http = crate::ownership::client();
+    let online = |id: &str| {
+        crate::ownership::post(
+            &http,
+            h.addr,
+            "obs-key",
+            "actions/search_users",
+            json!({"ids":[id]}),
+        )
+        .unwrap()[0]["runnerConnected"]
+            == true
+    };
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || online("bot") && online("bot2"));
+
+    // Rotate bot's key AND temporarily invalidate person's key so owner.check() marks bot moved_away=1
+    // and owner.discover() fails with Unavailable. bot's live socket must still be dropped immediately!
+    h.ws()
+        .batch_execute(
+            "UPDATE users SET key_hash=encode(sha256('bot-moved'),'hex') WHERE id='bot';
+             UPDATE users SET key_hash=encode(sha256('person-broken'),'hex') WHERE id='person';",
+        )
+        .unwrap();
+    assert!(matches!(worker.tick(), Err(Error::Unavailable)));
+    wait_until(Duration::from_secs(2), || !online("bot"));
+    assert!(online("bot2"), "unrelated held agent should remain online");
+
+    // Restore person's key, reclaim bot with a new key, and verify bot comes back online.
+    h.ws()
+        .execute(
+            "UPDATE users SET key_hash=encode(sha256('person-key'),'hex') WHERE id='person'",
+            &[],
+        )
+        .unwrap();
+    let rotated = crate::ownership::post(
+        &http,
+        h.addr,
+        "person-key",
+        "actions/edit_user",
+        json!({"id":"bot","key":"new"}),
+    )
+    .unwrap();
+    let new_key = rotated["key"].as_str().unwrap();
+    let mut local = h.local();
+    persist_agent_runner_key(&mut local, "bot", new_key, "2026-01-01T00:05:00.000Z").unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || online("bot"));
+
+    worker.shutdown().unwrap();
+    wait_until(Duration::from_secs(3), || !online("bot") && !online("bot2"));
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn shutdown_releases_presence_before_draining_turns() {
+    let h = Harness::new("shutdown_presence");
+    h.seed_basic_workspace();
+    let entered = Arc::new(AtomicBool::new(false));
+    let presence_during_drain = Arc::new(AtomicBool::new(true));
+
+    let entered_r = entered.clone();
+    let presence_r = presence_during_drain.clone();
+    let addr = h.addr;
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let entered = entered_r.clone();
+            let presence = presence_r.clone();
+            async move {
+                entered.store(true, Ordering::SeqCst);
+                req.cancel.cancelled().await;
+                // Give server a moment to process the closed TCP socket, then check presence
+                // BEFORE this turn finishes draining.
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let still_online = tokio::task::spawn_blocking(move || {
+                    let http = crate::ownership::client();
+                    crate::ownership::post(
+                        &http,
+                        addr,
+                        "person-key",
+                        "actions/search_users",
+                        json!({"ids":["bot"]}),
+                    )
+                    .unwrap()[0]["runnerConnected"]
+                        == true
+                })
+                .await
+                .unwrap();
+                presence.store(still_online, Ordering::SeqCst);
+                Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+            }
+        },
+    )
+    .unwrap();
+
+    let http = crate::ownership::client();
+    let online = || {
+        crate::ownership::post(
+            &http,
+            h.addr,
+            "person-key",
+            "actions/search_users",
+            json!({"ids":["bot"]}),
+        )
+        .unwrap()[0]["runnerConnected"]
+            == true
+    };
+    let mut db = h.local();
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:sd-presence",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "sd-presence",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) && online()
+    });
+
+    worker.shutdown().unwrap();
+    assert!(
+        !presence_during_drain.load(Ordering::SeqCst),
+        "live presence socket stayed open while shutdown drained turns"
+    );
+}
+
+#[test]
+fn live_socket_bounded_backoff_hung_subscribe_and_ping_timeout() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // 1. Bounded exponential backoff when server returns 503: delays double and cap at max_delay.
+    let timestamps = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let ts_srv = timestamps.clone();
+    let addr_503 = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                ts_srv.lock().unwrap().push(Instant::now());
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    });
+    let mut live_backoff = super::live::Live::with_timings(super::live::Timings {
+        connect: Duration::from_millis(200),
+        initial_delay: Duration::from_millis(40),
+        max_delay: Duration::from_millis(120),
+        ping: Duration::from_secs(30),
+    });
+    live_backoff.sync(&rt, addr_503, "person-key", &[]);
+    wait_until(Duration::from_secs(2), || {
+        timestamps.lock().unwrap().len() >= 5
+    });
+    live_backoff.stop(&rt);
+    let hits = timestamps.lock().unwrap().clone();
+    let gaps: Vec<u128> = hits
+        .windows(2)
+        .map(|w| w[1].duration_since(w[0]).as_millis())
+        .collect();
+    assert!(gaps[0] >= 30, "first backoff too short: {gaps:?}");
+    assert!(gaps[1] >= 65, "second backoff did not double: {gaps:?}");
+    assert!(
+        gaps[2] >= 100 && gaps[3] >= 100 && gaps[3] < 220,
+        "backoff did not cap around max_delay (120ms): {gaps:?}"
+    );
+
+    // 2. Hung subscribe (never replies subscribed) times out and reconnects;
+    //    on attempt 2 it replies subscribed, then stops reading -> ping timeout triggers attempt 3!
+    let ws_count = Arc::new(AtomicUsize::new(0));
+    let ws_count_srv = ws_count.clone();
+    let addr_ws = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let ws_count = ws_count_srv.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 512];
+                    let Ok(n) = stream.peek(&mut peek).await else {
+                        return;
+                    };
+                    if peek[..n].starts_with(b"POST ") {
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf).await;
+                        let body = r#"{"token":"ok_tok"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    let Ok(mut ws) = accept_async(stream).await else {
+                        return;
+                    };
+                    let attempt = ws_count.fetch_add(1, Ordering::SeqCst);
+                    if let Some(Ok(Message::Text(_))) = ws.next().await {
+                        if attempt == 0 {
+                            // Hung subscribe: hold open without sending subscribed.
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        } else if attempt == 1 {
+                            // Subscribe succeeds, then stop polling so incoming Pings get no Pong!
+                            let _ = ws
+                                .send(Message::text(
+                                    json!({"type":"subscribed","topic":"users"}).to_string(),
+                                ))
+                                .await;
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        } else {
+                            let _ = ws
+                                .send(Message::text(
+                                    json!({"type":"subscribed","topic":"users"}).to_string(),
+                                ))
+                                .await;
+                            while ws.next().await.is_some() {}
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    });
+    let mut live_ws = super::live::Live::with_timings(super::live::Timings {
+        connect: Duration::from_millis(120),
+        initial_delay: Duration::from_millis(30),
+        max_delay: Duration::from_millis(120),
+        ping: Duration::from_millis(60),
+    });
+    live_ws.sync(&rt, addr_ws, "person-key", &[]);
+    wait_until(Duration::from_secs(3), || {
+        ws_count.load(Ordering::SeqCst) >= 3
+    });
+    live_ws.stop(&rt);
+}

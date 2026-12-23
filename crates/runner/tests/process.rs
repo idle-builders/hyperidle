@@ -106,3 +106,146 @@ let addr=listener.local_addr().unwrap();tokio::spawn(async move{axum::serve(list
         assert!(process.wait().unwrap().success());
     }
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn live_presence_wake_and_clean_stop() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let remote = temp.prepare(&url, "proc_live_ws", Store::LocalWorkspace, "db");
+    let local = temp.prepare(&url, "proc_live_local", Store::Runner, "runner-db");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let addr = rt.block_on(async {
+        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        tokio::spawn(driver);
+        db.batch_execute(
+            r#"INSERT INTO users(id,name,role,kind,status,created_at,key_hash,owner_user_id,run) VALUES
+               ('me','Me','founder','human','active','2025',encode(sha256('never-print-this'),'hex'),NULL,false),
+               ('bot','Bot','agent','ai','active','2025',encode(sha256('bot-secret'),'hex'),NULL,false),
+               ('owned-run','OwnedRun','agent','ai','active','2025',NULL,'me',true);
+               INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025');
+               INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
+               ('me','t',true),('bot','t',false);"#,
+        )
+        .await
+        .unwrap();
+        let app = hyperidle_server::router(
+            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            "deployment",
+            "1",
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    });
+    let mut local_db = Client::connect(&local, NoTls).unwrap();
+    hyperidle_storage::keys::persist_agent_runner_key(
+        &mut local_db,
+        "bot",
+        "bot-secret",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    let mut ws_db = Client::connect(&remote, NoTls).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (parent, child) = UnixStream::pair().unwrap();
+    let fd = child.as_raw_fd();
+    let mut cmd = runner();
+    cmd.env("HYPERIDLE_PARENT_FD", "3")
+        .env("DATABASE_URL", &local)
+        .env("HYPERIDLE_SERVER_URL", format!("http://{addr}"))
+        .env("HYPERIDLE_SPACES_DIR", dir.path())
+        .stdout(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut process = cmd.spawn().unwrap();
+    drop(child);
+    let mut reply = String::new();
+    BufReader::new(process.stdout.take().unwrap())
+        .read_line(&mut reply)
+        .unwrap();
+    assert_eq!(reply, "ready\n");
+
+    let post = |path: &str, body: serde_json::Value| -> serde_json::Value {
+        let mut resp = ureq::post(format!("http://{addr}/api/{path}"))
+            .header("X-API-Key", "never-print-this")
+            .header("Content-Type", "application/json")
+            .send(body.to_string().as_str())
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        serde_json::from_slice::<serde_json::Value>(&resp.body_mut().read_to_vec().unwrap())
+            .unwrap()["data"]
+            .clone()
+    };
+    let online = |id: &str| {
+        post("actions/search_users", serde_json::json!({"ids":[id]}))[0]["runnerConnected"] == true
+    };
+    let wait_until = |timeout: Duration, mut pred: Box<dyn FnMut() -> bool>| {
+        let start = Instant::now();
+        while !pred() {
+            assert!(start.elapsed() < timeout, "timed out waiting for condition");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // Both direct agent presence (bot) and person runner=1 presence (owned-run) come online.
+    wait_until(
+        Duration::from_secs(3),
+        Box::new(|| online("bot") && online("owned-run")),
+    );
+
+    // Live inbox wake in the real binary must process stop_session well under the 30s fallback timer.
+    ws_db
+        .execute(
+            "INSERT INTO agent_sessions(id,agent_id,state,started_at) VALUES('proc-sess','bot','running','2025')",
+            &[],
+        )
+        .unwrap();
+    post(
+        "actions/stop_session",
+        serde_json::json!({"id":"proc-sess"}),
+    );
+    let wake_start = Instant::now();
+    wait_until(
+        Duration::from_secs(3),
+        Box::new(|| {
+            ws_db
+                .query_one(
+                    "SELECT read_at IS NOT NULL FROM inbox WHERE object_id='proc-sess'",
+                    &[],
+                )
+                .unwrap()
+                .get::<_, bool>(0)
+        }),
+    );
+    assert!(wake_start.elapsed() < Duration::from_secs(3));
+
+    // Parent EOF cleanly stops the binary and releases both presence sockets.
+    drop(parent);
+    let stop_start = Instant::now();
+    while process.try_wait().unwrap().is_none() {
+        if stop_start.elapsed() > Duration::from_secs(5) {
+            process.kill().unwrap();
+            process.wait().unwrap();
+            panic!("did not stop");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(process.wait().unwrap().success());
+    wait_until(
+        Duration::from_secs(3),
+        Box::new(|| !online("bot") && !online("owned-run")),
+    );
+}

@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 sha2 = "0.10"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.29"
 sha1 = "0.10"
 hyperidle-storage = { path = "../storage" }
 postgres = "0.19"
