@@ -390,6 +390,12 @@ fn prompt_contains_task_context() {
                 .unwrap();
                 prompts.lock().unwrap().push(req.prompt);
                 Ok(Turn {
+                    usage: Some(json!({
+                        "input": 120,
+                        "output": 45,
+                        "cachedInput": 30,
+                        "cacheCreationInput": 15
+                    })),
                     id: "prog-sess-1".into(),
                     text: "Completed export".into(),
                 })
@@ -445,6 +451,18 @@ fn prompt_contains_task_context() {
         "Always format money in integer cents."
     );
     assert!(!full_prompt.contains("Always format money in integer cents."));
+    let tokens_actual: String = h
+        .ws()
+        .query_one(
+            "SELECT tokens_actual_json FROM tasks WHERE id='task-1'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&tokens_actual).unwrap(),
+        json!({"input": 120, "output": 45, "cachedInput": 30, "cacheCreationInput": 15})
+    );
     for expected in [
         "task-1",
         "Ship billing export",
@@ -524,6 +542,7 @@ fn genuine_errors_do_not_strand_turns() {
                     )),
                     "panic" => panic!("unexpected task panic"),
                     "ok" => Ok(Turn {
+                        usage: None,
                         id: "prog-ok".into(),
                         text: "Recovered fine".into(),
                     }),
@@ -846,6 +865,7 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     return Ok(Turn {
+                        usage: Some(json!({"input": 50, "output": 10, "cachedInput": 20})),
                         id: "handoff-prog-id".into(),
                         text: "Handoff summary notes".into(),
                     });
@@ -958,6 +978,18 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
     assert_eq!(
         handoff_sess.get::<_, Option<String>>(3).as_deref(),
         Some("Handoff summary notes")
+    );
+    let handoff_tokens: String = h
+        .ws()
+        .query_one(
+            "SELECT tokens_actual_json FROM tasks WHERE id='task-1'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&handoff_tokens).unwrap(),
+        json!({"input": 50, "output": 10, "cachedInput": 20})
     );
 
     // 3. Shutdown cancels and drains two active turns with RUNTIME_LOST without cancelling unrelated pending work.
@@ -1272,6 +1304,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         Box::new(|space| {
             std::fs::write(space.join("work/task-notes.md"), "Task notes only.").unwrap();
             Ok(Turn {
+                usage: None,
                 id: "p-1".into(),
                 text: "Turn summary 1".into(),
             })
@@ -1285,6 +1318,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         "h-seeded-unchanged",
         Box::new(|_space| {
             Ok(Turn {
+                usage: None,
                 id: "p-2".into(),
                 text: "New turn summary wins.".into(),
             })
@@ -1299,6 +1333,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         Box::new(|space| {
             std::fs::write(space.join("work/session-notes.md"), "Task notes only.").unwrap();
             Ok(Turn {
+                usage: None,
                 id: "p-3".into(),
                 text: "Verbose chat reply".into(),
             })
@@ -1314,6 +1349,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
             std::fs::write(space.join("work/task-notes.md"), "Updated task notes.").unwrap();
             std::fs::write(space.join("work/session-notes.md"), "Session wins.\n").unwrap();
             Ok(Turn {
+                usage: None,
                 id: "p-4".into(),
                 text: "Chat reply 4".into(),
             })
@@ -1329,6 +1365,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
             std::fs::write(space.join("work/task-notes.md"), "Fresh task notes.").unwrap();
             std::fs::write(space.join("work/session-notes.md"), " \n\u{feff}").unwrap();
             Ok(Turn {
+                usage: None,
                 id: "p-5".into(),
                 text: "Summary after blank session notes.".into(),
             })
@@ -1348,6 +1385,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         "h-blank-session-and-bom-turn",
         Box::new(|_space| {
             Ok(Turn {
+                usage: None,
                 id: "p-6".into(),
                 text: " \u{feff}\n".into(),
             })
@@ -1363,6 +1401,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         Box::new(|space| {
             std::fs::remove_file(space.join("work/session-notes.md")).unwrap();
             Ok(Turn {
+                usage: None,
                 id: "p-7".into(),
                 text: "New summary after deleting blank session-notes.".into(),
             })
@@ -1383,6 +1422,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         Box::new(|space| {
             std::fs::write(space.join("work/task-notes.md"), "Revised task notes.").unwrap();
             Ok(Turn {
+                usage: None,
                 id: "p-8".into(),
                 text: "Ignored chat reply".into(),
             })
@@ -1397,6 +1437,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         Box::new(|space| {
             std::fs::write(space.join("work/session-notes.md"), "\u{85}").unwrap();
             Ok(Turn {
+                usage: None,
                 id: "p-9".into(),
                 text: "Ignored reply".into(),
             })
@@ -1457,6 +1498,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
     steps.lock().unwrap().push_back(Box::new(|_req| {
         Box::pin(async move {
             Ok(Turn {
+                usage: None,
                 id: "retry-a-2".into(),
                 text: "Completed on attempt 2.".into(),
             })
@@ -1567,6 +1609,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
         Box::pin(async move {
             std::fs::write(req.space.join("work/session-notes.md"), "Retry B final.").unwrap();
             Ok(Turn {
+                usage: None,
                 id: "retry-b-2".into(),
                 text: "Ignored reply".into(),
             })
@@ -1733,6 +1776,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Ok(Turn {
+                usage: None,
                 id: "raced-stop-prog".into(),
                 text: "Raced summary".into(),
             })
@@ -1741,6 +1785,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
     steps.lock().unwrap().push_back(Box::new(|_req| {
         Box::pin(async move {
             Ok(Turn {
+                usage: None,
                 id: "after-stop-prog".into(),
                 text: "Clean summary after stop.".into(),
             })
@@ -1879,6 +1924,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Ok(Turn {
+                usage: None,
                 id: "handoff-prog-2".into(),
                 text: "Handoff chat text".into(),
             })
@@ -1941,4 +1987,31 @@ fn handover_notes_across_retries_stop_and_handoff() {
     );
 
     worker.shutdown().unwrap();
+}
+#[test]
+fn worker_usage_tokens_filters_invalid_and_serializes_counts() {
+    assert_eq!(super::usage_tokens(None), None);
+    for bad in [
+        json!(null),
+        json!({}),
+        json!("bad"),
+        json!([1, 2]),
+        json!({"input": 0, "output": 0}),
+        json!({"input": "10", "output": 2}),
+        json!({"input": -1, "output": 2}),
+        json!({"input": true, "output": 2}),
+    ] {
+        assert_eq!(
+            super::usage_tokens(Some(&bad)),
+            None,
+            "malformed or empty usage {bad} must not be serialized into session report tokensJson"
+        );
+    }
+
+    let valid = json!({"input": 10, "output": 2, "cachedInput": 4, "cacheCreationInput": 1});
+    let encoded = super::usage_tokens(Some(&valid)).expect("valid usage must serialize");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
+        valid
+    );
 }

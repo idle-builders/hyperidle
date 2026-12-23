@@ -94,6 +94,112 @@ pub struct Run<'a> {
 pub struct Turn {
     pub id: String,
     pub text: String,
+    pub usage: Option<Value>,
+}
+
+fn usage(value: &Value, codex: bool) -> Option<Value> {
+    let count = |snake: &str, camel: &str| {
+        value[if codex { camel } else { snake }]
+            .as_u64()
+            .unwrap_or_default()
+    };
+    let input = count("input_tokens", "inputTokens");
+    let output = count("output_tokens", "outputTokens");
+    if input == 0 && output == 0 {
+        return None;
+    }
+    let mut data = json!({"input":input,"output":output});
+    for (key, n) in [
+        (
+            "cachedInput",
+            count("cache_read_input_tokens", "cachedInputTokens"),
+        ),
+        (
+            "cacheCreationInput",
+            count("cache_creation_input_tokens", "cacheWriteInputTokens"),
+        ),
+    ] {
+        if n > 0 {
+            data[key] = json!(n);
+        }
+    }
+    Some(data)
+}
+fn codex_counts(value: &Value) -> [u64; 4] {
+    [
+        value["inputTokens"].as_u64().unwrap_or_default(),
+        value["outputTokens"].as_u64().unwrap_or_default(),
+        value["cachedInputTokens"].as_u64().unwrap_or_default(),
+        value["cacheWriteInputTokens"].as_u64().unwrap_or_default(),
+    ]
+}
+
+#[derive(Default)]
+struct CodexUsage {
+    tokens: Option<Value>,
+    previous_total_tokens: Option<u64>,
+    previous_total_counts: Option<[u64; 4]>,
+}
+
+impl CodexUsage {
+    fn update_total_counts(&mut self, cur: [u64; 4]) {
+        self.previous_total_counts = Some(match self.previous_total_counts {
+            Some(prev) => [
+                prev[0].max(cur[0]),
+                prev[1].max(cur[1]),
+                prev[2].max(cur[2]),
+                prev[3].max(cur[3]),
+            ],
+            None => cur,
+        });
+    }
+
+    fn seed_baseline(&mut self, token_usage: &Value) {
+        let total = &token_usage["total"];
+        if let Some(t) = total["totalTokens"].as_u64().filter(|&n| n > 0) {
+            self.previous_total_tokens = Some(self.previous_total_tokens.map_or(t, |p| p.max(t)));
+        }
+        let tc = codex_counts(total);
+        if tc[0] > 0 || tc[1] > 0 {
+            self.update_total_counts(tc);
+        }
+    }
+
+    fn record(&mut self, token_usage: &Value) {
+        let total = &token_usage["total"];
+        let total_tokens = total["totalTokens"].as_u64();
+        let tc = codex_counts(total);
+        let total_counts = (tc[0] > 0 || tc[1] > 0).then_some(tc);
+        if let Some(t) = total_tokens {
+            if self.previous_total_tokens.is_some_and(|prev| t <= prev) {
+                return;
+            }
+        } else if let Some(cur) = total_counts
+            && self
+                .previous_total_counts
+                .is_some_and(|prev| cur.iter().zip(prev).all(|(c, p)| *c <= p))
+        {
+            return;
+        }
+        let Some(counts) = usage(&token_usage["last"], true) else {
+            return;
+        };
+        if let Some(t) = total_tokens {
+            self.previous_total_tokens = Some(self.previous_total_tokens.map_or(t, |p| p.max(t)));
+        }
+        if let Some(cur) = total_counts {
+            self.update_total_counts(cur);
+        }
+        let sum = self.tokens.get_or_insert_with(|| json!({}));
+        for (key, n) in counts.as_object().unwrap() {
+            sum[key] = json!(
+                sum[key]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .saturating_add(n.as_u64().unwrap_or(0))
+            );
+        }
+    }
 }
 
 struct Group(Child);
@@ -439,6 +545,7 @@ impl Stream {
                 return Ok(Turn {
                     id: valid_id(field(&v["session_id"])?)?.into(),
                     text: field(&v["result"])?.into(),
+                    usage: usage(&v["usage"], false),
                 });
             }
         }
@@ -499,6 +606,16 @@ impl Stream {
                 "Codex resumed a different thread",
             ));
         }
+        let mut codex_usage = CodexUsage::default();
+        if resume.is_some() {
+            for pending in &self.pending {
+                if pending["method"] == "thread/tokenUsage/updated"
+                    && pending["params"]["threadId"] == id
+                {
+                    codex_usage.seed_baseline(&pending["params"]["tokenUsage"]);
+                }
+            }
+        }
         self.pending.clear();
         let started = self
             .request(
@@ -532,6 +649,9 @@ impl Stream {
                 continue;
             }
             match v["method"].as_str() {
+                Some("thread/tokenUsage/updated") if p["turnId"] == turn => {
+                    codex_usage.record(&p["tokenUsage"]);
+                }
                 Some("item/agentMessage/delta") if p["turnId"] == turn => {
                     if let Some(delta) = p["delta"].as_str() {
                         delta_text.push_str(delta);
@@ -568,6 +688,7 @@ impl Stream {
                     return Ok(Turn {
                         id,
                         text: completed_text.unwrap_or(delta_text),
+                        usage: codex_usage.tokens,
                     });
                 }
                 _ => {}

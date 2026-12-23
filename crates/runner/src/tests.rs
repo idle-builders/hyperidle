@@ -672,6 +672,9 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*) printf '{"id":2,"result":{"thread":{"id":"thr_1"}}}\n' ;;
     *'"method":"turn/start"'*)
       printf '{"id":3,"result":{"turn":{"id":"turn_1"}}}\n'
+      for n in 12 12 24; do
+        printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2},"total":{"totalTokens":%s}}}}\n' "$n"
+      done
       printf '{"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_1","delta":"HEL"}}\n'
       printf '{"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_1","delta":"LO"}}\n'
       printf '{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","status":"completed"}}}\n'
@@ -685,6 +688,7 @@ done
         .await
         .unwrap();
     assert_eq!(turn.text, "HELLO");
+    assert_eq!(turn.usage, Some(json!({"input":20,"output":4})));
 
     bridge.stop().await;
 }
@@ -1070,6 +1074,244 @@ async fn rejects_non_object_json_output_and_tolerates_fast_exit_shutdown() {
     assert!(
         err.to_string().contains("Fast failure") || err.kind() == io::ErrorKind::BrokenPipe,
         "unexpected error: {err}"
+    );
+
+    bridge.stop().await;
+}
+
+#[test]
+fn normalizes_program_usage() {
+    assert_eq!(usage(&json!({}), false), None);
+    assert_eq!(usage(&json!(null), false), None);
+    assert_eq!(usage(&json!("bad"), true), None);
+    assert_eq!(
+        usage(
+            &json!({"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":99}),
+            false
+        ),
+        None
+    );
+    assert_eq!(
+        usage(
+            &json!({"input_tokens":-5,"output_tokens":"4","cache_read_input_tokens":true}),
+            false
+        ),
+        None
+    );
+    assert_eq!(
+        usage(
+            &json!({"input_tokens":0,"output_tokens":4,"cache_read_input_tokens":12,"cache_creation_input_tokens":0}),
+            false
+        ),
+        Some(json!({"input":0,"output":4,"cachedInput":12}))
+    );
+    assert_eq!(
+        usage(
+            &json!({"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":6}),
+            false
+        ),
+        Some(json!({"input":3,"output":4,"cachedInput":2,"cacheCreationInput":6}))
+    );
+    assert_eq!(
+        usage(
+            &json!({"inputTokens":10,"outputTokens":1,"cachedInputTokens":8,"cacheWriteInputTokens":5,"reasoningOutputTokens":7}),
+            true
+        ),
+        Some(json!({"input":10,"output":1,"cachedInput":8,"cacheCreationInput":5}))
+    );
+}
+
+#[tokio::test]
+async fn claude_usage_fresh_resumed_and_malformed() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = Bridge::start(Counter {
+        calls: Arc::new(AtomicUsize::new(0)),
+    })
+    .await
+    .unwrap();
+    let run = Run {
+        program: Program::Claude,
+        space: dir.path(),
+        bridge: &bridge,
+    };
+
+    // Fresh vs resumed: counts come only from the result line (never assistant usage),
+    // and resumed turns report only their own turn counts.
+    let claude_usage = write_script(
+        dir.path(),
+        "fake-claude-usage",
+        r#"
+read _line
+resumed=0
+for arg in "$@"; do
+  if [ "$arg" = "--resume" ]; then resumed=1; fi
+done
+printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"draft"}],"usage":{"input_tokens":999,"output_tokens":999}}}\n'
+if [ "$resumed" -eq 0 ]; then
+  printf '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-u1","result":"fresh","usage":{"input_tokens":11,"output_tokens":7,"cache_read_input_tokens":120,"cache_creation_input_tokens":30}}\n'
+else
+  printf '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-u1","result":"resumed","usage":{"input_tokens":0,"output_tokens":9,"cache_read_input_tokens":500,"cache_creation_input_tokens":0}}\n'
+fi
+"#,
+    );
+    let fresh = run
+        .turn_with_binary(&claude_usage, "one", None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh.usage,
+        Some(json!({"input":11,"output":7,"cachedInput":120,"cacheCreationInput":30}))
+    );
+    let resumed = run
+        .turn_with_binary(
+            &claude_usage,
+            "two",
+            Some(&fresh.id),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed.usage,
+        Some(json!({"input":0,"output":9,"cachedInput":500}))
+    );
+
+    // Malformed usage payloads must not fail the turn.
+    let malformed = write_script(
+        dir.path(),
+        "fake-claude-malformed-usage",
+        r#"read _line; printf '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-u2","result":"ok","usage":{"input_tokens":-1,"output_tokens":"bad","cache_read_input_tokens":50}}\n'"#,
+    );
+    let bad = run
+        .turn_with_binary(&malformed, "bad", None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(bad.usage, None);
+
+    bridge.stop().await;
+}
+
+#[tokio::test]
+async fn codex_usage_handles_resumed_baseline_repeated_and_malformed_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = Bridge::start(Counter {
+        calls: Arc::new(AtomicUsize::new(0)),
+    })
+    .await
+    .unwrap();
+    let run = Run {
+        program: Program::Codex,
+        space: dir.path(),
+        bridge: &bridge,
+    };
+
+    // 1. Interleaved malformed total + stale lower totalTokens + malformed last must not double-count or suppress valid steps.
+    let interleaved = write_script(
+        dir.path(),
+        "codex-interleaved",
+        r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":1,"result":{}}\n' ;;
+    *'"method":"thread/start"'*) printf '{"id":2,"result":{"thread":{"id":"thr_i"}}}\n' ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":3,"result":{"turn":{"id":"turn_i"}}}\n'
+      # Wrong thread and wrong turn must be ignored completely.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_other","turnId":"turn_i","tokenUsage":{"last":{"inputTokens":99,"outputTokens":99},"total":{"totalTokens":999}}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_i","turnId":"turn_other","tokenUsage":{"last":{"inputTokens":88,"outputTokens":88},"total":{"totalTokens":888}}}}\n'
+      # Malformed last at totalTokens=12 must NOT poison dedup for the real step at totalTokens=12.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_i","turnId":"turn_i","tokenUsage":{"last":"bad","total":{"totalTokens":12}}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_i","turnId":"turn_i","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2,"cachedInputTokens":4,"cacheWriteInputTokens":1},"total":{"totalTokens":12,"inputTokens":10,"outputTokens":2}}}}\n'
+      # Interleaved event with malformed total must NOT wipe previous_total=12.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_i","turnId":"turn_i","tokenUsage":{"last":{"inputTokens":5,"outputTokens":1,"cachedInputTokens":2},"total":"bad"}}}\n'
+      # Repeated snapshot of totalTokens=12 after malformed total must still be skipped.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_i","turnId":"turn_i","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2,"cachedInputTokens":4,"cacheWriteInputTokens":1},"total":{"totalTokens":12,"inputTokens":10,"outputTokens":2}}}}\n'
+      # Next real step advances totalTokens to 25, followed by stale/regressed totalTokens=12.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_i","turnId":"turn_i","tokenUsage":{"last":{"inputTokens":8,"outputTokens":3},"total":{"totalTokens":25,"inputTokens":23,"outputTokens":6}}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_i","turnId":"turn_i","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2},"total":{"totalTokens":12,"inputTokens":10,"outputTokens":2}}}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"thr_i","turnId":"turn_i","item":{"type":"agentMessage","text":"OK"}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"thr_i","turn":{"id":"turn_i","status":"completed"}}}\n'
+      ;;
+  esac
+done
+"#,
+    );
+    let turn = run
+        .turn_with_binary(&interleaved, "hi", None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        turn.usage,
+        Some(json!({"input":23,"output":6,"cachedInput":6,"cacheCreationInput":1}))
+    );
+
+    // 2. Repeated snapshot when total lacks totalTokens (only inputTokens/outputTokens present) must still deduplicate.
+    let no_total_tokens = write_script(
+        dir.path(),
+        "codex-no-total-tokens",
+        r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":1,"result":{}}\n' ;;
+    *'"method":"thread/start"'*) printf '{"id":2,"result":{"thread":{"id":"thr_nt"}}}\n' ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":3,"result":{"turn":{"id":"turn_nt"}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_nt","turnId":"turn_nt","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2},"total":{"inputTokens":10,"outputTokens":2}}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_nt","turnId":"turn_nt","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2},"total":{"inputTokens":10,"outputTokens":2}}}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"thr_nt","turnId":"turn_nt","item":{"type":"agentMessage","text":"OK"}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"thr_nt","turn":{"id":"turn_nt","status":"completed"}}}\n'
+      ;;
+  esac
+done
+"#,
+    );
+    let turn = run
+        .turn_with_binary(&no_total_tokens, "hi", None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(turn.usage, Some(json!({"input":10,"output":2})));
+
+    // 3. Resumed turn: thread/resume replays prior turn total (120); if turn_2 re-emits that stale
+    // snapshot before the new step, only turn_2's own step is counted.
+    let resumed_codex = write_script(
+        dir.path(),
+        "codex-resumed-usage",
+        r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":1,"result":{}}\n' ;;
+    *'"method":"thread/resume"'*)
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_r","turnId":"turn_1","tokenUsage":{"last":{"inputTokens":100,"outputTokens":20},"total":{"totalTokens":120,"inputTokens":100,"outputTokens":20}}}}\n'
+      printf '{"id":2,"result":{"thread":{"id":"thr_r"}}}\n'
+      ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":3,"result":{"turn":{"id":"turn_2"}}}\n'
+      # Replayed pre-turn baseline with the new turnId must be skipped.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_r","turnId":"turn_2","tokenUsage":{"last":{"inputTokens":100,"outputTokens":20},"total":{"totalTokens":120,"inputTokens":100,"outputTokens":20}}}}\n'
+      # Malformed events must be ignored safely.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_r","turnId":"turn_2","tokenUsage":null}}\n'
+      # Genuine resumed-turn step.
+      printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_r","turnId":"turn_2","tokenUsage":{"last":{"inputTokens":30,"outputTokens":5,"cachedInputTokens":12},"total":{"totalTokens":155,"inputTokens":130,"outputTokens":25}}}}\n'
+      printf '{"method":"item/completed","params":{"threadId":"thr_r","turnId":"turn_2","item":{"type":"agentMessage","text":"RESUMED_OK"}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"thr_r","turn":{"id":"turn_2","status":"completed"}}}\n'
+      ;;
+  esac
+done
+"#,
+    );
+    let turn = run
+        .turn_with_binary(
+            &resumed_codex,
+            "next",
+            Some("thr_r"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(turn.text, "RESUMED_OK");
+    assert_eq!(
+        turn.usage,
+        Some(json!({"input":30,"output":5,"cachedInput":12}))
     );
 
     bridge.stop().await;

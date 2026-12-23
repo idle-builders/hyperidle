@@ -45,6 +45,7 @@ fn assigned_work() {
     let spaces = tempfile::tempdir().unwrap();
     let mut worker = Worker::open(&local, addr, "person-key", spaces.path()).unwrap();
     assert!(Worker::open(&local, addr, "person-key", spaces.path()).is_err());
+    let mut previous = (0i64, 0i64);
     for (n, program) in [(1, "claude-code"), (2, "codex")] {
         db.execute("INSERT INTO agent_run_config(agent_user_id,harness_type) VALUES('bot',$1) ON CONFLICT(agent_user_id) DO UPDATE SET harness_type=excluded.harness_type",&[&program]).unwrap();
         if n == 2 {
@@ -56,6 +57,13 @@ fn assigned_work() {
             if ws.query_one("SELECT count(*) FROM agent_sessions WHERE state='ended' AND outcome='completed'",&[]).unwrap().get::<_,i64>(0)==n{break}
             std::thread::sleep(Duration::from_millis(350));
         }
+        let totals=ws.query_one("SELECT (tokens_actual_json::jsonb->>'input')::bigint,(tokens_actual_json::jsonb->>'output')::bigint FROM tasks WHERE id='a'",&[]).unwrap();
+        let current = (totals.get::<_, i64>(0), totals.get::<_, i64>(1));
+        assert!(
+            current.0 > previous.0 && current.1 > previous.1,
+            "{program} usage missing"
+        );
+        previous = current;
         let notes = ws
             .query_one("SELECT notes FROM tasks WHERE id='a'", &[])
             .unwrap()

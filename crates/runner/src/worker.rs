@@ -68,6 +68,16 @@ fn map_owner_error(err: ownership::Error) -> Error {
     }
 }
 
+fn usage_tokens(usage: Option<&serde_json::Value>) -> Option<String> {
+    let map = usage?.as_object()?;
+    if !map.values().all(|v| v.as_u64().is_some())
+        || !map.values().any(|v| v.as_u64().is_some_and(|n| n > 0))
+    {
+        return None;
+    }
+    Some(serde_json::Value::Object(map.clone()).to_string())
+}
+
 fn is_blank(text: &str) -> bool {
     text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
         .is_empty()
@@ -430,14 +440,15 @@ impl Worker {
                 }
             };
             let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
-            let (message, after, chosen_notes);
+            let (message, after, tokens, chosen_notes);
             let outcome = match &result {
                 Ok(turn) if !shutdown && !ownership_lost && !turn.id.is_empty() => {
+                    tokens = usage_tokens(turn.usage.as_ref());
                     chosen_notes = choose_handover(&a.prior_notes, &a.space, &turn.text);
                     ResultOfTurn::Completed {
                         program_id: &turn.id,
                         notes: chosen_notes.as_deref(),
-                        tokens: None,
+                        tokens: tokens.as_deref(),
                     }
                 }
                 _ if a.cancel.is_cancelled() || shutdown || ownership_lost => ResultOfTurn::Stopped,
