@@ -47,6 +47,7 @@ impl Format {
 
 #[derive(Debug, PartialEq)]
 pub struct Document {
+    pub(crate) icon: Option<String>,
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) parent: Option<String>,
@@ -63,6 +64,7 @@ pub struct DocLink {
 
 #[derive(Debug, PartialEq)]
 pub struct DocumentView {
+    pub(crate) icon: Option<String>,
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) body: String,
@@ -172,6 +174,7 @@ impl DocumentView {
         let siblings = parse_doc_refs(data, "siblings", id)?;
         Ok(Self {
             id: id.to_owned(),
+            icon: optional_string(doc, "icon")?,
             title,
             body,
             format,
@@ -266,6 +269,7 @@ impl Request for Search {
                 .unwrap_or(Format::Other);
             let status = optional_string(row, "status")?;
             docs.push(Document {
+                icon: optional_string(row, "icon")?,
                 id: id.to_owned(),
                 title,
                 parent,
@@ -562,6 +566,7 @@ impl State {
                 Ok(OpenOutcome::Opened(doc)) => {
                     let p = &mut self.navigation.knowledge;
                     if p.selected.as_deref() == Some(doc.id.as_str()) {
+                        p.sync_saved_document(&doc);
                         p.sharing.opened(&doc);
                         p.opened = Some(doc);
                         p.doc_notice = None;
@@ -609,7 +614,15 @@ impl State {
     }
 }
 
+fn icon_title(icon: &Option<String>, title: &str) -> String {
+    icon.as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| title.to_owned(), |v| format!("{v} {title}"))
+}
+
 fn tree_label(doc: &Document) -> String {
+    let title = icon_title(&doc.icon, &doc.title);
     let mut tags = Vec::new();
     if doc.format == Format::Html {
         tags.push("HTML");
@@ -618,9 +631,9 @@ fn tree_label(doc: &Document) -> String {
         tags.push("Draft");
     }
     if tags.is_empty() {
-        doc.title.clone()
+        title
     } else {
-        format!("{} · {}", doc.title, tags.join(" · "))
+        format!("{} · {}", title, tags.join(" · "))
     }
 }
 
@@ -711,7 +724,7 @@ fn detail_view(panel: &Panel) -> El {
     }
     detail = detail
         .child(
-            text(doc.title.clone())
+            text(icon_title(&doc.icon, &doc.title))
                 .key("knowledge-doc-title")
                 .font(TextStyle::new(17., 650.))
                 .color(ink)
@@ -1316,8 +1329,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn document_icon_labels_keep_titles_and_draft_tags() {
+        let mut doc = Document {
+            id: "d".into(),
+            title: "Notes".into(),
+            icon: Some("🌱".into()),
+            parent: None,
+            position: 0,
+            format: Format::Markdown,
+            status: Some("proposed".into()),
+        };
+        assert_eq!(tree_label(&doc), "🌱 Notes · Draft");
+        assert_eq!(icon_title(&doc.icon, &doc.title), "🌱 Notes");
+        doc.icon = Some("   ".into());
+        assert_eq!(tree_label(&doc), "Notes · Draft");
+        assert_eq!(icon_title(&doc.icon, &doc.title), "Notes");
+        doc.icon = None;
+        assert_eq!(tree_label(&doc), "Notes · Draft");
+        assert_eq!(icon_title(&doc.icon, &doc.title), "Notes");
+    }
+
+    #[test]
     fn ordered_tree_handles_orphans_and_cycles_without_misindenting() {
         let orphan = vec![Document {
+            icon: None,
             id: "c".into(),
             title: "Orphan".into(),
             parent: Some("missing-parent".into()),
@@ -1331,6 +1366,7 @@ pub(crate) mod tests {
 
         let cyclic = vec![
             Document {
+                icon: None,
                 id: "b".into(),
                 title: "B".into(),
                 parent: Some("a".into()),
@@ -1339,6 +1375,7 @@ pub(crate) mod tests {
                 status: None,
             },
             Document {
+                icon: None,
                 id: "a".into(),
                 title: "A".into(),
                 parent: Some("b".into()),
@@ -1711,6 +1748,7 @@ impl Panel {
 
     pub(crate) fn sync_saved_document(&mut self, doc: &DocumentView) {
         if let Some(row) = self.rows.iter_mut().find(|r| r.id == doc.id) {
+            row.icon = doc.icon.clone();
             row.title = doc.title.clone();
             row.status = doc.status.clone();
             row.position = doc.position;
