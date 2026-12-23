@@ -874,8 +874,48 @@ pub(super) async fn edit_user(
             json!({"code":"system_actor","message":"HyperIdle's own voice cannot be edited."}),
         ]));
     }
+    save_user(ws, actor, input, false).await
+}
+
+pub(super) async fn claim_agent(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let id = action_input(headers, body, &actor, id_input)?;
+    save_user(ws, actor, json!({"id":id,"key":"new"}), true).await
+}
+
+async fn save_user(
+    ws: Workspace,
+    actor: String,
+    input: Value,
+    automatic: bool,
+) -> Result<Json<Value>, Failure> {
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
+    if automatic {
+        // Lock before checking for an existing key. Only an explicit move can replace one.
+        let id = input["id"].as_str().ok_or_else(unavailable)?;
+        let eligible = tx
+            .query_opt(
+                "SELECT 1 FROM users a WHERE a.id=$1 AND a.id<>'system:propagation' AND a.kind='ai'
+            AND a.role<>'system' AND a.status IN ('active','idle') AND a.key_hash IS NULL
+            AND EXISTS (SELECT 1 FROM users p WHERE p.id=$2 AND p.kind='human')
+            AND (a.owner_user_id=$2 OR (a.owner_user_id IS NULL AND EXISTS (
+                SELECT 1 FROM user_teams m JOIN user_teams r USING(team_id)
+                WHERE m.user_id=a.id AND r.user_id=$2 AND r.is_default_runner)))
+            FOR UPDATE OF a",
+                &[&id, &actor],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        if eligible.is_none() {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Ok(Json(json!({"ok":true,"data":{"key":null}})));
+        }
+    }
     let saved = match crate::user_edit::write(&tx, &actor, &input, &now()).await {
         Ok(saved) => saved,
         Err(err) => {

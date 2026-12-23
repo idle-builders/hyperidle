@@ -4,53 +4,14 @@ use postgres::{Client, NoTls};
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
-static NEXT_DB_ID: AtomicUsize = AtomicUsize::new(0);
-
-struct Databases {
-    admin: Client,
-    names: Vec<String>,
-}
-impl Drop for Databases {
-    fn drop(&mut self) {
-        for db in &self.names {
-            let _ = self
-                .admin
-                .batch_execute(&format!("DROP DATABASE {db} WITH (FORCE)"));
-        }
-    }
-}
-impl Databases {
-    fn prepare(&mut self, url: &str, name: &str, store: Store, folder: &str) -> String {
-        let seq = NEXT_DB_ID.fetch_add(1, Ordering::Relaxed);
-        let db = format!("replay_{name}_{}_{seq}", std::process::id());
-        self.admin
-            .batch_execute(&format!("CREATE DATABASE {db}"))
-            .unwrap();
-        self.names.push(db.clone());
-        let cfg = format!("{url} dbname={db}");
-        hyperidle_storage::migrate(
-            &mut Client::connect(&cfg, NoTls).unwrap(),
-            store,
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../framework")
-                .join(folder)
-                .join("drizzle"),
-        )
-        .unwrap();
-        cfg
-    }
-}
+mod support;
+use support::Databases;
 
 fn read_http_request(stream: &mut std::net::TcpStream) -> String {
     let mut buf = Vec::new();
@@ -369,7 +330,7 @@ fn key_handling_moved_away_and_mid_flush_revocation() {
 
     persist_agent_runner_key(&mut runner, "active", "active-key", now).unwrap();
     persist_agent_runner_key(&mut runner, "away-before", "away-key", now).unwrap();
-    mark_agent_runner_key_moved_away(&mut runner, "away-before", now).unwrap();
+    mark_agent_runner_key_moved_away(&mut runner, "away-before", "away-key", now).unwrap();
     persist_agent_runner_key(&mut runner, "away-mid", "mid-key", now).unwrap();
     persist_agent_runner_key(&mut runner, "blank", "   ", now).unwrap();
 
@@ -441,7 +402,7 @@ fn key_handling_moved_away_and_mid_flush_revocation() {
 
     let req = rx_seen.recv().unwrap();
     assert!(req.contains("s-active"));
-    mark_agent_runner_key_moved_away(&mut peer, "away-mid", now).unwrap();
+    mark_agent_runner_key_moved_away(&mut peer, "away-mid", "mid-key", now).unwrap();
     tx_go.send(()).unwrap();
 
     flusher.join().unwrap();

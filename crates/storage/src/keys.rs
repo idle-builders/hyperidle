@@ -41,13 +41,13 @@ pub fn persist_agent_runner_key(
 pub fn mark_agent_runner_key_moved_away(
     db: &mut impl GenericClient,
     agent_id: &str,
+    failed_key: &str,
     now: &str,
-) -> Result<(), Error> {
-    db.execute(
-        "UPDATE agent_runner_keys SET moved_away = 1, updated_at = $2 WHERE agent_id = $1",
-        &[&agent_id, &now],
-    )?;
-    Ok(())
+) -> Result<bool, Error> {
+    Ok(db.execute(
+        "UPDATE agent_runner_keys SET moved_away = 1, updated_at = $2 WHERE agent_id = $1 AND agent_key=$3 AND moved_away=0",
+        &[&agent_id, &now,&failed_key],
+    )?==1)
 }
 
 /// Release a retired key only if it still matches the stored key and no pending reports remain.
@@ -148,7 +148,12 @@ mod tests {
         let moved_at = "2026-12-23T00:01:00.000Z";
         let reclaimed_at = "2026-12-23T00:02:00.000Z";
 
-        mark_agent_runner_key_moved_away(&mut db, "missing", moved_at)?;
+        assert!(!mark_agent_runner_key_moved_away(
+            &mut db,
+            "missing",
+            "first-key",
+            moved_at
+        )?);
         assert!(load_moved_away_agent_ids(&mut db)?.is_empty());
         persist_agent_runner_key(&mut db, "agent", "first-key", created_at)?;
         let rows = load_held_agent_runner_keys(&mut db)?;
@@ -157,7 +162,30 @@ mod tests {
         assert!(rows[0].agent_key == "first-key");
         assert!(!rows[0].moved_away);
 
-        mark_agent_runner_key_moved_away(&mut db, "agent", moved_at)?;
+        // Stale key cannot mark the current key moved-away or bump updated_at.
+        assert!(!mark_agent_runner_key_moved_away(
+            &mut db,
+            "agent",
+            "stale-key",
+            moved_at
+        )?);
+        assert!(load_moved_away_agent_ids(&mut db)?.is_empty());
+        let row = db.query_one("SELECT updated_at FROM agent_runner_keys", &[])?;
+        assert_eq!(row.get::<_, String>("updated_at"), created_at);
+
+        assert!(mark_agent_runner_key_moved_away(
+            &mut db,
+            "agent",
+            "first-key",
+            moved_at
+        )?);
+        // Duplicate 401 on an already moved-away row is a no-op.
+        assert!(!mark_agent_runner_key_moved_away(
+            &mut db,
+            "agent",
+            "first-key",
+            reclaimed_at
+        )?);
         assert!(load_held_agent_runner_keys(&mut db)?.is_empty());
         assert_eq!(load_moved_away_agent_ids(&mut db)?, ["agent"]);
         let row = db.query_one("SELECT updated_at FROM agent_runner_keys", &[])?;

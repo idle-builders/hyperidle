@@ -240,6 +240,7 @@ fn router_with_log(
             "/actions/search_tasks",
             axum::routing::post(actions::search_tasks),
         )
+        .route("/runner/claim", axum::routing::post(actions::claim_agent))
         .route(
             "/actions/edit_user",
             axum::routing::post(actions::edit_user),
