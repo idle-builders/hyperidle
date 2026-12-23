@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 hyperidle-storage = { path = "../storage" }
 postgres = "0.19"
+tokio-postgres = "0.7"
 ureq = { version = "3.6", default-features = false }
 axum = "0.8"
 getrandom = "0.4"
@@ -18,5 +19,4 @@ tokio-util = "0.7"
 
 [dev-dependencies]
 hyperidle-server = { path = "../server" }
-tokio-postgres = "0.7"
 tempfile = "3"

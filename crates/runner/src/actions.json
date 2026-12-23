@@ -1,0 +1,1917 @@
+[
+	{
+		"name": "search_documents",
+		"description": "Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"ids": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"text": {
+					"type": "string",
+					"minLength": 1
+				},
+				"inTree": {
+					"type": "boolean"
+				},
+				"parent": {
+					"type": "object",
+					"properties": {
+						"kind": {
+							"type": "string",
+							"enum": ["document", "task", "thread", "agent", "workflow"]
+						},
+						"id": {
+							"type": "string",
+							"minLength": 1
+						},
+						"ids": {
+							"minItems": 1,
+							"type": "array",
+							"items": {
+								"type": "string",
+								"minLength": 1
+							}
+						}
+					},
+					"required": ["kind"],
+					"additionalProperties": false
+				},
+				"slot": {
+					"type": "string",
+					"enum": ["ordinary", "skill", "rule", "agent_file", "prompt"]
+				},
+				"status": {
+					"type": "string",
+					"enum": ["proposed", "active", "stale", "archived"]
+				},
+				"scopeKind": {
+					"type": "string",
+					"enum": ["factory", "team", "user"]
+				},
+				"discipline": {
+					"type": "string",
+					"minLength": 1
+				},
+				"as": {
+					"type": "string",
+					"enum": ["memory", "artifact", "document"]
+				},
+				"unusedSince": {
+					"type": "string",
+					"minLength": 1
+				},
+				"sort": {
+					"type": "string",
+					"enum": ["least_used", "most_read"]
+				},
+				"limit": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 500
+				},
+				"offset": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
+				},
+				"forSession": {
+					"type": "object",
+					"properties": {
+						"about": {
+							"type": "string"
+						},
+						"teamId": {
+							"type": "string",
+							"minLength": 1
+						},
+						"people": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						}
+					},
+					"required": ["about"],
+					"additionalProperties": false
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "open_document",
+		"description": "Open a document: its text, where it sits, what is under it and what sits beside it.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"minLength": 1
+				}
+			},
+			"required": ["id"],
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "edit_document",
+		"description": "Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1
+				},
+				"body": {
+					"type": "string"
+				},
+				"format": {
+					"type": "string",
+					"enum": ["markdown", "html"]
+				},
+				"status": {
+					"type": "string",
+					"enum": ["proposed", "active", "stale", "archived"]
+				},
+				"as": {
+					"type": "string",
+					"enum": ["memory", "artifact", "document"]
+				},
+				"slot": {
+					"type": "string",
+					"enum": ["ordinary", "skill", "rule", "agent_file", "prompt"]
+				},
+				"scopeKind": {
+					"type": "string",
+					"enum": ["factory", "team", "user"]
+				},
+				"scopeId": {
+					"type": ["string", "null"]
+				},
+				"discipline": {
+					"type": ["string", "null"]
+				},
+				"icon": {
+					"anyOf": [
+						{
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 16
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"parent": {
+					"anyOf": [
+						{
+							"type": "object",
+							"properties": {
+								"kind": {
+									"type": "string",
+									"enum": ["document", "task", "thread", "agent", "workflow"]
+								},
+								"id": {
+									"type": "string",
+									"minLength": 1
+								}
+							},
+							"required": ["kind", "id"],
+							"additionalProperties": false
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"position": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
+				},
+				"version": {
+					"type": "integer",
+					"exclusiveMinimum": 0,
+					"maximum": 9007199254740991
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "search_tasks",
+		"description": "Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"ids": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"excludeIds": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"parentTaskId": {
+					"type": ["string", "null"]
+				},
+				"ownerAgentId": {
+					"type": "string"
+				},
+				"startedBy": {
+					"type": "string"
+				},
+				"state": {
+					"type": "string",
+					"enum": [
+						"proposed",
+						"accepted",
+						"hold",
+						"in_progress",
+						"blocked",
+						"review",
+						"done",
+						"killed"
+					]
+				},
+				"teamId": {
+					"type": "string"
+				},
+				"threadId": {
+					"type": "string"
+				},
+				"text": {
+					"type": "string"
+				},
+				"excludeKilled": {
+					"type": "boolean"
+				},
+				"limit": {
+					"type": "integer",
+					"exclusiveMinimum": 0,
+					"maximum": 9007199254740991
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "open_task",
+		"description": "Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string"
+				}
+			},
+			"required": ["id"],
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "edit_task",
+		"description": "Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string"
+				},
+				"parentTaskId": {
+					"type": ["string", "null"]
+				},
+				"teamId": {
+					"type": "string"
+				},
+				"ownerAgentId": {
+					"type": ["string", "null"]
+				},
+				"startRun": {
+					"type": "boolean"
+				},
+				"program": {
+					"type": "string"
+				},
+				"discipline": {
+					"type": "string"
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1
+				},
+				"description": {
+					"type": ["string", "null"]
+				},
+				"descriptionFormat": {
+					"type": "string",
+					"enum": ["markdown", "html"]
+				},
+				"doneWhen": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"id": {
+								"type": "string"
+							},
+							"what": {
+								"type": "string",
+								"minLength": 1
+							},
+							"by": {
+								"type": "string",
+								"enum": ["check", "review"]
+							},
+							"state": {
+								"type": "string",
+								"enum": ["open", "met", "failed"]
+							},
+							"how": {
+								"type": ["string", "null"]
+							}
+						},
+						"required": ["id", "what", "by", "state", "how"],
+						"additionalProperties": false
+					}
+				},
+				"state": {
+					"type": "string",
+					"enum": [
+						"proposed",
+						"accepted",
+						"hold",
+						"in_progress",
+						"blocked",
+						"review",
+						"done",
+						"killed"
+					]
+				},
+				"position": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9007199254740991
+				},
+				"reasons": {
+					"type": "array",
+					"items": {
+						"oneOf": [
+							{
+								"type": "object",
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"kind": {
+										"type": "string",
+										"const": "decision"
+									},
+									"what": {
+										"type": "string",
+										"minLength": 1
+									},
+									"state": {
+										"type": "string",
+										"enum": ["made", "waiting"]
+									},
+									"why": {
+										"type": ["string", "null"]
+									}
+								},
+								"required": ["id", "kind", "what", "state", "why"],
+								"additionalProperties": false
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"kind": {
+										"type": "string",
+										"const": "assumption"
+									},
+									"what": {
+										"type": "string",
+										"minLength": 1
+									},
+									"state": {
+										"type": "string",
+										"enum": ["held", "open", "broke"]
+									},
+									"why": {
+										"type": ["string", "null"]
+									}
+								},
+								"required": ["id", "kind", "what", "state", "why"],
+								"additionalProperties": false
+							}
+						]
+					}
+				},
+				"paused": {
+					"anyOf": [
+						{
+							"type": "string",
+							"enum": ["hold", "stopped"]
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"dependencies": {
+					"anyOf": [
+						{
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"outcome": {
+					"type": "object",
+					"properties": {
+						"verdict": {
+							"type": "string",
+							"enum": ["met", "met_with_rework", "partially_met", "not_met"]
+						},
+						"summary": {
+							"type": "string"
+						}
+					},
+					"required": ["verdict"],
+					"additionalProperties": false
+				},
+				"sourceDocumentId": {
+					"type": "string"
+				},
+				"appendNote": {
+					"type": "string"
+				},
+				"tokensActualJson": {
+					"type": ["string", "null"]
+				},
+				"version": {
+					"type": "string"
+				},
+				"threadId": {
+					"type": "string"
+				},
+				"workflowId": {
+					"type": "string"
+				},
+				"workflowStepId": {
+					"type": "string"
+				},
+				"reviewMessageId": {
+					"type": "string"
+				},
+				"archived": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "search_threads",
+		"description": "Search conversations. No parameter lists the ones you are in; filter by host or text.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"mine": {
+					"type": "boolean"
+				},
+				"member": {
+					"type": "string",
+					"minLength": 1
+				},
+				"host": {
+					"type": "object",
+					"properties": {
+						"kind": {
+							"type": "string",
+							"enum": ["document", "agent", "user", "team", "factory"]
+						},
+						"id": {
+							"type": "string",
+							"minLength": 1
+						}
+					},
+					"required": ["kind", "id"],
+					"additionalProperties": false
+				},
+				"text": {
+					"type": "string",
+					"minLength": 1
+				},
+				"ids": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"limit": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 50
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "open_thread",
+		"description": "Open a conversation: its members and every message in it, newest first.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"minLength": 1
+				}
+			},
+			"required": ["id"],
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "send_message",
+		"description": "Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to edit text or withdraw an open review by replacing it with text.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"threadId": {
+					"type": "string",
+					"minLength": 1
+				},
+				"recipients": {
+					"minItems": 1,
+					"type": "array",
+					"items": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"messageId": {
+					"type": "string",
+					"minLength": 1
+				},
+				"clientKey": {
+					"type": "string",
+					"minLength": 8,
+					"maxLength": 128,
+					"pattern": "^[A-Za-z0-9_\\-:.]+$"
+				},
+				"text": {
+					"type": "string",
+					"maxLength": 262144
+				},
+				"format": {
+					"type": "string",
+					"enum": ["markdown", "html"]
+				},
+				"refs": {
+					"type": "array",
+					"items": {
+						"oneOf": [
+							{
+								"type": "object",
+								"properties": {
+									"kind": {
+										"type": "string",
+										"enum": ["document", "task", "message"]
+									},
+									"id": {
+										"type": "string"
+									}
+								},
+								"required": ["kind", "id"],
+								"additionalProperties": false
+							},
+							{
+								"type": "object",
+								"properties": {
+									"kind": {
+										"type": "string",
+										"const": "mention"
+									},
+									"identityId": {
+										"type": "string",
+										"minLength": 1
+									},
+									"displayName": {
+										"type": "string",
+										"minLength": 1
+									},
+									"sourceText": {
+										"type": "string",
+										"minLength": 1
+									}
+								},
+								"required": ["kind", "identityId", "displayName", "sourceText"],
+								"additionalProperties": false
+							}
+						]
+					}
+				},
+				"anchor": {
+					"type": "object",
+					"properties": {
+						"id": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 64
+						},
+						"part": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 64
+						},
+						"label": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 128
+						},
+						"spot": {
+							"oneOf": [
+								{
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "element"
+										},
+										"selector": {
+											"type": "string",
+											"minLength": 1,
+											"maxLength": 512
+										}
+									},
+									"required": ["kind", "selector"],
+									"additionalProperties": false
+								},
+								{
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "line"
+										},
+										"file": {
+											"type": "string",
+											"minLength": 1,
+											"maxLength": 512
+										},
+										"line": {
+											"type": "integer",
+											"exclusiveMinimum": 0,
+											"maximum": 9007199254740991
+										},
+										"removed": {
+											"type": "boolean"
+										}
+									},
+									"required": ["kind", "file", "line"],
+									"additionalProperties": false
+								},
+								{
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "region"
+										},
+										"x": {
+											"type": "number",
+											"minimum": 0,
+											"maximum": 1
+										},
+										"y": {
+											"type": "number",
+											"minimum": 0,
+											"maximum": 1
+										},
+										"w": {
+											"type": "number",
+											"minimum": 0,
+											"maximum": 1
+										},
+										"h": {
+											"type": "number",
+											"minimum": 0,
+											"maximum": 1
+										}
+									},
+									"required": ["kind", "x", "y", "w", "h"],
+									"additionalProperties": false
+								},
+								{
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "figure"
+										},
+										"label": {
+											"type": "string",
+											"minLength": 1,
+											"maxLength": 128
+										}
+									},
+									"required": ["kind", "label"],
+									"additionalProperties": false
+								},
+								{
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "range"
+										},
+										"start": {
+											"type": "integer",
+											"minimum": 0,
+											"maximum": 9007199254740991
+										},
+										"end": {
+											"type": "integer",
+											"exclusiveMinimum": 0,
+											"maximum": 9007199254740991
+										}
+									},
+									"required": ["kind", "start", "end"],
+									"additionalProperties": false
+								},
+								{
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "item"
+										},
+										"item": {
+											"type": "string",
+											"minLength": 1,
+											"maxLength": 64
+										}
+									},
+									"required": ["kind", "item"],
+									"additionalProperties": false
+								}
+							]
+						},
+						"review": {
+							"type": "string",
+							"minLength": 1
+						}
+					},
+					"required": ["id", "part", "label"],
+					"additionalProperties": false
+				},
+				"change": {
+					"type": "object",
+					"properties": {
+						"from": {
+							"type": "string",
+							"maxLength": 16384
+						},
+						"to": {
+							"type": "string",
+							"maxLength": 16384
+						}
+					},
+					"required": ["from", "to"],
+					"additionalProperties": false
+				},
+				"review": {
+					"type": "object",
+					"properties": {
+						"title": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 512
+						},
+						"reasoning": {
+							"maxItems": 16,
+							"type": "array",
+							"items": {
+								"type": "string",
+								"maxLength": 1024
+							}
+						},
+						"stage": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 64
+						},
+						"parts": {
+							"maxItems": 12,
+							"type": "array",
+							"items": {
+								"oneOf": [
+									{
+										"type": "object",
+										"properties": {
+											"id": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"label": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"title": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 256
+											},
+											"kind": {
+												"type": "string",
+												"const": "preview"
+											},
+											"url": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 200000
+											}
+										},
+										"required": ["id", "label", "title", "kind", "url"],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"id": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"label": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"title": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 256
+											},
+											"kind": {
+												"type": "string",
+												"const": "code"
+											},
+											"files": {
+												"minItems": 1,
+												"maxItems": 50,
+												"type": "array",
+												"items": {
+													"type": "object",
+													"properties": {
+														"path": {
+															"type": "string",
+															"minLength": 1,
+															"maxLength": 512
+														},
+														"hunks": {
+															"minItems": 1,
+															"maxItems": 50,
+															"type": "array",
+															"items": {
+																"type": "object",
+																"properties": {
+																	"lines": {
+																		"minItems": 1,
+																		"maxItems": 400,
+																		"type": "array",
+																		"items": {
+																			"type": "object",
+																			"properties": {
+																				"op": {
+																					"type": "string",
+																					"enum": ["add", "del", "same"]
+																				},
+																				"n": {
+																					"type": "integer",
+																					"exclusiveMinimum": 0,
+																					"maximum": 9007199254740991
+																				},
+																				"text": {
+																					"type": "string",
+																					"maxLength": 2000
+																				}
+																			},
+																			"required": ["op", "n", "text"],
+																			"additionalProperties": false
+																		}
+																	}
+																},
+																"required": ["lines"],
+																"additionalProperties": false
+															}
+														}
+													},
+													"required": ["path", "hunks"],
+													"additionalProperties": false
+												}
+											}
+										},
+										"required": ["id", "label", "title", "kind", "files"],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"id": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"label": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"title": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 256
+											},
+											"kind": {
+												"type": "string",
+												"const": "image"
+											},
+											"url": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 2000000
+											},
+											"alt": {
+												"type": "string",
+												"maxLength": 512
+											}
+										},
+										"required": ["id", "label", "title", "kind", "url"],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"id": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"label": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"title": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 256
+											},
+											"kind": {
+												"type": "string",
+												"const": "numbers"
+											},
+											"figures": {
+												"minItems": 1,
+												"maxItems": 24,
+												"type": "array",
+												"items": {
+													"type": "object",
+													"properties": {
+														"label": {
+															"type": "string",
+															"minLength": 1,
+															"maxLength": 128
+														},
+														"value": {
+															"type": "string",
+															"minLength": 1,
+															"maxLength": 64
+														},
+														"change": {
+															"type": "string",
+															"maxLength": 64
+														},
+														"good": {
+															"type": "boolean"
+														}
+													},
+													"required": ["label", "value"],
+													"additionalProperties": false
+												}
+											}
+										},
+										"required": ["id", "label", "title", "kind", "figures"],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"id": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"label": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"title": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 256
+											},
+											"kind": {
+												"type": "string",
+												"const": "text"
+											},
+											"subject": {
+												"type": "string",
+												"maxLength": 512
+											},
+											"to": {
+												"type": "string",
+												"maxLength": 512
+											},
+											"body": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 20000
+											}
+										},
+										"required": ["id", "label", "title", "kind", "body"],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"id": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"label": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 64
+											},
+											"title": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 256
+											},
+											"kind": {
+												"type": "string",
+												"const": "items"
+											},
+											"items": {
+												"minItems": 1,
+												"maxItems": 50,
+												"type": "array",
+												"items": {
+													"type": "object",
+													"properties": {
+														"id": {
+															"type": "string",
+															"minLength": 1,
+															"maxLength": 64
+														},
+														"title": {
+															"type": "string",
+															"minLength": 1,
+															"maxLength": 128
+														},
+														"body": {
+															"type": "string",
+															"maxLength": 4000
+														}
+													},
+													"required": ["id", "title", "body"],
+													"additionalProperties": false
+												}
+											}
+										},
+										"required": ["id", "label", "title", "kind", "items"],
+										"additionalProperties": false
+									}
+								]
+							}
+						},
+						"flags": {
+							"maxItems": 26,
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"id": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"part": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"label": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 128
+									},
+									"spot": {
+										"oneOf": [
+											{
+												"type": "object",
+												"properties": {
+													"kind": {
+														"type": "string",
+														"const": "element"
+													},
+													"selector": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 512
+													}
+												},
+												"required": ["kind", "selector"],
+												"additionalProperties": false
+											},
+											{
+												"type": "object",
+												"properties": {
+													"kind": {
+														"type": "string",
+														"const": "line"
+													},
+													"file": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 512
+													},
+													"line": {
+														"type": "integer",
+														"exclusiveMinimum": 0,
+														"maximum": 9007199254740991
+													},
+													"removed": {
+														"type": "boolean"
+													}
+												},
+												"required": ["kind", "file", "line"],
+												"additionalProperties": false
+											},
+											{
+												"type": "object",
+												"properties": {
+													"kind": {
+														"type": "string",
+														"const": "region"
+													},
+													"x": {
+														"type": "number",
+														"minimum": 0,
+														"maximum": 1
+													},
+													"y": {
+														"type": "number",
+														"minimum": 0,
+														"maximum": 1
+													},
+													"w": {
+														"type": "number",
+														"minimum": 0,
+														"maximum": 1
+													},
+													"h": {
+														"type": "number",
+														"minimum": 0,
+														"maximum": 1
+													}
+												},
+												"required": ["kind", "x", "y", "w", "h"],
+												"additionalProperties": false
+											},
+											{
+												"type": "object",
+												"properties": {
+													"kind": {
+														"type": "string",
+														"const": "figure"
+													},
+													"label": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 128
+													}
+												},
+												"required": ["kind", "label"],
+												"additionalProperties": false
+											},
+											{
+												"type": "object",
+												"properties": {
+													"kind": {
+														"type": "string",
+														"const": "range"
+													},
+													"start": {
+														"type": "integer",
+														"minimum": 0,
+														"maximum": 9007199254740991
+													},
+													"end": {
+														"type": "integer",
+														"exclusiveMinimum": 0,
+														"maximum": 9007199254740991
+													}
+												},
+												"required": ["kind", "start", "end"],
+												"additionalProperties": false
+											},
+											{
+												"type": "object",
+												"properties": {
+													"kind": {
+														"type": "string",
+														"const": "item"
+													},
+													"item": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 64
+													}
+												},
+												"required": ["kind", "item"],
+												"additionalProperties": false
+											}
+										]
+									},
+									"says": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 2048
+									}
+								},
+								"required": ["id", "part", "label", "says"],
+								"additionalProperties": false
+							}
+						},
+						"previousReviewId": {
+							"type": "string",
+							"minLength": 1
+						},
+						"changed": {
+							"maxItems": 16,
+							"type": "array",
+							"items": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 512
+							}
+						},
+						"producedItemId": {
+							"type": "string"
+						},
+						"reviewer": {
+							"type": "string",
+							"minLength": 1
+						},
+						"taskId": {
+							"type": "string"
+						}
+					},
+					"required": ["title", "reasoning"],
+					"additionalProperties": false
+				},
+				"questionnaire": {
+					"type": "object",
+					"properties": {
+						"title": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 512
+						},
+						"question": {
+							"type": "string",
+							"maxLength": 2048
+						},
+						"options": {
+							"maxItems": 16,
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						}
+					},
+					"required": ["title", "question", "options"],
+					"additionalProperties": false
+				},
+				"verdict": {
+					"type": "object",
+					"properties": {
+						"decision": {
+							"type": "string",
+							"enum": ["approve", "reject"]
+						},
+						"resolvesMessageId": {
+							"type": "string"
+						},
+						"note": {
+							"type": "string",
+							"maxLength": 2048
+						}
+					},
+					"required": ["decision", "resolvesMessageId"],
+					"additionalProperties": false
+				},
+				"answer": {
+					"type": "object",
+					"properties": {
+						"resolvesMessageId": {
+							"type": "string"
+						},
+						"option": {
+							"type": "string"
+						},
+						"text": {
+							"type": "string",
+							"maxLength": 2048
+						}
+					},
+					"required": ["resolvesMessageId"],
+					"additionalProperties": false
+				},
+				"huddle": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": false
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "adjust_thread",
+		"description": "Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"host": {
+					"type": "object",
+					"properties": {
+						"kind": {
+							"type": "string",
+							"enum": ["document", "agent", "user", "team", "factory"]
+						},
+						"id": {
+							"type": "string",
+							"minLength": 1
+						}
+					},
+					"required": ["kind", "id"],
+					"additionalProperties": false
+				},
+				"title": {
+					"anyOf": [
+						{
+							"type": "string",
+							"maxLength": 512
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"members": {
+					"minItems": 1,
+					"type": "array",
+					"items": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"resolved": {
+					"type": "boolean"
+				},
+				"pinned": {
+					"type": "boolean"
+				},
+				"position": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 2147483647
+				},
+				"deleted": {
+					"type": "boolean"
+				},
+				"message": {
+					"type": "object",
+					"properties": {
+						"id": {
+							"type": "string",
+							"minLength": 1
+						},
+						"resolved": {
+							"type": "boolean"
+						},
+						"change": {
+							"type": "string",
+							"enum": ["applied", "dismissed"]
+						},
+						"huddle": {
+							"type": "string",
+							"enum": ["join", "leave"]
+						}
+					},
+					"required": ["id"],
+					"additionalProperties": false
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "search_users",
+		"description": "Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"ids": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"kind": {
+					"type": "string",
+					"enum": ["human", "ai"]
+				},
+				"teamId": {
+					"type": "string"
+				},
+				"name": {
+					"type": "string",
+					"minLength": 1
+				},
+				"ownerUserId": {
+					"type": "string"
+				},
+				"status": {
+					"type": "string",
+					"enum": ["active", "idle", "inactive", "retired"]
+				},
+				"discipline": {
+					"type": "string",
+					"minLength": 1
+				},
+				"limit": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 500
+				},
+				"runs": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "open_user",
+		"description": "Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"unread": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "edit_user",
+		"description": "Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"kind": {
+					"type": "string",
+					"enum": ["human", "ai"]
+				},
+				"name": {
+					"type": "string"
+				},
+				"role": {
+					"type": "string"
+				},
+				"discipline": {
+					"type": ["string", "null"]
+				},
+				"what": {
+					"type": ["string", "null"]
+				},
+				"avatarUrl": {
+					"type": ["string", "null"]
+				},
+				"status": {
+					"type": "string",
+					"enum": ["active", "idle", "inactive", "retired"]
+				},
+				"health": {
+					"type": ["string", "null"]
+				},
+				"teams": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"ownerUserId": {
+					"type": "string",
+					"minLength": 1
+				},
+				"agentCategory": {
+					"type": "string",
+					"enum": ["team", "individual"]
+				},
+				"run": {
+					"type": "boolean"
+				},
+				"identity": {
+					"type": ["string", "null"]
+				},
+				"edges": {
+					"type": "object",
+					"properties": {
+						"add": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"mechanism": {
+										"type": "string",
+										"enum": ["direct", "discipline", "team"]
+									},
+									"target": {
+										"type": "string",
+										"minLength": 1
+									}
+								},
+								"required": ["mechanism", "target"],
+								"additionalProperties": false
+							}
+						},
+						"remove": {
+							"type": "array",
+							"items": {
+								"type": "string",
+								"minLength": 1
+							}
+						}
+					},
+					"additionalProperties": false
+				},
+				"follows": {
+					"type": "object",
+					"properties": {
+						"add": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"event": {
+										"type": "string",
+										"enum": [
+											"task.created",
+											"task.changed",
+											"thread.created",
+											"thread.message",
+											"thread.changed",
+											"document.created",
+											"document.changed",
+											"user.created",
+											"user.changed",
+											"review.raised_for_me",
+											"mention.of_me",
+											"started.done_or_stuck",
+											"followed.changed"
+										]
+									},
+									"objectId": {
+										"type": "string",
+										"minLength": 1
+									},
+									"paused": {
+										"type": "boolean"
+									}
+								},
+								"additionalProperties": false
+							}
+						},
+						"change": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"id": {
+										"type": "string",
+										"minLength": 1
+									},
+									"paused": {
+										"type": "boolean"
+									}
+								},
+								"required": ["id"],
+								"additionalProperties": false
+							}
+						},
+						"remove": {
+							"type": "array",
+							"items": {
+								"type": "string",
+								"minLength": 1
+							}
+						}
+					},
+					"additionalProperties": false
+				},
+				"inbox": {
+					"type": "object",
+					"properties": {
+						"seen": {
+							"anyOf": [
+								{
+									"type": "string",
+									"const": "all"
+								},
+								{
+									"type": "array",
+									"items": {
+										"type": "string",
+										"minLength": 1
+									}
+								}
+							]
+						},
+						"read": {
+							"type": "array",
+							"items": {
+								"type": "string",
+								"minLength": 1
+							}
+						}
+					},
+					"additionalProperties": false
+				},
+				"key": {
+					"type": "string",
+					"const": "new"
+				},
+				"defaultRunnerFor": {
+					"type": "string",
+					"minLength": 1
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "search_plugins",
+		"description": "Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"ids": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"state": {
+					"type": "string",
+					"enum": ["enabled", "disabled", "available"]
+				},
+				"text": {
+					"type": "string",
+					"minLength": 1
+				}
+			},
+			"additionalProperties": false
+		}
+	},
+	{
+		"name": "edit_plugin",
+		"description": "Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"source": {
+					"oneOf": [
+						{
+							"type": "object",
+							"properties": {
+								"kind": {
+									"type": "string",
+									"const": "folder"
+								},
+								"path": {
+									"type": "string",
+									"minLength": 1
+								},
+								"scope": {
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "team"
+										},
+										"teamId": {
+											"type": "string",
+											"minLength": 1
+										}
+									},
+									"required": ["kind", "teamId"],
+									"additionalProperties": false
+								}
+							},
+							"required": ["kind", "path", "scope"],
+							"additionalProperties": false
+						},
+						{
+							"type": "object",
+							"properties": {
+								"kind": {
+									"type": "string",
+									"const": "git"
+								},
+								"url": {
+									"type": "string",
+									"minLength": 1
+								},
+								"scope": {
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "team"
+										},
+										"teamId": {
+											"type": "string",
+											"minLength": 1
+										}
+									},
+									"required": ["kind", "teamId"],
+									"additionalProperties": false
+								}
+							},
+							"required": ["kind", "url", "scope"],
+							"additionalProperties": false
+						},
+						{
+							"type": "object",
+							"properties": {
+								"kind": {
+									"type": "string",
+									"const": "zip"
+								},
+								"path": {
+									"type": "string",
+									"minLength": 1
+								},
+								"scope": {
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "team"
+										},
+										"teamId": {
+											"type": "string",
+											"minLength": 1
+										}
+									},
+									"required": ["kind", "teamId"],
+									"additionalProperties": false
+								}
+							},
+							"required": ["kind", "path", "scope"],
+							"additionalProperties": false
+						},
+						{
+							"type": "object",
+							"properties": {
+								"kind": {
+									"type": "string",
+									"const": "bundled"
+								},
+								"name": {
+									"type": "string",
+									"minLength": 1
+								},
+								"scope": {
+									"type": "object",
+									"properties": {
+										"kind": {
+											"type": "string",
+											"const": "team"
+										},
+										"teamId": {
+											"type": "string",
+											"minLength": 1
+										}
+									},
+									"required": ["kind", "teamId"],
+									"additionalProperties": false
+								}
+							},
+							"required": ["kind", "name", "scope"],
+							"additionalProperties": false
+						}
+					]
+				},
+				"state": {
+					"type": "string",
+					"enum": ["enabled", "disabled"]
+				},
+				"remove": {
+					"type": "boolean",
+					"const": true
+				},
+				"restore": {
+					"type": "object",
+					"properties": {
+						"contribution": {
+							"type": "string",
+							"minLength": 1
+						}
+					},
+					"required": ["contribution"],
+					"additionalProperties": false
+				}
+			},
+			"additionalProperties": false
+		}
+	}
+]
