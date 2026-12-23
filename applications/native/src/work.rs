@@ -357,6 +357,7 @@ struct TaskDetail {
     children: Vec<PartNode>,
     open_below: OpenBelow,
     attachments: Vec<String>,
+    source_document: Option<String>,
 }
 
 impl TaskDetail {
@@ -434,6 +435,7 @@ impl TaskDetail {
             children,
             open_below,
             attachments,
+            source_document: nullable_id(raw_task, "sourceDocumentId")?,
         })
     }
 }
@@ -552,6 +554,7 @@ pub(crate) fn action(
 pub struct Panel {
     planning: Option<planning::Draft>,
     order: order::Order,
+    pub(crate) references: crate::references::Panel,
     pub(crate) query: TextEdit,
     lifecycle: lifecycle::Panel,
     edit: TextEdit,
@@ -579,6 +582,7 @@ impl Panel {
     }
 
     fn deny_access(&mut self, tx: &mut Tx) {
+        self.references = Default::default();
         self.order = Default::default();
         self.teams.clear();
         self.team = None;
@@ -789,6 +793,7 @@ impl State {
         if respect_preedit && p.selected.is_none() && p.query.preedit().is_some() {
             return;
         }
+        p.references = Default::default();
         p.pending = None;
         p.lifecycle = Default::default();
         p.saving = false;
@@ -853,7 +858,7 @@ impl State {
         true
     }
 
-    fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
+    pub(crate) fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
         if self.navigation.work.planning.is_some() {
             return;
         }
@@ -888,6 +893,7 @@ impl State {
         p.lifecycle = Default::default();
         p.saving = false;
         p.selected = None;
+        p.references = Default::default();
         p.detail = None;
         p.edit = TextEdit::default();
         p.notice = None;
@@ -913,7 +919,7 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let mut changed = lifecycle::poll(self) | planning::poll(self);
+        let mut changed = self.poll_references() | lifecycle::poll(self) | planning::poll(self);
         let p = &mut self.navigation.work;
         if let Some(follow) = Pending::poll(
             &mut p.follow_pending,
@@ -978,6 +984,10 @@ impl State {
             }
             Ok(Output::Detail(detail)) => {
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
+                    let ids = crate::references::ids(
+                        &detail.attachments,
+                        detail.source_document.as_deref(),
+                    );
                     if let Some(row) = p.rows.iter_mut().find(|row| row.id == detail.task.id) {
                         *row = detail.task.clone();
                     }
@@ -993,6 +1003,7 @@ impl State {
                             crate::watching::Follow(id, None),
                         );
                     }
+                    self.load_references(ids);
                 }
             }
             Ok(Output::ItemDenied(id)) => {
@@ -1118,7 +1129,11 @@ pub fn view(state: &State, base: El) -> El {
                 if s.navigation.work.query.preedit().is_none()
                     && s.navigation.work.edit.preedit().is_none()
                 {
-                    if s.navigation.work.selected.is_some() || s.navigation.work.detail.is_some() {
+                    if s.navigation.work.references.selected.is_some() {
+                        s.close_reference(tx);
+                    } else if s.navigation.work.selected.is_some()
+                        || s.navigation.work.detail.is_some()
+                    {
                         s.close_work_detail(tx);
                     } else {
                         s.close_screen(tx);
@@ -1267,8 +1282,8 @@ pub fn view(state: &State, base: El) -> El {
             if let Some(notes) = &detail.notes {
                 body = body.child(line("Notes", notes));
             }
-            if !detail.attachments.is_empty() {
-                body = body.child(line("Attachments", detail.attachments.join(", ")));
+            if let Some(refs) = crate::references::view(&p.references) {
+                body = body.child(refs);
             }
             body = body.child(heading("Criteria"));
             if detail.done_when.is_empty() {
@@ -1337,7 +1352,7 @@ pub fn view(state: &State, base: El) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         app::{Command, Session},
@@ -1352,7 +1367,7 @@ mod tests {
         thread,
     };
 
-    pub(super) fn state() -> (State, mpsc::Receiver<Command>) {
+    pub(crate) fn state() -> (State, mpsc::Receiver<Command>) {
         let (commands, jobs) = mpsc::channel();
         (
             State {
@@ -1526,14 +1541,14 @@ mod tests {
         assert!(has(&rt, "plan-review"));
     }
 
-    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+    pub(crate) fn focused_key(rt: &Runtime<State>) -> Option<String> {
         rt.elements()
             .into_iter()
             .find(|el| el.focused && !el.exiting)
             .and_then(|el| el.key)
     }
 
-    pub(super) fn read_http(stream: &mut std::net::TcpStream) -> String {
+    pub(crate) fn read_http(stream: &mut std::net::TcpStream) -> String {
         let mut bytes = Vec::new();
         loop {
             let mut buf = [0; 8192];
@@ -1558,7 +1573,7 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
-    pub(super) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+    pub(crate) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
         write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

@@ -19,6 +19,7 @@ mod ordering;
 mod people;
 mod plugins;
 mod reader;
+mod references;
 mod routines;
 mod send;
 mod settings;

@@ -63,10 +63,10 @@ pub struct DocLink {
 
 #[derive(Debug, PartialEq)]
 pub struct DocumentView {
-    id: String,
-    title: String,
-    body: String,
-    format: Format,
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) format: Format,
     version: u64,
     updated_by: String,
     scope_kind: String,
