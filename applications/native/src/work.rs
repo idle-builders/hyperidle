@@ -1,5 +1,6 @@
 #[path = "lifecycle.rs"]
 mod lifecycle;
+mod planning;
 #[path = "standards.rs"]
 mod standards;
 use crate::{
@@ -541,6 +542,7 @@ fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result
 
 #[derive(Default)]
 pub struct Panel {
+    planning: Option<planning::Draft>,
     pub(crate) query: TextEdit,
     lifecycle: lifecycle::Panel,
     edit: TextEdit,
@@ -722,7 +724,8 @@ impl State {
     }
 
     fn submit_work_search(&mut self, tx: &mut Tx) {
-        if self.navigation.work.query.preedit().is_some() {
+        if self.navigation.work.planning.is_some() || self.navigation.work.query.preedit().is_some()
+        {
             return;
         }
         self.find.clear_return();
@@ -733,7 +736,8 @@ impl State {
     }
 
     fn select_work_team(&mut self, team: Option<String>, tx: &mut Tx) {
-        if self.navigation.work.query.preedit().is_some() {
+        if self.navigation.work.planning.is_some() || self.navigation.work.query.preedit().is_some()
+        {
             return;
         }
         self.find.clear_return();
@@ -754,6 +758,9 @@ impl State {
     }
 
     fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
+        if self.navigation.work.planning.is_some() {
+            return;
+        }
         if from_list {
             self.navigation.work.return_task = Some(id.clone());
         }
@@ -771,6 +778,10 @@ impl State {
             return;
         }
         let p = &mut self.navigation.work;
+        if p.planning.as_ref().is_some_and(planning::Draft::is_locked) {
+            return;
+        }
+        p.planning = None;
         p.pending = None;
         p.lifecycle = Default::default();
         p.saving = false;
@@ -799,7 +810,7 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let changed = lifecycle::poll(self);
+        let changed = lifecycle::poll(self) | planning::poll(self);
         let p = &mut self.navigation.work;
         let Some(result) = Pending::poll(&mut p.pending, UNAVAILABLE) else {
             return changed;
@@ -971,20 +982,22 @@ pub fn view(state: &State, base: El) -> El {
     let ink = Color::srgb(INK);
     let mut page = base
         .on_key_preview(|s: &mut State, e, tx| {
-            if matches!(e.key, Key::Escape)
-                && e.mods == Mods::default()
-                && s.navigation.work.query.preedit().is_none()
-                && s.navigation.work.edit.preedit().is_none()
-            {
-                if s.navigation.work.selected.is_some() || s.navigation.work.detail.is_some() {
-                    s.close_work_detail(tx);
-                } else {
-                    s.close_screen(tx);
+            if matches!(e.key, Key::Escape) && e.mods == Mods::default() {
+                if let Some(handled) = planning::on_escape(s) {
+                    return handled;
                 }
-                true
-            } else {
-                false
+                if s.navigation.work.query.preedit().is_none()
+                    && s.navigation.work.edit.preedit().is_none()
+                {
+                    if s.navigation.work.selected.is_some() || s.navigation.work.detail.is_some() {
+                        s.close_work_detail(tx);
+                    } else {
+                        s.close_screen(tx);
+                    }
+                    return true;
+                }
             }
+            false
         })
         .child(button("work-back", "Back").on_press(State::close_screen))
         .child(text("Work").font(TextStyle::new(19., 650.)).color(ink))
@@ -1032,6 +1045,10 @@ pub fn view(state: &State, base: El) -> El {
             "Loading work…"
         }));
     }
+    if p.planning.is_some() {
+        return planning::view(state, page);
+    }
+    page = planning::view(state, page);
     let mut body = col().gap(8.).w_full();
     if p.selected.is_some() {
         body = body.child(
@@ -1208,6 +1225,146 @@ mod tests {
             },
             jobs,
         )
+    }
+
+    #[test]
+    fn planning_requires_confirmation_and_never_resends_uncertain_write() {
+        let (s, jobs) = state();
+        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_work(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.update(|s, _| {
+            s.navigation.work.pending = None;
+            s.navigation.work.teams = vec![Team {
+                id: "team".into(),
+                name: "Studio".into(),
+            }];
+            s.plan_task(false);
+        });
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("plan-title"))
+        );
+        rt.update(|s, _| {
+            s.navigation.work.planning.as_mut().unwrap().title = TextEdit::new("New plan");
+            s.save_plan();
+        });
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("plan-confirm"))
+        );
+        assert!(jobs.try_recv().is_err());
+        rt.update(|s, _| {
+            s.save_plan();
+            s.save_plan();
+        });
+        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(jobs.try_recv().is_err());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut session = session;
+        session.link.port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http(&mut stream);
+            assert!(request.starts_with("POST /api/actions/edit_task "));
+            let body = json(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            assert_eq!(string(&body, "title"), Some("New plan"));
+            assert_eq!(string(&body, "teamId"), Some("team"));
+            assert!(body.get("startRun").is_none());
+            // Connection ends without a response: outcome is unknown.
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        job(&client, &session, &|| true);
+        server.join().unwrap();
+        rt.update(|s, tx| {
+            assert!(s.poll_work(tx));
+            s.save_plan();
+        });
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("plan-reload"))
+        );
+        // Escape and search cannot discard an uncertain write guard.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        rt.update(|s, tx| s.submit_work_search(tx));
+        assert!(rt.state.navigation.work.planning.is_some());
+        assert!(jobs.try_recv().is_err());
+
+        // Move UI excludes descendants and killed tasks; 422 refusal unlocks draft.
+        let task = |id: &str, state| TaskSummary {
+            archived: false,
+            id: id.into(),
+            title: id.into(),
+            team_id: "team".into(),
+            state,
+            paused: None,
+            need: None,
+            owner_id: None,
+        };
+        let detail = TaskDetail::parse(
+            &json(r#"{"task":{"id":"root","teamId":"team","ownerAgentId":null,"title":"Root","description":"<b>app</b>","descriptionFormat":"html","doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"2026-01-01T00:00:00Z"},"ancestors":[],"children":[{"id":"child","teamId":"team","ownerAgentId":null,"title":"Child","state":"accepted","paused":null,"need":null,"children":[],"openBelow":{"input":0,"review":0}}],"openBelow":{"input":0,"review":0},"threadId":"th"}"#).unwrap(),
+            "root",
+        ).unwrap();
+        rt.update(|s, _| {
+            s.navigation.work.planning = None;
+            s.navigation.work.rows = vec![
+                task("child", TaskState::Accepted),
+                task("dead", TaskState::Killed),
+                task("other", TaskState::Accepted),
+            ];
+            s.navigation.work.detail = Some(detail);
+            s.plan_task(false);
+        });
+        rt.frame(1. / 60.);
+        let has =
+            |rt: &Runtime<State>, k| rt.elements().iter().any(|e| e.key.as_deref() == Some(k));
+        assert!(
+            !has(&rt, "plan-parent-child")
+                && has(&rt, "plan-parent-other")
+                && !has(&rt, "plan-dep-dead")
+                && !has(&rt, "plan-detach")
+        );
+
+        // Definitive 422 rejection unlocks draft instead of locking on plan-reload.
+        rt.update(|s, _| {
+            s.save_plan();
+            s.save_plan();
+        });
+        let Command::Screen(mut session, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        session.link.port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http(&mut stream);
+            let body = json(req.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            assert_eq!(string(&body, "version"), Some("2026-01-01T00:00:00Z"));
+            assert!(body.get("description").is_none() && body.get("dependencies").is_none());
+            write_http(
+                &mut stream,
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"cycle","message":"cycle"}]}"#,
+            );
+        });
+        job(&client, &session, &|| true);
+        server.join().unwrap();
+        rt.update(|s, tx| assert!(s.poll_work(tx)));
+        rt.frame(1. / 60.);
+        assert!(has(&rt, "plan-review"));
     }
 
     fn focused_key(rt: &Runtime<State>) -> Option<String> {
