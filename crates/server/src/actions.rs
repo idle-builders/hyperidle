@@ -962,7 +962,7 @@ pub(super) async fn open_document(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let input = action_input(headers, body, &actor, |v| {
-        crate::document_input::open(v).map_err(validation)
+        crate::input::by_id(v).map_err(validation)
     })?;
     let id = input["id"].as_str().unwrap();
     let data = crate::documents::open(&*ws.inbox.db.read().await, &actor, id)
@@ -1016,4 +1016,55 @@ pub(super) async fn edit_document(
         ws.inbox.document(event)
     }
     Ok(Json(json!({"ok":true,"data":saved.view})))
+}
+
+pub(super) async fn open_thread(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    conversations(ws, actor, headers, body, true).await
+}
+
+pub(super) async fn search_threads(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    conversations(ws, actor, headers, body, false).await
+}
+
+async fn conversations(
+    ws: Workspace,
+    actor: String,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+    open: bool,
+) -> Result<Json<Value>, Failure> {
+    let parse = if open {
+        crate::input::by_id
+    } else {
+        crate::conversations::parse
+    };
+    let input = action_input(headers, body, &actor, |v| parse(v).map_err(validation))?;
+    let mut db = ws.inbox.db.write().await;
+    let tx = db
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+        .map_err(|_| unavailable())?;
+    let data = crate::conversations::search(&tx, &actor, &input, open).await;
+    tx.rollback().await.map_err(|_| unavailable())?;
+    drop(db);
+    let Some(data) = data.map_err(|_| unavailable())? else {
+        return Err(refused(vec![json!({
+            "code": "not_found",
+            "message": format!("Thread {} not found", input["id"].as_str().unwrap())
+        })]));
+    };
+    Ok(Json(json!({"ok":true,"data":data})))
 }
