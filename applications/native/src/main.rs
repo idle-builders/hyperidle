@@ -21,6 +21,7 @@ mod send;
 mod settings;
 mod task;
 mod task_api;
+mod teams;
 mod threads;
 mod work;
 mod you;

@@ -260,6 +260,9 @@ impl Request for Inspect {
 pub struct Panel {
     pub(crate) settings: crate::settings::Panel,
     pub(crate) query: TextEdit,
+    team_name: TextEdit,
+    team_notice: Option<&'static str>,
+    saving_team: Option<Pending<crate::teams::Outcome>>,
     browse: Option<Pending<(Vec<Person>, Vec<Team>)>>,
     inspecting: Option<Pending<String>>,
     selected: Option<String>,
@@ -275,11 +278,51 @@ impl Panel {
         self.selected.is_some()
             || self.detail.is_some()
             || self.inspecting.is_some()
+            || self.saving_team.is_some()
             || self.detail_notice.is_some()
     }
 }
 
 impl State {
+    fn change_team(&mut self, add: bool) {
+        if self.navigation.destination != Destination::People {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        let panel = &mut self.navigation.people;
+        if panel.saving_team.is_some()
+            || panel.inspecting.is_some()
+            || panel.detail.is_none()
+            || panel.team_name.preedit().is_some()
+        {
+            return;
+        }
+        if panel.team_name.text.trim().is_empty() {
+            panel.team_notice = Some("Enter a team name");
+            return;
+        }
+        if let (Some(user), Ok(session), Some(commands)) =
+            (&panel.selected, &self.status, &self.commands)
+        {
+            panel.saving_team = navigation::dispatch(
+                commands,
+                session,
+                crate::teams::Change {
+                    user: user.clone(),
+                    team: panel.team_name.text.clone(),
+                    add,
+                },
+            );
+            if panel.saving_team.is_some() {
+                panel.team_notice = None;
+            } else {
+                panel.team_notice = Some(UNAVAILABLE);
+            }
+        }
+    }
     pub fn search_people(&mut self) {
         if self.navigation.destination != Destination::People {
             return;
@@ -292,6 +335,9 @@ impl State {
             return;
         }
         self.navigation.people.browse = None;
+        self.navigation.people.saving_team = None;
+        self.navigation.people.team_name = TextEdit::default();
+        self.navigation.people.team_notice = None;
         self.navigation.people.inspecting = None;
         self.navigation.people.selected = None;
         self.navigation.people.teams.clear();
@@ -321,6 +367,9 @@ impl State {
             return;
         }
         tx.clear_text_selection();
+        self.navigation.people.saving_team = None;
+        self.navigation.people.team_name = TextEdit::default();
+        self.navigation.people.team_notice = None;
         self.navigation.people.inspecting = None;
         self.navigation.people.selected = Some(id.clone());
         self.navigation.people.detail = None;
@@ -336,6 +385,9 @@ impl State {
 
     fn close_detail(&mut self, tx: &mut Tx) {
         let selected = self.navigation.people.selected.take();
+        self.navigation.people.saving_team = None;
+        self.navigation.people.team_name = TextEdit::default();
+        self.navigation.people.team_notice = None;
         self.navigation.people.inspecting = None;
         self.navigation.people.detail = None;
         self.navigation.people.detail_notice = None;
@@ -362,6 +414,32 @@ impl State {
             return true;
         }
         let mut changed = self.poll_settings();
+        if let Some(result) = Pending::poll(
+            &mut self.navigation.people.saving_team,
+            "Save uncertain. Reopen person before trying again.",
+        ) {
+            let panel = &mut self.navigation.people;
+            match result {
+                Ok(crate::teams::Outcome::Confirmed) => {
+                    panel.detail = None;
+                    panel.team_name = TextEdit::default();
+                    panel.team_notice = None;
+                    panel.detail_notice = Some("Membership confirmed. Reopen details to refresh.");
+                }
+                Ok(crate::teams::Outcome::Refused(msg)) => {
+                    panel.team_notice = Some(msg);
+                }
+                Err("Workspace unavailable. Try again.") => {
+                    panel.team_notice = Some("Workspace unavailable. Try again.");
+                }
+                Ok(crate::teams::Outcome::Unknown(msg)) | Err(msg) => {
+                    panel.detail = None;
+                    panel.team_notice = None;
+                    panel.detail_notice = Some(msg);
+                }
+            }
+            changed = true;
+        }
         if let Some(result) = Pending::poll(&mut self.navigation.people.browse, UNAVAILABLE) {
             changed = true;
             match result {
@@ -417,6 +495,8 @@ pub fn view(state: &State, base: El) -> El {
             .child(button("people-close-detail", "Close details").on_press(State::close_detail));
         if panel.inspecting.is_some() {
             detail_box = detail_box.child(text("Loading details…").color(muted));
+        } else if panel.saving_team.is_some() {
+            detail_box = detail_box.child(text("Saving team membership…").color(muted));
         } else if let Some(message) = panel.detail_notice {
             detail_box = detail_box.child(text(message).color(muted).wrap());
             if let Some(id) = panel.selected.clone() {
@@ -429,6 +509,35 @@ pub fn view(state: &State, base: El) -> El {
             detail_box = detail_box.child(text(detail).key("people-detail").color(ink).wrap());
         }
         rows = rows.child(detail_box);
+    }
+    if panel.selected.is_some() && panel.detail.is_some() && panel.saving_team.is_none() {
+        rows = rows
+            .child(
+                field(&panel.team_name, "team-name", "Team name (new or existing)")
+                    .on_edit(|s: &mut State| &mut s.navigation.people.team_name),
+            )
+            .child(
+                button("team-add", "Add to team / Create team")
+                    .on_press(|s: &mut State, _: &mut Tx| s.change_team(true)),
+            )
+            .child(
+                button("team-remove", "Remove from team")
+                    .on_press(|s: &mut State, _: &mut Tx| s.change_team(false)),
+            );
+        if let Some(message) = panel.team_notice {
+            rows = rows.child(text(message).key("team-notice").color(muted).wrap());
+        }
+        for team in &panel.teams {
+            let name = team.name.clone();
+            rows = rows.child(
+                button(format!("choose-team-{}", team.id), &team.name).on_press(
+                    move |s: &mut State, _: &mut Tx| {
+                        s.navigation.people.team_name = TextEdit::new(name.clone());
+                        s.navigation.people.team_notice = None;
+                    },
+                ),
+            );
+        }
     }
     for person in &panel.rows {
         let id = person.id.clone();
@@ -474,6 +583,7 @@ pub fn view(state: &State, base: El) -> El {
                 && event.mods == Mods::default()
                 && s.navigation.people.query.preedit().is_none()
                 && !s.navigation.people.settings.has_preedit()
+                && s.navigation.people.team_name.preedit().is_none()
             {
                 if s.navigation.people.settings.is_open() {
                     s.close_settings();
@@ -555,6 +665,267 @@ pub(crate) mod tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn teams_server_invariants_agent_single_team_global_last_and_no_rename() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            // 1. Agent add replaces single team (avoids 422 agent_one_team) and never sends name.
+            for n in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                if n == 1 {
+                    assert!(req.contains("/api/actions/edit_user"), "{req}");
+                    assert!(req.contains("\"teams\":[\"New\"]"), "{req}");
+                    assert!(!req.contains("\"Other\""), "{req}");
+                    assert!(!req.contains("\"name\""), "{req}");
+                    write_http(
+                        &mut stream,
+                        "200 OK",
+                        r#"{"ok":true,"data":{"user":{"id":"mira"}}}"#,
+                    );
+                } else {
+                    let body = if n == 0 {
+                        r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","status":"active","role":"agent","teams":[{"id":"t1","name":"Other"}]}}}"#
+                    } else {
+                        r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","status":"active","role":"agent","teams":[{"id":"t2","name":"New"}]}}}"#
+                    };
+                    write_http(&mut stream, "200 OK", body);
+                }
+            }
+            // 2. Agent remove, human global-team remove, human last-team remove, retired user:
+            // each must fail after open_user WITHOUT calling edit_user.
+            for body in [
+                r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","status":"active","role":"agent","teams":[{"id":"t1","name":"Other"}]}}}"#,
+                r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","status":"active","role":"member","teams":[{"id":"t1","name":"Global","isGlobal":true},{"id":"t2","name":"Ops","isGlobal":false}]}}}"#,
+                r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","status":"active","role":"member","teams":[{"id":"t2","name":"Ops","isGlobal":false}]}}}"#,
+                r#"{"ok":true,"data":{"user":{"id":"old","kind":"ai","status":"retired","role":"agent","teams":[{"id":"t1","name":"Other"}]}}}"#,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(req.contains("/api/actions/open_user"), "{req}");
+                write_http(&mut stream, "200 OK", body);
+            }
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let s = session("w", "u", port);
+        assert_eq!(
+            crate::teams::Change {
+                user: "mira".into(),
+                team: "New".into(),
+                add: true,
+            }
+            .run(&client, &s),
+            Ok(crate::teams::Outcome::Confirmed)
+        );
+        for change in [
+            crate::teams::Change {
+                user: "mira".into(),
+                team: "Other".into(),
+                add: false,
+            },
+            crate::teams::Change {
+                user: "ada".into(),
+                team: "Global".into(),
+                add: false,
+            },
+            crate::teams::Change {
+                user: "ada".into(),
+                team: "Ops".into(),
+                add: false,
+            },
+            crate::teams::Change {
+                user: "old".into(),
+                team: "New".into(),
+                add: true,
+            },
+        ] {
+            assert!(matches!(
+                change.run(&client, &s),
+                Ok(crate::teams::Outcome::Refused(_))
+            ));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn teams_refusal_keeps_detail_while_unknown_hides_controls_and_escape_respects_ime() {
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("ws-1", "u-ada", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt.update(|state, tx| state.open_people(tx));
+        let _ = jobs.try_recv().unwrap();
+
+        rt.state.navigation.people.selected = Some("ada".into());
+        rt.state.navigation.people.detail = Some("Name: Ada".into());
+        rt.frame(1. / 60.);
+
+        // Empty team name must refuse locally without dispatching or clearing detail.
+        rt.update(|state, _| state.change_team(true));
+        assert!(jobs.try_recv().is_err());
+        assert!(rt.state.navigation.people.detail.is_some());
+
+        // IME preedit in team-name must block Escape from closing details.
+        rt.update(|_, tx| tx.focus("team-name", false));
+        rt.frame(1. / 60.);
+        rt.ime(Ime::Preedit("de".into(), None, Vec::new()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.people.selected.is_some());
+
+        // Closing details clears team_name so it does not leak to another person.
+        rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+        rt.state.navigation.people.team_name = TextEdit::new("SecretTeam");
+        rt.update(|state, tx| state.close_detail(tx));
+        assert!(rt.state.navigation.people.team_name.text.is_empty());
+
+        // 422 refusal keeps person detail & controls visible; 500 unknown clears detail & hides controls.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s_http = session("ws-1", "u-ada", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            for (edit_status, edit_body) in [
+                (
+                    "422 Unprocessable Content",
+                    r#"{"ok":false,"problems":[{"code":"agent_team_not_owners"}]}"#,
+                ),
+                ("500 Internal Server Error", ""),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","status":"active","role":"agent","teams":[{"id":"t1","name":"Other"}]}}}"#,
+                );
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(&mut stream, edit_status, edit_body);
+            }
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        rt.state.status = Ok(s_http.clone());
+        rt.update(|state, tx| state.open_people(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.state.navigation.people.selected = Some("mira".into());
+        rt.state.navigation.people.detail = Some("Name: Mira".into());
+        rt.state.navigation.people.team_name = TextEdit::new("Foreign");
+
+        rt.update(|state, _| state.change_team(true));
+        let Command::Screen(_, refused_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        refused_job(&client, &s_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.people.detail.is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("team-add"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("team-notice"))
+        );
+
+        rt.update(|state, _| state.change_team(true));
+        let Command::Screen(_, unknown_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        unknown_job(&client, &s_http, &|| true);
+        server.join().unwrap();
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.people.detail.is_none());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("team-add"))
+        );
+
+        // Stale saving_team reply is discarded after close_detail.
+        rt.state.navigation.people.selected = Some("mira".into());
+        rt.state.navigation.people.detail = Some("Name: Mira".into());
+        rt.state.navigation.people.team_name = TextEdit::new("Design");
+        rt.update(|state, _| state.change_team(true));
+        let Command::Screen(_, stale_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.update(|state, tx| state.close_detail(tx));
+        stale_job(&client, &s_http, &|| false);
+        rt.update(|state, tx| assert!(!state.poll_screen(tx)));
+    }
+
+    #[test]
+    fn membership_write_preserves_other_teams_and_confirms_with_fresh_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for n in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_http_request(&mut stream);
+                if n == 1 {
+                    assert!(request.contains("/api/actions/edit_user"));
+                    assert!(request.contains("Other"));
+                    assert!(request.contains("New"));
+                    write_http(&mut stream, "200 OK", r#"{"ok":true,"data":{}}"#);
+                } else {
+                    assert!(request.contains("/api/actions/open_user"));
+                    let body = if n == 0 {
+                        r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","teams":[{"name":"Other"}]}}}"#
+                    } else {
+                        r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","teams":[{"name":"Other"},{"name":"New"}]}}}"#
+                    };
+                    write_http(&mut stream, "200 OK", body);
+                }
+            }
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        assert_eq!(
+            crate::teams::Change {
+                user: "ada".into(),
+                team: "New".into(),
+                add: true
+            }
+            .run(&client, &session("w", "u", port))
+            .unwrap(),
+            crate::teams::Outcome::Confirmed
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn membership_controls_use_names_in_person_details() {
+        let mut state = state_with(
+            PathBuf::new(),
+            Ok(session("w", "u", 1)),
+            mpsc::channel().0,
+            Default::default(),
+        );
+        state.navigation.people.selected = Some("ada".into());
+        state.navigation.people.detail = Some("Name: Ada".into());
+        let mut rt = Runtime::new(
+            state,
+            |s, _| view(s, col()),
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        rt.frame(1. / 60.);
+        for key in ["team-name", "team-add", "team-remove"] {
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(key)));
+        }
+    }
 
     #[test]
     fn settings_failed_load_hides_fields_and_escape_respects_ime_and_editor() {
