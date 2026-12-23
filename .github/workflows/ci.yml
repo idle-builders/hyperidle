@@ -116,6 +116,7 @@ jobs:
         run: |
           cargo +1.100.1 test --locked -p hyperidle-storage --lib --test postgres -- --include-ignored
           cargo +1.100.1 test --locked -p hyperidle-server -- --include-ignored
+          cargo +1.100.1 test --locked -p hyperidle-runner --test replay -- --ignored
         env:
           # Each integration test migrates an independent database. Bound concurrent DDL locks.
           RUST_TEST_THREADS: "2"
