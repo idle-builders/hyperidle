@@ -3071,7 +3071,7 @@ fn saves_changed_knowledge() {
                 fs::write(path("racing"), "conflicted draft")?;
                 fs::write(path("hidden"), "private draft")?;
                 fs::write(path("skilldoc"), "skill edit ignored")?;
-                fs::write(req.space.join("knowledge/untracked.md"), "new untracked")?;
+                fs::write(req.space.join("knowledge/.untracked.md"), "new untracked")?;
                 fs::remove_file(path("removed"))?;
                 fs::remove_file(path("linked"))?;
                 std::os::unix::fs::symlink(req.space.join("AGENTS.md"), path("linked"))?;
@@ -3548,4 +3548,381 @@ fn writeback_capture_rejects_traversal_and_non_positive_versions() {
     )
     .unwrap();
     assert!(super::writeback::capture(space).is_err());
+}
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn creates_and_moves_knowledge() {
+    use std::fs;
+    let h = Harness::new("treedocs");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute("INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at)
+    SELECT x,'team','t',x,'before','markdown','active',1,'ordinary','person','2025','2025'
+    FROM unnest(ARRAY['existing','copied']) x;
+    INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-1','bot','task_run','req-1','task-1','2026');").unwrap();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| async move {
+            let data: serde_json::Value =
+                serde_json::from_slice(&fs::read(req.space.join(".fabric/manifest.json"))?)
+                    .unwrap();
+            let path = |id: &str| {
+                req.space
+                    .join(data["items"][id]["source_path"].as_str().unwrap())
+            };
+            let dir = req.space.join("knowledge");
+            let sub = dir.join("project-alpha/apps");
+            fs::create_dir_all(&sub)?;
+            fs::write(dir.join("new-file.md"), "root file")?;
+            fs::write(dir.join("project-alpha/index.md"), "project body")?;
+            fs::write(sub.join("chart.html"), "<p>Results</p>")?;
+            fs::write(dir.join(".draft.md"), "temp")?;
+            std::os::unix::fs::symlink(req.space.join("work"), dir.join("linked"))?;
+            let moved = sub.join(path("existing").file_name().unwrap());
+            fs::rename(path("existing"), &moved)?;
+            fs::write(moved, "moved and edited")?;
+            fs::copy(
+                path("copied"),
+                sub.join(path("copied").file_name().unwrap()),
+            )?;
+            Ok(Turn {
+                id: "tree".into(),
+                text: "done".into(),
+                usage: None,
+            })
+        },
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(5), || {
+        worker.active[0].turn.is_finished()
+    });
+    worker.tick().unwrap();
+    let rows=ws.query("SELECT d.id,d.title,d.body,d.format,d.parent_kind,p.title,d.scope_kind,d.scope_id,d.parent_id FROM documents d LEFT JOIN documents p ON p.id=d.parent_id ORDER BY d.title",&[]).unwrap();
+    let col = |row: &postgres::Row, i: usize| row.get::<_, Option<String>>(i).unwrap_or_default();
+    let titles = rows.iter().map(|r| col(r, 1)).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 7, "{titles:?}");
+    for row in &rows {
+        let get = |i| col(row, i);
+        assert_eq!((get(6), get(7)), ("team".to_string(), "t".to_string()));
+        match get(1).as_str() {
+            "new file" => {
+                assert_eq!(get(4), "task");
+                assert_eq!(get(8), "task-1");
+            }
+            "project-alpha" => assert_eq!(get(2), "project body"),
+            "apps" => assert_eq!(get(5), "project-alpha"),
+            "chart" => {
+                assert_eq!(get(3), "html");
+                assert_eq!(get(5), "apps");
+            }
+            "existing" => {
+                assert_eq!(get(0), "existing");
+                assert_eq!(get(2), "moved and edited");
+                assert_eq!(get(5), "apps");
+            }
+            "copied" => {
+                assert_eq!(get(0), "copied");
+                assert_eq!(get(4), "");
+            }
+            _ => {
+                assert!(get(1).starts_with("copied "));
+                assert_eq!(get(5), "apps");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn existing_knowledge_folders_use_live_scope() {
+    use std::fs;
+    let h = Harness::new("livescope");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute("INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at,parent_kind,parent_id)
+    VALUES ('top','team','t','Top','top text','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+    ('nested','team','t','Nested','child','markdown','active',1,'ordinary','person','2025','2025','document','top'),
+    ('gone','team','t','Gone','gone text','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+    ('stays','team','t','Stays','child','markdown','active',1,'ordinary','person','2025','2025','document','gone');
+    INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-1','bot','task_run','req-1','task-1','2026');").unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let ready = release.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let ready = ready.clone();
+            async move {
+                let data: serde_json::Value =
+                    serde_json::from_slice(&fs::read(req.space.join(".fabric/manifest.json"))?)
+                        .unwrap();
+                for id in ["top", "gone"] {
+                    let folder = req
+                        .space
+                        .join(data["items"][id]["source_path"].as_str().unwrap());
+                    fs::write(folder.join("additional.md"), id)?;
+                }
+                ready.notified().await;
+                Ok(Turn {
+                    id: "scope".into(),
+                    text: "done".into(),
+                    usage: None,
+                })
+            }
+        },
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    ws.batch_execute(
+        "UPDATE documents SET scope_kind='factory',scope_id=NULL,version=2 WHERE id='top';
+    UPDATE documents SET scope_kind='user',scope_id='person',version=2 WHERE id='gone'",
+    )
+    .unwrap();
+    release.notify_one();
+    wait_until(Duration::from_secs(5), || {
+        worker.active[0].turn.is_finished()
+    });
+    worker.tick().unwrap();
+    let row = ws
+        .query_one(
+            "SELECT body,parent_id,scope_kind,scope_id FROM documents WHERE title='additional'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, &str>(0),
+            row.get::<_, &str>(1),
+            row.get::<_, &str>(2),
+            row.get::<_, Option<&str>>(3)
+        ),
+        ("top", "top", "factory", None)
+    );
+    let draft = fs::read_dir(h.spaces.path().join(".unsaved"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(draft).unwrap()).unwrap()["body"],
+        "gone"
+    );
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn knowledge_writeback_edge_cases() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let h = Harness::new("knowledge_edges");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute(
+        "INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at,parent_kind,parent_id) VALUES
+        ('gone','team','t','Gone','gone text','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+        ('stays','team','t','Stays','child','markdown','active',1,'ordinary','person','2025','2025','document','gone'),
+        ('olddir','team','t','OldDir','old dir','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+        ('movedout','team','t','MovedOut','initial','markdown','active',1,'ordinary','person','2025','2025','document','olddir'),
+        ('removed','team','t','Removed','keep me','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+        ('about_p','user','person','About Person','likes concise notes','markdown','active',1,'agent_file','person','2025','2025','agent','person');
+        INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-1','bot','task_run','req-1','task-1','2026');",
+    )
+    .unwrap();
+
+    let locked_path = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+    let locked_for_turn = locked_path.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let ready = release.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let ready = ready.clone();
+            let locked_for_turn = locked_for_turn.clone();
+            async move {
+                let data: serde_json::Value =
+                    serde_json::from_slice(&fs::read(req.space.join(".fabric/manifest.json"))?)
+                        .unwrap();
+                let path = |id: &str| {
+                    req.space
+                        .join(data["items"][id]["source_path"].as_str().unwrap())
+                };
+                let dir = req.space.join("knowledge");
+
+                // 1. Blocked folder gets a normal child (sorts first), a nested subdir+file,
+                //    AND a moved About doc from knowledge/people/ (sorts AFTER a_blocked.md).
+                let gone_dir = path("gone");
+                fs::write(gone_dir.join("a_blocked.md"), "blocked leaf")?;
+                fs::create_dir_all(gone_dir.join("sub"))?;
+                fs::write(gone_dir.join("sub/deep.md"), "blocked deep")?;
+                let about_src = path("about_p");
+                assert!(
+                    data["items"]["about_p"]["source_path"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("knowledge/people/")
+                );
+                let about_dst = gone_dir.join(format!(
+                    "z_{}",
+                    about_src.file_name().unwrap().to_str().unwrap()
+                ));
+                fs::rename(&about_src, &about_dst)?;
+                fs::write(&about_dst, "updated about in blocked folder")?;
+
+                // 2. Move tracked file out of OldDir to knowledge/ root and replace OldDir with a regular file (ENOTDIR).
+                let moved_src = path("movedout");
+                let moved_dst = dir.join(moved_src.file_name().unwrap());
+                fs::rename(&moved_src, &moved_dst)?;
+                fs::write(&moved_dst, "moved to root")?;
+                let old_dir = path("olddir");
+                fs::remove_dir_all(&old_dir)?;
+                fs::write(&old_dir, "now a regular file")?;
+
+                // 3. Delete a tracked file on disk: must NOT delete on server.
+                fs::remove_file(path("removed"))?;
+
+                // 4. Reserved paths, hidden dirs, and symlinked files must be skipped.
+                fs::write(dir.join("rules/new-rule.md"), "reserved rule")?;
+                fs::write(dir.join("people/new-person.md"), "reserved person")?;
+                fs::create_dir_all(dir.join(".hidden"))?;
+                fs::write(dir.join(".hidden/secret.md"), "hidden secret")?;
+                let outside = req.space.join("work/outside.md");
+                fs::write(&outside, "outside")?;
+                std::os::unix::fs::symlink(&outside, dir.join("symlinked.md"))?;
+
+                // 5. Unreadable subdirectory inside knowledge/ must not abort writeback for siblings.
+                let locked = dir.join("locked");
+                fs::create_dir_all(&locked)?;
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+                *locked_for_turn.lock().unwrap() = Some(locked);
+                fs::write(dir.join("survives.md"), "saved alongside locked dir")?;
+
+                ready.notified().await;
+                Ok(Turn {
+                    id: "edges".into(),
+                    text: "done".into(),
+                    usage: None,
+                })
+            }
+        },
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    ws.execute(
+        "UPDATE documents SET scope_kind='user',scope_id='person',version=2 WHERE id='gone'",
+        &[],
+    )
+    .unwrap();
+    release.notify_one();
+    wait_until(Duration::from_secs(5), || {
+        worker.active[0].turn.is_finished()
+    });
+    let locked = locked_path.lock().unwrap().take();
+    let tick_res = worker.tick();
+    if let Some(p) = locked {
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o700));
+    }
+    tick_res.unwrap();
+
+    // Turn must succeed despite unreadable subdirectory.
+    let session_state: String = h
+        .local()
+        .query_one(
+            "SELECT state FROM sessions ORDER BY started_at DESC LIMIT 1",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(session_state, "done");
+
+    // Sibling created alongside unreadable directory persisted.
+    assert_eq!(
+        ws.query_one("SELECT body FROM documents WHERE title='survives'", &[])
+            .unwrap()
+            .get::<_, String>(0),
+        "saved alongside locked dir"
+    );
+
+    // About doc moved into blocked folder still saved and kept its agent parent.
+    let about = ws
+        .query_one(
+            "SELECT body, parent_kind, parent_id FROM documents WHERE id='about_p'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(about.get::<_, String>(0), "updated about in blocked folder");
+    assert_eq!(about.get::<_, Option<String>>(1).as_deref(), Some("agent"));
+    assert_eq!(about.get::<_, Option<String>>(2).as_deref(), Some("person"));
+
+    // File moved out of OldDir (replaced with regular file -> ENOTDIR) preserved identity and moved to root.
+    let moved = ws
+        .query_one(
+            "SELECT body, parent_kind, parent_id FROM documents WHERE id='movedout'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(moved.get::<_, String>(0), "moved to root");
+    assert_eq!(moved.get::<_, Option<String>>(1), None);
+    assert_eq!(moved.get::<_, Option<String>>(2), None);
+    let dup_count: i64 = ws
+        .query_one(
+            "SELECT count(*) FROM documents WHERE title LIKE 'MovedOut%'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        dup_count, 1,
+        "move with ENOTDIR old path must not duplicate"
+    );
+
+    // Deleted file was NOT deleted on server.
+    assert_eq!(
+        ws.query_one("SELECT body FROM documents WHERE id='removed'", &[])
+            .unwrap()
+            .get::<_, String>(0),
+        "keep me"
+    );
+
+    // Reserved/hidden/symlinked/blocked items did not create extra documents.
+    let titles: Vec<String> = ws
+        .query("SELECT title FROM documents ORDER BY title", &[])
+        .unwrap()
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            "About Person",
+            "Gone",
+            "MovedOut",
+            "OldDir",
+            "Removed",
+            "Stays",
+            "survives",
+        ]
+    );
+
+    // Preserved drafts in .unsaved/ must not carry invalid null scopeKind/scopeId.
+    let mut drafts = vec![];
+    for entry in fs::read_dir(h.spaces.path().join(".unsaved")).unwrap() {
+        let draft: serde_json::Value =
+            serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
+        assert!(
+            draft.get("scopeKind").is_none_or(|v| v.is_string()),
+            "preserved draft has invalid scopeKind: {draft}"
+        );
+        drafts.push(draft["body"].as_str().unwrap().to_owned());
+    }
+    drafts.sort();
+    assert_eq!(drafts, vec!["", "blocked deep", "blocked leaf"]);
 }

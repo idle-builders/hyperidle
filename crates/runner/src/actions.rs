@@ -10,7 +10,7 @@ pub struct Actions {
     local: Arc<Client>,
     addr: Server,
     agent: String,
-    context: Value,
+    pub(crate) context: Value,
     catalog: Arc<Vec<Tool>>,
     http: ureq::Agent,
 }

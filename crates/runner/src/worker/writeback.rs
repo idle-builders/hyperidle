@@ -1,4 +1,5 @@
 //! Keep the original mapping in memory. A program can change the on-disk manifest.
+mod tree;
 use crate::actions::Actions;
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde_json::{Value, json};
@@ -99,6 +100,19 @@ fn preserve(root: &Path, edit: &Value) -> io::Result<()> {
     Ok(())
 }
 
+async fn call(
+    actions: &Actions,
+    cancel: &tokio_util::sync::CancellationToken,
+    name: &str,
+    input: Value,
+) -> Option<Value> {
+    tokio::select! {
+        biased;
+        _=cancel.cancelled()=>None,
+        result=actions.call(name,input)=>result.ok(),
+    }
+}
+
 pub(super) async fn save(
     files: Vec<Tracked>,
     space: &Path,
@@ -106,7 +120,9 @@ pub(super) async fn save(
     actions: &Actions,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
-    let mut first_err: Option<io::Error> = None;
+    let mut first_err = tree::additions(&files, space, root, actions, cancel, &actions.context)
+        .await
+        .err();
     for f in files {
         let Ok(body) = read(space, &f.path) else {
             continue;
@@ -115,15 +131,9 @@ pub(super) async fn save(
             continue;
         }
         let edit = json!({"id":f.id,"version":f.version,"body":body});
-        let saved = if cancel.is_cancelled() {
-            false
-        } else {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => false,
-                res = actions.call("edit_document", edit.clone()) => res.is_ok(),
-            }
-        };
+        let saved = call(actions, cancel, "edit_document", edit.clone())
+            .await
+            .is_some();
         if !saved && let Err(err) = preserve(root, &edit) {
             first_err.get_or_insert(err);
         }
