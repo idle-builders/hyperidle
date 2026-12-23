@@ -395,6 +395,37 @@ fn server_process() {
                         .success()
                 );
             } else if i == 1 {
+                client.batch_execute("INSERT INTO users(id,name,kind,role,status,created_at) VALUES ('guest','Guest','human','member','active','2025'); UPDATE threads SET participants=(participants::jsonb || to_jsonb('guest'::text))::text").await.unwrap();
+                let thread: String = client
+                    .query_one("SELECT id FROM threads LIMIT 1", &[])
+                    .await
+                    .unwrap()
+                    .get(0);
+                let (status, reply) = support::action(
+                    addr,
+                    "send_message",
+                    Some("test-deployment"),
+                    json!({"threadId":thread,"huddle":{}}),
+                )
+                .await;
+                assert_eq!(status, 200, "{reply}");
+                let live_id = reply["data"]["message"]["id"].as_str().unwrap();
+                client
+                    .execute(
+                        r#"INSERT INTO messages(id,sender_id,thread_id,type,payload,client_key,created_at,deleted_at) VALUES
+                        ('redacted-huddle','guest',$1,'huddle','{"startedAt":"2025","endedAt":null,"redacted":true,"people":[{"id":"guest","joinedAt":"2025","leftAt":null}]}','rk','2025',NULL),
+                        ('deleted-huddle','guest',$1,'huddle','{"startedAt":"2025","endedAt":null,"people":[{"id":"guest","joinedAt":"2025","leftAt":null}]}','dk','2025','2025')"#,
+                        &[&thread],
+                    )
+                    .await
+                    .unwrap();
+                client
+                    .execute(
+                        r#"UPDATE messages SET payload=jsonb_set(payload::jsonb,'{people}',(payload::jsonb->'people')||'[{"id":"guest","joinedAt":"2025","leftAt":"2025-01-01T00:00:00.000Z"}]'::jsonb)::text WHERE id=$1"#,
+                        &[&live_id],
+                    )
+                    .await
+                    .unwrap();
                 let (status, _) = support::raw_path(
                     addr,
                     "POST",
@@ -413,6 +444,35 @@ fn server_process() {
                         .success()
                 );
             } else {
+                let row = client
+                    .query_one(
+                        "SELECT payload FROM messages WHERE type='huddle' AND id NOT IN ('redacted-huddle','deleted-huddle')",
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                let h: serde_json::Value = serde_json::from_str(row.get(0)).unwrap();
+                assert!(h["endedAt"].is_string());
+                assert_eq!(h["people"][0]["leftAt"], h["endedAt"]);
+                assert_eq!(h["people"][1]["leftAt"], "2025-01-01T00:00:00.000Z");
+                for (id, expect_redacted) in [("redacted-huddle", true), ("deleted-huddle", false)]
+                {
+                    let row = client
+                        .query_one("SELECT payload FROM messages WHERE id=$1", &[&id])
+                        .await
+                        .unwrap();
+                    let raw: serde_json::Value = serde_json::from_str(row.get(0)).unwrap();
+                    assert!(
+                        raw["endedAt"].is_null(),
+                        "{id} should stay untouched: {raw}"
+                    );
+                    if expect_redacted {
+                        assert_eq!(
+                            raw["redacted"], true,
+                            "redacted huddle was un-redacted: {raw}"
+                        );
+                    }
+                }
                 client.batch_execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend'").await.unwrap();
             }
 

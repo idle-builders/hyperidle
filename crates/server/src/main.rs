@@ -105,6 +105,10 @@ async fn serve(parent: Option<std::fs::File>) -> Result<(), &'static str> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|_| "Cannot bind API port")?;
+    inbox
+        .end_abandoned_huddles()
+        .await
+        .map_err(|_| "Workspace unavailable")?;
     let addr = listener.local_addr().map_err(|_| "Missing API address")?;
     let (shutdown, stop) = oneshot::channel();
     let (stop_clock, clock) = oneshot::channel();

@@ -115,7 +115,7 @@ pub fn patch(
     Ok((patch, after))
 }
 
-fn parse_huddle(payload: &Value) -> Option<Value> {
+pub(crate) fn parse_huddle(payload: &Value) -> Option<Value> {
     if !nonempty_string(&payload["startedAt"]) || !nullable_string(payload.get("endedAt")) {
         return None;
     }

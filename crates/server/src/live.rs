@@ -1,3 +1,4 @@
+mod huddles;
 use super::*;
 use crate::tokens::Tokens;
 use axum::extract::{
@@ -18,6 +19,7 @@ pub struct Inbox {
     connections: Arc<Mutex<Connections>>,
     pub(super) db: Arc<tokio::sync::RwLock<Client>>,
     pub(super) ready: Arc<tokio::sync::Notify>,
+    signals: broadcast::Sender<Arc<huddles::Signal>>,
     updates: broadcast::Sender<Update>,
     seq: Arc<AtomicU64>,
     tickets: Arc<Mutex<Tokens>>,
@@ -38,6 +40,7 @@ impl Inbox {
         Self {
             db,
             ready: Arc::default(),
+            signals: broadcast::channel(128).0,
             updates: broadcast::channel(128).0,
             seq: Arc::new(AtomicU64::new(0)),
             connections: Default::default(),
@@ -202,6 +205,7 @@ pub(super) async fn upgrade(
 
 async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String, runner: bool) {
     let _presence = inbox.connected(&actor, runner);
+    let mut signals = (!runner && !actor.is_empty()).then(|| inbox.signals.subscribe());
     let mut events: Option<broadcast::Receiver<Update>> = None;
     let mut subscribed = std::collections::HashMap::<String, u64>::new();
     let mut reply = json!({"type":"connected"});
@@ -225,7 +229,40 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     _ => continue,
                 };
+                if text.len() > 65536 {
+                    continue;
+                }
                 let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
+                if msg["type"] == "signal" {
+                    if runner || actor.is_empty() {
+                        continue;
+                    }
+                    let (Some(id), Some(to)) = (msg["huddleId"].as_str(), msg["to"].as_str()) else {
+                        continue;
+                    };
+                    if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) {
+                        break;
+                    }
+                    let allowed = if id.is_empty() || to.is_empty() {
+                        Ok(false)
+                    } else {
+                        huddles::allowed(&*inbox.db.read().await, id, &actor, to).await
+                    };
+                    match allowed {
+                        Ok(true) => {
+                            let frame = json!({"type":"signal","from":actor,"huddleId":id,"data":msg["data"]});
+                            let _ = inbox.signals.send(Arc::new(huddles::Signal {
+                                from: actor.clone(),
+                                to: to.into(),
+                                huddle_id: id.into(),
+                                frame,
+                            }));
+                        }
+                        Ok(false) => reply = json!({"type":"signal_denied","huddleId":id}),
+                        Err(_) => break,
+                    }
+                    continue;
+                }
                 let Some(requested) = msg["topic"].as_str().filter(|t| !t.is_empty()) else { continue };
                 match msg["type"].as_str() {
                     Some("subscribe" | "unsubscribe")
@@ -247,6 +284,36 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                         reply = json!({"type":"unsubscribed","topic":requested});
                     }
                     _ => {}
+                }
+            }
+            signal = async {
+                match &mut signals {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let signal = match signal {
+                    Ok(signal) => signal,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if actor != signal.to {
+                    continue;
+                }
+                if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) {
+                    break;
+                }
+                match huddles::allowed(
+                    &*inbox.db.read().await,
+                    &signal.huddle_id,
+                    &signal.from,
+                    &actor,
+                )
+                .await
+                {
+                    Ok(true) => reply = signal.frame.clone(),
+                    Ok(false) => {}
+                    Err(_) => break,
                 }
             }
             event = async {
@@ -325,6 +392,15 @@ impl Drop for Presence<'_> {
         if let Some((all, runners)) = clients.get_mut(self.actor) {
             *all -= 1;
             *runners -= usize::from(self.runner);
+            if !self.runner && *all == *runners {
+                let inbox = self.inbox.clone();
+                let actor = self.actor.to_owned();
+                tokio::spawn(async move {
+                    if inbox.leave_huddles(&actor).await.is_err() {
+                        eprintln!("Could not leave disconnected huddles")
+                    }
+                });
+            }
             if *all == 0 {
                 clients.remove(self.actor);
             }
