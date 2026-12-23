@@ -16,6 +16,7 @@ pub enum Request {
     Open(String),
     Create(Submission),
     Dismiss,
+    Documents(Option<String>),
 }
 
 pub enum Output {
@@ -30,6 +31,7 @@ pub enum Output {
     Created(Task),
     Uncertain(String),
     Dismissed,
+    Documents(Vec<task_api::Document>),
 }
 
 pub type Reply = Sender<Result<Output, Failure>>;
@@ -66,6 +68,9 @@ impl Request {
                 .map_err(|_| Failure::Unavailable)
         };
         match self {
+            Self::Documents(selected) => {
+                task_api::documents(link, thread, selected.as_deref()).map(Output::Documents)
+            }
             Self::List(selected) => Ok(Output::List {
                 teams: task_api::teams(link),
                 programs: task_api::local_programs(profile),
@@ -118,6 +123,7 @@ impl Request {
 pub struct Panel {
     thread: Option<String>,
     pending: Option<Receiver<Result<Output, Failure>>>,
+    documents_pending: Option<(Option<String>, Receiver<Result<Output, Failure>>)>,
     uncertain: Option<String>,
     confirm_dismiss: bool,
     tasks_loaded: bool,
@@ -131,6 +137,9 @@ pub struct Panel {
     brief: TextEdit,
     criterion: TextEdit,
     tasks: Vec<Task>,
+    documents: Vec<task_api::Document>,
+    documents_loaded: bool,
+    documents_notice: Option<&'static str>,
     selected: Option<String>,
     detail: Option<Status>,
     notice: Option<&'static str>,
@@ -203,11 +212,90 @@ impl State {
         }
     }
 
+    fn documents_request(&mut self, selected: Option<String>) {
+        let (Ok(session), Some(tx), Some(thread)) =
+            (&self.status, &self.commands, &self.tasks.thread)
+        else {
+            return;
+        };
+        if self.tasks.documents_pending.is_some() || !self.reader.is_thread(thread) {
+            return;
+        }
+        let (reply, rx) = mpsc::channel();
+        if tx
+            .send(Command::Task(
+                session.clone(),
+                thread.clone(),
+                Request::Documents(selected.clone()),
+                reply,
+            ))
+            .is_ok()
+        {
+            self.tasks.documents.clear();
+            self.tasks.documents_loaded = false;
+            self.tasks.documents_notice = None;
+            self.tasks.documents_pending = Some((selected, rx));
+        } else {
+            self.tasks.documents.clear();
+            self.tasks.documents_loaded = false;
+            self.tasks.documents_notice =
+                Some("Could not load documents. Retry to check access or connection.");
+        }
+    }
+
     pub fn poll_tasks(&mut self) -> bool {
+        if let Some(thread) = &self.tasks.thread
+            && !self.reader.is_thread(thread)
+        {
+            self.tasks = Panel::default();
+            return true;
+        }
+        let mut changed = false;
+        if let Some(result) = match self
+            .tasks
+            .documents_pending
+            .as_ref()
+            .map(|(_, rx)| rx.try_recv())
+        {
+            Some(Ok(result)) => Some(result),
+            Some(Err(TryRecvError::Disconnected)) => Some(Err(Failure::Unavailable)),
+            _ => None,
+        } {
+            let (selected, _) = self.tasks.documents_pending.take().unwrap();
+            let panel = &mut self.tasks;
+            match result {
+                Ok(Output::Documents(documents)) => {
+                    panel.documents_loaded = true;
+                    panel.documents_notice = selected.as_deref().and_then(|id| {
+                        match documents.iter().find(|doc| doc.id == id) {
+                            None => Some("That document is no longer in this conversation."),
+                            Some(doc) if doc.format != "markdown" => Some(
+                                "That document is not plain Markdown and cannot be inspected here.",
+                            ),
+                            Some(_) => None,
+                        }
+                    });
+                    panel.documents = documents;
+                }
+                Err(Failure::Rejected | Failure::InvalidInput) => {
+                    panel.documents.clear();
+                    panel.documents_loaded = false;
+                    panel.documents_notice =
+                        Some("Workspace declined the document request. Retry to check access.");
+                }
+                _ => {
+                    panel.documents.clear();
+                    panel.documents_loaded = false;
+                    panel.documents_notice =
+                        Some("Could not load documents. Retry to check access or connection.");
+                }
+            }
+            changed = true;
+        }
         let result = match self.tasks.pending.as_ref().map(Receiver::try_recv) {
             Some(Ok(result)) => result,
             Some(Err(TryRecvError::Disconnected)) => Err(Failure::Unavailable),
-            _ => return false,
+            _ => return changed,
         };
         let panel = &mut self.tasks;
         panel.pending = None;
@@ -257,6 +345,7 @@ impl State {
                     }
                 }
             }
+            Ok(Output::Documents(_)) => {}
             Ok(Output::Open(status)) => {
                 if let Some(row) = panel.tasks.iter_mut().find(|row| row.id == status.task.id) {
                     row.state.clone_from(&status.task.state);
@@ -356,6 +445,7 @@ fn evidence(status: &Status) -> El {
 pub fn view(state: &State, base: El) -> El {
     let panel = &state.tasks;
     let busy = panel.pending.is_some();
+    let documents_busy = panel.documents_pending.is_some();
     let controls = row()
         .gap(8.)
         .child(
@@ -369,12 +459,75 @@ pub fn view(state: &State, base: El) -> El {
     let mut body = col()
         .gap(8.)
         .w_full()
-        .child(label("Thread tasks").font(rune::TextStyle::new(16., 600.)));
+        .child(label("Thread tasks and documents").font(rune::TextStyle::new(16., 600.)));
     if let Some(notice) = panel.notice {
         body = body.child(label(notice));
     }
     if busy {
         body = body.child(label("Working…"));
+    }
+    body = body.child(
+        button(
+            "thread-documents",
+            "Load / refresh documents and artifacts (up to 20)",
+        )
+        .disabled(documents_busy)
+        .focusable(!documents_busy)
+        .on_press(|s: &mut State| {
+            s.documents_request(None);
+        }),
+    );
+    if let Some(notice) = panel.documents_notice {
+        body = body.child(label(notice));
+    }
+    if documents_busy {
+        body = body.child(label("Loading documents…"));
+    }
+    if panel.documents_loaded && panel.documents.is_empty() {
+        body = body.child(label("No thread documents found."));
+    }
+    if panel.documents.len() == task_api::DOCUMENT_LIMIT {
+        body = body.child(label("Showing up to 20 documents."));
+    }
+    for document in &panel.documents {
+        let id = document.id.clone();
+        body = body.child(label(format!(
+            "{} · {} · {}",
+            document.title, document.status, document.format
+        )));
+        if document.format == "markdown" {
+            let inspect_id = id.clone();
+            body = body.child(
+                button(format!("document-{id}"), "Inspect plain Markdown")
+                    .disabled(documents_busy)
+                    .focusable(!documents_busy)
+                    .on_press(move |s: &mut State| {
+                        s.documents_request(Some(inspect_id.clone()));
+                    }),
+            );
+            if let Some(markdown) = &document.body {
+                let display = if markdown.is_empty() {
+                    "(Empty document.)"
+                } else {
+                    markdown.as_str()
+                };
+                body = body.child(
+                    text(display.to_owned())
+                        .key(format!("document-body-{id}"))
+                        .selectable(true)
+                        .w_full()
+                        .wrap()
+                        .color(rune::Color::srgb(0x282622)),
+                );
+                if document.truncated {
+                    body = body.child(label("Document preview truncated at 16,384 characters."));
+                }
+            }
+        } else {
+            body = body.child(label(
+                "Metadata only. This format cannot be inspected here.",
+            ));
+        }
     }
     for task in &panel.tasks {
         let id = task.id.clone();

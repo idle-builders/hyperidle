@@ -338,6 +338,99 @@ fn latest_session(link: &Connection, id: &str, owner: &str) -> Result<Option<Ses
     Ok(sessions.into_iter().next())
 }
 
+pub const DOCUMENT_LIMIT: usize = 20;
+pub const MAX_DOCUMENT_BODY_CHARS: usize = 16_384;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Document {
+    pub id: String,
+    pub title: String,
+    pub format: String,
+    pub status: String,
+    pub body: Option<String>,
+    pub truncated: bool,
+}
+
+fn bound_body(raw: &str) -> (String, bool) {
+    match raw.char_indices().nth(MAX_DOCUMENT_BODY_CHARS) {
+        Some((cutoff, _)) => (raw[..cutoff].into(), true),
+        None => (raw.into(), false),
+    }
+}
+
+fn document(data: &Value, thread: &str, inspect: bool) -> Option<Document> {
+    if field(data, "parentKind")? != "thread" || field(data, "parentId")? != thread {
+        return None;
+    }
+    if data
+        .get("as")
+        .is_some_and(|value| value.as_str() != Some("artifact"))
+    {
+        return None;
+    }
+    let id = field(data, "id")?;
+    let title = field(data, "title")?;
+    let format = field(data, "format")?;
+    let status = field(data, "status")?;
+    let raw_body = field(data, "body")?;
+    if id.is_empty()
+        || title.trim().is_empty()
+        || format.is_empty()
+        || format.chars().any(char::is_control)
+        || !matches!(status, "proposed" | "active" | "stale" | "archived")
+    {
+        return None;
+    }
+    let (body, truncated) = if inspect && format == "markdown" {
+        let (bounded, truncated) = bound_body(raw_body);
+        (Some(bounded), truncated)
+    } else {
+        (None, false)
+    };
+    Some(Document {
+        id: id.into(),
+        title: title.into(),
+        format: format.into(),
+        status: status.into(),
+        body,
+        truncated,
+    })
+}
+
+pub fn documents(
+    link: &Connection,
+    thread: &str,
+    selected: Option<&str>,
+) -> Result<Vec<Document>, Failure> {
+    if thread.trim().is_empty() {
+        return Err(Failure::InvalidInput);
+    }
+    let data = call(
+        link,
+        "search_documents",
+        object([
+            (
+                "parent",
+                object([("kind", "thread".into()), ("id", thread.into())]),
+            ),
+            ("limit", (DOCUMENT_LIMIT as u64).into()),
+        ]),
+    )?;
+    let selected = selected.filter(|id| !id.is_empty());
+    let docs = rows(&data, DOCUMENT_LIMIT, |data| {
+        document(
+            data,
+            thread,
+            selected.is_some() && selected == field(data, "id"),
+        )
+    })?;
+    let mut ids = std::collections::HashSet::with_capacity(docs.len());
+    if docs.iter().any(|doc| !ids.insert(doc.id.as_str())) {
+        return Err(Failure::InvalidResponse);
+    }
+    Ok(docs)
+}
+
 #[cfg(test)]
 #[path = "task_api_tests.rs"]
 mod tests;

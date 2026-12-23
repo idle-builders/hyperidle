@@ -768,11 +768,11 @@ pub fn view(state: &State, base: El) -> El {
         .child(
             button("thread-controls", "Conversation details").on_press(State::open_thread_controls),
         )
-        .child(
-            button("thread-tasks", "Tasks").on_press(move |s: &mut State, tx: &mut Tx| {
+        .child(button("thread-tasks", "Tasks & documents").on_press(
+            move |s: &mut State, tx: &mut Tx| {
                 s.open_tasks(task_thread.clone(), tx);
-            }),
-        );
+            },
+        ));
     if let Some(cursor) = page.older.clone() {
         let id = id.clone();
         controls = controls.child(button("earlier", "Earlier").on_press(move |s: &mut State| {
