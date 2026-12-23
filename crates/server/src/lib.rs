@@ -39,6 +39,7 @@ mod send_input;
 mod send_rules;
 mod send_target;
 mod sessions;
+mod start;
 mod step_rules;
 mod stop;
 mod task_edit;
@@ -159,6 +160,7 @@ fn router_with_log(
         log,
     };
     let protected = Router::new()
+        .route("/start", axum::routing::post(start::create))
         .route("/search", axum::routing::get(find::get))
         .route(
             "/reads/read_message",

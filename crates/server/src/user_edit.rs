@@ -393,7 +393,11 @@ pub async fn write(
     }
     let mut edit = Edit {
         tx,
-        actor,
+        actor: if creating && actor.is_empty() {
+            id
+        } else {
+            actor
+        },
         now,
         notices: vec![],
         topics: vec![],
