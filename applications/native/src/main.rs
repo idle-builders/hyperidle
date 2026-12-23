@@ -7,6 +7,7 @@ mod composer;
 mod conversation;
 mod decision;
 mod defaults;
+mod discussion;
 mod draft;
 mod find;
 mod history;

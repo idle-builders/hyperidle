@@ -1,0 +1,611 @@
+use crate::{
+    State,
+    app::Session,
+    navigation::{self, Destination, Pending, Request},
+    reader::{Failure, Query, Window, button, object, post, string},
+};
+use rune::{Color, El, Tx, col, text};
+use rune_http::Client;
+use rune_json::Value;
+use std::time::Duration;
+
+const MUTED: u32 = 0x655e53;
+const ERROR: &str = "Discussion unavailable. Try again.";
+const RESOLVE_ERROR: &str = "Could not update comment. Try again.";
+const PERSON_ONLY: &str = "Only people can follow documents.";
+
+fn call(c: &Client, s: &Session, n: &str, b: Value) -> Result<Value, Failure> {
+    post(c, &s.link, &format!("/api/actions/{n}"), b)
+}
+
+fn doc_thread<'a>(row: &'a Value, doc: &str) -> navigation::Result<(&'a str, bool)> {
+    let id = string(row, "id")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(ERROR)?;
+    if string(row, "hostKind") != Some("document") || string(row, "hostId") != Some(doc) {
+        return Err(ERROR);
+    }
+    match row.get("deletedAt") {
+        Some(Value::Null) => Ok((id, false)),
+        Some(Value::String(at)) if !at.is_empty() => Ok((id, true)),
+        _ => Err(ERROR),
+    }
+}
+
+pub fn resolution(m: &Value) -> Option<bool> {
+    let red = m.get("payload").and_then(|p| p.get("redacted")) == Some(&Value::Bool(true));
+    let live = matches!(m.get("deletedAt"), None | Some(Value::Null))
+        && matches!(m.get("redactedAt"), None | Some(Value::Null));
+    if string(m, "type") != Some("plain") || red || !live {
+        return None;
+    }
+    match m.get("resolvedAt") {
+        None | Some(Value::Null) => Some(false),
+        Some(Value::String(at)) if !at.is_empty() => Some(true),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowState {
+    Following,
+    NotFollowing,
+    PersonOnly,
+}
+
+fn parse_follows(
+    d: &Value,
+    uid: &str,
+    doc: &str,
+) -> navigation::Result<(FollowState, Vec<String>, Vec<String>)> {
+    let u = d.get("user").ok_or(ERROR)?;
+    let human = match (string(u, "id"), string(u, "kind")) {
+        (Some(id), Some("human")) if id == uid => true,
+        (Some(id), Some("ai")) if id == uid => false,
+        _ => return Err(ERROR),
+    };
+    let (mut active, mut paused) = (Vec::new(), Vec::new());
+    for r in d.get("follows").and_then(Value::as_array).ok_or(ERROR)? {
+        let id = string(r, "id")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(ERROR)?;
+        let is_p = r.get("paused").and_then(Value::as_bool).ok_or(ERROR)?;
+        let opt_s = |k| matches!(r.get(k), None | Some(Value::Null | Value::String(_)));
+        if !opt_s("event") || !opt_s("objectId") {
+            return Err(ERROR);
+        }
+        if string(r, "event") == Some("document.changed") && string(r, "objectId") == Some(doc) {
+            (if is_p { &mut paused } else { &mut active }).push(id.into());
+        }
+    }
+    let st = match (human, active.is_empty()) {
+        (false, _) => FollowState::PersonOnly,
+        (true, false) => FollowState::Following,
+        (true, true) => FollowState::NotFollowing,
+    };
+    Ok((st, active, paused))
+}
+
+fn sync_follow(
+    c: &Client,
+    s: &Session,
+    doc: String,
+    target: Option<bool>,
+) -> navigation::Result<Output> {
+    if doc.is_empty() {
+        return Err(ERROR);
+    }
+    if target != Some(false) {
+        let b = object([("ids", Value::Array(vec![doc.as_str().into()]))]);
+        let d = call(c, s, "search_documents", b).map_err(|_| ERROR)?;
+        let rows = d.as_array().ok_or(ERROR)?;
+        if !rows.iter().any(|r| string(r, "id") == Some(doc.as_str())) {
+            return Ok(Output::DocDenied(doc));
+        }
+    }
+    let d = call(c, s, "open_user", object([("id", s.user.as_str().into())])).map_err(|_| ERROR)?;
+    let (st, active, paused) = parse_follows(&d, &s.user, &doc)?;
+    let Some(en) = target else {
+        return Ok(Output::Follows(doc, st));
+    };
+    if st == FollowState::PersonOnly {
+        return Err(PERSON_ONLY);
+    }
+    let arr = |xs: &[String]| Value::Array(xs.iter().map(|s| s.as_str().into()).collect());
+    let ev = ("event", "document.changed".into());
+    let add = Value::Array(vec![object([ev, ("objectId", doc.as_str().into())])]);
+    let patch = if en && active.is_empty() {
+        let mut f = vec![("add".into(), add)];
+        if !paused.is_empty() {
+            f.push(("remove".into(), arr(&paused)));
+        }
+        Value::Object(f)
+    } else if !en && (!active.is_empty() || !paused.is_empty()) {
+        object([("remove", arr(&[active, paused].concat()))])
+    } else {
+        return Ok(Output::Follows(doc, st));
+    };
+    let b = object([("id", s.user.as_str().into()), ("follows", patch)]);
+    let out = call(c, s, "edit_user", b).map_err(|_| ERROR)?;
+    let (st2, a2, p2) = parse_follows(&out, &s.user, &doc)?;
+    if st2 == FollowState::PersonOnly || a2.is_empty() == en || (!en && !p2.is_empty()) {
+        return Err(ERROR);
+    }
+    Ok(Output::Follows(doc, st2))
+}
+
+#[derive(Clone)]
+pub enum Action {
+    Load(String),
+    Follow(String, bool),
+    Discuss(String),
+    Resolve(String, String, bool),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Output {
+    Follows(String, FollowState),
+    DocDenied(String),
+    Thread(String, String),
+    Resolved(String, String),
+}
+
+impl Request for Action {
+    type Output = Output;
+
+    fn run(self, c: &Client, s: &Session) -> navigation::Result<Output> {
+        if s.user.is_empty() {
+            return Err(ERROR);
+        }
+        match self {
+            Self::Load(doc) => sync_follow(c, s, doc, None),
+            Self::Follow(doc, en) => sync_follow(c, s, doc, Some(en)),
+            Self::Discuss(doc) if !doc.is_empty() => {
+                let host = object([("kind", "document".into()), ("id", doc.as_str().into())]);
+                let b = object([("host", host.clone())]);
+                let rows = call(c, s, "search_threads", b).map_err(|_| ERROR)?;
+                let mut found = None;
+                for r in rows.as_array().ok_or(ERROR)? {
+                    let (id, del) = doc_thread(r, &doc)?;
+                    found = found.or((!del).then(|| id.to_owned()));
+                }
+                if let Some(id) = found {
+                    return Ok(Output::Thread(doc, id));
+                }
+                match call(c, s, "adjust_thread", object([("host", host)])) {
+                    Ok(d) => match doc_thread(d.get("thread").ok_or(ERROR)?, &doc)? {
+                        (id, false) => Ok(Output::Thread(doc, id.into())),
+                        _ => Err(ERROR),
+                    },
+                    Err(Failure::Denied) => Ok(Output::DocDenied(doc)),
+                    Err(_) => Err(ERROR),
+                }
+            }
+            Self::Resolve(t, id, res) if !t.is_empty() && !id.is_empty() => {
+                let m = object([("id", id.as_str().into()), ("resolved", res.into())]);
+                let b = object([("id", t.as_str().into()), ("message", m)]);
+                let d = call(c, s, "adjust_thread", b).map_err(|_| RESOLVE_ERROR)?;
+                let th = d.get("thread").ok_or(RESOLVE_ERROR)?;
+                let ms = d.get("messages").and_then(Value::as_array);
+                let ms = ms.ok_or(RESOLVE_ERROR)?;
+                let has = |m: &Value| string(m, "id") == Some(&id) && resolution(m) == Some(res);
+                let live = matches!(th.get("deletedAt"), None | Some(Value::Null));
+                if string(th, "id") != Some(&t) || !live || !ms.iter().any(has) {
+                    return Err(RESOLVE_ERROR);
+                }
+                Ok(Output::Resolved(t, id))
+            }
+            Self::Resolve(..) => Err(RESOLVE_ERROR),
+            _ => Err(ERROR),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pending: Option<Pending<Output>>,
+    follows: Option<FollowState>,
+    notice: Option<&'static str>,
+    restore_focus: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub struct CommentPanel {
+    pending: Option<Pending<Output>>,
+    target: Option<String>,
+    notice: Option<(String, &'static str)>,
+}
+
+fn doc_focus(follows: Option<FollowState>, restore: Option<&'static str>) -> &'static str {
+    match (restore, follows) {
+        (Some("document-discuss"), _) => "document-discuss",
+        (_, Some(FollowState::Following | FollowState::NotFollowing)) => "document-follow",
+        (_, None) => "document-follow-load",
+        _ => "knowledge-close-doc",
+    }
+}
+
+impl State {
+    fn dispatch_act(&self, act: Action) -> Option<Pending<Output>> {
+        match (&self.status, &self.commands) {
+            (Ok(s), Some(c)) => navigation::dispatch(c, s, act),
+            _ => None,
+        }
+    }
+
+    pub fn request_discussion(&mut self, action: Action, tx: &mut Tx) {
+        if self.navigation.destination != Destination::Knowledge {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        let (doc, focus) = match &action {
+            Action::Load(d) | Action::Follow(d, _) => (d.as_str(), "document-follow"),
+            Action::Discuss(d) => (d.as_str(), "document-discuss"),
+            Action::Resolve(..) => return,
+        };
+        let k = &self.navigation.knowledge;
+        if k.opened_id() != Some(doc) || k.discussion.pending.is_some() {
+            return;
+        }
+        let pending = self.dispatch_act(action);
+        let p = &mut self.navigation.knowledge.discussion;
+        p.notice = pending.is_none().then_some(ERROR);
+        p.restore_focus = pending.is_some().then_some(focus);
+        p.pending = pending;
+        if p.pending.is_some() {
+            tx.focus("knowledge-close-doc", false);
+        }
+    }
+
+    pub fn poll_discussion(&mut self, tx: &mut Tx) -> bool {
+        if self.navigation.destination != Destination::Knowledge {
+            return false;
+        }
+        let p = &mut self.navigation.knowledge.discussion;
+        let Some(res) = Pending::poll(&mut p.pending, ERROR) else {
+            return false;
+        };
+        let restore = p.restore_focus.take();
+        let opened = self.navigation.knowledge.opened_id().map(str::to_owned);
+        match res {
+            Ok(Output::Follows(doc, f)) if opened.as_deref() == Some(doc.as_str()) => {
+                let p = &mut self.navigation.knowledge.discussion;
+                (p.follows, p.notice) = (Some(f), None);
+                tx.focus(doc_focus(p.follows, restore), false);
+            }
+            Ok(Output::DocDenied(doc)) if opened.as_deref() == Some(doc.as_str()) => {
+                self.deny_knowledge_document(&doc, tx);
+            }
+            Ok(Output::Thread(doc, id)) if opened.as_deref() == Some(doc.as_str()) => {
+                self.navigation.reset();
+                self.find.clear_return();
+                tx.clear_text_selection();
+                self.navigate(Query::Window(id, Window::Latest));
+                self.reader.document_discussion = true;
+                tx.focus("recent", false);
+            }
+            Err(e) => {
+                let p = &mut self.navigation.knowledge.discussion;
+                p.notice = Some(e);
+                tx.focus(doc_focus(p.follows, restore), false);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    pub fn request_comment_resolve(&mut self, t: String, id: String, res: bool, tx: &mut Tx) {
+        let ok = self.navigation.is_home()
+            && !(self.you.open || self.conversation.open || self.find.active)
+            && !(self.reader.controls.open || self.tasks.is_open() || self.messages.is_open())
+            && self.reader.document_discussion
+            && self.reader.is_thread(&t)
+            && self.reader.comment.pending.is_none()
+            && self.reader.message_row(&t, &id).and_then(resolution) == Some(!res);
+        if !ok {
+            return;
+        }
+        let pending = self.dispatch_act(Action::Resolve(t, id.clone(), res));
+        let c = &mut self.reader.comment;
+        c.notice = pending.is_none().then_some((id.clone(), RESOLVE_ERROR));
+        c.target = pending.is_some().then_some(id);
+        c.pending = pending;
+        if c.pending.is_some() {
+            tx.focus("recent", false);
+        }
+    }
+
+    pub fn poll_comment_resolution(&mut self, tx: &mut Tx) -> bool {
+        let Some(res) = Pending::poll(&mut self.reader.comment.pending, RESOLVE_ERROR) else {
+            return false;
+        };
+        let target = self.reader.comment.target.take();
+        let refocus = match res {
+            Ok(Output::Resolved(t, id)) if self.reader.is_thread(&t) => {
+                self.reader.comment.notice = None;
+                Some((t, id))
+            }
+            Err(e) => target.map(|id| {
+                self.reader.comment.notice = Some((id.clone(), e));
+                (self.reader.thread_id().unwrap_or_default().into(), id)
+            }),
+            _ => return true,
+        };
+        let ok = |t: &str, id: &str| {
+            self.reader
+                .message_row(t, id)
+                .and_then(resolution)
+                .is_some()
+        };
+        if let Some((t, id)) = refocus
+            && ok(&t, &id)
+        {
+            tx.focus(format!("resolve-{id}"), false);
+        }
+        self.reader.refresh_now();
+        tx.wake_after(Duration::ZERO);
+        true
+    }
+}
+
+fn muted(k: impl Into<String>, s: &str) -> El {
+    text(s.to_owned())
+        .key(k.into())
+        .color(Color::srgb(MUTED))
+        .wrap()
+}
+
+pub fn document(panel: &Panel, id: &str) -> El {
+    use {Action::*, FollowState::*};
+    let (busy, d) = (panel.pending.is_some(), id.to_owned());
+    let mk = |k, l, a: Action| {
+        button(k, l)
+            .disabled(busy)
+            .focusable(!busy)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.request_discussion(a.clone(), tx))
+    };
+    let mut v = col().key("document-discussion").gap(6.);
+    if let Some(n) = panel.notice {
+        v = v.child(muted("document-discussion-notice", n));
+    }
+    if busy {
+        v = v.child(muted("document-discussion-loading", "Loading…"));
+    }
+    let disc = Discuss(d.clone());
+    v = v.child(mk("document-discuss", "Open discussion", disc));
+    let (k, l, a) = match panel.follows {
+        Some(Following) => ("document-follow", "Unfollow document", Follow(d, false)),
+        Some(NotFollowing) => ("document-follow", "Follow document", Follow(d, true)),
+        None => ("document-follow-load", "Load follow status", Load(d)),
+        Some(PersonOnly) => return v.child(muted("document-follow-unavailable", PERSON_ONLY)),
+    };
+    v.child(mk(k, l, a))
+}
+
+pub fn comment(state: &State, message: &Value, mut base: El) -> El {
+    if !state.reader.document_discussion {
+        return base;
+    }
+    let id = string(message, "id").filter(|s| !s.trim().is_empty());
+    let (Some(res), Some(t), Some(id)) = (resolution(message), state.reader.thread_id(), id) else {
+        return base;
+    };
+    let (t, id) = (t.to_owned(), id.to_owned());
+    let dis = state.reader.comment.pending.is_some() || state.messages.is_open();
+    if let Some((x, n)) = &state.reader.comment.notice
+        && x == &id
+    {
+        base = base.child(muted(format!("resolve-notice-{id}"), n));
+    }
+    let lbl = ["Resolve comment", "Reopen comment"][usize::from(res)];
+    let btn = button(format!("resolve-{id}"), lbl)
+        .disabled(dis)
+        .focusable(!dis);
+    base.child(btn.on_press(move |s: &mut State, tx: &mut Tx| {
+        s.request_comment_resolve(t.clone(), id.clone(), !res, tx)
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action::*, FollowState::*, Output::*, *};
+    use crate::app::Command;
+    use crate::local::{Connection, json};
+    use crate::reader::{Page, Reader};
+    use rune::{Env, Key, KeyEvent, Runtime};
+    use std::io::{Read, Write};
+    use std::{net::TcpListener, sync::mpsc, thread};
+
+    #[test]
+    fn contracts_access_and_keyboard_scope() {
+        for (raw, exp) in [
+            (r#"{"type":"plain","resolvedAt":null}"#, Some(false)),
+            (r#"{"type":"plain","resolvedAt":"2026Z"}"#, Some(true)),
+            (r#"{"type":"answer"}"#, None),
+            (r#"{"type":"plain","deletedAt":"2026Z"}"#, None),
+            (r#"{"type":"plain","payload":{"redacted":true}}"#, None),
+            (r#"{"type":"plain","resolvedAt":""}"#, None),
+        ] {
+            assert_eq!(resolution(&json(raw).unwrap()), exp);
+        }
+        const DI: &str = r#"{"ids":["d"]}"#;
+        const UI: &str = r#"{"id":"u"}"#;
+        const HD: &str = r#"{"host":{"kind":"document","id":"d"}}"#;
+        const HX: &str = r#"{"host":{"kind":"document","id":"x"}}"#;
+        const UP: &str = r#"{"user":{"id":"u","kind":"human"},"follows":[{"id":"fp","event":"document.changed","objectId":"d","paused":true}]}"#;
+        const UA: &str = r#"{"user":{"id":"u","kind":"human"},"follows":[{"id":"fa","event":"document.changed","objectId":"d","paused":false}]}"#;
+        const UE: &str = r#"{"user":{"id":"u","kind":"human"},"follows":[]}"#;
+        const ADD: &str = r#"{"id":"u","follows":{"add":[{"event":"document.changed","objectId":"d"}],"remove":["fp"]}}"#;
+        const RM: &str = r#"{"id":"u","follows":{"remove":["fa"]}}"#;
+        const BD: &str = r#"[{"id":"x","hostKind":"document","hostId":"other","deletedAt":null}]"#;
+        const TL: &str = r#"[{"id":"t","hostKind":"document","hostId":"d","deletedAt":null}]"#;
+        const TO: &str =
+            r#"{"thread":{"id":"t","hostKind":"document","hostId":"d","deletedAt":null}}"#;
+        const M1: &str = r#"{"id":"t","message":{"id":"m","resolved":true}}"#;
+        const M0: &str = r#"{"id":"t","message":{"id":"m","resolved":false}}"#;
+        const R1: &str = r#"{"thread":{"id":"t","deletedAt":null},"messages":[{"id":"m","type":"plain","resolvedAt":"2026Z","deletedAt":null,"redactedAt":null}]}"#;
+        const R0: &str = r#"{"thread":{"id":"t","deletedAt":null},"messages":[{"id":"m","type":"plain","resolvedAt":null,"deletedAt":null,"redactedAt":null}]}"#;
+        const DR: &str = r#"[{"id":"d","title":"Doc","parentKind":null,"parentId":null,"position":0,"format":"markdown"}]"#;
+        const DV: &str = r#"{"document":{"id":"d","title":"Doc","body":"Hi","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#;
+        const NF: &str = r#"{"ok":false,"problems":[{"code":"not_found"}]}"#;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let srv = thread::spawn(move || {
+            for (path, body, data) in [
+                ("search_documents", DI, r#"[{"id":"d"}]"#),
+                ("open_user", UI, UP),
+                ("edit_user", ADD, UA),
+                ("search_documents", DI, r#"[{"id":"d"}]"#),
+                ("open_user", UI, UA),
+                ("search_documents", r#"{"ids":["x"]}"#, "[]"),
+                ("open_user", UI, UA),
+                ("edit_user", RM, UE),
+                ("search_threads", HD, BD),
+                ("search_threads", HD, "[]"),
+                ("adjust_thread", HD, TO),
+                ("search_threads", HD, TL),
+                ("search_threads", HX, "[]"),
+                ("adjust_thread", HX, "422"),
+                ("adjust_thread", M1, R1),
+                ("adjust_thread", M0, R0),
+                ("search_documents", r#"{"inTree":true}"#, DR),
+                ("open_document", r#"{"id":"d"}"#, DV),
+                ("search_users", r#"{"ids":["u"],"limit":1}"#, "[]"),
+                ("search_threads", HD, TL),
+            ] {
+                let (mut s, mut b, mut buf) = (l.accept().unwrap().0, Vec::new(), [0; 4096]);
+                while b
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .is_none_or(|e| b.len() < e + 4 + body.len())
+                {
+                    let n = s.read(&mut buf).unwrap();
+                    assert_ne!(n, 0);
+                    b.extend_from_slice(&buf[..n]);
+                }
+                let req = String::from_utf8(b).unwrap();
+                assert!(req.starts_with(&format!("POST /api/actions/{path} ")));
+                assert!(req.ends_with(body));
+                let (st, d) = if data == "422" {
+                    ("422", NF.into())
+                } else {
+                    ("200 OK", format!(r#"{{"ok":true,"data":{data}}}"#))
+                };
+                write!(s, "HTTP/1.1 {st}\r\nContent-Length: {}\r\n\r\n{d}", d.len()).unwrap();
+            }
+        });
+        let s = Session {
+            user: "u".into(),
+            link: Connection {
+                workspace: "w".into(),
+                boot: "b".into(),
+                port,
+                key: "k".into(),
+            },
+        };
+        let cfg = rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None);
+        let (c, o) = (Client::with_config(cfg), str::to_owned);
+        for (act, exp) in [
+            (Follow(o("d"), true), Ok(Follows(o("d"), Following))),
+            (Follow(o("d"), true), Ok(Follows(o("d"), Following))),
+            (Follow(o("x"), true), Ok(DocDenied(o("x")))),
+            (Follow(o("d"), false), Ok(Follows(o("d"), NotFollowing))),
+            (Discuss(o("d")), Err(ERROR)),
+            (Discuss(o("d")), Ok(Thread(o("d"), o("t")))),
+            (Discuss(o("d")), Ok(Thread(o("d"), o("t")))),
+            (Discuss(o("x")), Ok(DocDenied(o("x")))),
+            (Resolve(o("t"), o("m"), true), Ok(Resolved(o("t"), o("m")))),
+            (Resolve(o("t"), o("m"), false), Ok(Resolved(o("t"), o("m")))),
+        ] {
+            assert_eq!(act.run(&c, &s), exp);
+        }
+        let (tx, jobs) = mpsc::channel();
+        let state = State {
+            navigation: Default::default(),
+            messages: Default::default(),
+            profile: Default::default(),
+            status: Ok(s.clone()),
+            notice: None,
+            pending: false,
+            name: Default::default(),
+            company: Default::default(),
+            commands: Some(tx),
+            reader: Default::default(),
+            find: Default::default(),
+            conversation: Default::default(),
+            tasks: Default::default(),
+            you: Default::default(),
+            composer: Default::default(),
+            delivery: None,
+            updates: None,
+        };
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        let foc = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.focused && !e.exiting)
+                .and_then(|e| e.key)
+        };
+        let ev = KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Default::default(),
+        };
+        let step = |rt: &mut Runtime<State>, key: Option<&str>, ok: bool| {
+            if let Some(k) = key {
+                rt.update(|_, tx| tx.focus(k, false));
+                rt.frame(1. / 60.);
+                rt.key(ev.clone());
+                rt.key_up(ev.clone());
+                rt.frame(1. / 60.);
+            } else {
+                while let Ok(cmd) = jobs.recv() {
+                    if let Command::Screen(_, j) = cmd {
+                        j(&c, &s, &|| ok);
+                        rt.update(|st, tx| assert!(st.poll_screen(tx) || st.poll_reader(tx)));
+                        rt.frame(1. / 60.);
+                        break;
+                    }
+                }
+            }
+        };
+        rt.update(|st, tx| st.open_knowledge(tx));
+        step(&mut rt, None, true);
+        rt.update(|st, tx| st.open_knowledge_document("d".into(), tx));
+        step(&mut rt, None, true);
+        step(&mut rt, Some("document-discuss"), true);
+        assert_eq!(foc(&rt).as_deref(), Some("knowledge-close-doc"));
+        step(&mut rt, None, true);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert_eq!(rt.state.reader.thread_id(), Some("t"));
+        assert!(rt.state.reader.document_discussion);
+        assert_eq!(foc(&rt).as_deref(), Some("recent"));
+        let rows = r#"{"thread":{"id":"thread","computedTitle":"Thread"},"rows":[{"id":"m1","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"One"}},{"id":"m2","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"Two"}}]}"#;
+        rt.update(|st, _| {
+            st.reader =
+                Reader::test_thread_with(Page::parse(json(rows).unwrap(), "thread").unwrap())
+        });
+        rt.frame(1. / 60.);
+        rt.frame(1. / 60.);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("resolve-m1"))
+        );
+        rt.frame(1. / 60.);
+        rt.update(|st, _| st.reader.document_discussion = true);
+        step(&mut rt, Some("resolve-m1"), true);
+        assert_eq!(foc(&rt).as_deref(), Some("recent"));
+        step(&mut rt, None, false);
+        assert_eq!(foc(&rt).as_deref(), Some("resolve-m1"));
+        assert!(rt.find("resolve-notice-m1").is_some() && rt.find("resolve-notice-m2").is_none());
+        rt.state
+            .navigate(Query::Window("other".into(), Window::Latest));
+        assert!(rt.state.reader.comment.notice.is_none());
+        assert!(!rt.state.reader.document_discussion);
+        srv.join().unwrap();
+    }
+}

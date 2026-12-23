@@ -717,7 +717,9 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 #[derive(Default)]
 pub struct Reader {
+    pub(crate) document_discussion: bool,
     pub(crate) controls: crate::threads::Panel,
+    pub(crate) comment: crate::discussion::CommentPanel,
     scrolled_up: bool,
     folds: HashSet<String>,
     matched: Option<String>,
@@ -809,6 +811,7 @@ impl State {
         self.find.purge();
         self.reader = Reader {
             thread: self.reader.thread.take(),
+            document_discussion: self.reader.document_discussion,
             ..Reader::default()
         };
     }
@@ -902,6 +905,7 @@ impl State {
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
+        let changed = self.poll_comment_resolution(tx);
         let result =
             self.reader
                 .pending
@@ -1098,7 +1102,7 @@ impl State {
                 if let Some(query) = self.find.active_query().map(str::to_owned) {
                     self.read(Query::Find(query));
                 }
-                return false;
+                return changed;
             }
             let query = match (&self.reader.thread, &self.reader.page) {
                 (Some(id), _) if self.reader.following(tx) => {
@@ -1137,7 +1141,7 @@ impl State {
             };
             self.read(query);
         }
-        false
+        changed
     }
 }
 
@@ -1292,7 +1296,11 @@ pub fn view(state: &State, base: El) -> El {
                     .on_press(move |s: &mut State| s.read(query.clone())),
             );
         }
-        crate::messages::controls(state, message, item)
+        crate::discussion::comment(
+            state,
+            message,
+            crate::messages::controls(state, message, item),
+        )
     };
     for entry in build_timeline(&page.rows, current_user) {
         match entry {

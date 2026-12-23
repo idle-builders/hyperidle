@@ -370,6 +370,7 @@ pub struct Panel {
     editor: documents::Editor,
     seen: Option<(String, navigation::Pending<()>)>,
     seen_notice: Option<&'static str>,
+    pub(crate) discussion: crate::discussion::Panel,
     pub(crate) query: TextEdit,
     pending: Option<Pending<Vec<Document>>>,
     pub(crate) rows: Vec<Document>,
@@ -379,6 +380,12 @@ pub struct Panel {
     pub(crate) selected: Option<String>,
     search_notice: Option<&'static str>,
     pub(crate) doc_notice: Option<&'static str>,
+}
+
+impl Panel {
+    pub(crate) fn opened_id(&self) -> Option<&str> {
+        self.opened.as_ref().map(|doc| doc.id.as_str())
+    }
 }
 
 impl State {
@@ -440,6 +447,7 @@ impl State {
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
+        p.discussion = Default::default();
         p.opening = None;
         p.opened = None;
         p.doc_notice = None;
@@ -472,6 +480,7 @@ impl State {
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
+        p.discussion = Default::default();
         p.opening = None;
         p.opened = None;
         p.doc_notice = None;
@@ -505,6 +514,7 @@ impl State {
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
+        p.discussion = Default::default();
         p.opening = None;
         p.opened = None;
         p.selected = None;
@@ -521,6 +531,13 @@ impl State {
         }
     }
 
+    pub(crate) fn deny_knowledge_document(&mut self, id: &str, tx: &mut Tx) {
+        let p = &mut self.navigation.knowledge;
+        if p.selected.as_deref() == Some(id) || p.opened_id() == Some(id) {
+            p.drop_denied_document(id, tx);
+        }
+    }
+
     pub fn poll_knowledge(&mut self, tx: &mut Tx) -> bool {
         if self.navigation.destination != Destination::Knowledge {
             return false;
@@ -530,7 +547,7 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let mut changed = documents::poll(self) | self.poll_sharing(tx);
+        let mut changed = self.poll_discussion(tx) | documents::poll(self) | self.poll_sharing(tx);
         let p = &mut self.navigation.knowledge;
         changed |= crate::seen::poll(
             &mut p.seen,
@@ -540,10 +557,10 @@ impl State {
             },
             &mut p.seen_notice,
         );
-        if let Some(result) = Pending::poll(&mut self.navigation.knowledge.opening, UNAVAILABLE) {
-            let p = &mut self.navigation.knowledge;
+        if let Some(result) = Pending::poll(&mut p.opening, UNAVAILABLE) {
             match result {
                 Ok(OpenOutcome::Opened(doc)) => {
+                    let p = &mut self.navigation.knowledge;
                     if p.selected.as_deref() == Some(doc.id.as_str()) {
                         p.sharing.opened(&doc);
                         p.opened = Some(doc);
@@ -565,6 +582,7 @@ impl State {
                     }
                 }
                 Err(message) => {
+                    let p = &mut self.navigation.knowledge;
                     p.opened = None;
                     p.doc_notice = Some(message);
                     if p.selected.is_some() {
@@ -666,6 +684,7 @@ fn detail_view(panel: &Panel) -> El {
     let Some(doc) = &panel.opened else {
         return detail;
     };
+    detail = detail.child(crate::discussion::document(&panel.discussion, &doc.id));
     if !doc.ancestors.is_empty() {
         let mut crumbs = col().key("knowledge-ancestors").gap(4.).w_full().child(
             text("Path")
@@ -1680,6 +1699,9 @@ pub(crate) mod tests {
 
 impl Panel {
     pub(crate) fn drop_denied_document(&mut self, id: &str, tx: &mut Tx) {
+        self.discussion = Default::default();
+        self.seen = None;
+        self.seen_notice = None;
         (self.sharing, self.opening, self.opened, self.selected) = Default::default();
         self.rows.retain(|row| row.id != id);
         self.doc_notice = Some(DENIED);
