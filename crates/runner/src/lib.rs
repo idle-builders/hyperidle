@@ -1,0 +1,578 @@
+//! One program turn in a runner-owned space. A bridge lives across resumed turns.
+use rmcp::{
+    ServerHandler,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    ffi::OsString,
+    io,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    net::TcpListener,
+    process::{Child, ChildStdin, ChildStdout, Command},
+    task::JoinHandle,
+};
+use tokio_util::sync::CancellationToken;
+
+static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub struct Bridge {
+    url: String,
+    token: String,
+    cancel: CancellationToken,
+    server: JoinHandle<io::Result<()>>,
+}
+impl Bridge {
+    pub async fn start<H: ServerHandler + Clone>(handler: H) -> io::Result<Self> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| io::Error::other("session randomness unavailable"))?;
+        let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let path = format!("/api/mcp/{token}");
+        let url = format!("http://{}{path}", listener.local_addr()?);
+        let cancel = CancellationToken::new();
+        let config =
+            StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token());
+        let svc = StreamableHttpService::<H, LocalSessionManager>::new(
+            move || Ok(handler.clone()),
+            Default::default(),
+            config,
+        );
+        let app = axum::Router::new().route_service(&path, svc);
+        let server = tokio::spawn(
+            axum::serve(listener, app)
+                .with_graceful_shutdown(cancel.clone().cancelled_owned())
+                .into_future(),
+        );
+        Ok(Self {
+            url,
+            token,
+            cancel,
+            server,
+        })
+    }
+    pub async fn stop(mut self) {
+        self.cancel.cancel();
+        if tokio::time::timeout(Duration::from_secs(3), &mut self.server)
+            .await
+            .is_err()
+        {
+            self.server.abort();
+            let _ = (&mut self.server).await;
+        }
+    }
+}
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.server.abort();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    Claude,
+    Codex,
+}
+pub struct Run<'a> {
+    pub program: Program,
+    pub space: &'a Path,
+    pub bridge: &'a Bridge,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub id: String,
+    pub text: String,
+}
+
+struct Group(Child);
+impl Group {
+    fn signal(&self, signal: i32) {
+        if let Some(pid) = self
+            .0
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+        {
+            // Every launch owns a new process group, including any helper processes.
+            unsafe {
+                libc::kill(-pid, signal);
+            }
+        }
+    }
+    async fn stop(&mut self) {
+        self.stop_with_grace(Duration::from_secs(3)).await;
+    }
+    async fn stop_with_grace(&mut self, grace: Duration) {
+        self.signal(libc::SIGTERM);
+        let Some(pid) = self.0.id() else { return };
+        // Keep the leader unreaped until we have stopped its entire group.
+        // Otherwise a helper ignoring TERM can outlive the process we waited on.
+        let until = tokio::time::Instant::now() + grace;
+        while tokio::time::Instant::now() < until {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+                )
+            };
+            if result != 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if info.si_signo == libc::SIGCHLD {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        self.signal(libc::SIGKILL);
+        let _ = self.0.wait().await;
+    }
+}
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.signal(libc::SIGKILL);
+    }
+}
+
+fn valid_id(id: &str) -> io::Result<&str> {
+    if id.is_empty()
+        || id.starts_with('-')
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid program session id",
+        ));
+    }
+    Ok(id)
+}
+
+fn escape_toml_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str(r"\\"),
+            '"' => out.push_str(r#"\""#),
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
+            '\t' => out.push_str(r"\t"),
+            '\u{08}' => out.push_str(r"\b"),
+            '\u{0C}' => out.push_str(r"\f"),
+            c if (c as u32) < 0x20 || c == '\u{7F}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn resolve_owner_codex_home(
+    codex_home: Option<OsString>,
+    home: Option<OsString>,
+) -> io::Result<PathBuf> {
+    let owner = match codex_home.filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home_dir = home.filter(|v| !v.is_empty()).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "CODEX_HOME or HOME is not set")
+            })?;
+            PathBuf::from(home_dir).join(".codex")
+        }
+    };
+    std::path::absolute(owner)
+}
+
+fn link_owner_auth(codex_owner_dir: &Path, owner_home: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(codex_owner_dir)?;
+    let auth = owner_home.join("auth.json");
+    let link = codex_owner_dir.join("auth.json");
+    if std::fs::read_link(&link).ok().as_ref() == Some(&auth) {
+        return Ok(());
+    }
+    let seq = SYMLINK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = codex_owner_dir.join(format!("auth.json.{}.{seq}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temp);
+    std::os::unix::fs::symlink(&auth, &temp)?;
+    if let Err(err) = std::fs::rename(&temp, &link) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+impl Run<'_> {
+    fn command_with_binary(
+        &self,
+        binary: &Path,
+        space: &Path,
+        resume: Option<&str>,
+    ) -> io::Result<Command> {
+        let mut cmd = match self.program {
+            Program::Claude => {
+                let mut c = Command::new(binary);
+                let config = json!({"mcpServers":{"hyperidle":{"type":"http","url":self.bridge.url,"headers":{"Authorization":format!("Bearer {}",self.bridge.token)}}}});
+                c.args([
+                    "-p",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    &config.to_string(),
+                    "--allowedTools",
+                    "mcp__hyperidle",
+                    "--permission-mode",
+                    "dontAsk",
+                    "--setting-sources",
+                    "",
+                ]);
+                if let Some(id) = resume {
+                    c.args(["--resume", id]);
+                }
+                c
+            }
+            Program::Codex => {
+                let space_str = space.to_str().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Space path must be valid UTF-8",
+                    )
+                })?;
+                let home = space.join(".codex-owner");
+                let owner = resolve_owner_codex_home(
+                    std::env::var_os("CODEX_HOME"),
+                    std::env::var_os("HOME"),
+                )?;
+                link_owner_auth(&home, &owner)?;
+                let mut c = Command::new(binary);
+                c.args([
+                    "-c",
+                    &format!(
+                        "mcp_servers.hyperidle.url=\"{}\"",
+                        escape_toml_string(&self.bridge.url)
+                    ),
+                    "-c",
+                    "mcp_servers.hyperidle.bearer_token_env_var=\"HYPERIDLE_MCP_TOKEN\"",
+                    "-c",
+                    "mcp_servers.hyperidle.default_tools_approval_mode=\"approve\"",
+                    "-c",
+                    &format!(
+                        "projects={{\"{}\"={{trust_level=\"trusted\"}}}}",
+                        escape_toml_string(space_str)
+                    ),
+                    "-c",
+                    "notify=[]",
+                    "-c",
+                    "approvals_reviewer=\"user\"",
+                    "app-server",
+                    "--stdio",
+                ]);
+                c
+            }
+        };
+        cmd.current_dir(space)
+            .env_clear()
+            .process_group(0)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for name in ["HOME", "PATH", "LANG", "TMPDIR", "USER", "LOGNAME"] {
+            if let Some(v) = std::env::var_os(name) {
+                cmd.env(name, v);
+            }
+        }
+        if matches!(self.program, Program::Codex) {
+            cmd.env("CODEX_HOME", space.join(".codex-owner"))
+                .env("HYPERIDLE_MCP_TOKEN", &self.bridge.token);
+        }
+        Ok(cmd)
+    }
+    pub async fn turn(
+        &self,
+        prompt: &str,
+        resume: Option<&str>,
+        cancel: CancellationToken,
+    ) -> io::Result<Turn> {
+        let bin = match self.program {
+            Program::Claude => "claude",
+            Program::Codex => "codex",
+        };
+        self.turn_with_binary(Path::new(bin), prompt, resume, cancel)
+            .await
+    }
+    async fn turn_with_binary(
+        &self,
+        binary: &Path,
+        prompt: &str,
+        resume: Option<&str>,
+        cancel: CancellationToken,
+    ) -> io::Result<Turn> {
+        let resume = match resume {
+            Some(id) => Some(valid_id(id)?),
+            None => None,
+        };
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"));
+        }
+        let space = std::path::absolute(self.space)?;
+        let mut child = Group(self.command_with_binary(binary, &space, resume)?.spawn()?);
+        let mut stream = Stream {
+            input: child.0.stdin.take().unwrap(),
+            output: BufReader::new(child.0.stdout.take().unwrap()).lines(),
+            pending: VecDeque::new(),
+        };
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled")),
+            value = async {
+                match self.program {
+                    Program::Claude => stream.claude(prompt).await,
+                    Program::Codex => stream.codex(prompt, resume, &space).await,
+                }
+            } => value
+        };
+        drop(stream);
+        child.stop().await;
+        result
+    }
+}
+struct Stream {
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
+    pending: VecDeque<Value>,
+}
+fn field(v: &Value) -> io::Result<&str> {
+    v.as_str()
+        .ok_or_else(|| io::Error::other("Missing program result field"))
+}
+impl Stream {
+    async fn send(&mut self, v: Value) -> io::Result<()> {
+        self.input.write_all(format!("{v}\n").as_bytes()).await
+    }
+    async fn read_line(&mut self) -> io::Result<Value> {
+        loop {
+            let line = self
+                .output
+                .next_line()
+                .await?
+                .ok_or_else(|| io::Error::other("Program ended before result"))?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let value: Value = serde_json::from_str(&line)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            if !value.is_object() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Expected JSON object from program",
+                ));
+            }
+            return Ok(value);
+        }
+    }
+    async fn next_message(&mut self) -> io::Result<Value> {
+        if let Some(v) = self.pending.pop_front() {
+            return Ok(v);
+        }
+        self.read_line().await
+    }
+    async fn reject_server_request(&mut self, id: &Value) -> io::Result<()> {
+        self.send(json!({
+            "id": id,
+            "error": {
+                "code": -32601,
+                "message": "Unsupported server request",
+            }
+        }))
+        .await
+    }
+    async fn claude(&mut self, prompt: &str) -> io::Result<Turn> {
+        self.send(json!({"type":"user","message":{"role":"user","content":prompt}}))
+            .await?;
+        if let Err(err) = self.input.shutdown().await
+            && !matches!(
+                err.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
+            )
+        {
+            return Err(err);
+        }
+        loop {
+            let v = self.read_line().await?;
+            if v["type"] == "result" {
+                let is_error = v["is_error"] == true
+                    || v["subtype"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("error"));
+                if is_error {
+                    let message = v["result"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Claude turn failed");
+                    return Err(io::Error::other(message));
+                }
+                return Ok(Turn {
+                    id: valid_id(field(&v["session_id"])?)?.into(),
+                    text: field(&v["result"])?.into(),
+                });
+            }
+        }
+    }
+    async fn request(&mut self, id: i32, method: &str, params: Value) -> io::Result<Value> {
+        self.send(json!({"id":id,"method":method,"params":params}))
+            .await?;
+        loop {
+            let v = self.read_line().await?;
+            if v.get("method").is_some() {
+                if let Some(req_id) = v.get("id").filter(|req_id| !req_id.is_null()) {
+                    self.reject_server_request(req_id).await?;
+                } else {
+                    self.pending.push_back(v);
+                }
+                continue;
+            }
+            if v["id"] == id {
+                if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+                    let message = err["message"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|m| format!("{method} failed: {m}"))
+                        .unwrap_or_else(|| format!("{method} failed"));
+                    return Err(io::Error::other(message));
+                }
+                return v
+                    .get("result")
+                    .cloned()
+                    .ok_or_else(|| io::Error::other(format!("{method} failed")));
+            }
+        }
+    }
+    async fn codex(&mut self, prompt: &str, resume: Option<&str>, cwd: &Path) -> io::Result<Turn> {
+        self.request(
+            1,
+            "initialize",
+            json!({"clientInfo":{"name":"hyperidle","version":"1.0"},"capabilities":null}),
+        )
+        .await?;
+        self.send(json!({"method":"initialized"})).await?;
+        let mut params = json!({"cwd":cwd,"approvalPolicy":"never","sandbox":"workspace-write"});
+        let method = if let Some(id) = resume {
+            params["threadId"] = json!(id);
+            params["excludeTurns"] = json!(true);
+            "thread/resume"
+        } else {
+            params["ephemeral"] = json!(false);
+            "thread/start"
+        };
+        let result = self.request(2, method, params).await?;
+        let id = valid_id(field(&result["thread"]["id"])?)?.to_owned();
+        if let Some(expected) = resume
+            && id != expected
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Codex resumed a different thread",
+            ));
+        }
+        self.pending.clear();
+        let started = self
+            .request(
+                3,
+                "turn/start",
+                json!({"threadId":id,"input":[{"type":"text","text":prompt}]}),
+            )
+            .await?;
+        let turn = valid_id(field(&started["turn"]["id"])?)?.to_owned();
+        let mut completed_text: Option<String> = None;
+        let mut delta_text = String::new();
+        let mut last_error: Option<String> = None;
+        loop {
+            let v = match self.next_message().await {
+                Ok(v) => v,
+                Err(err) => {
+                    if let Some(msg) = last_error {
+                        return Err(io::Error::other(msg));
+                    }
+                    return Err(err);
+                }
+            };
+            if v.get("method").is_some()
+                && let Some(req_id) = v.get("id").filter(|req_id| !req_id.is_null())
+            {
+                self.reject_server_request(req_id).await?;
+                continue;
+            }
+            let p = &v["params"];
+            if p["threadId"] != id {
+                continue;
+            }
+            match v["method"].as_str() {
+                Some("item/agentMessage/delta") if p["turnId"] == turn => {
+                    if let Some(delta) = p["delta"].as_str() {
+                        delta_text.push_str(delta);
+                    }
+                }
+                Some("item/completed")
+                    if p["turnId"] == turn && p["item"]["type"] == "agentMessage" =>
+                {
+                    completed_text = Some(field(&p["item"]["text"])?.into());
+                    delta_text.clear();
+                }
+                Some("error")
+                    if (p["turnId"].is_null() || p["turnId"] == turn)
+                        && p["willRetry"] == false =>
+                {
+                    let msg = p["error"]["message"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Codex turn failed");
+                    last_error = Some(msg.to_owned());
+                }
+                Some("turn/completed") if p["turn"]["id"] == turn => {
+                    if p["turn"]["status"] != "completed" {
+                        let message = p["turn"]["error"]["message"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .or(last_error.as_deref())
+                            .unwrap_or("Codex turn failed");
+                        return Err(io::Error::other(message));
+                    }
+                    if let Some(err) = last_error {
+                        return Err(io::Error::other(err));
+                    }
+                    return Ok(Turn {
+                        id,
+                        text: completed_text.unwrap_or(delta_text),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
