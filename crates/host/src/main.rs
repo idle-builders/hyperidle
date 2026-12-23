@@ -279,7 +279,7 @@ impl Profile {
         })
     }
 
-    fn publish(&self, addr: SocketAddr) -> Result<()> {
+    fn publish(&self, addr: SocketAddr, boot: &str) -> Result<()> {
         let mut out = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o600))
             .tempfile_in(&self.path)?;
@@ -287,7 +287,7 @@ impl Profile {
             &mut out,
             &serde_json::json!({
                 "workspaceId": self.id,
-                "bootId": Uuid::new_v4().to_string(),
+                "bootId": boot,
                 "port": addr.port(),
                 "protocol": 1
             }),
@@ -493,6 +493,25 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn control(client: &mut UnixStream, boot: &str) -> io::Result<bool> {
+    client.set_nonblocking(false)?;
+    client.set_read_timeout(Some(Duration::from_millis(250)))?;
+    client.set_write_timeout(Some(Duration::from_millis(250)))?;
+    let mut op = [0; 4];
+    client.read_exact(&mut op)?;
+    if &op == b"ping" {
+        client.write_all(boot.as_bytes())?;
+    } else if &op == b"stop" {
+        let mut requested = [0; 36];
+        client.read_exact(&mut requested)?;
+        if requested == boot.as_bytes() {
+            client.write_all(b"ok")?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn main() -> Result<()> {
     unsafe {
         libc::signal(libc::SIGTERM, stop as *const () as _);
@@ -591,7 +610,8 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    profile.publish(addr)?;
+    let boot = Uuid::new_v4().to_string();
+    profile.publish(addr, &boot)?;
 
     let mut last_restart = None;
     let mut run_err: Option<Box<dyn std::error::Error>> = None;
@@ -640,7 +660,15 @@ fn main() -> Result<()> {
                 break;
             }
         }
-        while profile.socket.accept().is_ok() {}
+        while let Ok((mut client, _)) = profile.socket.accept() {
+            if control(&mut client, &boot).unwrap_or(false) {
+                STOP.store(true, Ordering::Release);
+                break;
+            }
+        }
+        if stopping() {
+            break;
+        }
         thread::sleep(Duration::from_millis(50));
     }
 

@@ -557,6 +557,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "hyperidle-domain"
 version = "0.1.0"
 dependencies = [

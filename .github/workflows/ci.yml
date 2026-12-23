@@ -96,6 +96,7 @@ jobs:
           cargo +1.100.1 test --locked -p hyperidle-storage --test cluster --test restart -- --ignored
           export HYPERIDLE_PG_BIN="$HI_POSTGRES_BIN" HYPERIDLE_BIN_DIR="$PWD/target/release" HYPERIDLE_RESOURCES="$PWD"
           cargo +1.100.1 test --locked -p hyperidle-host -- --ignored --test-threads=2
+          cargo +1.100.1 test --locked -p hyperidle --test control -- --ignored --test-threads=2
 
   storage:
     name: Rust PostgreSQL

@@ -1,0 +1,355 @@
+//! Local profile commands. The host owns all services independently of the window.
+use serde_json::Value;
+use std::{
+    env,
+    fs::{self, File},
+    io::{self, ErrorKind, Read, Write},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+        process::CommandExt,
+    },
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const USAGE: &str = "Expected hyperidle start|open|stop /absolute/profile";
+const MAX_PROFILE_FILE_BYTES: u64 = 64 * 1024;
+
+fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions and never fails.
+    unsafe { libc::geteuid() }
+}
+
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+fn normalize_profile(raw: &Path) -> Result<PathBuf> {
+    if !raw.is_absolute() || raw.components().any(|c| c == Component::ParentDir) {
+        return Err(USAGE.into());
+    }
+    let normalized: PathBuf = raw.components().collect();
+    if normalized == Path::new("/") {
+        return Err(USAGE.into());
+    }
+    Ok(normalized)
+}
+
+fn binary(name: &str) -> Result<PathBuf> {
+    let bin = match env::var_os("HYPERIDLE_BIN_DIR").filter(|s| !s.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => env::current_exe()?
+            .parent()
+            .ok_or("Missing executable directory")?
+            .to_owned(),
+    };
+    Ok(bin.join(name))
+}
+
+fn read_regular_file(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != euid() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Invalid profile file",
+        ));
+    }
+    let mut data = Vec::new();
+    file.take(MAX_PROFILE_FILE_BYTES).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn connect_host_socket(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    let sock = path.join("host.sock");
+    let meta = fs::symlink_metadata(&sock)?;
+    if !meta.file_type().is_socket() || meta.uid() != euid() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Invalid host socket",
+        ));
+    }
+    let stream = UnixStream::connect(&sock)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    Ok(stream)
+}
+
+enum DiscoveryError {
+    Transient(io::Error),
+    Mismatch(String),
+}
+
+impl From<DiscoveryError> for Box<dyn std::error::Error> {
+    fn from(err: DiscoveryError) -> Self {
+        match err {
+            DiscoveryError::Transient(e) => e.into(),
+            DiscoveryError::Mismatch(msg) => msg.into(),
+        }
+    }
+}
+
+fn verify_host(path: &Path) -> std::result::Result<(String, u16), DiscoveryError> {
+    let mut stream = connect_host_socket(path, Duration::from_secs(2)).map_err(|e| {
+        if e.kind() == ErrorKind::InvalidData {
+            DiscoveryError::Mismatch(e.to_string())
+        } else {
+            DiscoveryError::Transient(e)
+        }
+    })?;
+    stream
+        .write_all(b"ping")
+        .map_err(DiscoveryError::Transient)?;
+    let mut boot = [0u8; 36];
+    stream
+        .read_exact(&mut boot)
+        .map_err(DiscoveryError::Transient)?;
+    let id = std::str::from_utf8(&boot)
+        .ok()
+        .filter(|s| is_uuid(s))
+        .ok_or_else(|| DiscoveryError::Mismatch("Invalid host bootId".into()))?;
+
+    let raw_conn = read_regular_file(&path.join("connection.json")).map_err(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            DiscoveryError::Transient(e)
+        } else {
+            DiscoveryError::Mismatch(e.to_string())
+        }
+    })?;
+    let raw_workspace = read_regular_file(&path.join("workspace-id")).map_err(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            DiscoveryError::Transient(e)
+        } else {
+            DiscoveryError::Mismatch(e.to_string())
+        }
+    })?;
+    let workspace = std::str::from_utf8(&raw_workspace)
+        .map(str::trim)
+        .ok()
+        .filter(|s| is_uuid(s))
+        .ok_or_else(|| DiscoveryError::Mismatch("Invalid workspace-id".into()))?;
+    let data: Value = serde_json::from_slice(&raw_conn)
+        .map_err(|_| DiscoveryError::Mismatch("Invalid connection.json".into()))?;
+    if data["bootId"] != id || data["protocol"] != 1 || data["workspaceId"] != workspace {
+        return Err(DiscoveryError::Mismatch(
+            "Profile discovery mismatch".into(),
+        ));
+    }
+    let port = data["port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p != 0)
+        .ok_or_else(|| DiscoveryError::Mismatch("Invalid port".into()))?;
+    Ok((id.to_owned(), port))
+}
+
+fn probe(path: &Path) -> Result<String> {
+    let (id, port) = verify_host(path)?;
+    let raw_key = read_regular_file(&path.join("key"))?;
+    let key = std::str::from_utf8(&raw_key)?.trim();
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Invalid profile key".into());
+    }
+    let http = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .new_agent();
+    let mut res = http
+        .get(format!("http://127.0.0.1:{port}/api/health/auth"))
+        .header("X-API-Key", key)
+        .call()
+        .map_err(|_| "Workspace authentication failed")?;
+    let body: Value =
+        serde_json::from_slice(&res.body_mut().with_config().limit(4096).read_to_vec()?)?;
+    if res.status() != 200 || !body["userId"].is_string() {
+        return Err("Workspace unavailable".into());
+    }
+    Ok(id)
+}
+
+fn ensure(path: &Path) -> Result<()> {
+    if probe(path).is_ok() {
+        return Ok(());
+    }
+    let mut command = Command::new(binary("hyperidle-host")?);
+    command
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if child.try_wait()?.is_some() {
+            probe(path).map_err(|_| "Host failed to start or profile already in use")?;
+            return Ok(());
+        }
+        if probe(path).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            if let Ok(pid) = libc::pid_t::try_from(child.id())
+                && pid > 0
+            {
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM);
+                }
+                let kill_at = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if child.try_wait()?.is_some() {
+                        break;
+                    }
+                    if Instant::now() >= kill_at {
+                        unsafe {
+                            libc::kill(-pid, libc::SIGKILL);
+                        }
+                        let _ = child.wait();
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+            return Err("Host did not become ready".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn stop(path: &Path) -> Result<()> {
+    let lock = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path.join("host.lock"))
+    {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    let lock_meta = lock.metadata()?;
+    if !lock_meta.is_file() || lock_meta.uid() != euid() {
+        return Err("Invalid host lock".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(75);
+    let mut stop_sent = false;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        if !stop_sent {
+            match verify_host(path) {
+                Ok((boot, _)) => match connect_host_socket(path, Duration::from_secs(3)) {
+                    Ok(mut stream) => {
+                        if stream.write_all(format!("stop{boot}").as_bytes()).is_ok() {
+                            let mut ack = [0u8; 2];
+                            if stream.read_exact(&mut ack).is_ok() {
+                                if &ack != b"ok" {
+                                    return Err("Stop refused".into());
+                                }
+                                stop_sent = true;
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::InvalidData => return Err(e.into()),
+                    Err(_) => {}
+                },
+                Err(DiscoveryError::Mismatch(msg)) => return Err(msg.into()),
+                Err(DiscoveryError::Transient(_)) => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("Host did not stop".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let [op, dir] = args.as_slice() else {
+        return Err(USAGE.into());
+    };
+    let Some(op) = op
+        .to_str()
+        .filter(|op| matches!(*op, "start" | "open" | "stop"))
+    else {
+        return Err(USAGE.into());
+    };
+    let path = normalize_profile(Path::new(dir))?;
+    let window = if op == "open" {
+        let bin = binary("hyperidle-native")?;
+        if !fs::metadata(&bin).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+            return Err("Native window is missing".into());
+        }
+        Some(bin)
+    } else {
+        None
+    };
+    if op == "stop" {
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Ok(meta) if !meta.is_dir() || meta.uid() != euid() => {
+                return Err("Expected a profile directory".into());
+            }
+            Ok(_) => {}
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        match fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&path)
+        {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let control = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(|_| "Expected a profile directory")?;
+    let meta = control.metadata()?;
+    if !meta.is_dir() || meta.uid() != euid() {
+        return Err("Expected a profile directory".into());
+    }
+    control.lock()?;
+    if op == "stop" {
+        return stop(&path);
+    }
+    ensure(&path)?;
+    drop(control);
+    if let Some(window) = window {
+        return Err(Command::new(window)
+            .arg("--profile")
+            .arg(&path)
+            .exec()
+            .into());
+    }
+    println!("{}", path.display());
+    Ok(())
+}
