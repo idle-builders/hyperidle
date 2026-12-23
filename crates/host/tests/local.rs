@@ -318,6 +318,61 @@ fn private_hosts() {
     let (host, a) = start(&p);
     let t = api(&p, &a, "start", json!({"name":"Ada","company":"Studio"}));
     assert!(t["threadId"].is_string());
+    let bot = api(
+        &p,
+        &a,
+        "actions/edit_user",
+        json!({"name":"Writer","kind":"ai","teams":["Studio"]}),
+    )["data"]["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let call = |kind: &str, req: &str, read: bool| {
+        use std::io::{Read, Write};
+        let mut sock = UnixStream::connect(p.join("host.sock")).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let data = json!({"type":kind,"agentId":bot,"reqId":req});
+        let msg = format!("call{}{}\n", a["bootId"].as_str().unwrap(), data);
+        sock.write_all(msg.as_bytes()).unwrap();
+        if !read {
+            sock.read_exact(&mut [0u8; 1]).unwrap();
+            return;
+        }
+        let mut reply = String::new();
+        sock.read_to_string(&mut reply).unwrap();
+        let v: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(
+            v,
+            json!({"type":"state","reqId":req,"held":true,"movedAway":false})
+        );
+    };
+    // Wrong bootId on call must be ignored without reply.
+    {
+        use std::io::{Read, Write};
+        let mut sock = UnixStream::connect(p.join("host.sock")).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let wrong = "00000000-0000-0000-0000-000000000000";
+        let msg = format!(
+            "call{wrong}{}\n",
+            json!({"type":"state","agentId":bot,"reqId":"wrong-boot"})
+        );
+        sock.write_all(msg.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        sock.read_to_end(&mut reply).unwrap();
+        assert!(reply.is_empty());
+    }
+    // Dropped reply (client closes immediately before reading) followed by state reread.
+    {
+        use std::io::Write;
+        let mut sock = UnixStream::connect(p.join("host.sock")).unwrap();
+        let data = json!({"type":"take","agentId":bot,"reqId":"drop-immediate"});
+        let msg = format!("call{}{}\n", a["bootId"].as_str().unwrap(), data);
+        sock.write_all(msg.as_bytes()).unwrap();
+        drop(sock);
+    }
+    call("take", "lost", false);
+    call("state", "confirm", true);
     let key = fs::read(p.join("key")).unwrap();
     // Duplicate host fails and leaves live host & discovery intact
     assert!(!command(&p).status().unwrap().success());
@@ -340,6 +395,7 @@ fn private_hosts() {
     assert_ne!(a["workspaceId"], b["workspaceId"]);
     assert_ne!(key, fs::read(q.join("key")).unwrap());
     assert!(api(&q, &b, "actions/open_user", json!({}))["data"]["user"].is_null());
+    call("state", "restarted", true);
     drop(host);
     for name in ["host.sock", "connection.json", "postgres/postmaster.pid"] {
         assert!(!p.join(name).exists(), "{name}");

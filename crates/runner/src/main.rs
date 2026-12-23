@@ -16,9 +16,62 @@ fn required(name: &'static str) -> Result<String, &'static str> {
         .filter(|s| !s.trim().is_empty())
         .ok_or(name)
 }
+
+fn control_socket(
+    has_parent: bool,
+) -> Result<Option<std::os::unix::net::UnixDatagram>, &'static str> {
+    use std::os::fd::{AsFd, AsRawFd};
+    let Some(v) = env::var_os("HYPERIDLE_CONTROL") else {
+        return Ok(None);
+    };
+    if v != "stdin" || !has_parent {
+        return Err("Invalid HYPERIDLE_CONTROL");
+    }
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        if libc::fstat(0, &mut stat) != 0 || (stat.st_mode & libc::S_IFMT) != libc::S_IFSOCK {
+            return Err("Invalid HYPERIDLE_CONTROL");
+        }
+        let mut kind: libc::c_int = 0;
+        let mut kind_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        if libc::getsockopt(
+            0,
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&raw mut kind).cast(),
+            &mut kind_len,
+        ) != 0
+            || kind != libc::SOCK_DGRAM
+        {
+            return Err("Invalid HYPERIDLE_CONTROL");
+        }
+        let mut peer: libc::sockaddr_storage = std::mem::zeroed();
+        let mut peer_len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        if libc::getpeername(0, (&raw mut peer).cast(), &mut peer_len) != 0
+            || libc::c_int::from(peer.ss_family) != libc::AF_UNIX
+        {
+            return Err("Invalid HYPERIDLE_CONTROL");
+        }
+    }
+    let fd = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|_| "Control socket unavailable")?;
+    let null = std::fs::File::open("/dev/null").map_err(|_| "Control socket unavailable")?;
+    if unsafe { libc::dup2(null.as_raw_fd(), 0) } < 0 {
+        return Err("Control socket unavailable");
+    }
+    let socket = std::os::unix::net::UnixDatagram::from(fd);
+    socket
+        .set_nonblocking(true)
+        .map_err(|_| "Invalid control channel")?;
+    Ok(Some(socket))
+}
+
 fn main() -> Result<(), &'static str> {
     // The host transfers fd 3 at exec. Take it before runtime initialization.
     let parent = unsafe { hyperidle_storage::parent_pipe()? };
+    let control_std = control_socket(parent.is_some())?;
     let key = required("HYPERIDLE_API_KEY")?;
     let root = PathBuf::from(
         env::var_os("HYPERIDLE_SPACES_DIR")
@@ -59,6 +112,13 @@ fn main() -> Result<(), &'static str> {
             signal(SignalKind::interrupt()).map_err(|_| "SIGINT")?,
         )
     };
+    let control = match control_std {
+        None => None,
+        Some(socket) => {
+            let _guard = rt.enter();
+            Some(tokio::net::UnixDatagram::from_std(socket).map_err(|_| "Control unavailable")?)
+        }
+    };
     let stop = tokio_util::sync::CancellationToken::new();
     if let Some(mut pipe) = parent {
         let done = stop.clone();
@@ -74,6 +134,11 @@ fn main() -> Result<(), &'static str> {
     drop(out);
     let wake = worker.wakeup();
     wake.notify_one();
+    enum Event {
+        Stop,
+        Tick,
+        Control(io::Result<usize>),
+    }
     loop {
         if stop.is_cancelled() {
             break;
@@ -81,17 +146,36 @@ fn main() -> Result<(), &'static str> {
         let wait = worker
             .idle_seconds()
             .map_err(|_| "Runner storage unavailable")?;
-        if rt.block_on(async {
+        let mut buf = [0; 8192];
+        let request = async {
+            match &control {
+                Some(channel) => channel.recv(&mut buf).await,
+                None => std::future::pending().await,
+            }
+        };
+        let event = rt.block_on(async {
             tokio::select! {
                 biased;
-                _ = term.recv() => true,
-                _ = interrupt.recv() => true,
-                _ = stop.cancelled() => true,
-                _ = wake.notified() => false,
-                _ = tokio::time::sleep(Duration::from_secs(wait)) => false,
+                _ = term.recv() => Event::Stop,
+                _ = interrupt.recv() => Event::Stop,
+                _ = stop.cancelled() => Event::Stop,
+                _ = wake.notified() => Event::Tick,
+                n = request => Event::Control(n),
+                _ = tokio::time::sleep(Duration::from_secs(wait)) => Event::Tick,
             }
-        }) {
-            break;
+        });
+        match event {
+            Event::Stop => break,
+            Event::Control(Ok(n)) => {
+                if let Some(channel) = &control {
+                    let reply =
+                        worker.control(serde_json::from_slice(&buf[..n]).unwrap_or_default());
+                    let _ = channel.try_send(reply.to_string().as_bytes());
+                }
+                continue;
+            }
+            Event::Control(Err(_)) => continue,
+            Event::Tick => {}
         }
         match worker.tick() {
             Ok(()) | Err(Error::Unavailable) => {}

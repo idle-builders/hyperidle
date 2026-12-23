@@ -589,6 +589,45 @@ impl Worker {
             .sync(&self.runtime, self.addr, &self.person, &keys);
         Ok(keys)
     }
+    pub fn control(&mut self, request: serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let Some(req) = request["reqId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+        else {
+            return json!({"type":"error"});
+        };
+        let error = json!({"type":"error","reqId":req});
+        let Some(id) = request["agentId"].as_str().filter(|id| !id.is_empty()) else {
+            return error;
+        };
+        let state = || json!({"type":"state","reqId":req});
+        if !matches!(request["type"].as_str(), Some("state" | "take")) {
+            return error;
+        }
+        if self.owner.check().is_err() {
+            let _ = self.sync_live();
+            return error;
+        }
+        if request["type"] == "take"
+            && self.owner.cancellation(id).is_none()
+            && self.owner.take(id).is_err()
+        {
+            let _ = self.sync_live();
+            return error;
+        }
+        if self.sync_live().is_err() {
+            return error;
+        }
+        let Ok(moved) = hyperidle_storage::keys::load_moved_away_agent_ids(&mut self.db) else {
+            return error;
+        };
+        let mut reply = state();
+        reply["held"] = self.owner.cancellation(id).is_some().into();
+        reply["movedAway"] = moved.iter().any(|s| s == id).into();
+        reply
+    }
+
     pub fn tick(&mut self) -> Result<()> {
         if let Err(err) = self.owner.check() {
             let _ = self.sync_live();

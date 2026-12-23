@@ -13,7 +13,7 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
             fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-            net::{UnixListener, UnixStream},
+            net::{UnixDatagram, UnixListener, UnixStream},
             process::CommandExt,
         },
     },
@@ -340,6 +340,7 @@ fn signal_pid(pid: libc::pid_t, sig: libc::c_int) -> io::Result<()> {
 struct Service {
     child: Child,
     parent: Option<UnixStream>,
+    control: Option<UnixDatagram>,
     ready: bool,
     stopped: bool,
     shutdown_timeout: Duration,
@@ -380,12 +381,9 @@ impl Service {
             });
         }
         let mut service = Self {
-            child: c
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .process_group(0)
-                .spawn()?,
+            child: c.stdout(Stdio::piped()).process_group(0).spawn()?,
             parent: Some(host_end),
+            control: None,
             ready: false,
             stopped: false,
             shutdown_timeout,
@@ -450,6 +448,7 @@ impl Service {
         self.stopped = true;
         if let Some(status) = self.child.try_wait()? {
             self.parent.take();
+            self.control.take();
             return check_exit(status);
         }
         let pid = libc::pid_t::try_from(self.child.id())
@@ -457,6 +456,7 @@ impl Service {
             .filter(|&p| p > 0)
             .ok_or("Invalid child PID")?;
         self.parent.take();
+        self.control.take();
         if !self.ready {
             signal_pid(-pid, libc::SIGTERM)?;
         }
@@ -493,7 +493,22 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn control(client: &mut UnixStream, boot: &str) -> io::Result<bool> {
+fn drain_control(channel: &UnixDatagram) -> io::Result<()> {
+    channel.set_nonblocking(true)?;
+    let mut discard = [0u8; 8192];
+    let res = loop {
+        match channel.recv(&mut discard) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break Ok(()),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => break Err(e),
+        }
+    };
+    let restore = channel.set_nonblocking(false);
+    res.and(restore)
+}
+
+fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Result<bool> {
     client.set_nonblocking(false)?;
     client.set_read_timeout(Some(Duration::from_millis(250)))?;
     client.set_write_timeout(Some(Duration::from_millis(250)))?;
@@ -501,6 +516,101 @@ fn control(client: &mut UnixStream, boot: &str) -> io::Result<bool> {
     client.read_exact(&mut op)?;
     if &op == b"ping" {
         client.write_all(boot.as_bytes())?;
+    } else if &op == b"call" {
+        let mut requested = [0; 36];
+        client.read_exact(&mut requested)?;
+        if requested != boot.as_bytes() {
+            return Ok(false);
+        }
+        let mut line = Vec::new();
+        BufReader::new(client.take(8192)).read_until(b'\n', &mut line)?;
+        if line.last() != Some(&b'\n') {
+            return Ok(false);
+        }
+        let request: serde_json::Value = serde_json::from_slice(&line)?;
+        let Some(id) = request["reqId"]
+            .as_str()
+            .filter(|v| !v.is_empty() && v.len() <= 128)
+        else {
+            return Ok(false);
+        };
+        let Some(kind) = request["type"]
+            .as_str()
+            .filter(|v| matches!(*v, "state" | "take"))
+        else {
+            let err = serde_json::json!({"type": "error", "reqId": id});
+            client.write_all(err.to_string().as_bytes())?;
+            return Ok(false);
+        };
+        let Some(agent_id) = request["agentId"]
+            .as_str()
+            .filter(|v| !v.is_empty() && v.len() <= 512)
+        else {
+            let err = serde_json::json!({"type": "error", "reqId": id});
+            client.write_all(err.to_string().as_bytes())?;
+            return Ok(false);
+        };
+        let wire_id = Uuid::new_v4().to_string();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "type": kind,
+            "agentId": agent_id,
+            "reqId": wire_id,
+        }))?;
+        if payload.len() > 1536 {
+            let err = serde_json::json!({"type": "error", "reqId": id});
+            client.write_all(err.to_string().as_bytes())?;
+            return Ok(false);
+        }
+        if runner.child.try_wait()?.is_some() {
+            return Ok(false);
+        }
+        let channel = runner.control.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        drain_control(channel)?;
+        channel.send(&payload)?;
+        let until = Instant::now() + Duration::from_secs(12);
+        let mut buf = [0; 8192];
+        while let Some(left) = until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        {
+            if stopping() || runner.child.try_wait()?.is_some() {
+                break;
+            }
+            let channel = runner.control.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+            channel.set_read_timeout(Some(left.min(Duration::from_millis(50))))?;
+            let n = match channel.recv(&mut buf) {
+                Ok(n) => n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let Ok(reply) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else {
+                continue;
+            };
+            if reply["reqId"].as_str() != Some(wire_id.as_str()) {
+                continue;
+            }
+            let out = match reply["type"].as_str() {
+                Some("state") => match (reply["held"].as_bool(), reply["movedAway"].as_bool()) {
+                    (Some(held), Some(moved_away)) => serde_json::json!({
+                        "type": "state",
+                        "reqId": id,
+                        "held": held,
+                        "movedAway": moved_away,
+                    }),
+                    _ => serde_json::json!({"type": "error", "reqId": id}),
+                },
+                _ => serde_json::json!({"type": "error", "reqId": id}),
+            };
+            client.write_all(out.to_string().as_bytes())?;
+            break;
+        }
     } else if &op == b"stop" {
         let mut requested = [0; 36];
         client.read_exact(&mut requested)?;
@@ -572,6 +682,7 @@ fn main() -> Result<()> {
         c
     };
     let mut api = service("hyperidle-server", "workspace");
+    api.stdin(Stdio::null()).env_remove("HYPERIDLE_CONTROL");
     api.env("PORT", "0")
         .env("HYPERIDLE_BUNDLED_PLUGINS_DIR", assets.join("plugins"))
         .env(
@@ -593,7 +704,12 @@ fn main() -> Result<()> {
         let mut cmd = service("hyperidle-runner", "runner");
         cmd.env("HYPERIDLE_SERVER_URL", format!("http://{addr}"))
             .env("HYPERIDLE_SPACES_DIR", profile.path.join("spaces"));
+        let (host, runner) = UnixDatagram::pair()?;
+        host.set_write_timeout(Some(Duration::from_millis(250)))?;
+        cmd.stdin(Stdio::from(OwnedFd::from(runner)))
+            .env("HYPERIDLE_CONTROL", "stdin");
         let (mut worker, line) = Service::launch(cmd)?;
+        worker.control = Some(host);
         if line != "ready" {
             return Err("Worker did not start".into());
         }
@@ -623,6 +739,7 @@ fn main() -> Result<()> {
         }
         if runner.child.try_wait()?.is_some() {
             runner.parent.take();
+            runner.control.take();
             runner.stopped = true;
             if last_restart.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(5)) {
                 run_err = Some("Worker repeatedly stopped".into());
@@ -661,8 +778,11 @@ fn main() -> Result<()> {
             }
         }
         while let Ok((mut client, _)) = profile.socket.accept() {
-            if control(&mut client, &boot).unwrap_or(false) {
+            if control(&mut client, &boot, &mut runner).unwrap_or(false) {
                 STOP.store(true, Ordering::Release);
+                break;
+            }
+            if stopping() || runner.child.try_wait()?.is_some() {
                 break;
             }
         }
@@ -769,5 +889,149 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         assert!(svc.child.try_wait().unwrap().is_none());
         svc.stop().unwrap();
+    }
+
+    #[test]
+    fn control_correlates_boot_rejects_stale_same_req_id_strips_keys_and_handles_padded_request() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "echo ready; cat <&3 >/dev/null 2>&1; exit 0"]);
+        let (mut svc, line) =
+            Service::launch_with_timeouts(cmd, Duration::from_secs(5), Duration::from_secs(5))
+                .unwrap();
+        assert_eq!(line, "ready");
+        svc.mark_ready();
+        let (host_end, runner_end) = UnixDatagram::pair().unwrap();
+        host_end
+            .set_write_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        runner_end
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        svc.control = Some(host_end);
+
+        let boot = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+        let wrong_boot = "00000000-0000-0000-0000-000000000000";
+
+        // 1. Wrong bootId must be rejected and never forwarded to runner.
+        let (mut client_a, mut server_a) = UnixStream::pair().unwrap();
+        client_a
+            .write_all(
+                format!(
+                    "call{wrong_boot}{{\"type\":\"take\",\"agentId\":\"bot\",\"reqId\":\"bad\"}}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert!(!control(&mut server_a, boot, &mut svc).unwrap());
+        drop(server_a);
+        let mut empty = Vec::new();
+        client_a.read_to_end(&mut empty).unwrap();
+        assert!(empty.is_empty());
+
+        // 2. Pre-seed a stale reply with the SAME client reqId in the host's receive buffer.
+        runner_end
+            .send(
+                serde_json::json!({
+                    "type": "state",
+                    "reqId": "same-id",
+                    "held": false,
+                    "movedAway": true,
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+
+        // 3. Send a whitespace-padded valid request (> 2048 bytes, < 8192 bytes) with reqId "same-id".
+        let responder = thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let n = runner_end.recv(&mut buf).unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&buf[..n]).unwrap();
+            let wire_id = req["reqId"].as_str().unwrap().to_owned();
+            // First emit a late stale reply with the client's reqId (simulating an in-flight earlier call).
+            runner_end
+                .send(
+                    serde_json::json!({
+                        "type": "state",
+                        "reqId": "same-id",
+                        "held": false,
+                        "movedAway": true,
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+                .unwrap();
+            // Then emit the fresh reply with an extra secret key field that host must strip.
+            runner_end
+                .send(
+                    serde_json::json!({
+                        "type": "state",
+                        "reqId": wire_id,
+                        "held": true,
+                        "movedAway": false,
+                        "key": "never-leak-this",
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+                .unwrap();
+        });
+
+        let (mut client_b, mut server_b) = UnixStream::pair().unwrap();
+        let pad = " ".repeat(2200);
+        let msg = format!(
+            "call{boot}{{{pad}\"type\":\"state\",\"agentId\":\"bot\",\"reqId\":\"same-id\"}}\n"
+        );
+        client_b.write_all(msg.as_bytes()).unwrap();
+        assert!(!control(&mut server_b, boot, &mut svc).unwrap());
+        drop(server_b);
+        let mut reply = String::new();
+        client_b.read_to_string(&mut reply).unwrap();
+        responder.join().unwrap();
+        assert!(!reply.contains("never-leak-this"));
+        let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "type": "state",
+                "reqId": "same-id",
+                "held": true,
+                "movedAway": false,
+            })
+        );
+        svc.stop().unwrap();
+    }
+
+    #[test]
+    fn control_returns_promptly_when_runner_dies_mid_call() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "echo ready; sleep 0.1; exit 1"]);
+        let (mut svc, line) =
+            Service::launch_with_timeouts(cmd, Duration::from_secs(5), Duration::from_secs(5))
+                .unwrap();
+        assert_eq!(line, "ready");
+        svc.mark_ready();
+        let (host_end, _runner_end) = UnixDatagram::pair().unwrap();
+        host_end
+            .set_write_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        svc.control = Some(host_end);
+
+        let boot = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        client
+            .write_all(
+                format!("call{boot}{{\"type\":\"state\",\"agentId\":\"bot\",\"reqId\":\"die\"}}\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let start = Instant::now();
+        let _ = control(&mut server, boot, &mut svc);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "control hung for {:?} after runner exited",
+            start.elapsed()
+        );
+        let _ = svc.stop();
     }
 }

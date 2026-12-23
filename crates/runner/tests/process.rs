@@ -26,6 +26,8 @@ fn runner() -> Command {
 fn invalid_config() {
     for (name, value) in [
         ("HYPERIDLE_PARENT_FD", "5"),
+        ("HYPERIDLE_CONTROL", "bogus"),
+        ("HYPERIDLE_CONTROL", "stdin"),
         ("HYPERIDLE_API_KEY", " "),
         ("HYPERIDLE_SERVER_URL", "http://example.org:1234"),
         (
@@ -39,6 +41,28 @@ fn invalid_config() {
         assert!(msg.contains(name), "{msg}");
         assert!(!msg.contains("never-print-this"));
     }
+
+    // Valid FD3 + HYPERIDLE_CONTROL=stdin with a non-datagram stdin (UnixStream) must be rejected.
+    let (_parent, child) = UnixStream::pair().unwrap();
+    let (_bad_peer, bad_stdin) = UnixStream::pair().unwrap();
+    let fd = child.as_raw_fd();
+    let mut cmd = runner();
+    cmd.env("HYPERIDLE_PARENT_FD", "3")
+        .env("HYPERIDLE_CONTROL", "stdin")
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(bad_stdin)));
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success());
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(msg.contains("HYPERIDLE_CONTROL"), "{msg}");
+    assert!(!msg.contains("never-print-this"));
 }
 
 #[test]
@@ -170,6 +194,12 @@ fn live_presence_wake_and_clean_stop() {
             Ok(())
         });
     }
+    let (control, channel) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    control
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    cmd.stdin(Stdio::from(std::os::fd::OwnedFd::from(channel)))
+        .env("HYPERIDLE_CONTROL", "stdin");
     let mut process = cmd.spawn().unwrap();
     drop(child);
     let mut reply = String::new();
@@ -232,6 +262,57 @@ fn live_presence_wake_and_clean_stop() {
     );
     assert!(wake_start.elapsed() < Duration::from_secs(3));
 
+    let request = |kind: &str, id: &str| {
+        control
+            .send(
+                serde_json::json!({"type":kind,"reqId":id,"agentId":"bot"})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+        let mut buf = [0; 4096];
+        let n = control.recv(&mut buf).unwrap();
+        let text = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(!text.contains("never-print-this"));
+        assert!(!text.contains("bot-secret"));
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(v["reqId"], id);
+        assert_eq!(v.as_object().unwrap().len(), 4);
+        assert_eq!(v["type"], "state");
+        (
+            v["held"].as_bool().unwrap(),
+            v["movedAway"].as_bool().unwrap(),
+        )
+    };
+    assert_eq!(request("state", "first"), (true, false));
+    Client::connect(&remote, NoTls)
+        .unwrap()
+        .execute(
+            "UPDATE users SET key_hash=encode(sha256('another-device'),'hex') WHERE id='bot'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(request("state", "lost"), (false, true));
+    assert_eq!(request("take", "move"), (true, false));
+    let key_hash = || -> String {
+        Client::connect(&remote, NoTls)
+            .unwrap()
+            .query_one("SELECT key_hash FROM users WHERE id='bot'", &[])
+            .unwrap()
+            .get(0)
+    };
+    let moved_hash = key_hash();
+    // Repeated take while already held must not rotate the key again.
+    assert_eq!(request("take", "move-again"), (true, false));
+    assert_eq!(moved_hash, key_hash());
+    assert_eq!(request("state", "recheck"), (true, false));
+    // Empty datagram must not exit the runner or break subsequent control calls.
+    control.send(&[]).unwrap();
+    let mut err_buf = [0; 4096];
+    let err_n = control.recv(&mut err_buf).unwrap();
+    let err_val: serde_json::Value = serde_json::from_slice(&err_buf[..err_n]).unwrap();
+    assert_eq!(err_val, serde_json::json!({"type":"error"}));
+    assert_eq!(request("state", "after-empty"), (true, false));
     // Parent EOF cleanly stops the binary and releases both presence sockets.
     drop(parent);
     let stop_start = Instant::now();
