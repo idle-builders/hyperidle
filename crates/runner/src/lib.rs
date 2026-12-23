@@ -581,5 +581,6 @@ mod tests;
 pub mod actions;
 pub mod delivery;
 pub mod ownership;
+pub mod queue;
 mod report_queue;
 pub mod transcript;
