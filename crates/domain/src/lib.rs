@@ -1,5 +1,6 @@
 //! Pure business rules shared by HyperIdle applications.
 
+pub mod dependencies;
 pub mod needs;
 pub mod transitions;
 

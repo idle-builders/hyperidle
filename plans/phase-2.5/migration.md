@@ -20,6 +20,14 @@ Each wave starts with the lead proving the difficult foundation. Discuss product
 
 Wave 1 ends at a tested shared library. Port remaining schemas with their first consuming operations. During development the existing implementation supplies expected behavior. At each replacement move all callers and data together and delete the superseded code. Never dual-write. No new Node infrastructure for the target runtime.
 
+## Wave 1 evidence
+
+The [domain library](../../crates/domain/src/lib.rs) builds independently of Rune. Run `cargo test --locked -p hyperidle-domain` from the root. On macOS also run the [full workspace checks](../../applications/native/README.md). The development launcher was exercised with a disposable demo and a relative Cargo target directory.
+
+Local comparisons against the TypeScript functions matched 225 version pairs, 64 task transitions, 1,296 conversation cases, 41,472 task attention cases and 204 dependency inputs. These counts describe the one-time comparison. The Rust tests retain regression cases. The decoder rejects excessively deep JSON at the library depth limit. Stored IDs are a flat array.
+
+The running server still uses TypeScript. Replace its callers as their owning operations move to Rust. The next decision is storage for the workspace and runner. Test migration on copies before selecting a database.
+
 ## Existing desktop milestones and proof
 
 The sections below describe the desktop workstream. References to Electron, Node, PGlite and npm describe the current baseline and rehearsal inputs. The wave order above governs replacement.
