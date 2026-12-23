@@ -3,7 +3,7 @@ use crate::{
     app::Session,
     field,
     navigation::{self, Destination, Pending, Request},
-    reader::{button, object, post, string},
+    reader::{Failure, button, object, post, string},
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
 use rune_http::Client;
@@ -13,6 +13,8 @@ use std::collections::HashSet;
 const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const UNAVAILABLE: &str = "People unavailable. Try again.";
+const PERSON_UNAVAILABLE: &str = "Person unavailable. Try again.";
+const UNEXPECTED: &str = "Unexpected people response.";
 
 #[derive(Debug, PartialEq)]
 pub struct Person {
@@ -21,23 +23,31 @@ pub struct Person {
     agent: bool,
 }
 
-pub struct Search(pub String);
+#[derive(Debug, PartialEq)]
+pub struct Team {
+    id: String,
+    name: String,
+    members: Vec<String>,
+}
 
-impl Request for Search {
-    type Output = Vec<Person>;
+pub struct Browse(pub String);
+
+impl Request for Browse {
+    type Output = (Vec<Person>, Vec<Team>);
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
-        let query = self.0.trim();
-        let body = if query.is_empty() {
-            object([])
-        } else {
-            object([("name", query.into())])
-        };
-        let data = post(client, &session.link, "/api/actions/search_users", body)
-            .map_err(|_| UNAVAILABLE)?;
-        let rows = data.as_array().ok_or("Unexpected people response.")?;
+        let data = post(
+            client,
+            &session.link,
+            "/api/actions/search_users",
+            object([]),
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        let rows = data.as_array().ok_or(UNEXPECTED)?;
+        let query = self.0.trim().to_lowercase();
         let mut seen = HashSet::new();
         let mut people = Vec::new();
+        let mut teams: Vec<Team> = Vec::new();
         for row in rows {
             let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) else {
                 continue;
@@ -60,22 +70,212 @@ impl Request for Search {
             {
                 continue;
             }
-            people.push(Person {
-                id: id.to_owned(),
-                name: name.to_owned(),
-                agent,
-            });
+            if query.is_empty() || name.to_lowercase().contains(&query) {
+                people.push(Person {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    agent,
+                });
+            }
+            if let Some(ts) = row.get("teams").and_then(Value::as_array) {
+                let mut user_teams = HashSet::new();
+                for t in ts {
+                    let Some(tid) = string(t, "id").filter(|id| !id.trim().is_empty()) else {
+                        continue;
+                    };
+                    let Some(tname) = string(t, "name")
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                    else {
+                        continue;
+                    };
+                    if !user_teams.insert(tid) {
+                        continue;
+                    }
+                    if !query.is_empty() && !tname.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    if let Some(team) = teams.iter_mut().find(|team| team.id == tid) {
+                        team.members.push(name.to_owned());
+                    } else {
+                        teams.push(Team {
+                            id: tid.to_owned(),
+                            name: tname.to_owned(),
+                            members: vec![name.to_owned()],
+                        });
+                    }
+                }
+            }
         }
-        Ok(people)
+        teams.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok((people, teams))
+    }
+}
+
+pub struct Inspect(pub String);
+
+fn load_agent_file(
+    client: &Client,
+    session: &Session,
+    target_id: &str,
+    data: &Value,
+) -> navigation::Result<Option<String>> {
+    let Some(doc_id) = data
+        .get("documentIds")
+        .and_then(Value::as_array)
+        .and_then(|docs| {
+            docs.iter().find_map(|doc| {
+                (string(doc, "slot") == Some("agent_file"))
+                    .then(|| string(doc, "id").filter(|id| !id.trim().is_empty()))
+                    .flatten()
+            })
+        })
+    else {
+        return Ok(None);
+    };
+    let docs = post(
+        client,
+        &session.link,
+        "/api/actions/search_documents",
+        object([("ids", Value::Array(vec![doc_id.into()]))]),
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    let rows = docs.as_array().ok_or(UNEXPECTED)?;
+    let body = rows.iter().find_map(|doc| {
+        if string(doc, "id") != Some(doc_id)
+            || string(doc, "slot") != Some("agent_file")
+            || string(doc, "status") == Some("archived")
+            || string(doc, "parentKind") != Some("agent")
+            || string(doc, "parentId") != Some(target_id)
+            || !matches!(string(doc, "format"), None | Some("markdown"))
+        {
+            return None;
+        }
+        string(doc, "body")
+            .map(str::trim)
+            .filter(|body| !body.is_empty())
+            .map(str::to_owned)
+    });
+    Ok(body)
+}
+
+impl Request for Inspect {
+    type Output = String;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<String> {
+        let target_id = self.0.trim();
+        if target_id.is_empty() {
+            return Err(PERSON_UNAVAILABLE);
+        }
+        let data = post(
+            client,
+            &session.link,
+            "/api/actions/open_user",
+            object([("id", target_id.into())]),
+        )
+        .map_err(|failure| match failure {
+            Failure::Denied => PERSON_UNAVAILABLE,
+            _ => UNAVAILABLE,
+        })?;
+        let Some(user) = data.get("user").filter(|value| value.as_object().is_some()) else {
+            return Err(PERSON_UNAVAILABLE);
+        };
+        if string(user, "id") != Some(target_id)
+            || string(user, "role") == Some("system")
+            || string(user, "status") == Some("retired")
+            || user.get("run").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(PERSON_UNAVAILABLE);
+        }
+        let Some(name) = string(user, "name")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            return Err(PERSON_UNAVAILABLE);
+        };
+        let agent = match string(user, "kind") {
+            Some("human") => false,
+            Some("ai") => true,
+            _ => return Err(PERSON_UNAVAILABLE),
+        };
+        let instructions = load_agent_file(client, session, target_id, &data)?;
+        let mut lines = vec![
+            format!("Name: {name}"),
+            format!("Kind: {}", if agent { "Agent" } else { "Person" }),
+        ];
+        let what_label = if agent {
+            "What it does"
+        } else {
+            "What they do"
+        };
+        for (key, label) in [
+            ("role", "Role"),
+            ("status", "Status"),
+            ("health", "Health"),
+            ("discipline", "Discipline"),
+            ("what", what_label),
+        ] {
+            if let Some(value) = string(user, key)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                lines.push(format!("{label}: {value}"));
+            }
+        }
+        if let Some(ts) = user.get("teams").and_then(Value::as_array) {
+            let mut seen_teams = HashSet::new();
+            for t in ts {
+                let Some(tname) = string(t, "name")
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                else {
+                    continue;
+                };
+                let key = string(t, "id")
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or(tname);
+                if seen_teams.insert(key) {
+                    lines.push(format!("Team: {tname}"));
+                }
+            }
+        }
+        if agent {
+            match instructions {
+                Some(body) => lines.push(format!("Instructions: {body}")),
+                None => lines.push("Instructions: Not written yet".into()),
+            }
+        } else if let Some(body) = instructions {
+            lines.push(format!("About: {body}"));
+        }
+        Ok(lines.join("\n"))
     }
 }
 
 #[derive(Default)]
 pub struct Panel {
     pub(crate) query: TextEdit,
-    pending: Option<Pending<Vec<Person>>>,
+    browse: Option<Pending<(Vec<Person>, Vec<Team>)>>,
+    inspecting: Option<Pending<String>>,
+    selected: Option<String>,
+    teams: Vec<Team>,
+    detail: Option<String>,
+    detail_notice: Option<&'static str>,
     rows: Vec<Person>,
     notice: Option<&'static str>,
+}
+
+impl Panel {
+    fn has_detail(&self) -> bool {
+        self.selected.is_some()
+            || self.detail.is_some()
+            || self.inspecting.is_some()
+            || self.detail_notice.is_some()
+    }
 }
 
 impl State {
@@ -90,19 +290,66 @@ impl State {
         if self.navigation.people.query.preedit().is_some() {
             return;
         }
-        self.navigation.people.pending = None;
+        self.navigation.people.browse = None;
+        self.navigation.people.inspecting = None;
+        self.navigation.people.selected = None;
+        self.navigation.people.teams.clear();
+        self.navigation.people.detail = None;
+        self.navigation.people.detail_notice = None;
         self.navigation.people.rows.clear();
         self.navigation.people.notice = None;
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            self.navigation.people.pending = navigation::dispatch(
+            self.navigation.people.browse = navigation::dispatch(
                 commands,
                 session,
-                Search(self.navigation.people.query.text.clone()),
+                Browse(self.navigation.people.query.text.clone()),
             );
         }
-        if self.navigation.people.pending.is_none() {
+        if self.navigation.people.browse.is_none() {
             self.navigation.people.notice = Some(UNAVAILABLE);
         }
+    }
+
+    fn inspect_person(&mut self, id: String, tx: &mut Tx) {
+        if self.navigation.destination != Destination::People {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        tx.clear_text_selection();
+        self.navigation.people.inspecting = None;
+        self.navigation.people.selected = Some(id.clone());
+        self.navigation.people.detail = None;
+        self.navigation.people.detail_notice = None;
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+            self.navigation.people.inspecting =
+                navigation::dispatch(commands, session, Inspect(id));
+        }
+        if self.navigation.people.inspecting.is_none() {
+            self.navigation.people.detail_notice = Some(UNAVAILABLE);
+        }
+    }
+
+    fn close_detail(&mut self, tx: &mut Tx) {
+        let selected = self.navigation.people.selected.take();
+        self.navigation.people.inspecting = None;
+        self.navigation.people.detail = None;
+        self.navigation.people.detail_notice = None;
+        tx.clear_text_selection();
+        let target = selected
+            .filter(|id| {
+                self.navigation
+                    .people
+                    .rows
+                    .iter()
+                    .any(|person| person.id == *id)
+            })
+            .map(|id| format!("person-{id}"))
+            .unwrap_or_else(|| "people-query".into());
+        tx.focus(target, false);
     }
 
     pub fn poll_people(&mut self) -> bool {
@@ -113,17 +360,36 @@ impl State {
             self.suspend_screens();
             return true;
         }
-        let Some(result) = Pending::poll(&mut self.navigation.people.pending, UNAVAILABLE) else {
-            return false;
-        };
-        match result {
-            Ok(rows) => {
-                self.navigation.people.rows = rows;
-                self.navigation.people.notice = None;
+        let mut changed = false;
+        if let Some(result) = Pending::poll(&mut self.navigation.people.browse, UNAVAILABLE) {
+            changed = true;
+            match result {
+                Ok((rows, teams)) => {
+                    self.navigation.people.rows = rows;
+                    self.navigation.people.teams = teams;
+                    self.navigation.people.notice = None;
+                }
+                Err(e) => {
+                    self.navigation.people.rows.clear();
+                    self.navigation.people.teams.clear();
+                    self.navigation.people.notice = Some(e);
+                }
             }
-            Err(message) => self.navigation.people.notice = Some(message),
         }
-        true
+        if let Some(result) = Pending::poll(&mut self.navigation.people.inspecting, UNAVAILABLE) {
+            changed = true;
+            match result {
+                Ok(detail) => {
+                    self.navigation.people.detail = Some(detail);
+                    self.navigation.people.detail_notice = None;
+                }
+                Err(e) => {
+                    self.navigation.people.detail = None;
+                    self.navigation.people.detail_notice = Some(e);
+                }
+            }
+        }
+        changed
     }
 }
 
@@ -132,14 +398,48 @@ pub fn view(state: &State, base: El) -> El {
     let ink = Color::srgb(INK);
     let muted = Color::srgb(MUTED);
     let mut rows = col().gap(7.).w_full();
+    if panel.has_detail() {
+        let mut detail_box = col()
+            .gap(6.)
+            .w_full()
+            .child(button("people-close-detail", "Close details").on_press(State::close_detail));
+        if panel.inspecting.is_some() {
+            detail_box = detail_box.child(text("Loading details…").color(muted));
+        } else if let Some(message) = panel.detail_notice {
+            detail_box = detail_box.child(text(message).color(muted).wrap());
+            if let Some(id) = panel.selected.clone() {
+                detail_box =
+                    detail_box.child(button("people-detail-retry", "Retry details").on_press(
+                        move |s: &mut State, tx: &mut Tx| s.inspect_person(id.clone(), tx),
+                    ));
+            }
+        } else if let Some(detail) = &panel.detail {
+            detail_box = detail_box.child(text(detail).key("people-detail").color(ink).wrap());
+        }
+        rows = rows.child(detail_box);
+    }
     for person in &panel.rows {
+        let id = person.id.clone();
+        rows = rows.child(
+            button(
+                format!("person-{}", person.id),
+                &format!(
+                    "{} · {}",
+                    person.name,
+                    if person.agent { "Agent" } else { "Person" }
+                ),
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| s.inspect_person(id.clone(), tx)),
+        );
+    }
+    for team in &panel.teams {
         rows = rows.child(
             text(format!(
-                "{} · {}",
-                person.name,
-                if person.agent { "Agent" } else { "Person" }
+                "Team: {}\nMembers: {}",
+                team.name,
+                team.members.join(", ")
             ))
-            .key(format!("person-{}", person.id))
+            .key(format!("team-{}", team.id))
             .color(ink)
             .wrap(),
         );
@@ -150,7 +450,11 @@ pub fn view(state: &State, base: El) -> El {
                 && event.mods == Mods::default()
                 && s.navigation.people.query.preedit().is_none()
             {
-                s.close_screen(tx);
+                if s.navigation.people.has_detail() {
+                    s.close_detail(tx);
+                } else {
+                    s.close_screen(tx);
+                }
                 true
             } else {
                 false
@@ -162,24 +466,34 @@ pub fn view(state: &State, base: El) -> El {
             row()
                 .gap(8.)
                 .child(
-                    field(&panel.query, "people-query", "Search people")
+                    field(&panel.query, "people-query", "Search people or teams")
                         .on_edit(|s: &mut State| &mut s.navigation.people.query)
-                        .on_submit(|s: &mut State, _: &mut Tx| s.search_people()),
+                        .on_submit(|s: &mut State, tx: &mut Tx| {
+                            tx.clear_text_selection();
+                            s.search_people();
+                        }),
                 )
                 .child(
-                    button("people-search", "Search").on_press(|s: &mut State| s.search_people()),
+                    button("people-search", "Search").on_press(|s: &mut State, tx: &mut Tx| {
+                        tx.clear_text_selection();
+                        s.search_people();
+                    }),
                 ),
         );
     if let Some(message) = panel.notice {
         page = page.child(text(message).color(muted).wrap());
-        if panel.pending.is_none() {
-            page = page
-                .child(button("people-retry", "Retry").on_press(|s: &mut State| s.search_people()));
+        if panel.browse.is_none() {
+            page = page.child(button("people-retry", "Retry").on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    tx.clear_text_selection();
+                    s.search_people();
+                },
+            ));
         }
-    } else if panel.pending.is_some() {
+    } else if panel.browse.is_some() {
         page = page.child(text("Loading people…").color(muted));
-    } else if panel.rows.is_empty() {
-        page = page.child(text("No people found").color(muted));
+    } else if panel.rows.is_empty() && panel.teams.is_empty() {
+        page = page.child(text("No people or teams found").color(muted));
     }
     page.child(
         col()
@@ -214,6 +528,219 @@ mod tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn teams_and_supported_details_are_visible() {
+        let mut state = state_with(
+            PathBuf::new(),
+            Ok(session("w", "u", 1)),
+            mpsc::channel().0,
+            Default::default(),
+        );
+        state.navigation.people.teams.push(Team {
+            id: "t".into(),
+            name: "Harbor Studio".into(),
+            members: vec!["Ada".into()],
+        });
+        state.navigation.people.detail = Some("Name: Ada\nStatus: active".into());
+        let mut rt = Runtime::new(
+            state,
+            |s, _| view(s, col()),
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("team-t"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("people-detail"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("people-close-detail"))
+        );
+    }
+
+    #[test]
+    fn inspect_reads_agent_instructions_document_and_excludes_private_fields() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = session("w", "u", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            // 1. Agent with agent_file document, what summary, and private/unsupported fields.
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            assert!(request.starts_with("POST /api/actions/open_user "));
+            assert!(request.to_lowercase().contains("x-api-key: secret"));
+            assert!(request.ends_with(r#"{"id":"mira"}"#));
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{
+                    "user":{
+                        "id":"mira","kind":"ai","name":" Mira ","role":"Writer","status":"active",
+                        "what":"Drafts release notes","discipline":"writing","health":null,"program":"claude",
+                        "ownerUserId":"u-ada","hasKey":true,"runnerConnected":true,"model":"hidden","key":"private",
+                        "teams":[
+                            {"id":"team-1","name":"Harbor Studio","isGlobal":true,"defaultRunnerId":"u-ada"},
+                            {"id":"team-1","name":"Harbor Studio"}
+                        ],
+                        "edges":[{"id":"e1","mechanism":"direct","target":"u-ada","resolvedUserIds":[]}]
+                    },
+                    "documentIds":[
+                        {"slot":"skill","id":"doc-skill"},
+                        {"slot":"agent_file","id":"doc_af_mira"}
+                    ],
+                    "follows":[{"id":"f1","event":"mention.of_me","objectId":null,"paused":false}],
+                    "inbox":[{"id":"i1","reason":"message","objectId":"m1"}],
+                    "key":"secret-agent-key"
+                }}"#,
+            );
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            assert!(request.starts_with("POST /api/actions/search_documents "));
+            assert!(request.to_lowercase().contains("x-api-key: secret"));
+            assert!(request.ends_with(r#"{"ids":["doc_af_mira"]}"#), "{request}");
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[
+                    {"id":"doc_af_mira","slot":"agent_file","status":"active","format":"markdown","parentKind":"agent","parentId":"mira","body":"  Write clearly and concisely.  "}
+                ]}"#,
+            );
+
+            // 2. Human with no agent_file and private inbox/follows (matches proof open_user.json).
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            assert!(request.ends_with(r#"{"id":"ada"}"#));
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{
+                    "user":{
+                        "id":"ada","kind":"human","name":"Ada","role":"founder","status":"active",
+                        "what":null,"health":null,"discipline":null,"run":false,"program":null,
+                        "teams":[{"id":"team-1","name":"Harbor Studio","isGlobal":true,"defaultRunnerId":"ada"}],
+                        "edges":[]
+                    },
+                    "documentIds":[],
+                    "follows":[{"id":"f1","event":"review.raised_for_me","objectId":null,"paused":false}],
+                    "inbox":[{"id":"i1","reason":"follow","objectId":"t1"}]
+                }}"#,
+            );
+
+            // 3. Agent with no agent_file shows Not written yet without hitting search_documents.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{
+                    "user":{"id":"rowan","kind":"ai","name":"Rowan","role":"Researcher","status":"active","what":"Finds sources","teams":[]},
+                    "documentIds":[]
+                }}"#,
+            );
+
+            // 4. Rejects non-agent_file / html / mismatched-parent / archived docs cleanly.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{
+                    "user":{"id":"rowan","kind":"ai","name":"Rowan","role":"Researcher","status":"active","teams":[]},
+                    "documentIds":[{"slot":"agent_file","id":"doc_bad"}]
+                }}"#,
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[
+                    {"id":"doc_bad","slot":"ordinary","status":"active","format":"markdown","parentKind":"agent","parentId":"rowan","body":"private memory"},
+                    {"id":"doc_bad","slot":"agent_file","status":"active","format":"html","parentKind":"agent","parentId":"rowan","body":"<script>x</script>"},
+                    {"id":"doc_bad","slot":"agent_file","status":"active","format":"markdown","parentKind":"agent","parentId":"other","body":"wrong owner"}
+                ]}"#,
+            );
+
+            // 5. Rejects retired, mismatched id, null user, and 422 not_found.
+            for (status, body) in [
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"ret","kind":"ai","name":"Old","role":"agent","status":"retired"}}}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"wrong","kind":"human","name":"Other","role":"member","status":"active"}}}"#,
+                ),
+                ("200 OK", r#"{"ok":true,"data":{"user":null}}"#),
+                (
+                    "422 Unprocessable Content",
+                    r#"{"ok":false,"problems":[{"code":"not_found","message":"No user"}]}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(&mut stream, status, body);
+            }
+        });
+
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let mira = Inspect("mira".into()).run(&client, &session).unwrap();
+        assert_eq!(
+            mira,
+            "Name: Mira\nKind: Agent\nRole: Writer\nStatus: active\nDiscipline: writing\nWhat it does: Drafts release notes\nTeam: Harbor Studio\nInstructions: Write clearly and concisely."
+        );
+        for forbidden in [
+            "hidden",
+            "private",
+            "secret-agent-key",
+            "claude",
+            "mention",
+            "u-ada",
+        ] {
+            assert!(!mira.contains(forbidden), "leaked {forbidden} in {mira}");
+        }
+
+        let ada = Inspect("ada".into()).run(&client, &session).unwrap();
+        assert_eq!(
+            ada,
+            "Name: Ada\nKind: Person\nRole: founder\nStatus: active\nTeam: Harbor Studio"
+        );
+        assert!(!ada.contains("review.raised_for_me") && !ada.contains("follow"));
+
+        let rowan = Inspect("rowan".into()).run(&client, &session).unwrap();
+        assert_eq!(
+            rowan,
+            "Name: Rowan\nKind: Agent\nRole: Researcher\nStatus: active\nWhat it does: Finds sources\nInstructions: Not written yet"
+        );
+
+        let rejected_docs = Inspect("rowan".into()).run(&client, &session).unwrap();
+        assert!(rejected_docs.ends_with("Instructions: Not written yet"));
+        assert!(!rejected_docs.contains("private memory"));
+        assert!(!rejected_docs.contains("<script>"));
+        assert!(!rejected_docs.contains("wrong owner"));
+
+        for id in ["ret", "expected", "missing", "gone"] {
+            assert_eq!(
+                Inspect(id.into()).run(&client, &session),
+                Err(PERSON_UNAVAILABLE)
+            );
+        }
+        assert_eq!(
+            Inspect("   ".into()).run(&client, &session),
+            Err(PERSON_UNAVAILABLE)
+        );
+        server.join().unwrap();
+    }
 
     fn session(workspace: &str, user: &str, port: u16) -> Session {
         Session {
@@ -301,29 +828,37 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let session = session("w", "ada", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
+            let body = r#"{"ok":true,"data":[
+                {"id":"ada","name":" Ada ","kind":"human","role":"member","status":"active","run":false,"teams":[{"id":"t-z","name":" Zeta "},{"id":"t-z","name":"Zeta"},{"id":"t-h","name":"Harbor Studio"}]},
+                {"id":"ada","name":"Ada Dup","kind":"human","role":"member","status":"active","teams":[{"id":"t-h","name":"Harbor Studio"}]},
+                {"id":"mira","name":"Mira","kind":"ai","role":"member","status":"active","run":false,"teams":[{"id":"t-h","name":"Harbor Studio"}]},
+                {"id":"idle-bot","name":"Idle Bot","kind":"ai","role":"member","status":"inactive","teams":[]},
+                {"id":"run-1","name":"Claude Run","kind":"ai","role":"member","status":"active","run":true,"teams":[{"id":"t-h","name":"Harbor Studio"}]},
+                {"id":"ret-1","name":"Retired","kind":"ai","role":"member","status":"retired","teams":[{"id":"t-ret","name":"Retired Team"}]},
+                {"id":"sys-1","name":"System","kind":"ai","role":"system","status":"active","teams":[{"id":"t-sys","name":"System Team"}]},
+                {"id":"unk-1","name":"Unknown Kind","kind":"other","role":"member","status":"active"},
+                {"id":"blank","name":"   ","kind":"human","role":"member","status":"active"}
+            ]}"#;
+            // 1. Blank query returns all people and sorted deduplicated teams.
             let (mut stream, _) = listener.accept().unwrap();
             let request = read_http_request(&mut stream);
             assert!(request.starts_with("POST /api/actions/search_users "));
             assert!(request.to_lowercase().contains("x-api-key: secret"));
-            assert!(request.ends_with(r#"{"name":"Ada"}"#), "{request}");
-            let body = r#"{"ok":true,"data":[
-                {"id":"ada","name":" Ada ","kind":"human","role":"member","status":"active","run":false},
-                {"id":"ada","name":"Ada Dup","kind":"human","role":"member","status":"active"},
-                {"id":"mira","name":"Mira","kind":"ai","role":"member","status":"active","run":false},
-                {"id":"idle-bot","name":"Idle Bot","kind":"ai","role":"member","status":"inactive"},
-                {"id":"run-1","name":"Claude Run","kind":"ai","role":"member","status":"active","run":true},
-                {"id":"ret-1","name":"Retired","kind":"ai","role":"member","status":"retired"},
-                {"id":"sys-1","name":"System","kind":"ai","role":"system","status":"active"},
-                {"id":"unk-1","name":"Unknown Kind","kind":"other","role":"member","status":"active"},
-                {"id":"blank","name":"   ","kind":"human","role":"member","status":"active"}
-            ]}"#;
+            assert!(request.ends_with("{}"), "{request}");
             write_http(&mut stream, "200 OK", body);
 
+            // 2. Trimmed team query returns matching team with all non-retired members.
             let (mut stream, _) = listener.accept().unwrap();
             let request = read_http_request(&mut stream);
             assert!(request.ends_with("{}"), "{request}");
+            write_http(&mut stream, "200 OK", body);
+
+            // 3. Non-array payload rejected.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
             write_http(&mut stream, "200 OK", r#"{"ok":true,"data":{}}"#);
 
+            // 4. 401 surfaces unavailable error.
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_http_request(&mut stream);
             write_http(&mut stream, "401 Unauthorized", "");
@@ -332,13 +867,14 @@ mod tests {
         let (commands, jobs) = mpsc::channel();
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        let result = navigation::dispatch(&commands, &session, Search(" Ada ".into())).unwrap();
+        let result = navigation::dispatch(&commands, &session, Browse("   ".into())).unwrap();
         let Command::Screen(_, job) = jobs.recv().unwrap() else {
             panic!()
         };
         job(&client, &session, &|| true);
+        let (people, teams) = result.recv().unwrap().unwrap();
         assert_eq!(
-            result.recv().unwrap().unwrap(),
+            people,
             vec![
                 Person {
                     id: "ada".into(),
@@ -357,17 +893,50 @@ mod tests {
                 },
             ]
         );
+        assert_eq!(
+            teams,
+            vec![
+                Team {
+                    id: "t-h".into(),
+                    name: "Harbor Studio".into(),
+                    members: vec!["Ada".into(), "Mira".into()],
+                },
+                Team {
+                    id: "t-z".into(),
+                    name: "Zeta".into(),
+                    members: vec!["Ada".into()],
+                },
+            ]
+        );
 
-        // Blank query sends {} and rejects non-array payload.
-        let result = navigation::dispatch(&commands, &session, Search("   ".into())).unwrap();
+        // Trimmed team search matches Harbor Studio and does not duplicate Ada.
+        let result =
+            navigation::dispatch(&commands, &session, Browse("  harbor  ".into())).unwrap();
         let Command::Screen(_, job) = jobs.recv().unwrap() else {
             panic!()
         };
         job(&client, &session, &|| true);
-        assert_eq!(result.recv().unwrap(), Err("Unexpected people response."));
+        let (people, teams) = result.recv().unwrap().unwrap();
+        assert!(people.is_empty());
+        assert_eq!(
+            teams,
+            vec![Team {
+                id: "t-h".into(),
+                name: "Harbor Studio".into(),
+                members: vec!["Ada".into(), "Mira".into()],
+            }]
+        );
+
+        // Non-array payload rejected.
+        let result = navigation::dispatch(&commands, &session, Browse("   ".into())).unwrap();
+        let Command::Screen(_, job) = jobs.recv().unwrap() else {
+            panic!()
+        };
+        job(&client, &session, &|| true);
+        assert_eq!(result.recv().unwrap(), Err(UNEXPECTED));
 
         // 401 surfaces unavailable error.
-        let result = navigation::dispatch(&commands, &session, Search("Ada".into())).unwrap();
+        let result = navigation::dispatch(&commands, &session, Browse("Ada".into())).unwrap();
         let Command::Screen(_, job) = jobs.recv().unwrap() else {
             panic!()
         };
@@ -377,10 +946,10 @@ mod tests {
 
         // Unbound session is refused before dispatch.
         let unbound = session_with_user(&session, "");
-        assert!(navigation::dispatch(&commands, &unbound, Search("Ada".into())).is_none());
+        assert!(navigation::dispatch(&commands, &unbound, Browse("Ada".into())).is_none());
 
         // Pre-check failure skips execution.
-        let result = navigation::dispatch(&commands, &session, Search("Ada".into())).unwrap();
+        let result = navigation::dispatch(&commands, &session, Browse("Ada".into())).unwrap();
         let Command::Screen(_, job) = jobs.recv().unwrap() else {
             panic!()
         };
@@ -494,8 +1063,8 @@ mod tests {
         let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s1 = status.expect("connected session");
         while wake_rx.try_recv().is_ok() {}
-        let pending = navigation::dispatch(&cmd_tx, &s1, Search(String::new())).unwrap();
-        let rows = pending
+        let pending = navigation::dispatch(&cmd_tx, &s1, Browse(String::new())).unwrap();
+        let (rows, _) = pending
             .recv_timeout(Duration::from_secs(3))
             .unwrap()
             .unwrap();
@@ -506,7 +1075,7 @@ mod tests {
 
         // Once the server identity changes, Screen refuses to hit search_users and worker reports IDENTITY_CHANGED.
         *user.lock().unwrap() = "u-other".into();
-        let pending = navigation::dispatch(&cmd_tx, &s1, Search("Ada".into())).unwrap();
+        let pending = navigation::dispatch(&cmd_tx, &s1, Browse("Ada".into())).unwrap();
         assert!(
             pending
                 .recv_timeout(Duration::from_secs(3))
@@ -526,6 +1095,109 @@ mod tests {
         drop(upd_rx);
         worker.join().unwrap();
         let _ = fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn inspect_stale_reply_error_recovery_and_escape_focus() {
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("ws-1", "u-ada", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+
+        rt.update(|state, tx| state.open_people(tx));
+        let Command::Screen(_, initial_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[
+                    {"id":"ada","name":"Ada","kind":"human","status":"active"},
+                    {"id":"mira","name":"Mira","kind":"ai","status":"active"}
+                ]}"#,
+            );
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","name":"Mira","role":"Writer","status":"active","teams":[]},"documentIds":[]}}"#,
+            );
+        });
+        let s1_http = session("ws-1", "u-ada", port);
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        initial_job(&client, &s1_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+
+        // Start inspecting Ada, then switch to Mira before Ada finishes: Ada's stale job is discarded.
+        rt.update(|state, tx| state.inspect_person("ada".into(), tx));
+        let Command::Screen(_, ada_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.update(|state, tx| state.inspect_person("mira".into(), tx));
+        let Command::Screen(_, mira_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        ada_job(&client, &s1_http, &|| false);
+        rt.update(|state, tx| assert!(!state.poll_screen(tx)));
+
+        mira_job(&client, &s1_http, &|| true);
+        server.join().unwrap();
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(
+            rt.state
+                .navigation
+                .people
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("Name: Mira"))
+        );
+
+        // Failed inspect clears prior detail and shows detail retry without clearing rows.
+        rt.update(|state, tx| state.inspect_person("ada".into(), tx));
+        let Command::Screen(_, fail_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(rt.state.navigation.people.detail.is_none());
+        fail_job(&client, &s1_http, &|| false);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.people.detail.is_none());
+        assert!(rt.state.navigation.people.detail_notice.is_some());
+        assert_eq!(rt.state.navigation.people.rows.len(), 2);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.key.as_deref() == Some("people-detail-retry"))
+        );
+
+        // First Escape closes detail and focuses person-ada; second Escape closes People to home-people.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::People);
+        assert!(!rt.state.navigation.people.has_detail());
+        assert_eq!(focused_key(&rt).as_deref(), Some("person-ada"));
+
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert_eq!(focused_key(&rt).as_deref(), Some("home-people"));
     }
 
     #[test]
@@ -617,7 +1289,7 @@ mod tests {
         rt.update(|state, tx| assert!(state.poll_screen(tx)));
         rt.frame(1. / 60.);
         assert!(rt.state.navigation.people.notice.is_none());
-        assert_eq!(rt.state.navigation.people.rows.len(), 2);
+        assert_eq!(rt.state.navigation.people.rows.len(), 1);
         assert!(
             !rt.elements()
                 .iter()
@@ -627,11 +1299,6 @@ mod tests {
             rt.elements()
                 .iter()
                 .any(|el| !el.exiting && el.key.as_deref() == Some("person-ada"))
-        );
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|el| !el.exiting && el.key.as_deref() == Some("person-mira"))
         );
 
         // Active IME preedit blocks Escape and blocks Search submission.
@@ -658,7 +1325,8 @@ mod tests {
         });
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert!(rt.state.navigation.people.pending.is_none());
+        assert!(rt.state.navigation.people.browse.is_none());
+        assert!(rt.state.navigation.people.inspecting.is_none());
         assert_eq!(focused_key(&rt).as_deref(), Some("home-people"));
     }
 
@@ -725,9 +1393,12 @@ mod tests {
         rt.state.status = Ok(s2.clone());
         rt.update(|state, tx| assert!(state.poll_screen(tx)));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert!(rt.state.navigation.people.pending.is_none());
+        assert!(rt.state.navigation.people.browse.is_none());
+        assert!(rt.state.navigation.people.inspecting.is_none());
         old_job(&Client::new(), &s1, &|| true);
         assert!(rt.state.navigation.people.rows.is_empty());
+        assert!(rt.state.navigation.people.teams.is_empty());
+        assert!(rt.state.navigation.people.detail.is_none());
 
         // main::poll status transition to IDENTITY_CHANGED suspends People and wipes state.
         let (upd_tx, upd_rx) = mpsc::channel();
@@ -741,7 +1412,9 @@ mod tests {
         });
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.navigation.people.query.text.is_empty());
-        assert!(rt.state.navigation.people.pending.is_none());
+        assert!(rt.state.navigation.people.browse.is_none());
+        assert!(rt.state.navigation.people.inspecting.is_none());
+        assert!(rt.state.navigation.people.detail.is_none());
 
         let _ = fs::remove_dir_all(profile);
     }
