@@ -1,0 +1,336 @@
+//! HTTP entry points shared by the local and remote Rust hosts.
+use axum::{
+    Extension, Json, Router,
+    extract::{OriginalUri, Request, State},
+    http::{Method, StatusCode},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fmt, sync::Arc};
+use subtle::ConstantTimeEq;
+use time::{
+    OffsetDateTime,
+    format_description::well_known::iso8601::{Config, Iso8601, TimePrecision},
+};
+use tokio_postgres::Client;
+
+type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Clone)]
+struct SecretHash([u8; 32]);
+
+impl fmt::Debug for SecretHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+#[derive(Clone)]
+struct Workspace {
+    db: Arc<Client>,
+    deployment: SecretHash,
+    version: String,
+    log: LogSink,
+}
+
+impl fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Workspace")
+            .field("deployment", &self.deployment)
+            .field("version", &self.version)
+            .finish()
+    }
+}
+
+impl Workspace {
+    fn log_rejected_auth(&self, method: &Method, path: &str) {
+        (self.log)(&format_auth_log(
+            &now(),
+            "WARN",
+            "rejected request: invalid or missing API key",
+            method,
+            path,
+        ));
+    }
+
+    fn log_db_unavailable(&self, method: &Method, path: &str) {
+        (self.log)(&format_auth_log(
+            &now(),
+            "ERROR",
+            "workspace database unavailable",
+            method,
+            path,
+        ));
+    }
+}
+
+#[derive(Clone)]
+struct AuthenticatedUser(String);
+
+pub fn router(db: Arc<Client>, deployment: &str, version: &str) -> Result<Router, &'static str> {
+    router_with_log(
+        db,
+        deployment,
+        version,
+        Arc::new(|line| eprintln!("{line}")),
+    )
+}
+
+fn router_with_log(
+    db: Arc<Client>,
+    deployment: &str,
+    version: &str,
+    log: LogSink,
+) -> Result<Router, &'static str> {
+    if deployment.trim().is_empty() {
+        return Err("missing deployment key");
+    }
+    let version = if version.trim().is_empty() {
+        "0.0.0".to_owned()
+    } else {
+        version.to_owned()
+    };
+    let ws = Workspace {
+        db,
+        deployment: SecretHash(Sha256::digest(deployment).into()),
+        version,
+        log,
+    };
+    let protected = Router::new()
+        .route("/health/auth", get(auth_health))
+        .fallback(not_found)
+        .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
+    let api = Router::new().route("/health", get(health)).merge(protected);
+    Ok(Router::new().nest("/api", api).with_state(ws))
+}
+
+fn now() -> String {
+    const CONFIG: u128 = Config::DEFAULT
+        .set_time_precision(TimePrecision::Second {
+            decimal_digits: std::num::NonZeroU8::new(3),
+        })
+        .encode();
+    OffsetDateTime::now_utc()
+        .format(&Iso8601::<CONFIG>)
+        .expect("UTC timestamp")
+}
+
+fn format_auth_log(
+    timestamp: &str,
+    level: &str,
+    message: &str,
+    method: &Method,
+    path: &str,
+) -> String {
+    format!(
+        "{timestamp} {level} [server.auth] {message} {}",
+        json!({"method": method.as_str(), "path": path})
+    )
+}
+
+async fn health(State(ws): State<Workspace>) -> Json<Value> {
+    Json(json!({"status":"ok","timestamp":now(),"version":ws.version}))
+}
+
+type Failure = (StatusCode, Json<Value>);
+
+fn unauthorized() -> Failure {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"error":"Missing or invalid API key","code":"UNAUTHORIZED"})),
+    )
+}
+
+fn unavailable() -> Failure {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"Workspace unavailable"})),
+    )
+}
+
+async fn not_found() -> Failure {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error":"Not found","code":"NOT_FOUND"})),
+    )
+}
+
+async fn authenticate(
+    State(ws): State<Workspace>,
+    OriginalUri(uri): OriginalUri,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    let method = request.method().clone();
+    let path = uri.path();
+    let mut keys = request.headers().get_all("x-api-key").iter();
+    let Some(key) = keys
+        .next()
+        .filter(|k| !k.as_bytes().iter().all(u8::is_ascii_whitespace) && keys.next().is_none())
+    else {
+        ws.log_rejected_auth(&method, path);
+        return Err(unauthorized());
+    };
+    let digest = Sha256::digest(key.as_bytes());
+    let holder = ws
+        .db
+        .query_opt(
+            "SELECT id FROM users WHERE key_hash=$1 LIMIT 1",
+            &[&format!("{digest:x}")],
+        )
+        .await
+        .map_err(|_| {
+            ws.log_db_unavailable(&method, path);
+            unavailable()
+        })?;
+    let user_id = match holder {
+        Some(row) => row.try_get::<_, String>(0).map_err(|_| {
+            ws.log_db_unavailable(&method, path);
+            unavailable()
+        })?,
+        None if bool::from(digest.as_slice().ct_eq(&ws.deployment.0)) => String::new(),
+        None => {
+            ws.log_rejected_auth(&method, path);
+            return Err(unauthorized());
+        }
+    };
+    request.extensions_mut().insert(AuthenticatedUser(user_id));
+    Ok(next.run(request).await)
+}
+
+async fn auth_health(
+    Extension(AuthenticatedUser(user_id)): Extension<AuthenticatedUser>,
+) -> Json<Value> {
+    Json(json!({"status":"ok","timestamp":now(),"userId":user_id}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+
+    #[test]
+    fn secret_hash_debug_is_redacted() {
+        let secret = "super-secret-deployment-key";
+        let digest = Sha256::digest(secret);
+        let hex_digest = format!("{digest:x}");
+        let rendered = format!("{:?}", SecretHash(digest.into()));
+        assert_eq!(rendered, "[REDACTED]");
+        assert!(!rendered.contains(secret));
+        assert!(!rendered.contains(&hex_digest));
+    }
+
+    #[test]
+    fn auth_log_line_has_metadata_and_escapes_path() {
+        let line = format_auth_log(
+            "2026-12-23T15:00:00.000Z",
+            "WARN",
+            "rejected request: invalid or missing API key",
+            &Method::GET,
+            "/api/health/auth\nforged",
+        );
+        assert!(line.contains("WARN [server.auth]"));
+        assert!(line.contains("\"method\":\"GET\""));
+        assert!(line.contains("\\nforged"));
+        assert!(!line.contains('\n'));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn rejected_and_unavailable_logs_never_contain_secrets() {
+        let (db, connection) = tokio_postgres::connect(
+            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        let driver = tokio::spawn(connection);
+        db.batch_execute(
+            "create temp table users(id text, kind text, key_hash text);
+             insert into users values ('ada', 'human', encode(sha256('valid-human-secret'), 'hex'));",
+        )
+        .await
+        .unwrap();
+
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = logs.clone();
+        let app = router_with_log(
+            Arc::new(db),
+            "deployment-top-secret",
+            "1.2.3",
+            Arc::new(move |line| captured.lock().unwrap().push(line.to_owned())),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        async fn hit(addr: std::net::SocketAddr, path: &str, key: Option<&str>) -> u16 {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let header = key
+                .map(|k| format!("X-API-Key: {k}\r\n"))
+                .unwrap_or_default();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\n{header}Connection: close\r\n\r\n"
+            );
+            client.write_all(req.as_bytes()).await.unwrap();
+            let mut res = String::new();
+            client.read_to_string(&mut res).await.unwrap();
+            res.split_whitespace().nth(1).unwrap().parse().unwrap()
+        }
+
+        // Valid request emits no auth log line.
+        assert_eq!(
+            hit(addr, "/api/health/auth", Some("valid-human-secret")).await,
+            200
+        );
+        assert!(logs.lock().unwrap().is_empty());
+
+        // Missing key and wrong key (with query-string secret) emit WARN without leaking secrets.
+        assert_eq!(
+            hit(addr, "/api/health/auth?token=query-secret", None).await,
+            401
+        );
+        assert_eq!(
+            hit(
+                addr,
+                "/api/health/auth?token=query-secret",
+                Some("wrong-caller-secret")
+            )
+            .await,
+            401
+        );
+
+        // DB loss emits ERROR without leaking secrets or Postgres error text.
+        driver.abort();
+        let _ = driver.await;
+        assert_eq!(
+            hit(addr, "/api/health/auth", Some("deployment-top-secret")).await,
+            503
+        );
+
+        let lines = logs.lock().unwrap().clone();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("WARN [server.auth]"));
+        assert!(lines[0].contains("\"/api/health/auth\""));
+        assert!(lines[1].contains("WARN [server.auth]"));
+        assert!(lines[1].contains("\"/api/health/auth\""));
+        assert!(lines[2].contains("ERROR [server.auth]"));
+        for line in &lines {
+            assert!(!line.contains("valid-human-secret"));
+            assert!(!line.contains("wrong-caller-secret"));
+            assert!(!line.contains("deployment-top-secret"));
+            assert!(!line.contains("query-secret"));
+        }
+
+        server.abort();
+    }
+}
