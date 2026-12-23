@@ -2,7 +2,11 @@
 
 Use a disposable profile. This development build reads and sends messages in local conversations. It leaves your existing desktop app and its data alone. Keep the profile private. It contains a local API key.
 
-Cargo builds and tests the Rune window. The full development launcher also starts the Node workspace server and runner.
+For the Rust host, server, runner and Rune window, [build the Mac development app](../../tools/app-mac/README.md). It runs without Node. Its relocation test uses a temporary profile. Opening the app from Finder creates a separate, persistent development profile.
+
+## Run the comparison stack with Node
+
+Use the Node launcher for the staged demo and comparisons with the previous server and runner.
 
 Install Node 24, Rust 1.100.1 and the Apple Command Line Tools. From the repository root run
 

@@ -32,6 +32,14 @@ The local checks used a private demo profile with the runner disabled. No extern
 
 At f2449eef0 the Mac window showed Harbor Studio tasks, trial task controls and the published Checklist under Welcome with revision 2 and its Markdown body. Escape returned from task detail to results and Home. Owner, author and scope labels included raw IDs. The combined native suite passed 133 tests. At 078b86ae6 repository verification, 861 affected tests and 1,117 service tests passed.
 
+### Rust development bundle
+
+The [development app](../../tools/app-mac/README.md) at `529f91134` includes the Rust services, PostgreSQL, migrations, plugins and speech helper. A local Mac check moved the signed app, opened it twice with a temporary home and only system tools on PATH, confirmed the host identity stayed the same and stopped the host. All five launcher tests passed.
+
+The native test run through `91c548ade` passed 244 tests. The PostgreSQL read check returned an app placeholder in the conversation and full HTML on a separate read. WebKit checks exercised isolated pages and pinned feedback. The audio checks used synthetic peers and local samples through mute and teardown. The server rejected late speech after leave (`fa0fdf41e`).
+
+Keep real microphone permissions, speech recognition, calls between machines, installed profile migration, release signing and update checks open. The earlier demo observations below refer to the Node host.
+
 ### Integrated desktop workflows
 
 These checks used the Mac client and a private local host with the runner disabled. The host ran the normal actions against a migrated database. The scenario names below identify scratch data.

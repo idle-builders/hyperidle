@@ -81,15 +81,25 @@ jobs:
     name: Native macOS
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
       - uses: actions/checkout@v7
       - run: test -x /usr/bin/lockf
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
       - run: cargo +1.100.1 fmt --all --check
-      - run: cargo +1.100.1 test --workspace --locked
+      - name: Test workspace with isolated previews and synthetic huddle audio
+        run: cargo +1.100.1 test --workspace --locked
+        env:
+          HYPERIDLE_TEST_WEBKIT: "1"
       - run: cargo +1.100.1 build --workspace --release --locked
       - name: Build and relocate PostgreSQL
         run: tools/postgres-mac/build.sh "$RUNNER_TEMP/PostgreSQL runtime"
+      - name: Package, move and reopen the signed development app
+        run: |
+          tools/app-mac/build.sh "$RUNNER_TEMP/PostgreSQL runtime"
+          tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
       - name: Check private database startup and recovery
         run: |
           export HI_POSTGRES_BIN="$RUNNER_TEMP/PostgreSQL runtime/bin"
