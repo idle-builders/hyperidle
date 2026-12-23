@@ -54,6 +54,7 @@ pub async fn record_at(
         )
         .await?
         .try_get(0)?;
+    crate::events::enqueue(tx, &change).await?;
     Ok(
         json!({"id":change,"object":object,"objectId":id,"kind":format!("{object}.{kind}"),"actor":actor,"before":before,"after":after,"at":now}),
     )

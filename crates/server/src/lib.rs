@@ -16,6 +16,8 @@ mod document_rules;
 mod document_tree;
 mod documents;
 mod effects;
+mod event_rules;
+mod events;
 mod inbox_rows;
 mod input;
 mod live;

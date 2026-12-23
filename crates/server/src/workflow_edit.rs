@@ -124,10 +124,16 @@ impl Edit<'_> {
     }
 }
 
+pub enum Trigger<'a> {
+    Manual(&'a str),
+    Schedule,
+    Event(&'a str),
+}
+
 pub async fn fire(
     tx: &Transaction<'_>,
     step: &str,
-    actor: Option<&str>,
+    trigger: Trigger<'_>,
     now: &str,
 ) -> Result<(String, Effects), Error> {
     let r=tx.query_opt("SELECT w.id,w.team_id,w.name,s.who,s.schedule,
@@ -139,11 +145,13 @@ pub async fn fire(
     let wf: String = r.try_get(0)?;
     let team: &str = r.try_get(1)?;
     let name: &str = r.try_get(2)?;
-    let why = if let Some(actor) = actor {
-        allow(tx, actor, team, "run").await?;
-        format!("run by hand by {actor}")
-    } else {
-        format!("schedule {}", r.try_get::<_, &str>(4)?)
+    let why = match trigger {
+        Trigger::Manual(actor) => {
+            allow(tx, actor, team, "run").await?;
+            format!("run by hand by {actor}")
+        }
+        Trigger::Schedule => format!("schedule {}", r.try_get::<_, &str>(4)?),
+        Trigger::Event(why) => why.to_owned(),
     };
     let n = r.try_get::<_, i64>(6)? + 1;
     let len: i64 = r.try_get(5)?;
@@ -270,7 +278,8 @@ pub async fn write(
         }
     }
     for run in input["run"].as_array().into_iter().flatten() {
-        let (wf, effects) = fire(tx, run.as_str().unwrap(), Some(actor), &edit.now).await?;
+        let (wf, effects) =
+            fire(tx, run.as_str().unwrap(), Trigger::Manual(actor), &edit.now).await?;
         touched.push(wf);
         edit.effects.events.extend(effects.events);
         edit.effects.nudges.extend(effects.nudges);

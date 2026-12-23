@@ -125,9 +125,14 @@ impl crate::Inbox {
                 &mut db,
                 now,
                 async |tx, step| {
-                    crate::workflow_edit::fire(tx, &step, None, &stamp)
-                        .await
-                        .map(|(_, effects)| effects)
+                    crate::workflow_edit::fire(
+                        tx,
+                        &step,
+                        crate::workflow_edit::Trigger::Schedule,
+                        &stamp,
+                    )
+                    .await
+                    .map(|(_, effects)| effects)
                 },
                 |effects| committed.push(effects),
             )

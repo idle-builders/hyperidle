@@ -17,6 +17,7 @@ struct Update(u64, String, Option<Arc<Value>>);
 pub struct Inbox {
     connections: Arc<Mutex<Connections>>,
     pub(super) db: Arc<tokio::sync::RwLock<Client>>,
+    pub(super) ready: Arc<tokio::sync::Notify>,
     updates: broadcast::Sender<Update>,
     seq: Arc<AtomicU64>,
     tickets: Arc<Mutex<Tokens>>,
@@ -36,6 +37,7 @@ impl Inbox {
         );
         Self {
             db,
+            ready: Arc::default(),
             updates: broadcast::channel(128).0,
             seq: Arc::new(AtomicU64::new(0)),
             connections: Default::default(),
@@ -44,6 +46,7 @@ impl Inbox {
     }
 
     fn publish(&self, topic: String, payload: Option<Arc<Value>>) {
+        self.ready.notify_one();
         let seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.updates.send(Update(seq, topic, payload));
     }

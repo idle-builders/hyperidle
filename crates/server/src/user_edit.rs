@@ -162,21 +162,11 @@ impl Edit<'_> {
         } else {
             "changed"
         };
-        self.tx
-            .execute(
-                r#"INSERT INTO changes(id,object,object_id,kind,actor,"before","after",at)
-            VALUES(gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7)"#,
-                &[
-                    &object,
-                    &id,
-                    &kind,
-                    &self.actor,
-                    &before.map(|v| v.to_string()),
-                    &after.to_string(),
-                    &self.now,
-                ],
-            )
-            .await?;
+        crate::changes::record_at(
+            object, id, self.tx, self.actor, self.now, kind, before, after,
+        )
+        .await
+        .map_err(|_| Error::Unavailable)?;
         self.push_topic(format!("{object}:{id}"));
         self.push_topic(format!("{object}s"));
         Ok(())
