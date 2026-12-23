@@ -316,8 +316,65 @@ enum InstallOutcome {
     Unknown(&'static str),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum SourceKind {
+    #[default]
+    Git,
+    Folder,
+    Zip,
+}
+
+impl SourceKind {
+    const ALL: [Self; 3] = [Self::Git, Self::Folder, Self::Zip];
+
+    fn meta(self) -> [&'static str; 5] {
+        match self {
+            Self::Git => [
+                "git",
+                "url",
+                "A git address",
+                "https://github.com/owner/repository",
+                "The address of the repository the plugin is in.",
+            ],
+            Self::Folder => [
+                "folder",
+                "path",
+                "A folder",
+                "/path/to/the/plugin",
+                "A folder on the computer HyperIdle runs on.",
+            ],
+            Self::Zip => [
+                "zip",
+                "path",
+                "A zip file",
+                "/path/to/the/plugin.zip",
+                "A zip file on the computer HyperIdle runs on.",
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InstallSource {
+    Bundled(String),
+    External(SourceKind, String),
+}
+
+fn install_body(kind: &str, key: &str, value: &str, team: &str) -> Value {
+    let scope = object([("kind", "team".into()), ("teamId", team.into())]);
+    object([(
+        "source",
+        object([("kind", kind.into()), (key, value.into()), ("scope", scope)]),
+    )])
+}
+
+fn source_body(kind: SourceKind, address: &str, team: &str) -> Value {
+    let [api_kind, key, ..] = kind.meta();
+    install_body(api_kind, key, address, team)
+}
+
 struct Install {
-    name: String,
+    source: InstallSource,
     team: String,
 }
 
@@ -325,24 +382,40 @@ impl Request for Install {
     type Output = InstallOutcome;
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
-        let name = self.name.trim();
         let team = self.team.trim();
-        if name.is_empty() || team.is_empty() {
-            return Ok(InstallOutcome::Refused(
-                "Choose a plugin and team before installing.",
-            ));
-        }
-        let body = object([(
-            "source",
-            object([
-                ("kind", "bundled".into()),
-                ("name", name.into()),
+        let (is_external, expected_kind, expected_address, body) = match &self.source {
+            InstallSource::Bundled(name) => {
+                let name = name.trim();
+                if name.is_empty() || team.is_empty() {
+                    return Ok(InstallOutcome::Refused(
+                        "Choose a plugin and team before installing.",
+                    ));
+                }
                 (
-                    "scope",
-                    object([("kind", "team".into()), ("teamId", team.into())]),
-                ),
-            ]),
-        )]);
+                    false,
+                    "bundled",
+                    name,
+                    install_body("bundled", "name", name, team),
+                )
+            }
+            InstallSource::External(kind, address) => {
+                let address = address.trim();
+                if address.is_empty() {
+                    return Ok(InstallOutcome::Refused("Say where the plugin is."));
+                }
+                if team.is_empty() {
+                    return Ok(InstallOutcome::Refused(
+                        "Pick a team to install the plugin for.",
+                    ));
+                }
+                (
+                    true,
+                    kind.meta()[0],
+                    address,
+                    source_body(*kind, address, team),
+                )
+            }
+        };
         let request = HttpRequest::post(format!(
             "http://127.0.0.1:{}/api/actions/edit_plugin",
             session.link.port
@@ -358,9 +431,11 @@ impl Request for Install {
         match status {
             401 | 403 => return Ok(InstallOutcome::Refused(UNAVAILABLE)),
             400 => {
-                return Ok(InstallOutcome::Refused(
-                    "Install rejected. Check the plugin and team, then try again.",
-                ));
+                return Ok(InstallOutcome::Refused(if is_external {
+                    "Install rejected. Check the source and team, then try again."
+                } else {
+                    "Install rejected. Check the plugin and team, then try again."
+                }));
             }
             200 | 422 => {}
             _ => return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN)),
@@ -378,10 +453,15 @@ impl Request for Install {
                     let installed_name = non_empty(data, "name")?;
                     let state = string(data, "state")?;
                     let scope = data.get("scope")?;
-                    if installed_name != name
+                    let source = data.get("source")?;
+                    let found_ok = source.get("found").and_then(Value::as_bool).is_some();
+                    if (!is_external && installed_name != expected_address)
                         || !matches!(state, "enabled" | "disabled")
                         || string(scope, "kind") != Some("team")
                         || string(scope, "teamId") != Some(team)
+                        || string(source, "kind") != Some(expected_kind)
+                        || string(source, "address") != Some(expected_address)
+                        || !found_ok
                     {
                         return None;
                     }
@@ -413,7 +493,11 @@ impl Request for Install {
                     .iter()
                     .any(|p| string(p, "code") == Some("install_failed"))
                 {
-                    "Could not install bundled plugin. Refresh and try again."
+                    if is_external {
+                        "Could not install plugin. Check the source and try again."
+                    } else {
+                        "Could not install bundled plugin. Refresh and try again."
+                    }
                 } else {
                     "Install rejected. Refresh and try again."
                 };
@@ -583,17 +667,25 @@ struct EditTarget {
     from_removed: bool,
 }
 
+enum InstallTarget {
+    Bundled(String, String),
+    External(SourceKind, String, String),
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub(crate) query: TextEdit,
+    source_address: TextEdit,
+    source_kind: SourceKind,
     pending: Option<Pending<Catalog>>,
     editing: Option<Pending<EditOutcome>>,
     editing_target: Option<EditTarget>,
     removed: Option<Plugin>,
     uncertain_edits: HashSet<(String, String)>,
     installing: Option<Pending<InstallOutcome>>,
-    installing_target: Option<(String, String)>,
+    installing_target: Option<InstallTarget>,
     uncertain: HashSet<(String, String)>,
+    uncertain_sources: HashSet<(SourceKind, String, String)>,
     teams: Vec<Team>,
     selected_team: Option<String>,
     rows: Vec<Plugin>,
@@ -601,6 +693,59 @@ pub struct Panel {
 }
 
 impl Panel {
+    fn preediting(&self) -> bool {
+        self.query.preedit().is_some() || self.source_address.preedit().is_some()
+    }
+
+    fn selected_team_id(&self) -> Option<&str> {
+        let team_id = self.selected_team.as_deref()?;
+        self.teams
+            .iter()
+            .any(|team| team.id == team_id)
+            .then_some(team_id)
+    }
+
+    fn is_source_uncertain(&self) -> bool {
+        self.selected_team_id().is_some_and(|team| {
+            self.uncertain_sources.contains(&(
+                self.source_kind,
+                self.source_address.text.trim().to_owned(),
+                team.to_owned(),
+            ))
+        })
+    }
+
+    fn can_install_source(&self) -> bool {
+        self.pending.is_none()
+            && self.installing.is_none()
+            && self.editing.is_none()
+            && self.selected_team_id().is_some()
+            && !self.is_source_uncertain()
+    }
+
+    fn finish_install(&mut self, target: Option<InstallTarget>, ok: bool) {
+        match (target, ok) {
+            (Some(InstallTarget::Bundled(id, team)), true) => {
+                self.uncertain.remove(&(id, team));
+            }
+            (Some(InstallTarget::Bundled(id, team)), false) => {
+                self.uncertain.insert((id, team));
+            }
+            (Some(InstallTarget::External(kind, addr, team)), true) => {
+                self.uncertain_sources.remove(&(kind, addr.clone(), team));
+                if self.source_address.preedit().is_none()
+                    && self.source_address.text.trim() == addr
+                {
+                    self.source_address = TextEdit::default();
+                }
+            }
+            (Some(InstallTarget::External(kind, addr, team)), false) => {
+                self.uncertain_sources.insert((kind, addr, team));
+            }
+            (None, _) => {}
+        }
+    }
+
     fn is_installed_for(&self, name: &str, team_id: &str) -> bool {
         self.rows.iter().any(|plugin| {
             plugin.state != PluginState::Available
@@ -654,15 +799,20 @@ impl State {
         }
     }
 
-    pub fn refresh_plugins(&mut self) {
+    fn plugins_active(&mut self) -> bool {
         if self.navigation.destination != Destination::Plugins {
-            return;
+            return false;
         }
         if !self.navigation.same_session(&self.status) {
             self.suspend_screens();
-            return;
+            return false;
         }
-        if self.navigation.plugins.query.preedit().is_some()
+        true
+    }
+
+    pub fn refresh_plugins(&mut self) {
+        if !self.plugins_active()
+            || self.navigation.plugins.preediting()
             || self.navigation.plugins.installing.is_some()
             || self.navigation.plugins.editing.is_some()
         {
@@ -672,15 +822,12 @@ impl State {
     }
 
     pub fn select_plugin_team(&mut self, team_id: String) {
-        if self.navigation.destination != Destination::Plugins {
-            return;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
+        if !self.plugins_active() {
             return;
         }
         let panel = &mut self.navigation.plugins;
-        if panel.installing.is_some()
+        if panel.preediting()
+            || panel.installing.is_some()
             || panel.editing.is_some()
             || !panel.teams.iter().any(|team| team.id == team_id)
         {
@@ -689,15 +836,66 @@ impl State {
         panel.selected_team = Some(team_id);
     }
 
+    fn select_plugin_source_kind(&mut self, kind: SourceKind) {
+        if !self.plugins_active() {
+            return;
+        }
+        let panel = &mut self.navigation.plugins;
+        if !panel.preediting() && panel.installing.is_none() && panel.editing.is_none() {
+            panel.source_kind = kind;
+        }
+    }
+
+    fn install_plugin_source(&mut self) {
+        if !self.plugins_active() {
+            return;
+        }
+        let panel = &self.navigation.plugins;
+        if panel.preediting()
+            || panel.pending.is_some()
+            || panel.installing.is_some()
+            || panel.editing.is_some()
+        {
+            return;
+        }
+        let address = panel.source_address.text.trim().to_owned();
+        if address.is_empty() {
+            self.navigation.plugins.notice = Some("Say where the plugin is.");
+            return;
+        }
+        let Some(team) = panel.selected_team_id().map(str::to_owned) else {
+            self.navigation.plugins.notice = Some("Pick a team to install the plugin for.");
+            return;
+        };
+        if panel.is_source_uncertain() {
+            return;
+        }
+        let kind = panel.source_kind;
+        let req = Install {
+            source: InstallSource::External(kind, address.clone()),
+            team: team.clone(),
+        };
+        let target = InstallTarget::External(kind, address, team);
+        self.dispatch_install(req, target);
+    }
+
+    fn dispatch_install(&mut self, request: Install, target: InstallTarget) {
+        let pending = match (&self.status, &self.commands) {
+            (Ok(session), Some(commands)) => navigation::dispatch(commands, session, request),
+            _ => None,
+        };
+        let panel = &mut self.navigation.plugins;
+        if let Some(pending) = pending {
+            panel.installing = Some(pending);
+            panel.installing_target = Some(target);
+            panel.notice = None;
+        } else {
+            panel.notice = Some(UNAVAILABLE);
+        }
+    }
+
     pub fn install_plugin(&mut self, id: String) {
-        if self.navigation.destination != Destination::Plugins {
-            return;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            return;
-        }
-        if self.navigation.plugins.query.preedit().is_some() {
+        if !self.plugins_active() || self.navigation.plugins.preediting() {
             return;
         }
         let team = {
@@ -710,25 +908,11 @@ impl State {
             };
             team_id.to_owned()
         };
-        let pending = match (&self.status, &self.commands) {
-            (Ok(session), Some(commands)) => navigation::dispatch(
-                commands,
-                session,
-                Install {
-                    name: id.clone(),
-                    team: team.clone(),
-                },
-            ),
-            _ => None,
+        let req = Install {
+            source: InstallSource::Bundled(id.clone()),
+            team: team.clone(),
         };
-        let panel = &mut self.navigation.plugins;
-        if let Some(pending) = pending {
-            panel.installing = Some(pending);
-            panel.installing_target = Some((id, team));
-            panel.notice = None;
-        } else {
-            panel.notice = Some(UNAVAILABLE);
-        }
+        self.dispatch_install(req, InstallTarget::Bundled(id, team));
     }
 
     fn mark_edit_uncertain(&mut self, target: Option<EditTarget>, message: &'static str) {
@@ -747,18 +931,14 @@ impl State {
     }
 
     fn change_plugin(&mut self, id: String, change: Change) {
-        if self.navigation.destination != Destination::Plugins {
-            return;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
+        if !self.plugins_active() {
             return;
         }
         let panel = &self.navigation.plugins;
         if panel.pending.is_some()
             || panel.installing.is_some()
             || panel.editing.is_some()
-            || panel.query.preedit().is_some()
+            || panel.preediting()
         {
             return;
         }
@@ -885,9 +1065,7 @@ impl State {
             let target = self.navigation.plugins.installing_target.take();
             match result {
                 Ok(InstallOutcome::Installed { .. }) => {
-                    if let Some(key) = &target {
-                        self.navigation.plugins.uncertain.remove(key);
-                    }
+                    self.navigation.plugins.finish_install(target, true);
                     self.dispatch_plugin_search(false);
                     if self.navigation.plugins.pending.is_none() {
                         self.navigation.plugins.notice =
@@ -898,18 +1076,14 @@ impl State {
                     self.navigation.plugins.notice = Some(message);
                 }
                 Ok(InstallOutcome::Unknown(message)) => {
-                    if let Some(key) = target {
-                        self.navigation.plugins.uncertain.insert(key);
-                    }
+                    self.navigation.plugins.finish_install(target, false);
                     self.navigation.plugins.notice = Some(message);
                 }
                 Err(WORKSPACE_UNAVAILABLE) => {
                     self.navigation.plugins.notice = Some(WORKSPACE_UNAVAILABLE);
                 }
                 Err(_) => {
-                    if let Some(key) = target {
-                        self.navigation.plugins.uncertain.insert(key);
-                    }
+                    self.navigation.plugins.finish_install(target, false);
                     self.navigation.plugins.notice = Some(INSTALL_UNKNOWN);
                 }
             }
@@ -940,6 +1114,7 @@ impl State {
                 }
                 if catalog.query.is_empty() {
                     panel.uncertain.clear();
+                    panel.uncertain_sources.clear();
                     panel.uncertain_edits.clear();
                 } else {
                     let needle = catalog.query.to_lowercase();
@@ -1051,7 +1226,7 @@ pub fn view(state: &State, base: El) -> El {
         .on_key_preview(|s: &mut State, event, tx| {
             if matches!(event.key, Key::Escape)
                 && event.mods == Mods::default()
-                && s.navigation.plugins.query.preedit().is_none()
+                && !s.navigation.plugins.preediting()
             {
                 s.close_screen(tx);
                 true
@@ -1081,7 +1256,10 @@ pub fn view(state: &State, base: El) -> El {
                 .color(muted),
         );
     } else if panel.teams.len() > 1 {
-        let mut picker = row().gap(6.).child(text("Team:").color(muted));
+        let mut picker = row()
+            .key("plugins-teams")
+            .gap(6.)
+            .child(text("Team:").color(muted));
         for team in &panel.teams {
             let selected = panel.selected_team.as_deref() == Some(team.id.as_str());
             let label = if selected {
@@ -1092,11 +1270,48 @@ pub fn view(state: &State, base: El) -> El {
             let team_id = team.id.clone();
             picker = picker.child(
                 button(format!("plugins-team-{}", team.id), &label)
+                    .press_on_return()
                     .on_press(move |s: &mut State| s.select_plugin_team(team_id.clone())),
             );
         }
         page = page.child(picker);
     }
+    let mut sources = row().key("plugins-source-kinds").gap(6.);
+    for (index, kind) in SourceKind::ALL.into_iter().enumerate() {
+        let label = kind.meta()[2];
+        let label = if panel.source_kind == kind {
+            format!("{label} (selected)")
+        } else {
+            label.to_owned()
+        };
+        sources = sources.child(
+            button(format!("plugins-source-{index}"), &label)
+                .press_on_return()
+                .on_press(move |s: &mut State| s.select_plugin_source_kind(kind)),
+        );
+    }
+    let [_, _, _, placeholder, hint] = panel.source_kind.meta();
+    let mut source_row = row().key("plugins-source-row").gap(8.).child(
+        field(&panel.source_address, "plugins-source-address", placeholder)
+            .on_edit(|s: &mut State| &mut s.navigation.plugins.source_address)
+            .on_submit(|s: &mut State, _: &mut Tx| s.install_plugin_source()),
+    );
+    if panel.can_install_source() {
+        source_row = source_row.child(
+            button("plugins-source-add", "Add")
+                .press_on_return()
+                .on_press(State::install_plugin_source),
+        );
+    }
+    page = page
+        .child(
+            text("Add a plugin")
+                .key("plugins-source-heading")
+                .color(ink),
+        )
+        .child(sources)
+        .child(text(hint).key("plugins-source-hint").color(muted).wrap())
+        .child(source_row);
     if panel.editing.is_some() {
         page = page.child(text("Updating plugin…").color(muted));
     } else if panel.installing.is_some() {
@@ -1146,6 +1361,269 @@ mod tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn source_install_contract_uncertainty_team_keyboard_and_guards() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = session("ws-1", "u-ada", listener.local_addr().unwrap().port());
+        let cases = [
+            (SourceKind::Git, "url", "https://host/repo"),
+            (SourceKind::Folder, "path", "/plugins/a"),
+            (SourceKind::Zip, "path", "/plugins/a.zip"),
+        ];
+        let teams_body = open_user_body(
+            "u-ada",
+            r#"[{"id":"team-a","name":"Team A"},{"id":"team-b","name":"Team B"}]"#,
+        );
+        let teams_reply = teams_body.clone();
+        let server = thread::spawn(move || {
+            for (kind, _, addr) in cases {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(req.starts_with("POST /api/actions/edit_plugin "));
+                assert_eq!(request_body(&req), source_body(kind, addr, "team-b"));
+                let body = format!(
+                    r#"{{"ok":true,"data":{{"id":"m@team-b","name":"m","state":"enabled","scope":{{"kind":"team","teamId":"team-b"}},"source":{{"kind":"{}","address":"{addr}","found":true}}}}}}"#,
+                    kind.meta()[0]
+                );
+                write_http(&mut stream, "200 OK", &body);
+            }
+            let avail = r#"{"ok":true,"data":[{"id":"d","name":"d","version":"1","state":"available","adds":[]}]}"#;
+            for (status, body) in [
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"id":"p@team-b","name":"p","state":"enabled","scope":{"kind":"team","teamId":"team-b"}}}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"id":"p@team-b","name":"p","state":"enabled","scope":{"kind":"team","teamId":"team-b"},"source":{"kind":"git","address":"https://other/repo","found":true}}}"#,
+                ),
+                (
+                    "422 Unprocessable Entity",
+                    r#"{"ok":false,"problems":[{"code":"install_failed","message":"Clone failed"}]}"#,
+                ),
+                ("500 Internal Server Error", ""),
+                ("200 OK", teams_reply.as_str()),
+                ("200 OK", r#"{"ok":true,"data":[]}"#),
+                ("200 OK", teams_reply.as_str()),
+                ("200 OK", avail),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"id":"p@team-b","name":"p","version":"1","description":null,"state":"enabled","scope":{"kind":"team","teamId":"team-b"},"source":{"kind":"zip","address":"/plugins/p.zip","found":true},"contributions":[]}}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                if body.contains("p.zip") {
+                    assert_eq!(
+                        request_body(&req),
+                        source_body(SourceKind::Zip, "/plugins/p.zip", "team-b")
+                    );
+                }
+                write_http(&mut stream, status, body);
+            }
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let run_ext = |kind, addr: String| {
+            Install {
+                source: InstallSource::External(kind, addr),
+                team: "team-b".into(),
+            }
+            .run(&client, &s)
+        };
+        for (kind, key, addr) in cases {
+            let body = source_body(kind, addr, "team-b");
+            let src = body.get("source").unwrap();
+            assert_eq!(string(src, "kind"), Some(kind.meta()[0]));
+            assert_eq!(string(src, key), Some(addr));
+            assert_eq!(string(src.get("scope").unwrap(), "teamId"), Some("team-b"));
+            assert!(src.get("name").is_none());
+            assert_eq!(
+                run_ext(kind, format!(" {addr} ")),
+                Ok(InstallOutcome::Installed {
+                    id: "m@team-b".into()
+                })
+            );
+        }
+        // Missing/mismatched `source` on 200 -> Unknown; 422 install_failed -> Refused without "bundled".
+        for _ in 0..2 {
+            assert_eq!(
+                run_ext(SourceKind::Git, "https://host/repo".into()),
+                Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN))
+            );
+        }
+        assert!(
+            matches!(run_ext(SourceKind::Git, "https://host/repo".into()), Ok(InstallOutcome::Refused(m)) if !m.contains("bundled"))
+        );
+
+        let (commands, jobs) = mpsc::channel();
+        let mut rt = Runtime::new(
+            state_with(PathBuf::new(), Ok(s.clone()), commands, Default::default()),
+            crate::view,
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        let press = |rt: &mut Runtime<State>, key: &'static str| {
+            let enter = KeyEvent {
+                key: Key::Enter,
+                mods: Mods::default(),
+            };
+            rt.update(|_, tx| tx.focus(key, false));
+            rt.frame(1. / 60.);
+            rt.key(enter.clone());
+            rt.key_up(enter);
+            rt.frame(1. / 60.);
+        };
+        let run_job = |rt: &mut Runtime<State>, ok: bool| {
+            let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            job(&client, &s, &|| ok);
+            rt.update(|st, tx| assert!(st.poll_screen(tx)));
+            rt.frame(1. / 60.);
+        };
+        rt.update(|st, tx| st.open_plugins(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.update(|st, _| {
+            st.navigation.plugins.pending = None;
+            st.install_plugin_source();
+        });
+        assert_eq!(
+            rt.state.navigation.plugins.notice,
+            Some("Say where the plugin is.")
+        );
+        rt.update(|st, _| {
+            st.navigation.plugins.source_address = TextEdit::new("https://host/repo");
+            st.install_plugin_source();
+        });
+        assert_eq!(
+            rt.state.navigation.plugins.notice,
+            Some("Pick a team to install the plugin for.")
+        );
+        assert!(jobs.try_recv().is_err());
+
+        rt.update(|st, _| {
+            let p = &mut st.navigation.plugins;
+            p.teams =
+                parse_teams(json(&teams_body).unwrap().get("data").unwrap(), "u-ada").unwrap();
+            p.selected_team = Some("team-a".into());
+            p.notice = None;
+        });
+        rt.frame(1. / 60.);
+        let rect = |k| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(k))
+                .unwrap()
+                .rect
+        };
+        let (ar, br) = (rect("plugins-source-address"), rect("plugins-source-add"));
+        assert!(ar[2] >= 200. && br[2] >= 30. && br[0] + br[2] <= 720.);
+
+        // Pre-check WORKSPACE_UNAVAILABLE allows retry; duplicate in-flight submit is ignored.
+        rt.update(|st, _| {
+            st.install_plugin_source();
+            st.install_plugin_source();
+        });
+        run_job(&mut rt, false);
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(
+            rt.state.navigation.plugins.notice,
+            Some(WORKSPACE_UNAVAILABLE)
+        );
+        assert!(has_key(&rt, "plugins-source-add"));
+
+        // 500 -> Unknown blocks (Git, url, team-a), NOT team-b or Folder; filtered search keeps it; full refresh clears it.
+        rt.update(|st, _| st.install_plugin_source());
+        run_job(&mut rt, true);
+        assert!(!has_key(&rt, "plugins-source-add"));
+        rt.update(|st, _| st.install_plugin_source());
+        assert!(jobs.try_recv().is_err());
+        for (btn, expect) in [
+            ("plugins-team-team-b", true),
+            ("plugins-team-team-a", false),
+            ("plugins-source-1", true),
+            ("plugins-source-0", false),
+        ] {
+            press(&mut rt, btn);
+            assert_eq!(has_key(&rt, "plugins-source-add"), expect);
+        }
+        for (q, expect) in [("repo", false), ("", true)] {
+            rt.update(|st, _| {
+                st.navigation.plugins.query = TextEdit::new(q);
+                st.refresh_plugins();
+            });
+            run_job(&mut rt, true);
+            assert_eq!(has_key(&rt, "plugins-source-add"), expect);
+        }
+
+        // In-flight edit hides Add & blocks kind switch; source_address preedit blocks all actions & Escape.
+        let (etx, _erx) = mpsc::channel();
+        let inst = parse_plugins(&json(r#"[{"id":"p@team-a","name":"p","version":"1","state":"enabled","scope":{"kind":"team","teamId":"team-a"},"contributions":[]}]"#).unwrap()).unwrap().pop().unwrap();
+        let edit = Edit {
+            plugin: inst,
+            change: Change::Disable,
+        };
+        rt.update(|st, _| st.navigation.plugins.editing = navigation::dispatch(&etx, &s, edit));
+        rt.frame(1. / 60.);
+        assert!(!has_key(&rt, "plugins-source-add"));
+        press(&mut rt, "plugins-source-1");
+        assert_eq!(rt.state.navigation.plugins.source_kind, SourceKind::Git);
+        rt.update(|st, tx| {
+            let p = &mut st.navigation.plugins;
+            p.editing = None;
+            p.query = TextEdit::new("keep-filter");
+            p.source_address = TextEdit::default();
+            tx.focus("plugins-source-address", false);
+        });
+        rt.frame(1. / 60.);
+        rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.plugins.preediting());
+        rt.update(|st, _| {
+            st.install_plugin_source();
+            st.refresh_plugins();
+            st.install_plugin("d".into());
+            st.select_plugin_team("team-b".into());
+            st.select_plugin_source_kind(SourceKind::Zip);
+        });
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(
+            rt.state.navigation.plugins.selected_team.as_deref(),
+            Some("team-a")
+        );
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Plugins);
+
+        // Commit zip path via IME, pick team-b + Zip by keyboard, submit with Enter; query preserved, reinstall allowed.
+        rt.ime(Ime::Commit("/plugins/p.zip".into()));
+        rt.frame(1. / 60.);
+        press(&mut rt, "plugins-team-team-b");
+        press(&mut rt, "plugins-source-2");
+        press(&mut rt, "plugins-source-address");
+        run_job(&mut rt, true);
+        let _reload = jobs.try_recv().unwrap();
+        assert_eq!(rt.state.navigation.plugins.query.text, "keep-filter");
+        assert!(rt.state.navigation.plugins.source_address.text.is_empty());
+        rt.update(|st, _| {
+            st.navigation.plugins.pending = None;
+            st.navigation.plugins.source_address = TextEdit::new("/plugins/p.zip");
+            st.install_plugin_source();
+        });
+        assert!(jobs.try_recv().is_ok());
+        rt.update(|st, _| {
+            st.navigation.plugins.installing = None;
+            st.status = Ok(session("ws-1", "u-other", 1));
+        });
+        press(&mut rt, "plugins-source-1");
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        server.join().unwrap();
+    }
 
     const REAL_SEARCH_PLUGINS: &str = r#"{
   "ok": true,
@@ -1857,7 +2335,7 @@ mod tests {
         // 4. Actual install body + valid 200
         assert_eq!(
             Install {
-                name: "discipline-skills".into(),
+                source: InstallSource::Bundled("discipline-skills".into()),
                 team: "team-7111fa87".into(),
             }
             .run(&client, &session),
@@ -1869,7 +2347,7 @@ mod tests {
         // 5. Definite refusal
         assert_eq!(
             Install {
-                name: "discipline-skills".into(),
+                source: InstallSource::Bundled("discipline-skills".into()),
                 team: "missing".into(),
             }
             .run(&client, &session),
@@ -1881,7 +2359,7 @@ mod tests {
         // 6. Malformed 200 -> unknown outcome
         assert_eq!(
             Install {
-                name: "discipline-skills".into(),
+                source: InstallSource::Bundled("discipline-skills".into()),
                 team: "team-7111fa87".into(),
             }
             .run(&client, &session),
@@ -2304,7 +2782,7 @@ mod tests {
             &cmd_tx,
             &s1,
             Install {
-                name: "discipline-skills".into(),
+                source: InstallSource::Bundled("discipline-skills".into()),
                 team: "team-1".into(),
             },
         )
