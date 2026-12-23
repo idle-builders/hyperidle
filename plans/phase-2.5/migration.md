@@ -26,7 +26,13 @@ The [domain library](../../crates/domain/src/lib.rs) builds independently of Run
 
 Local comparisons against the TypeScript functions matched 225 version pairs, 64 task transitions, 1,296 conversation cases, 41,472 task attention cases and 204 dependency inputs. These counts describe the one-time comparison. The Rust tests retain regression cases. The decoder rejects excessively deep JSON at the library depth limit. Stored IDs are a flat array.
 
-The running server still uses TypeScript. Replace its callers as their owning operations move to Rust. The next decision is storage for the workspace and runner. Test migration on copies before selecting a database.
+## Wave 3 local server proof
+
+The [Rust API](../../crates/server/src/main.rs) runs independently against an already migrated local PostgreSQL workspace. Its [process test](../../crates/server/tests/runtime.rs) boots a disposable workspace, binds a founder, runs a workflow through the event queue, and checks restart, shutdown and database loss. The native client also exercised first start, Work, Find, Inbox, Knowledge and plugin changes over loopback.
+
+For a disposable workspace, set `DATABASE_URL` to its Unix socket or loopback IP connection string, supply `HYPERIDLE_API_KEY` through the environment and run `cargo run --locked -p hyperidle-server`. Use `PORT=0` for an available port. The process prints the bound address. The host supplies `HYPERIDLE_VERSION`, `HYPERIDLE_BUNDLED_PLUGINS_DIR` and a separate writable `HYPERIDLE_INSTALLED_PLUGINS_DIR` per workspace. An install stages a new snapshot and commits its path with the contributions. An uncertain commit can leave an unused snapshot for later cleanup.
+
+All 20 domain actions and three read endpoints are routed. The local process also serves health, first start, Find and authenticated WebSockets, and runs schedule and event workers. Shared sign-in and TLS belong to Wave 5. The installed product still runs the TypeScript stack while the runner, host and migration are being replaced. Keep the two stacks on separate databases during rehearsal.
 
 ## Existing desktop milestones and proof
 

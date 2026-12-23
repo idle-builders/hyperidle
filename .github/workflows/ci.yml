@@ -117,4 +117,6 @@ jobs:
           cargo +1.100.1 test --locked -p hyperidle-storage --lib --test postgres -- --include-ignored
           cargo +1.100.1 test --locked -p hyperidle-server -- --include-ignored
         env:
+          # Each integration test migrates an independent database. Bound concurrent DDL locks.
+          RUST_TEST_THREADS: "2"
           HYPERIDLE_TEST_PG: host=127.0.0.1 port=${{ job.services.postgres.ports['5432'] }} user=postgres password=local-ci dbname=postgres

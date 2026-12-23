@@ -1,0 +1,117 @@
+//! Local API process for an already migrated workspace.
+use hyperidle_server::{BundledPlugins, Inbox, router};
+use std::{
+    env,
+    io::{self, Write},
+    net::{IpAddr, Ipv4Addr},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    sync::{RwLock, oneshot},
+};
+use tokio_postgres::{
+    Config, NoTls,
+    config::{Host, SslMode},
+};
+
+#[tokio::main]
+async fn main() -> Result<(), &'static str> {
+    let port = match env::var("PORT") {
+        Ok(raw) => raw.parse::<u16>().map_err(|_| "Invalid PORT")?,
+        Err(env::VarError::NotPresent) => 3001,
+        Err(env::VarError::NotUnicode(_)) => return Err("Invalid PORT"),
+    };
+    let key = match env::var("HYPERIDLE_API_KEY") {
+        Ok(k) if !k.trim().is_empty() => k,
+        Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing HYPERIDLE_API_KEY"),
+        Err(env::VarError::NotUnicode(_)) => return Err("Invalid HYPERIDLE_API_KEY"),
+    };
+    let version = match env::var("HYPERIDLE_VERSION") {
+        Ok(v) => v,
+        Err(env::VarError::NotPresent) => String::new(),
+        Err(env::VarError::NotUnicode(_)) => return Err("Invalid HYPERIDLE_VERSION"),
+    };
+    let url = match env::var("DATABASE_URL") {
+        Ok(u) if !u.trim().is_empty() => u,
+        Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing DATABASE_URL"),
+        Err(env::VarError::NotUnicode(_)) => return Err("Invalid DATABASE_URL"),
+    };
+    let mut config = url.parse::<Config>().map_err(|_| "Invalid DATABASE_URL")?;
+    if (config.get_hosts().is_empty() && config.get_hostaddrs().is_empty())
+        || config.get_hosts().iter().any(|h| match h {
+            Host::Tcp(name) => !name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+            Host::Unix(_) => false,
+        })
+        || config.get_hostaddrs().iter().any(|ip| !ip.is_loopback())
+    {
+        return Err("Expected a local PostgreSQL socket or loopback IP");
+    }
+    if config.get_ssl_mode() == SslMode::Require {
+        return Err("TLS is not supported");
+    }
+    config.connect_timeout(Duration::from_secs(10));
+    let (db, driver) = config
+        .connect(NoTls)
+        .await
+        .map_err(|_| "Workspace unavailable")?;
+    let driver = tokio::spawn(driver);
+    db.batch_execute("SELECT id,key_hash FROM users LIMIT 0; SELECT step_id FROM pending_workflow_events LIMIT 0; SELECT next_run_at FROM workflow_steps LIMIT 0").await.map_err(|_|"Workspace migrations required")?;
+    db.execute("INSERT INTO users(id,name,kind,role,status,created_at) VALUES('system:propagation','HyperIdle','ai','system','active',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ON CONFLICT(id) DO NOTHING",&[]).await.map_err(|_|"Cannot initialize workspace")?;
+    let inbox = Inbox::new(Arc::new(RwLock::new(db)));
+    let mut app = router(inbox.clone(), &key, &version)?;
+    if let Some(dir) = env::var_os("HYPERIDLE_BUNDLED_PLUGINS_DIR").filter(|d| !d.is_empty()) {
+        app = app.layer(axum::Extension(BundledPlugins(dir.into())));
+    }
+    if let Some(dir) = env::var_os("HYPERIDLE_INSTALLED_PLUGINS_DIR").filter(|d| !d.is_empty()) {
+        app = app.layer(axum::Extension(hyperidle_server::PluginStorage {
+            base: dir.into(),
+            shared: false,
+        }));
+    }
+    let mut term = signal(SignalKind::terminate()).map_err(|_| "Cannot listen for SIGTERM")?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "Cannot listen for SIGINT")?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|_| "Cannot bind API port")?;
+    let addr = listener.local_addr().map_err(|_| "Missing API address")?;
+    let (shutdown, stop) = oneshot::channel();
+    let (stop_clock, clock) = oneshot::channel();
+    let (stop_events, events) = oneshot::channel();
+    let mut http = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stop.await;
+            })
+            .await
+    });
+    let clock = inbox.run_workflows_until(clock);
+    let events = inbox.run_events_until(events);
+    tokio::pin!(clock, events);
+    {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{addr}")
+            .and_then(|()| stdout.flush())
+            .map_err(|_| "Cannot report API address")?;
+    }
+    tokio::select! {
+        _ = term.recv() => {},
+        _ = interrupt.recv() => {},
+        _ = driver => return Err("Workspace disconnected"),
+        _ = &mut clock => return Err("Workflow clock stopped"),
+        _ = &mut events => return Err("Workflow delivery stopped"),
+        _ = &mut http => return Err("API listener stopped"),
+    }
+    let _ = shutdown.send(());
+    let _ = stop_clock.send(());
+    let _ = stop_events.send(());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (http, _, _) = tokio::join!(http, clock, events);
+        http.map_err(|_| "Worker stopped unexpectedly")?
+            .map_err(|_| "Failed to drain API")
+    })
+    .await
+    .map_err(|_| "Timed out draining server")?
+}
