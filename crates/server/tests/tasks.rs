@@ -24,6 +24,10 @@ insert into messages values('shown','review',null),('shown','questionnaire','202
 create temp table tasks(id text, team_id text, owner_agent_id text, title text, description text, state text, dependencies text, thread_id text, notes text, created_at text, updated_at text, outcome_verdict text, outcome_recorded_at text, outcome_recorded_by text, parent_task_id text, tokens_actual_json text, source_document_id text, completed_at text, outcome_summary text, position integer, done_when text, reasons text, paused text, started_by text, description_format text, workflow_id text, review_message_id text, archived_at text, workflow_step_id text);
 insert into tasks(id,thread_id,state,title,position,owner_agent_id) values('a','shown','accepted','First',0,'bot'),('b','hidden','accepted','Second',1,'bot'),('c','shown','done','Third',2,'bot'),('d','hidden','blocked','Last',3,'bot');
 update tasks set created_at='2025',updated_at='2026',description_format='markdown',done_when='[]',reasons='[]',dependencies='[]',team_id='t';"#).await.unwrap();
+    db.batch_execute(r#"alter table documents add parent_id text, add position integer, add title text;
+    insert into documents(id,parent_kind,parent_id,title,position) values ('z','task','b','Z',1),('x','task','b','A',1),('other','task','c','Other',0);
+    update tasks set parent_task_id=case id when 'b' then 'c' when 'a' then 'b' when 'd' then 'a' end,
+    tokens_actual_json=case id when 'c' then '{"byTier":{"one":{"in":100}}}' when 'a' then '{"byTier":{"x":{"in":2,"out":3}}}' else 'bad' end;"#).await.unwrap();
     let app = hyperidle_server::router(
         hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db))),
         "deployment",
@@ -33,13 +37,13 @@ update tasks set created_at='2025',updated_at='2026',description_format='markdow
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let call_raw = async |key: Option<&str>, raw_body: &str| {
+    let call_raw = async |action: &str, key: Option<&str>, raw_body: &str| {
         let mut s = TcpStream::connect(addr).await.unwrap();
         let auth = key
             .map(|k| format!("X-API-Key: {k}\r\n"))
             .unwrap_or_default();
         let req = format!(
-            "POST /api/actions/search_tasks HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}Connection: close\r\n\r\n{raw_body}",
+            "POST /api/actions/{action} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}Connection: close\r\n\r\n{raw_body}",
             raw_body.len()
         );
         s.write_all(req.as_bytes()).await.unwrap();
@@ -55,7 +59,8 @@ update tasks set created_at='2025',updated_at='2026',description_format='markdow
             serde_json::from_str::<Value>(body).unwrap(),
         )
     };
-    let call = async |input: Value| call_raw(Some("person"), &input.to_string()).await;
+    let call =
+        async |input: Value| call_raw("search_tasks", Some("person"), &input.to_string()).await;
     let (status, body) = call(json!({"ownerAgentId":"bot"})).await;
     assert_eq!(status, 200, "{body}");
     let needs = body["data"]
@@ -88,6 +93,20 @@ update tasks set created_at='2025',updated_at='2026',description_format='markdow
             "Integers must be within the safe integer range."
         );
     }
+    let open = async |v: Value| call_raw("open_task", Some("person"), &v.to_string()).await;
+    let (status, body) = open(json!({"id":"b"})).await;
+    assert_eq!(status, 200, "{body}");
+    let d = &body["data"];
+    assert_eq!(d["ancestors"][0]["id"], "c");
+    assert_eq!(d["task"]["need"], Value::Null);
+    assert_eq!(d["children"][0]["children"][0]["need"], "stuck");
+    assert_eq!(d["openBelow"], json!({"input":0,"review":1}));
+    assert_eq!(d["tokensActualRollup"], 5);
+    assert_eq!(d["attachments"], json!(["x", "z"]));
+    assert_eq!(open(json!({"id":"missing"})).await.0, 422);
+    assert_eq!(open(json!({"id":null})).await.0, 400);
+    assert_eq!(open(json!({"id":"a","unknown":true})).await.0, 400);
+    assert_eq!(call_raw("open_task", None, "{}").await.0, 401);
     server.abort();
 }
 
@@ -284,5 +303,244 @@ insert into tasks(id,team_id,title,state,thread_id,created_at,updated_at,positio
     let _ = driver.await;
     let err = call(json!({})).await;
     assert_eq!(err, (503, json!({"error":"Workspace unavailable"})));
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn open_task_hierarchy_attachments_visibility_tokens_cycles_and_contract() {
+    let pg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let (db, driver) = tokio_postgres::connect(&pg, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let driver = tokio::spawn(driver);
+    db.batch_execute(
+        r#"set search_path=pg_temp;
+create temp table users(id text,key_hash text,owner_user_id text);
+insert into users values('me',encode(sha256('person'),'hex'),null);
+create temp table documents(id text,parent_kind text,parent_id text,position integer,title text,scope_kind text,scope_id text,slot text);
+create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);
+insert into threads values
+  ('th_q','team','t1','[]',null),
+  ('th_r','team','t1','[]',null),
+  ('th_priv','user','other','["other"]',null),
+  ('th_plain','team','t1','[]',null);
+create temp table messages(thread_id text,type text,resolved_at text);
+insert into messages values
+  ('th_q','questionnaire',null),
+  ('th_r','review',null),
+  ('th_priv','questionnaire',null);
+create temp table tasks(id text primary key,team_id text not null,owner_agent_id text,title text not null,description text,state text not null,dependencies text,thread_id text not null,notes text,created_at text not null,updated_at text not null,outcome_verdict text,outcome_recorded_at text,outcome_recorded_by text,parent_task_id text,tokens_actual_json text,source_document_id text,completed_at text,outcome_summary text,position integer not null default 0,done_when text not null default '[]',reasons text not null default '[]',paused text,started_by text,description_format text not null default 'markdown',workflow_id text,review_message_id text,archived_at text,workflow_step_id text);
+insert into tasks(id,parent_task_id,team_id,title,state,thread_id,created_at,updated_at,position,done_when,reasons,tokens_actual_json) values
+  ('gp',null,'t1','Grandparent','in_progress','th_r','2025-01-01','2026-01-01',0,'[]','[]','{"byTier":{"hi":{"in":999}}}'),
+  ('p','gp','t1','Parent','in_progress','th_priv','2025-01-02','2026-01-02',0,'[]','[]','{"byTier":{"hi":{"in":500}}}'),
+  ('root','p','t1','Root','in_progress','th_q','2025-01-03','2026-01-03',1,'[{"id":"d1","what":"ok","by":"check","state":"open","how":null}]','[{"id":"r1","kind":"decision","what":"go","state":"made","why":"fast"}]','{"byTier":{"lo":{"in":2}}}'),
+  ('c_b','root','t1','Child B','in_progress','th_r','2025-01-04','2026-01-04',1,'[]','[]','{"byTier":{"lo":{"in":1.5}}}'),
+  ('c_a','root','t1','Child A','in_progress','th_priv','2025-01-04','2026-01-04',1,'[]','[]','{"byTier":{"lo":{"in":2}}}'),
+  ('c_early','root','t1','Child Early','blocked','th_priv','2025-01-03','2026-01-04',1,'[]','[]',null),
+  ('c_pos0','root','t1','Child Pos0','in_progress','th_plain','2025-01-09','2026-01-04',0,'[]','[]','{"byTier":{"lo":{"in":0}}}'),
+  ('gc_q','c_b','t1','Grandchild Q','in_progress','th_q','2025-01-05','2026-01-05',0,'[]','[]',null),
+  ('zero',null,'t1','Zero','proposed','th_plain','2025-01-01','2026-01-01',0,'[]','[]','{"byTier":{"lo":{"in":0}}}'),
+  ('empty',null,'t1','Empty','proposed','th_plain','2025-01-01','2026-01-01',0,'[]','[]','{"in":42}');
+insert into tasks(id,parent_task_id,team_id,title,state,thread_id,created_at,updated_at,position,tokens_actual_json)
+  select 'd_'||lpad(i::text,2,'0'), case when i=0 then null else 'd_'||lpad((i-1)::text,2,'0') end, 't1', 'Depth '||i, 'in_progress', 'th_q', '2025-01-01', '2026-01-01', 0, '{"byTier":{"lo":{"in":1}}}'
+  from generate_series(0,33) i;
+insert into tasks(id,parent_task_id,team_id,title,state,thread_id,created_at,updated_at,position,tokens_actual_json) values
+  ('cyc_self','cyc_self','t1','Self','in_progress','th_plain','2025-01-01','2026-01-01',0,'{"byTier":{"lo":{"in":7}}}'),
+  ('cyc_a','cyc_b','t1','Cyc A','in_progress','th_r','2025-01-01','2026-01-01',0,'{"byTier":{"lo":{"in":3}}}'),
+  ('cyc_b','cyc_a','t1','Cyc B','in_progress','th_q','2025-01-01','2026-01-01',0,'{"byTier":{"lo":{"in":4}}}'),
+  ('cyc_leaf','cyc_a','t1','Cyc Leaf','in_progress','th_plain','2025-01-01','2026-01-01',0,'{"byTier":{"lo":{"in":2}}}');
+insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_id,slot) values
+  ('att_priv','task','root',0,'A','user','other','ordinary'),
+  ('att_b','task','root',1,'B','team','t1','ordinary'),
+  ('att_a','task','root',1,'A','team','t1','ordinary'),
+  ('att_thread','thread','root',0,'Ignored','team','t1','ordinary'),
+  ('att_doc','document','root',0,'Ignored','team','t1','ordinary'),
+  ('att_null',null,'root',0,'Ignored','team','t1','ordinary');
+insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_id,slot)
+  select 'many_'||lpad(i::text,3,'0'),'task','empty',i,'Doc '||i,'team','t1','ordinary'
+  from generate_series(1,205) i;"#,
+    )
+    .await
+    .unwrap();
+    let app = hyperidle_server::router(
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db))),
+        "deployment",
+        "1",
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let raw = async |method: &str, headers: &[(&str, &str)], body: &str| {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let mut req = format!("{method} /api/actions/open_task HTTP/1.1\r\nHost: localhost\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !body.is_empty() {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        req.push_str("Connection: close\r\n\r\n");
+        req.push_str(body);
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let (head, payload) = out.split_once("\r\n\r\n").unwrap();
+        let st: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (st, serde_json::from_str::<Value>(payload).unwrap())
+    };
+    let jh = |k| [("Content-Type", "application/json"), ("X-API-Key", k)];
+    let open = async |id: &str| raw("POST", &jh("person"), &json!({"id":id}).to_string()).await;
+
+    // Shape, field types, visibility on ancestors/subtree, sibling order, attachments, fractional tokens.
+    let (st, res) = open("root").await;
+    assert_eq!(st, 200, "{res}");
+    let d = &res["data"];
+    assert_eq!(d.as_object().unwrap().len(), 7);
+    assert!(d.get("sessions").is_none());
+    assert_eq!(d["threadId"], "th_q");
+    assert_eq!(d["task"].as_object().unwrap().len(), 30);
+    assert_eq!(d["task"]["need"], "input");
+    assert_eq!(d["task"]["position"], 1);
+    assert_eq!(
+        d["task"]["doneWhen"],
+        json!([{"id":"d1","what":"ok","by":"check","state":"open","how":null}])
+    );
+    assert_eq!(
+        d["task"]["reasons"],
+        json!([{"id":"r1","kind":"decision","what":"go","state":"made","why":"fast"}])
+    );
+    let ancestors = d["ancestors"].as_array().unwrap();
+    assert_eq!(
+        ancestors
+            .iter()
+            .map(|a| (&a["id"], &a["need"]))
+            .collect::<Vec<_>>(),
+        vec![
+            (&json!("gp"), &json!("review")),
+            (&json!("p"), &Value::Null)
+        ]
+    );
+    assert_eq!(ancestors[0].as_object().unwrap().len(), 30);
+    let children = d["children"].as_array().unwrap();
+    assert_eq!(
+        children
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["c_pos0", "c_early", "c_a", "c_b"]
+    );
+    assert_eq!(children[0].as_object().unwrap().len(), 32);
+    assert_eq!(children[1]["need"], "stuck");
+    assert_eq!(children[2]["need"], Value::Null);
+    assert_eq!(children[3]["need"], "review");
+    assert_eq!(children[3]["openBelow"], json!({"input":1,"review":0}));
+    assert_eq!(children[3]["children"][0]["id"], "gc_q");
+    assert_eq!(d["openBelow"], json!({"input":1,"review":1}));
+    assert_eq!(d["tokensActualRollup"], json!(5.5));
+    assert_eq!(d["attachments"], json!(["att_priv", "att_a", "att_b"]));
+
+    // Zero vs null tokens, and 200 attachment cap.
+    assert_eq!(open("zero").await.1["data"]["tokensActualRollup"], json!(0));
+    let empty = open("empty").await.1["data"].clone();
+    assert_eq!(empty["tokensActualRollup"], Value::Null);
+    let many = empty["attachments"].as_array().unwrap();
+    assert_eq!(many.len(), 200);
+    assert_eq!(
+        (&many[0], &many[199]),
+        (&json!("many_001"), &json!("many_200"))
+    );
+
+    // Bounded depth: 32 edges downward and 32 ancestors upward.
+    let top = open("d_00").await.1["data"].clone();
+    assert_eq!(top["openBelow"], json!({"input":32,"review":0}));
+    assert_eq!(top["tokensActualRollup"], json!(33));
+    let bottom = open("d_33").await.1["data"].clone();
+    let bot_anc = bottom["ancestors"].as_array().unwrap();
+    assert_eq!(bot_anc.len(), 32);
+    assert_eq!(
+        (&bot_anc[0]["id"], &bot_anc[31]["id"]),
+        (&json!("d_01"), &json!("d_32"))
+    );
+
+    // Cycles: self-loop, 2-cycle through root, cycle above root.
+    let self_view = open("cyc_self").await.1["data"].clone();
+    assert_eq!(self_view["ancestors"], json!([]));
+    assert_eq!(self_view["children"], json!([]));
+    assert_eq!(self_view["tokensActualRollup"], json!(7));
+    let two_view = open("cyc_a").await.1["data"].clone();
+    assert_eq!(two_view["ancestors"].as_array().unwrap().len(), 1);
+    assert_eq!(two_view["ancestors"][0]["id"], "cyc_b");
+    assert_eq!(two_view["children"][0]["id"], "cyc_b");
+    assert_eq!(two_view["children"][0]["children"], json!([]));
+    assert_eq!(two_view["tokensActualRollup"], json!(9));
+    let leaf_view = open("cyc_leaf").await.1["data"].clone();
+    assert_eq!(
+        leaf_view["ancestors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["cyc_b", "cyc_a"]
+    );
+    assert_eq!(leaf_view["children"], json!([]));
+    assert_eq!(leaf_view["tokensActualRollup"], json!(2));
+
+    // HTTP contract: 422 problem shape, auth, deployment no_person vs validation order, 404, 503.
+    assert_eq!(
+        open("missing").await,
+        (
+            422,
+            json!({"ok":false,"problems":[{"code":"not_found","message":"Task missing not found"}]})
+        )
+    );
+    let utf8 = [
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("X-API-Key", "person"),
+    ];
+    assert_eq!(raw("POST", &utf8, r#"{"id":"zero"}"#).await.0, 200);
+    assert_eq!(raw("GET", &[("X-API-Key", "person")], "").await.0, 404);
+    assert_eq!(
+        raw(
+            "POST",
+            &[("Content-Type", "application/json")],
+            r#"{"id":"zero"}"#
+        )
+        .await
+        .0,
+        401
+    );
+    let (st, nobody) = raw("POST", &jh("deployment"), r#"{"id":"zero"}"#).await;
+    assert_eq!(
+        (st, nobody["problems"][0]["code"].as_str()),
+        (403, Some("no_person"))
+    );
+    assert_eq!(raw("POST", &jh("deployment"), "{}").await.0, 400);
+    assert_eq!(raw("POST", &[("X-API-Key", "person")], "").await.0, 400);
+    assert_eq!(raw("POST", &jh("person"), "{bad").await.0, 400);
+    for (body, code, field) in [
+        ("[]", "invalid_type", None),
+        ("{}", "invalid_type", Some("id")),
+        (r#"{"id":123}"#, "invalid_type", Some("id")),
+        (r#"{"id":"zero","extra":true}"#, "unrecognized_keys", None),
+    ] {
+        let (st, err) = raw("POST", &jh("person"), body).await;
+        let issue = &err["details"]["issues"][0];
+        let want_path: Vec<&str> = field.into_iter().collect();
+        assert_eq!((st, err["code"].as_str()), (400, Some("VALIDATION_ERROR")));
+        assert_eq!(
+            (issue["code"].as_str(), &issue["path"]),
+            (Some(code), &json!(want_path))
+        );
+    }
+
+    driver.abort();
+    let _ = driver.await;
+    assert_eq!(
+        open("zero").await,
+        (503, json!({"error":"Workspace unavailable"}))
+    );
     server.abort();
 }

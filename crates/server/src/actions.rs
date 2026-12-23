@@ -225,7 +225,7 @@ pub(super) async fn search_sessions(
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"ok":true,"data":rows})))
 }
-fn stop_input(input: Value) -> Result<String, Failure> {
+fn id_input(input: Value) -> Result<String, Failure> {
     let Some(map) = input.as_object() else {
         return Err(validation(vec![invalid_type("object", json!([]), &input)]));
     };
@@ -256,7 +256,7 @@ pub(super) async fn stop_session(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     use crate::stop::Outcome::*;
-    let id = action_input(headers, body, &actor, stop_input)?;
+    let id = action_input(headers, body, &actor, id_input)?;
     let problem = |code: &str, message: &str| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -750,4 +750,25 @@ pub(super) async fn edit_user(
         ws.inbox.changed(topic)
     }
     Ok(Json(json!({"ok":true,"data":saved.data})))
+}
+
+pub(super) async fn open_task(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let id = action_input(headers, body, &actor, id_input)?;
+    let Some(data) = crate::task_view::open(&*ws.inbox.db.read().await, &actor, &id)
+        .await
+        .map_err(|_| unavailable())?
+    else {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(
+                json!({"ok":false,"problems":[{"code":"not_found","message":format!("Task {id} not found")}]}),
+            ),
+        ));
+    };
+    Ok(Json(json!({"ok":true,"data":data})))
 }

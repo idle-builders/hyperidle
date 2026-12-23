@@ -12,6 +12,7 @@ mod sessions;
 mod stop;
 mod task_rows;
 mod task_search;
+mod task_view;
 mod tokens;
 mod user_edit;
 mod user_input;
@@ -154,6 +155,10 @@ fn router_with_log(
         .route(
             "/actions/edit_user",
             axum::routing::post(actions::edit_user),
+        )
+        .route(
+            "/actions/open_task",
+            axum::routing::post(actions::open_task),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
