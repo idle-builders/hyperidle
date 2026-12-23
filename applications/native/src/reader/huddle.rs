@@ -96,6 +96,12 @@ enum Event {
     Left,
 }
 
+impl Reader {
+    pub(crate) fn in_huddle(&self) -> bool {
+        self.huddle.active.is_some()
+    }
+}
+
 fn live(page: &Page) -> Option<&str> {
     page.rows.iter().find_map(|m| {
         if redacted(m) {
@@ -114,7 +120,7 @@ pub(super) fn controls(state: &State, mut base: El) -> El {
     let (Ok(session), Some(id), Some(page)) = (&state.status, &reader.thread, &reader.page) else {
         return base;
     };
-    if session.user.is_empty() {
+    if session.user.is_empty() || state.composer.recording() {
         return base;
     }
     if let Some(active) = &reader.huddle.active {
@@ -304,6 +310,7 @@ impl State {
         if session.user.is_empty()
             || session != expected_session
             || thread != expected_thread
+            || self.composer.recording()
             || self.reader.huddle.active.is_some()
             || live(page) != join
             || join.is_none() && page.newer.is_some()

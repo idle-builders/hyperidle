@@ -1,3 +1,4 @@
+mod speech;
 use crate::{
     State,
     app::Command,
@@ -17,6 +18,10 @@ const CLEAR_FAILED: &str = "Message delivered. Could not clear the local record.
 
 #[derive(Default)]
 pub struct Composer {
+    capture: Option<speech::Capture>,
+    speech_problem: Option<String>,
+    #[cfg(test)]
+    test_helper: Option<std::path::PathBuf>,
     scope: Option<Scope>,
     edit: TextEdit,
     pending: Option<Record>,
@@ -201,16 +206,22 @@ fn format_shortcut(event: &KeyEvent) -> Option<&'static str> {
 }
 
 impl Composer {
+    pub(crate) fn recording(&self) -> bool {
+        self.capture.is_some()
+    }
     #[cfg(test)]
     pub(crate) fn draft_text(&self) -> &str {
         &self.edit.text
     }
 
     pub(crate) fn can_focus_draft(&self) -> bool {
-        self.scope.is_some() && self.pending.is_none()
+        self.scope.is_some() && self.pending.is_none() && self.capture.is_none()
     }
 
     fn active_mention(&self) -> Option<(usize, &str)> {
+        if self.capture.is_some() {
+            return None;
+        }
         let (at, query) = mention_query(&self.edit)?;
         (self.pending.is_none() && self.mentions.dismissed != Some(at)).then_some((at, query))
     }
@@ -368,7 +379,10 @@ impl State {
     }
 
     pub(crate) fn seed_question(&mut self, scope: Scope, question: String) {
-        if self.composer.scope.as_ref() != Some(&scope) || self.composer.pending.is_some() {
+        if self.composer.scope.as_ref() != Some(&scope)
+            || self.composer.pending.is_some()
+            || self.composer.capture.is_some()
+        {
             return;
         }
         if self.composer.edit.text.is_empty() {
@@ -390,6 +404,8 @@ impl State {
     }
 
     pub fn suspend_composer(&mut self, next: &crate::app::Status) {
+        self.composer.capture = None;
+        self.composer.speech_problem = None;
         let same = match next {
             Ok(session) if !session.user.is_empty() => {
                 self.composer.scope.as_ref().is_some_and(|scope| {
@@ -436,6 +452,7 @@ impl State {
 
     fn can_send(&self) -> bool {
         self.reader.can_compose()
+            && self.composer.capture.is_none()
             && self.delivery.is_none()
             && self.composer.scope.is_some()
             && self.composer.pending.is_none()
@@ -463,6 +480,7 @@ impl State {
         }
         composer.mentions = Mentions::default();
         composer.pending = Some(record.clone());
+        composer.speech_problem = None;
         composer.notice = None;
         self.start_delivery(scope, record, false);
     }
@@ -640,7 +658,10 @@ pub fn view(state: &State) -> El {
         ] {
             formats = formats.child(button(format!("format-{kind}"), label).on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    if s.composer.scope.is_none() || s.composer.pending.is_some() {
+                    if s.composer.scope.is_none()
+                        || s.composer.pending.is_some()
+                        || s.composer.capture.is_some()
+                    {
                         return;
                     }
                     if format_text(&mut s.composer.edit, kind) {
@@ -653,7 +674,9 @@ pub fn view(state: &State) -> El {
                 },
             ));
         }
-        panel = panel.child(formats);
+        if composer.capture.is_none() {
+            panel = panel.child(formats);
+        }
         panel = panel
             .child(
                 auto_grow(
@@ -664,11 +687,16 @@ pub fn view(state: &State) -> El {
                         .return_inserts_newline(true)
                         .indent_with_tab(false)
                         .on_edit_opt(|s: &mut State| {
-                            (s.composer.scope.is_some() && s.composer.pending.is_none())
-                                .then_some(&mut s.composer.edit)
+                            (s.composer.scope.is_some()
+                                && s.composer.pending.is_none()
+                                && s.composer.capture.is_none())
+                            .then_some(&mut s.composer.edit)
                         })
                         .on_key_preview(|s: &mut State, event, tx| {
-                            if s.composer.scope.is_none() || s.composer.pending.is_some() {
+                            if s.composer.scope.is_none()
+                                || s.composer.pending.is_some()
+                                || s.composer.capture.is_some()
+                            {
                                 return false;
                             }
                             if s.mention_key(event) {
@@ -694,7 +722,7 @@ pub fn view(state: &State) -> El {
                 .key("message-draft-scroll"),
             )
             .child(
-                row().gap(8.).child(
+                speech::controls(state, row().gap(8.)).child(
                     button("send-message", "Send")
                         .focusable(enabled)
                         .disabled(!enabled)
@@ -733,6 +761,14 @@ pub fn view(state: &State) -> El {
         }
         if composer.edit.text.encode_utf16().count() > 16_384 {
             panel = panel.child(text("Message is too long.").color(muted));
+        }
+        if let Some(reason) = &composer.speech_problem {
+            panel = panel.child(
+                text(reason.clone())
+                    .color(muted)
+                    .wrap()
+                    .key("speech-problem"),
+            );
         }
     } else if let Some(record) = &composer.pending {
         panel = panel.child(

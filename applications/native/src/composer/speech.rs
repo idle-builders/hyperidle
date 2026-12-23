@@ -1,0 +1,1034 @@
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::super::*;
+    use std::{
+        io::{self, BufRead, BufReader},
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        process::{Child, Stdio},
+        sync::{
+            OnceLock,
+            atomic::{AtomicU64, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    const FAILURE: &str = "Dictation stopped unexpectedly. Your draft is still here.";
+    const STOP_TIMEOUT: Duration = Duration::from_secs(6);
+    static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
+
+    struct Selection {
+        from: usize,
+        to: usize,
+    }
+    impl Selection {
+        fn new(edit: &TextEdit) -> Self {
+            let (from, to) = edit.range();
+            Self { from, to }
+        }
+        fn replace(&mut self, edit: &mut TextEdit, said: &str) {
+            let from = edit
+                .text
+                .floor_char_boundary(self.from.min(edit.text.len()));
+            let to = edit
+                .text
+                .floor_char_boundary(self.to.min(edit.text.len()))
+                .max(from);
+            self.from = from;
+            self.to = to;
+            let before = &edit.text[..from];
+            let after = &edit.text[to..];
+            let after_len = after.len();
+            let space = |c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace());
+            let lead = !said.is_empty() && before.chars().next_back().is_some_and(|c| !space(c));
+            let tail = !said.is_empty()
+                && after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !space(c) && !".,;:!?)]".contains(c));
+            let mut insert = String::new();
+            if lead {
+                insert.push(' ');
+            }
+            insert.push_str(said);
+            if tail {
+                insert.push(' ');
+            }
+            edit.set_selection(from, to);
+            edit.insert(&insert);
+            let new_to = edit
+                .text
+                .floor_char_boundary(edit.text.len().saturating_sub(after_len).max(from));
+            self.to = new_to;
+            let caret = edit
+                .text
+                .floor_char_boundary(new_to.saturating_sub(usize::from(tail)));
+            edit.set_selection(caret, caret);
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Heard {
+        Partial(String),
+        Final(String),
+        Failed(String),
+    }
+
+    fn parse(line: &str) -> Option<Heard> {
+        let data = crate::local::json(line)?;
+        let field = |k| crate::reader::string(&data, k);
+        match field("kind")? {
+            "partial" => Some(Heard::Partial(field("text")?.into())),
+            "final" => Some(Heard::Final(field("text")?.into())),
+            "error" => {
+                let message = field("message")?;
+                (!message.trim().is_empty()).then(|| Heard::Failed(message.into()))
+            }
+            _ => None,
+        }
+    }
+
+    struct Helper {
+        child: Child,
+        rx: Receiver<Heard>,
+    }
+    impl Helper {
+        fn spawn(cmd: &mut std::process::Command, wake: rune::Waker) -> io::Result<Self> {
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let output = child.stdout.take().unwrap();
+            let (tx, rx) = mpsc::channel();
+            let helper = Self { child, rx };
+            std::thread::Builder::new()
+                .name("speech".into())
+                .spawn(move || {
+                    for line in BufReader::new(output).lines() {
+                        let Some(heard) = line.ok().and_then(|s| parse(&s)) else {
+                            break;
+                        };
+                        let finished = !matches!(heard, Heard::Partial(_));
+                        if tx.send(heard).is_err() {
+                            return;
+                        }
+                        wake();
+                        if finished {
+                            return;
+                        }
+                    }
+                    let _ = tx.send(Heard::Failed(FAILURE.into()));
+                    wake();
+                })?;
+            Ok(helper)
+        }
+        fn stop(&mut self) {
+            self.child.stdin.take();
+        }
+        fn terminate(&mut self) {
+            self.stop();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            self.terminate();
+        }
+    }
+
+    fn is_executable_file(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+
+    fn resolve_helper(dir: &Path) -> Option<PathBuf> {
+        [
+            Some(dir.join("speech-helper")),
+            dir.parent().map(|p| p.join("Resources/speech-helper")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| is_executable_file(p))
+    }
+
+    fn path() -> Option<&'static PathBuf> {
+        static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+        PATH.get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            resolve_helper(exe.parent()?)
+        })
+        .as_ref()
+    }
+
+    pub(in crate::composer) struct Capture {
+        id: u64,
+        scope: Scope,
+        helper: Helper,
+        selection: Selection,
+        spoke: bool,
+        stopped_at: Option<Instant>,
+        stop_timeout: Duration,
+    }
+    impl Capture {
+        fn new(scope: Scope, helper: Helper, selection: Selection) -> Self {
+            Self {
+                id: NEXT_CAPTURE_ID.fetch_add(1, Ordering::Relaxed),
+                scope,
+                helper,
+                selection,
+                spoke: false,
+                stopped_at: None,
+                stop_timeout: STOP_TIMEOUT,
+            }
+        }
+        fn stop(&mut self) {
+            self.helper.stop();
+            self.stopped_at.get_or_insert_with(Instant::now);
+        }
+    }
+
+    impl State {
+        fn helper_path(&self) -> Option<&Path> {
+            #[cfg(test)]
+            if let Some(p) = &self.composer.test_helper {
+                return Some(p.as_path());
+            }
+            path().map(PathBuf::as_path)
+        }
+
+        fn speech_scope(&self) -> Option<&Scope> {
+            let session = self.status.as_ref().ok()?;
+            let scope = self.composer.scope.as_ref()?;
+            (!session.user.is_empty()
+                && session.scope(self.reader.thread_id()?) == *scope
+                && self.navigation.is_home()
+                && self.reader.can_compose()
+                && !self.reader.controls.open
+                && !self.conversation.open
+                && !self.find.active
+                && !self.tasks.is_open()
+                && !self.you.open
+                && !self.messages.is_open()
+                && self.composer.pending.is_none()
+                && !self.composer.edit.is_composing()
+                && self.delivery.is_none()
+                && !self.reader.in_huddle())
+            .then_some(scope)
+        }
+
+        fn start_speech(&mut self, scope: &Scope) {
+            if self.speech_scope() != Some(scope) || self.composer.capture.is_some() {
+                return;
+            }
+            let (Some(path), Some(wake)) = (
+                self.helper_path().map(Path::to_path_buf),
+                self.reader.wake.clone(),
+            ) else {
+                return;
+            };
+            self.composer.speech_problem = None;
+            match Helper::spawn(&mut std::process::Command::new(path), wake) {
+                Ok(helper) => {
+                    self.composer.mentions = Mentions::default();
+                    self.composer.capture = Some(Capture::new(
+                        scope.clone(),
+                        helper,
+                        Selection::new(&self.composer.edit),
+                    ));
+                }
+                Err(_) => self.composer.speech_problem = Some("Couldn’t start dictation.".into()),
+            }
+        }
+
+        fn stop_speech(&mut self, scope: &Scope, id: u64) {
+            if self.speech_scope() != Some(scope) {
+                if self
+                    .composer
+                    .capture
+                    .as_ref()
+                    .is_some_and(|c| Some(&c.scope) != self.speech_scope())
+                {
+                    self.composer.capture = None;
+                }
+                return;
+            }
+            if let Some(c) = self.composer.capture.as_mut()
+                && c.id == id
+                && c.scope == *scope
+                && c.stopped_at.is_none()
+            {
+                c.stop();
+            }
+        }
+
+        fn process_speech(&mut self) -> (bool, Option<Duration>) {
+            let Some(capture_scope) = self.composer.capture.as_ref().map(|c| &c.scope) else {
+                return (false, None);
+            };
+            if self.speech_scope() != Some(capture_scope) {
+                self.composer.capture = None;
+                return (true, None);
+            }
+            let mut changed = false;
+            while let Some(c) = &mut self.composer.capture {
+                let heard = match c.helper.rx.try_recv() {
+                    Ok(h) => h,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(_) => Heard::Failed(FAILURE.into()),
+                };
+                let done = !matches!(heard, Heard::Partial(_));
+                match heard {
+                    Heard::Failed(reason) => self.composer.speech_problem = Some(reason),
+                    Heard::Partial(s) | Heard::Final(s) => {
+                        if !s.is_empty() || c.spoke {
+                            if !s.is_empty() {
+                                c.spoke = true;
+                            }
+                            c.selection.replace(&mut self.composer.edit, &s);
+                            self.save_edit();
+                        }
+                    }
+                }
+                changed = true;
+                if done {
+                    self.composer.capture = None;
+                    break;
+                }
+            }
+            let wake_after = if let Some(c) = &self.composer.capture
+                && let Some(stopped_at) = c.stopped_at
+            {
+                let elapsed = stopped_at.elapsed();
+                if elapsed >= c.stop_timeout {
+                    self.composer.capture = None;
+                    self.composer.speech_problem = Some(FAILURE.into());
+                    changed = true;
+                    None
+                } else {
+                    Some(c.stop_timeout - elapsed)
+                }
+            } else {
+                None
+            };
+            (changed, wake_after)
+        }
+
+        pub(crate) fn poll_speech(&mut self, tx: &mut Tx) -> bool {
+            let (changed, wake_after) = self.process_speech();
+            if let Some(delay) = wake_after {
+                tx.wake_after(delay);
+            }
+            if changed && self.composer.capture.is_none() && self.speech_scope().is_some() {
+                tx.focus("message-draft", false);
+            }
+            changed
+        }
+    }
+
+    pub(in crate::composer) fn controls(state: &State, panel: El) -> El {
+        let Some(scope) = state.speech_scope().cloned() else {
+            return panel;
+        };
+        match &state.composer.capture {
+            None => {
+                if state.helper_path().is_none() || state.reader.wake.is_none() {
+                    return panel;
+                }
+                panel.child(
+                    button("dictate", "Record")
+                        .on_press(move |s: &mut State| s.start_speech(&scope)),
+                )
+            }
+            Some(c) if c.scope != scope => panel,
+            Some(c) if c.stopped_at.is_none() => {
+                let id = c.id;
+                panel.child(
+                    button("dictate", "Stop")
+                        .on_press(move |s: &mut State| s.stop_speech(&scope, id)),
+                )
+            }
+            Some(_) => panel.child(
+                button("dictate", "Stopping…")
+                    .disabled(true)
+                    .focusable(false),
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use rune::TextEdit;
+
+        #[test]
+        fn selection_is_replaced_once_with_each_result() {
+            let mut edit = TextEdit::new("🍵 before OLD, after");
+            let from = edit.text.find("OLD").unwrap();
+            edit.set_selection(from + 3, from);
+            let mut selection = Selection::new(&edit);
+            selection.replace(&mut edit, "first");
+            assert_eq!(edit.text, "🍵 before first, after");
+            selection.replace(&mut edit, "next 🦀");
+            assert_eq!(edit.text, "🍵 before next 🦀, after");
+            assert_eq!(
+                edit.range(),
+                ("🍵 before next 🦀".len(), "🍵 before next 🦀".len())
+            );
+            let mut edit = TextEdit::new("ab");
+            edit.set_selection(1, 1);
+            let mut selection = Selection::new(&edit);
+            selection.replace(&mut edit, "β");
+            assert_eq!(edit.text, "a β b");
+            selection.replace(&mut edit, "γ");
+            assert_eq!(edit.text, "a γ b");
+            selection.replace(&mut edit, "");
+            assert_eq!(edit.text, "ab");
+            // Multi-byte CJK, combining mark, and ZWJ emoji boundaries never corrupt Unicode.
+            let mut unicode = TextEdit::new("日本語e\u{0301}👨‍👩‍👧‍👦世界");
+            let start = "日本語e\u{0301}".len();
+            let end = start + "👨‍👩‍👧‍👦".len();
+            unicode.set_selection(end, start);
+            let mut sel = Selection::new(&unicode);
+            sel.replace(&mut unicode, "こんにちは");
+            assert_eq!(unicode.text, "日本語e\u{0301} こんにちは 世界");
+            assert_eq!(
+                unicode.range(),
+                (
+                    "日本語e\u{0301} こんにちは".len(),
+                    "日本語e\u{0301} こんにちは".len()
+                )
+            );
+            sel.replace(&mut unicode, "完了!");
+            assert_eq!(unicode.text, "日本語e\u{0301} 完了! 世界");
+        }
+
+        #[test]
+        fn resolve_helper_requires_executable_file_and_prefers_sibling() {
+            let root = tempfile::tempdir().unwrap();
+            let macos = root.path().join("Contents/MacOS");
+            let resources = root.path().join("Contents/Resources");
+            std::fs::create_dir_all(&macos).unwrap();
+            std::fs::create_dir_all(&resources).unwrap();
+            assert_eq!(resolve_helper(&macos), None);
+
+            // A directory named speech-helper is ignored.
+            let dir_helper = macos.join("speech-helper");
+            std::fs::create_dir(&dir_helper).unwrap();
+            assert_eq!(resolve_helper(&macos), None);
+            std::fs::remove_dir(&dir_helper).unwrap();
+
+            // Non-executable sibling is skipped in favor of executable Resources helper.
+            let sibling = macos.join("speech-helper");
+            let bundled = resources.join("speech-helper");
+            std::fs::write(&sibling, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::write(&bundled, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(resolve_helper(&macos), Some(bundled));
+
+            // Executable sibling takes precedence over Resources.
+            std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(resolve_helper(&macos), Some(sibling));
+        }
+    }
+
+    #[cfg(test)]
+    mod process_tests {
+        use super::*;
+        use std::time::Duration;
+
+        #[test]
+        fn stopping_reads_the_final_result_and_reaps_the_process() {
+            let mut helper = Helper::spawn(
+                std::process::Command::new("/bin/sh").args([
+                    "-c",
+                    r#"echo '{"kind":"partial","text":"first"}'
+cat >/dev/null
+echo '{"kind":"final","text":"last"}'"#,
+                ]),
+                std::sync::Arc::new(|| {}),
+            )
+            .unwrap();
+            let timeout = Duration::from_secs(3);
+            assert_eq!(
+                helper.rx.recv_timeout(timeout).unwrap(),
+                Heard::Partial("first".into())
+            );
+            helper.stop();
+            assert_eq!(
+                helper.rx.recv_timeout(timeout).unwrap(),
+                Heard::Final("last".into())
+            );
+            drop(helper);
+            for script in [
+                "exit 1",
+                "echo invalid",
+                r#"echo '{"kind":"error","message":"No access"}'"#,
+                r#"echo '{"kind":"error","message":"   "}'"#,
+            ] {
+                let helper = Helper::spawn(
+                    std::process::Command::new("/bin/sh").args(["-c", script]),
+                    std::sync::Arc::new(|| {}),
+                )
+                .unwrap();
+                let heard = helper.rx.recv_timeout(timeout).unwrap();
+                assert!(matches!(heard, Heard::Failed(ref msg) if !msg.trim().is_empty()));
+            }
+            let mut helper = Helper::spawn(
+                std::process::Command::new("/bin/sh").args(["-c", "exec cat"]),
+                std::sync::Arc::new(|| {}),
+            )
+            .unwrap();
+            helper.terminate();
+            assert!(helper.child.try_wait().unwrap().is_some());
+        }
+    }
+
+    #[cfg(test)]
+    mod ui {
+        use super::*;
+        use crate::{
+            app::Session,
+            local::{Connection, Endpoint},
+            reader::Reader,
+        };
+        use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
+
+        fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        }
+
+        fn process_alive(pid: u32) -> bool {
+            std::process::Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        }
+
+        fn test_state(root: &Path) -> (State, Scope, mpsc::Receiver<Command>) {
+            let session = Session {
+                link: Connection {
+                    workspace: "home".into(),
+                    boot: "b".into(),
+                    endpoint: Endpoint::Local(1),
+                    key: "key".into(),
+                },
+                user: "ada".into(),
+            };
+            let scope = session.scope("thread");
+            let (commands, requests) = mpsc::channel();
+            let mut s = State {
+                navigation: Default::default(),
+                tasks: Default::default(),
+                you: Default::default(),
+                profile: root.into(),
+                status: Ok(session),
+                notice: None,
+                pending: false,
+                name: Default::default(),
+                company: Default::default(),
+                commands: Some(commands),
+                updates: None,
+                find: Default::default(),
+                conversation: Default::default(),
+                reader: Reader::test_thread(),
+                composer: Default::default(),
+                messages: Default::default(),
+                delivery: None,
+            };
+            s.reader.wake = Some(std::sync::Arc::new(|| {}));
+            s.open_composer("thread");
+            (s, scope, requests)
+        }
+
+        #[test]
+        fn partial_saves_without_sending_and_switch_ends_capture() {
+            let root = tempfile::tempdir().unwrap();
+            let (mut s, scope, requests) = test_state(root.path());
+            s.composer.edit = TextEdit::new("Hi");
+            s.composer.edit.set_selection(2, 2);
+            let start = |s: &mut State| {
+                let helper = Helper::spawn(
+                    std::process::Command::new("/bin/sh").args([
+                        "-c",
+                        r#"echo '{"kind":"partial","text":"friends"}'
+cat >/dev/null
+echo '{"kind":"final","text":"all"}'"#,
+                    ]),
+                    std::sync::Arc::new(|| {}),
+                )
+                .unwrap();
+                s.composer.capture = Some(Capture::new(
+                    scope.clone(),
+                    helper,
+                    Selection::new(&s.composer.edit),
+                ));
+            };
+            start(&mut s);
+            let limit = Instant::now() + Duration::from_secs(4);
+            while s.composer.edit.text != "Hi friends" {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!s.can_send());
+            s.submit_message();
+            assert!(requests.try_recv().is_err());
+            assert_eq!(scope.load(root.path()).unwrap().unwrap().text, "Hi friends");
+            s.composer.capture.as_mut().unwrap().stop();
+            while s.composer.capture.is_some() {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(s.composer.edit.text, "Hi all");
+            assert!(s.can_send());
+            assert!(requests.try_recv().is_err());
+            start(&mut s);
+            s.status.as_mut().unwrap().user = "ben".into();
+            s.process_speech();
+            assert!(s.composer.capture.is_none());
+            assert_eq!(scope.load(root.path()).unwrap().unwrap().text, "Hi all");
+        }
+
+        #[test]
+        fn blank_error_message_falls_back_to_generic_failure() {
+            assert_eq!(parse(r#"{"kind":"error","message":""}"#), None);
+            assert_eq!(parse(r#"{"kind":"error","message":"   "}"#), None);
+        }
+
+        #[test]
+        fn empty_final_without_speech_preserves_existing_selection() {
+            let root = tempfile::tempdir().unwrap();
+            let (mut s, scope, _) = test_state(root.path());
+            s.composer.edit = TextEdit::new("Keep THIS text");
+            s.composer.edit.set_selection(5, 9);
+            let helper = Helper::spawn(
+                std::process::Command::new("/bin/sh").args([
+                    "-c",
+                    r#"cat >/dev/null
+echo '{"kind":"final","text":""}'"#,
+                ]),
+                std::sync::Arc::new(|| {}),
+            )
+            .unwrap();
+            s.composer.capture = Some(Capture::new(
+                scope.clone(),
+                helper,
+                Selection::new(&s.composer.edit),
+            ));
+            s.composer.capture.as_mut().unwrap().stop();
+            let limit = Instant::now() + Duration::from_secs(3);
+            while s.composer.capture.is_some() {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(s.composer.edit.text, "Keep THIS text");
+            assert!(scope.load(root.path()).unwrap().is_none());
+        }
+
+        #[test]
+        fn stale_capture_scope_never_writes_into_another_thread() {
+            let root = tempfile::tempdir().unwrap();
+            let (mut s, scope, _) = test_state(root.path());
+            let helper = Helper::spawn(
+                std::process::Command::new("/bin/sh").args([
+                    "-c",
+                    r#"echo '{"kind":"partial","text":"leaked"}'
+exec cat"#,
+                ]),
+                std::sync::Arc::new(|| {}),
+            )
+            .unwrap();
+            let pid = helper.child.id();
+            s.composer.capture = Some(Capture::new(
+                scope,
+                helper,
+                Selection::new(&s.composer.edit),
+            ));
+            // Simulate account & composer scope changing to another user while capture is still held.
+            s.status.as_mut().unwrap().user = "ben".into();
+            let other_scope = s.status.as_ref().unwrap().scope("thread");
+            s.composer.scope = Some(other_scope.clone());
+            let (changed, _) = s.process_speech();
+            assert!(changed);
+            assert!(s.composer.capture.is_none());
+            assert_eq!(s.composer.edit.text, "");
+            assert!(other_scope.load(root.path()).unwrap().is_none());
+            assert!(!process_alive(pid));
+        }
+
+        #[test]
+        fn submit_clears_stale_speech_problem_and_renders_problem_below_buttons() {
+            let root = tempfile::tempdir().unwrap();
+            let (mut s, _, _requests) = test_state(root.path());
+            s.composer.edit = TextEdit::new("Hello");
+            s.composer.speech_problem = Some(
+                "Recording needs Dictation on. Turn it on in System Settings → Keyboard → Dictation."
+                    .into(),
+            );
+            let mut rt = Runtime::new(
+                s,
+                |st, _| col().w_full().h_full().child(crate::composer::view(st)),
+                (720., 580.),
+                Env::new(false, 2.),
+            );
+            rt.frame(1. / 60.);
+            let send = rt
+                .elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some("send-message"))
+                .unwrap();
+            let problem = rt
+                .elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some("speech-problem"));
+            assert!(
+                problem.is_some(),
+                "speech problem should be rendered with key speech-problem"
+            );
+            let problem_rect = problem.unwrap().rect;
+            assert!(
+                problem_rect[1] >= send.rect[1] + send.rect[3] - 1.0,
+                "speech problem should render below the action button row, not inline before Send: problem={problem_rect:?} send={:?}",
+                send.rect
+            );
+            rt.update(|st, _| st.submit_message());
+            assert!(rt.state.composer.speech_problem.is_none());
+        }
+
+        #[test]
+        fn active_capture_always_renders_stop_button_in_controls() {
+            let root = tempfile::tempdir().unwrap();
+            let (mut s, scope, _requests) = test_state(root.path());
+            let helper = Helper::spawn(
+                std::process::Command::new("/bin/sh").args(["-c", "exec cat"]),
+                std::sync::Arc::new(|| {}),
+            )
+            .unwrap();
+            s.composer.capture = Some(Capture::new(
+                scope,
+                helper,
+                Selection::new(&s.composer.edit),
+            ));
+            let mut rt = Runtime::new(
+                s,
+                |st, _| col().w_full().h_full().child(crate::composer::view(st)),
+                (720., 580.),
+                Env::new(false, 2.),
+            );
+            rt.frame(1. / 60.);
+            assert!(
+                rt.find("dictate").is_some(),
+                "active capture must render Stop button even when sibling speech-helper is absent"
+            );
+        }
+
+        #[test]
+        fn stale_stop_never_starts_new_capture_and_double_start_never_stops() {
+            let root = tempfile::tempdir().unwrap();
+            let script = write_script(
+                root.path(),
+                "helper.sh",
+                r#"echo '{"kind":"partial","text":"live"}'
+cat >/dev/null
+echo '{"kind":"final","text":"done"}'"#,
+            );
+            let (mut s, scope, _) = test_state(root.path());
+            s.composer.test_helper = Some(script);
+
+            // Start once; a duplicate start_speech must not stop or replace the capture.
+            s.start_speech(&scope);
+            let first_id = s.composer.capture.as_ref().unwrap().id;
+            let first_pid = s.composer.capture.as_ref().unwrap().helper.child.id();
+            s.start_speech(&scope);
+            assert_eq!(s.composer.capture.as_ref().unwrap().id, first_id);
+            assert!(s.composer.capture.as_ref().unwrap().stopped_at.is_none());
+
+            // Wait for partial, stop explicitly, wait for final.
+            let limit = Instant::now() + Duration::from_secs(3);
+            while s.composer.edit.text != "live" {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            s.stop_speech(&scope, first_id);
+            while s.composer.capture.is_some() {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(s.composer.edit.text, "done");
+            assert!(!process_alive(first_pid));
+
+            // A stale Stop press after capture already ended must NOT start a new recording.
+            s.stop_speech(&scope, first_id);
+            assert!(s.composer.capture.is_none());
+
+            // Starting a second capture and firing a stale Stop for first_id must NOT stop the second capture.
+            s.start_speech(&scope);
+            let second_id = s.composer.capture.as_ref().unwrap().id;
+            assert_ne!(second_id, first_id);
+            s.stop_speech(&scope, first_id);
+            assert!(s.composer.capture.as_ref().unwrap().stopped_at.is_none());
+            s.composer.capture = None;
+        }
+
+        #[test]
+        fn hung_helper_after_stop_times_out_reaps_process_and_keeps_draft() {
+            let root = tempfile::tempdir().unwrap();
+            let script = write_script(
+                root.path(),
+                "hung.sh",
+                r#"echo '{"kind":"partial","text":"saved so far"}'
+exec sleep 30"#,
+            );
+            let (mut s, scope, _) = test_state(root.path());
+            s.composer.test_helper = Some(script);
+            let mut rt = Runtime::new(
+                s,
+                |st, _| col().w_full().h_full().child(crate::composer::view(st)),
+                (720., 580.),
+                Env::new(false, 2.),
+            );
+            rt.frame(1. / 60.);
+            rt.update(|st, _| st.start_speech(&scope));
+            let pid = rt
+                .state
+                .composer
+                .capture
+                .as_ref()
+                .unwrap()
+                .helper
+                .child
+                .id();
+            let id = rt.state.composer.capture.as_ref().unwrap().id;
+            rt.state.composer.capture.as_mut().unwrap().stop_timeout = Duration::from_millis(80);
+
+            let limit = Instant::now() + Duration::from_secs(3);
+            while rt.state.composer.edit.text != "saved so far" {
+                assert!(Instant::now() < limit);
+                rt.update(|st, tx| {
+                    st.poll_speech(tx);
+                });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+
+            // Stop transitions to Stopping… and schedules a wake; once timeout expires, process is reaped.
+            rt.update(|st, _| st.stop_speech(&scope, id));
+            rt.frame(1. / 60.);
+            assert!(rt.state.composer.capture.is_some());
+            assert!(!rt.state.can_send());
+            std::thread::sleep(Duration::from_millis(100));
+            rt.update(|st, tx| {
+                assert!(st.poll_speech(tx));
+            });
+            assert!(rt.state.composer.capture.is_none());
+            assert_eq!(rt.state.composer.edit.text, "saved so far");
+            assert_eq!(
+                scope.load(root.path()).unwrap().unwrap().text,
+                "saved so far"
+            );
+            assert_eq!(rt.state.composer.speech_problem.as_deref(), Some(FAILURE));
+            assert!(rt.state.can_send());
+            assert!(!process_alive(pid));
+        }
+
+        #[test]
+        fn full_ui_flow_blocks_edits_ime_send_and_huddle_overlap() {
+            let root = tempfile::tempdir().unwrap();
+            let script = write_script(
+                root.path(),
+                "flow.sh",
+                r#"echo '{"kind":"partial","text":"世界"}'
+cat >/dev/null
+echo '{"kind":"final","text":"世界 🦀"}'"#,
+            );
+            let (mut s, scope, requests) = test_state(root.path());
+            s.composer.test_helper = Some(script);
+            s.composer.edit = TextEdit::new("Hi OLD!");
+            s.composer.edit.set_selection(6, 3); // reversed selection over "OLD"
+
+            let mut rt = Runtime::new(
+                s,
+                |st, _| crate::reader::view(st, col().w_full().h_full()),
+                (720., 580.),
+                Env::new(false, 2.),
+            );
+            rt.frame(1. / 60.);
+
+            // Active IME preedit hides Record and blocks starting dictation.
+            rt.update(|_, tx| tx.focus("message-draft", false));
+            rt.frame(1. / 60.);
+            rt.ime(Ime::Preedit("に".into(), Some((0, 3)), Vec::new()));
+            rt.frame(1. / 60.);
+            assert!(rt.state.composer.edit.is_composing());
+            assert!(rt.find("dictate").is_none());
+            rt.update(|st, _| st.start_speech(&scope));
+            assert!(rt.state.composer.capture.is_none());
+
+            // Ending preedit restores Record button alongside Start huddle.
+            rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+            rt.frame(1. / 60.);
+            assert!(!rt.state.composer.edit.is_composing());
+            assert!(rt.find("dictate").is_some());
+            assert!(rt.find("start-huddle").is_some());
+
+            // Click Record button explicitly.
+            let (rx, ry) = rt.find("dictate").unwrap();
+            rt.pointer_down(rx, ry);
+            rt.pointer_up(rx, ry);
+            rt.frame(1. / 60.);
+            assert!(rt.state.composer.recording());
+            // While recording, huddle controls and format bar are hidden and Send is disabled.
+            assert!(rt.find("start-huddle").is_none());
+            assert!(rt.find("format-bold").is_none());
+
+            let limit = Instant::now() + Duration::from_secs(3);
+            while rt.state.composer.edit.text != "Hi 世界!" {
+                assert!(Instant::now() < limit);
+                rt.update(|st, tx| {
+                    st.poll_speech(tx);
+                });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            rt.frame(1. / 60.);
+
+            // Typing, paste, IME, and Cmd+Enter cannot mutate or send while recording.
+            rt.key(KeyEvent {
+                key: Key::Text("X".into()),
+                mods: Mods::default(),
+            });
+            rt.paste("NOPE");
+            rt.ime(Ime::Commit("だめ".into()));
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods {
+                    cmd: true,
+                    ..Default::default()
+                },
+            });
+            rt.frame(1. / 60.);
+            assert_eq!(rt.state.composer.edit.text, "Hi 世界!");
+            assert!(requests.try_recv().is_err());
+
+            // Click Stop button explicitly.
+            let (sx, sy) = rt.find("dictate").unwrap();
+            rt.pointer_down(sx, sy);
+            rt.pointer_up(sx, sy);
+            rt.frame(1. / 60.);
+            while rt.state.composer.capture.is_some() {
+                assert!(Instant::now() < limit);
+                rt.update(|st, tx| {
+                    st.poll_speech(tx);
+                });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            rt.frame(1. / 60.);
+            assert_eq!(rt.state.composer.edit.text, "Hi 世界 🦀!");
+            assert_eq!(
+                scope.load(root.path()).unwrap().unwrap().text,
+                "Hi 世界 🦀!"
+            );
+            assert!(requests.try_recv().is_err());
+            assert!(rt.state.can_send());
+            assert!(rt.state.composer.edit.focused);
+            assert!(rt.find("start-huddle").is_some());
+
+            // Starting a huddle hides dictation and cancels any capture.
+            let (hx, hy) = rt.find("start-huddle").unwrap();
+            rt.pointer_down(hx, hy);
+            rt.pointer_up(hx, hy);
+            rt.frame(1. / 60.);
+            assert!(rt.state.reader.in_huddle());
+            assert!(rt.find("dictate").is_none());
+            rt.update(|st, _| st.start_speech(&scope));
+            assert!(rt.state.composer.capture.is_none());
+        }
+
+        #[test]
+        fn spawn_error_helper_error_overlay_and_suspend_leave_no_lingering_process() {
+            let root = tempfile::tempdir().unwrap();
+            let (mut s, scope, _) = test_state(root.path());
+            s.composer.edit = TextEdit::new("Keep me");
+            s.composer.edit.set_caret(7);
+
+            // 1. Missing binary reports start failure without losing draft.
+            s.composer.test_helper = Some(root.path().join("does-not-exist"));
+            s.start_speech(&scope);
+            assert!(s.composer.capture.is_none());
+            assert_eq!(
+                s.composer.speech_problem.as_deref(),
+                Some("Couldn’t start dictation.")
+            );
+            assert_eq!(s.composer.edit.text, "Keep me");
+
+            // 2. Helper error surfaces exact Swift message and reaps process.
+            let err_script = write_script(
+                root.path(),
+                "err.sh",
+                r#"echo '{"kind":"error","message":"The microphone is off for HyperIdle."}'
+exit 1"#,
+            );
+            s.composer.test_helper = Some(err_script);
+            s.start_speech(&scope);
+            let pid = s.composer.capture.as_ref().unwrap().helper.child.id();
+            let limit = Instant::now() + Duration::from_secs(3);
+            while s.composer.capture.is_some() {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                s.composer.speech_problem.as_deref(),
+                Some("The microphone is off for HyperIdle.")
+            );
+            assert_eq!(s.composer.edit.text, "Keep me");
+            assert!(!process_alive(pid));
+
+            // 3. Opening an overlay (Find) and suspend_composer both reap active helper immediately.
+            let long_script = write_script(root.path(), "long.sh", "exec sleep 30");
+            s.composer.test_helper = Some(long_script);
+            s.start_speech(&scope);
+            let pid_overlay = s.composer.capture.as_ref().unwrap().helper.child.id();
+            s.find.active = true;
+            let (changed, _) = s.process_speech();
+            assert!(changed);
+            assert!(s.composer.capture.is_none());
+            assert!(!process_alive(pid_overlay));
+
+            s.find.active = false;
+            s.start_speech(&scope);
+            let pid_suspend = s.composer.capture.as_ref().unwrap().helper.child.id();
+            s.suspend_composer(&Err("Reconnecting…"));
+            assert!(s.composer.capture.is_none());
+            assert!(s.composer.speech_problem.is_none());
+            assert!(!process_alive(pid_suspend));
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    use super::super::*;
+
+    pub(in crate::composer) struct Capture;
+
+    impl State {
+        pub(crate) fn poll_speech(&mut self, _: &mut Tx) -> bool {
+            false
+        }
+    }
+
+    pub(in crate::composer) fn controls(_: &State, panel: El) -> El {
+        panel
+    }
+}
+
+pub(super) use imp::{Capture, controls};
