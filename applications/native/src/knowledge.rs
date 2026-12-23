@@ -69,6 +69,7 @@ pub struct DocumentView {
     pub(crate) format: Format,
     pub(crate) version: u64,
     updated_by: String,
+    author_name: Option<String>,
     pub(crate) scope_kind: String,
     pub(crate) scope_id: Option<String>,
     scope_name: Option<String>,
@@ -153,11 +154,6 @@ impl DocumentView {
             .ok_or(UNEXPECTED)?
             .trim()
             .to_owned();
-        let updated_by = if updated_by.is_empty() {
-            "Unknown".into()
-        } else {
-            updated_by
-        };
         let scope_kind = string(doc, "scopeKind")
             .filter(|s| matches!(*s, "factory" | "team" | "user"))
             .ok_or(UNEXPECTED)?
@@ -181,6 +177,7 @@ impl DocumentView {
             format,
             version,
             updated_by,
+            author_name: None,
             scope_kind,
             scope_id,
             scope_name,
@@ -197,14 +194,20 @@ impl DocumentView {
     }
 
     fn visibility_label(&self) -> String {
-        let detail = match &self.scope_id {
-            Some(id) => format!("{} · {id}", self.scope_kind),
-            None => self.scope_kind.clone(),
-        };
         match &self.scope_name {
-            Some(name) => format!("{name} ({detail})"),
-            None => detail,
+            Some(name) => format!("{name} ({})", self.scope_kind),
+            None => match self.scope_kind.as_str() {
+                "factory" => "Factory".into(),
+                "team" => "Team name unavailable".into(),
+                _ => "Private · user name unavailable".into(),
+            },
         }
+    }
+
+    fn author_label(&self) -> &str {
+        self.author_name
+            .as_deref()
+            .unwrap_or("Author name unavailable")
     }
 
     fn revision_label(&self) -> String {
@@ -288,7 +291,17 @@ impl Request for Open {
             "/api/actions/open_document",
             object([("id", id.as_str().into())]),
         ) {
-            Ok(data) => Ok(OpenOutcome::Opened(DocumentView::parse(&data, &id)?)),
+            Ok(data) => {
+                let mut doc = DocumentView::parse(&data, &id)?;
+                let su = (doc.scope_kind == "user" && doc.scope_name.is_none())
+                    .then(|| doc.scope_id.as_deref())
+                    .flatten();
+                let ids: Vec<_> = [doc.updated_by.as_str()].into_iter().chain(su).collect();
+                let names = crate::reader::resolve_user_names(client, &session.link, &ids);
+                doc.author_name = names.get(&doc.updated_by).cloned();
+                doc.scope_name = doc.scope_name.or_else(|| names.get(su?).cloned());
+                Ok(OpenOutcome::Opened(doc))
+            }
             Err(Failure::Denied) => Ok(OpenOutcome::Denied(id)),
             Err(_) => Err(UNAVAILABLE),
         }
@@ -686,7 +699,7 @@ fn detail_view(panel: &Panel) -> El {
                 .wrap(),
         )
         .child(
-            text(format!("Author: {}", doc.updated_by))
+            text(format!("Author: {}", doc.author_label()))
                 .key("knowledge-doc-author")
                 .color(muted)
                 .wrap(),
@@ -1113,6 +1126,10 @@ pub(crate) mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let session = session("w", "u", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
+            let q = r#"{"ids":["u1","u2"],"limit":2}"#;
+            let u = r#"{"ok":true,"data":[{"id":"u1","name":"Ada"},{"id":"u2","name":"Mira"}]}"#;
+            let p1 = r#"{"ok":true,"data":{"document":{"id":"p1","title":"N","body":"Body","format":"markdown","status":"active","version":1,"updatedBy":"u1","scopeKind":"user","scopeId":"u2"},"ancestors":[],"children":[],"scopeName":null}}"#;
+            let p2 = r#"{"ok":true,"data":{"document":{"id":"p2","title":"N","body":"Kept","format":"markdown","status":"active","version":1,"updatedBy":"u1","scopeKind":"user","scopeId":"u2"},"ancestors":[],"children":[],"scopeName":null}}"#;
             for (path, expected_body, status, response) in [
                 (
                     "search_documents",
@@ -1137,11 +1154,27 @@ pub(crate) mod tests {
                     REAL_OPEN_RESPONSE,
                 ),
                 (
+                    "search_users",
+                    r#"{"ids":["20c0b9ec-457b-4965-93fc-ce57b78a2a22"],"limit":1}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":[{"id":"20c0b9ec-457b-4965-93fc-ce57b78a2a22","name":"Ada"}]}"#,
+                ),
+                (
                     "open_document",
                     r#"{"id":"html-doc"}"#,
                     "200 OK",
                     r#"{"ok":true,"data":{"document":{"id":"html-doc","title":"App","body":"<script>alert(1)</script>","format":"html","version":3,"updatedBy":"ada","scopeKind":"factory","scopeId":null,"discipline":"Design","status":"active"},"ancestors":[],"children":[{"id":"sub","title":"Sub"}],"scopeName":"Factory"}}"#,
                 ),
+                (
+                    "search_users",
+                    r#"{"ids":["ada"],"limit":1}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":[]}"#,
+                ),
+                ("open_document", r#"{"id":"p1"}"#, "200 OK", p1),
+                ("search_users", q, "200 OK", u),
+                ("open_document", r#"{"id":"p2"}"#, "200 OK", p2),
+                ("search_users", q, "500 Err", "err"),
                 (
                     "open_document",
                     r#"{"id":"wrong-id"}"#,
@@ -1188,14 +1221,12 @@ pub(crate) mod tests {
             panic!("expected opened document");
         };
         assert_eq!(doc.title, "Checklist");
+        assert_eq!(doc.author_label(), "Ada");
         assert_eq!(doc.body, "Check billing date");
         assert_eq!(doc.format, Format::Markdown);
         assert_eq!(doc.version, 1);
         assert_eq!(doc.updated_by, "20c0b9ec-457b-4965-93fc-ce57b78a2a22");
-        assert_eq!(
-            doc.visibility_label(),
-            "Harbor Studio (team · team-7111fa87-0d1d-4a61-9c09-b3006ec972e3)"
-        );
+        assert_eq!(doc.visibility_label(), "Harbor Studio (team)");
         assert_eq!(doc.discipline, None);
         assert_eq!(doc.revision_label(), "Revision: 1 · Draft");
         assert_eq!(
@@ -1212,6 +1243,7 @@ pub(crate) mod tests {
             panic!("expected html doc");
         };
         assert_eq!(html.format, Format::Html);
+        assert_eq!(html.author_label(), "Author name unavailable");
         assert_eq!(html.visibility_label(), "Factory (factory)");
         assert_eq!(html.discipline.as_deref(), Some("Design"));
         assert_eq!(html.revision_label(), "Revision: 3 · Active");
@@ -1222,6 +1254,33 @@ pub(crate) mod tests {
                 title: "Sub".into(),
             }]
         );
+
+        let open = |id: &str| match Open(id.into()).run(&client, &session).unwrap() {
+            OpenOutcome::Opened(d) => d,
+            _ => panic!(),
+        };
+        let (p1, p2) = (open("p1"), open("p2"));
+        assert_eq!(p2.body, "Kept");
+        let tx = mpsc::channel().0;
+        let mut st = state_with(PathBuf::new(), Ok(session.clone()), tx, Default::default());
+        st.navigation.destination = Destination::Knowledge;
+        let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
+        let fa = "Author: Author name unavailable";
+        let fv = "Visibility: Private · user name unavailable";
+        for (d, wa, wv) in [
+            (doc, "Author: Ada", "Visibility: Harbor Studio (team)"),
+            (p1, "Author: Ada", "Visibility: Mira (user)"),
+            (p2, fa, fv),
+        ] {
+            rt.update(|s, _| {
+                let k = &mut s.navigation.knowledge;
+                (k.selected, k.opened) = (Some(d.id.clone()), Some(d));
+            });
+            rt.frame(1. / 60.);
+            let t: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+            assert!(t.iter().any(|x| x == wa) && t.iter().any(|x| x == wv));
+            assert!(!t.iter().any(|x| x.contains("u1") || x.contains("u2")));
+        }
 
         // Mismatched document id is rejected.
         assert_eq!(
@@ -1291,7 +1350,15 @@ pub(crate) mod tests {
                 ),
                 (
                     "200 OK",
+                    r#"{"ok":true,"data":[{"id":"ada","name":"Ada"}]}"#,
+                ),
+                (
+                    "200 OK",
                     r#"{"ok":true,"data":{"document":{"id":"3a78fa2d-7bb5-4ff8-b9c2-0ca327990104","title":"Checklist","body":"<html><body><script>evil()</script></body></html>","format":"html","status":"proposed","version":4,"updatedBy":"mira","scopeKind":"factory","scopeId":null,"discipline":null},"ancestors":[{"id":"640eefd2-ae00-4d53-b087-f9b373020868","title":"Welcome"}],"children":[],"scopeName":"Factory"}}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":[{"id":"mira","name":"Mira"}]}"#,
                 ),
                 (
                     "422 Unprocessable Entity",

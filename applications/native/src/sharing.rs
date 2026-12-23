@@ -511,6 +511,7 @@ mod tests {
         let (port, srv) = serve(vec![
             ("search_documents", true, search.into()),
             (od, true, doc("Child", 1, "team", r#""t-1""#, 0)),
+            ("search_users", true, users.into()),
             (ed, true, doc("Child!", 2, "team", r#""t-1""#, 0)),
             ("search_users", true, users.into()),
             (ed, true, doc("Child!", 3, "team", r#""t-2""#, 0)),
@@ -518,6 +519,7 @@ mod tests {
             (ed, true, doc("Child!", 5, "user", r#""u-1""#, 1)),
             (ed, false, err("stale")),
             (od, true, doc("Child!", 6, "user", r#""u-1""#, 1)),
+            ("search_users", true, users.into()),
             (ed, false, err("not_found")),
         ]);
         let (tx_cmd, jobs) = mpsc::channel();

@@ -223,7 +223,13 @@ pub fn poll(state: &mut State) -> bool {
     }
     if let Some(result) = Pending::poll(&mut p.editor.saving, UNCERTAIN) {
         match result {
-            Ok(doc) => {
+            Ok(mut doc) => {
+                if doc.author_name.is_none()
+                    && let Some(prev) = &p.opened
+                    && prev.updated_by == doc.updated_by
+                {
+                    doc.author_name = prev.author_name.clone();
+                }
                 if let Some(row) = p.rows.iter_mut().find(|r| r.id == doc.id) {
                     row.title = doc.title.clone();
                     row.status = doc.status.clone();

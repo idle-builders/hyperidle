@@ -346,6 +346,7 @@ impl PartNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskDetail {
     task: TaskSummary,
+    owner_name: Option<String>,
     updated_at: Option<String>,
     description: Option<String>,
     description_html: bool,
@@ -363,6 +364,18 @@ struct TaskDetail {
 }
 
 impl TaskDetail {
+    fn owner_label(&self) -> &str {
+        match (&self.task.owner_id, &self.owner_name) {
+            (None, _) => "Unassigned",
+            (Some(_), Some(name)) => name.as_str(),
+            (Some(_), None) => "Owner name unavailable",
+        }
+    }
+
+    fn thread_label(&self) -> &str {
+        "Thread title unavailable"
+    }
+
     fn parse(data: &Value, requested_id: &str) -> Option<Self> {
         let raw_task = data.get("task")?;
         let task = TaskSummary::parse(raw_task)?;
@@ -424,6 +437,7 @@ impl TaskDetail {
         };
         Some(Self {
             task,
+            owner_name: None,
             updated_at,
             description,
             description_html,
@@ -607,6 +621,7 @@ impl Panel {
     }
 }
 
+#[derive(Default)]
 struct Load {
     query: String,
     team: Option<String>,
@@ -641,9 +656,16 @@ impl Request for Load {
                 "open_task",
                 object([("id", id.clone().into())]),
             ) {
-                Ok(data) => TaskDetail::parse(&data, &id)
-                    .map(Output::Detail)
-                    .ok_or("Unexpected task response."),
+                Ok(data) => {
+                    let Some(mut d) = TaskDetail::parse(&data, &id) else {
+                        return Err("Unexpected task response.");
+                    };
+                    if let Some(uid) = d.task.owner_id.as_deref() {
+                        let m = crate::reader::resolve_user_names(client, &session.link, &[uid]);
+                        d.owner_name = m.get(uid).cloned();
+                    }
+                    Ok(Output::Detail(d))
+                }
                 Err(ApiError::Access) => Ok(Output::AccessDenied),
                 Err(ApiError::Denied) => Ok(Output::ItemDenied(id)),
                 Err(ApiError::Invalid) => Err("Unexpected task response."),
@@ -962,8 +984,15 @@ impl State {
                 self.reload_work();
                 return true;
             }
-            Ok(Output::Saved(detail)) => {
+            Ok(Output::Saved(mut detail)) => {
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
+                    if detail.owner_name.is_none() {
+                        detail.owner_name = p
+                            .detail
+                            .as_ref()
+                            .filter(|d| d.task.owner_id == detail.task.owner_id)
+                            .and_then(|d| d.owner_name.clone());
+                    }
                     if let Some(row) = p.rows.iter_mut().find(|r| r.id == detail.task.id) {
                         *row = detail.task.clone();
                     }
@@ -1276,14 +1305,18 @@ pub fn view(state: &State, base: El) -> El {
                 .iter()
                 .find(|team| team.id == detail.task.team_id)
                 .map(|team| team.name.as_str())
-                .unwrap_or(detail.task.team_id.as_str());
+                .unwrap_or("Team name unavailable");
+            let thread_label = state
+                .reader
+                .recent
+                .iter()
+                .find(|thread| thread.id == detail.thread_id)
+                .map(|thread| thread.title.as_str())
+                .unwrap_or_else(|| detail.thread_label());
             body = body
                 .child(line("Team", team_name))
-                .child(line(
-                    "Owner",
-                    detail.task.owner_id.as_deref().unwrap_or("Unassigned"),
-                ))
-                .child(line("Thread", &detail.thread_id));
+                .child(line("Owner", detail.owner_label()))
+                .child(line("Thread", thread_label));
             let description = if detail.description_html {
                 "HTML description (view in browser)"
             } else {
@@ -1321,10 +1354,8 @@ pub fn view(state: &State, base: El) -> El {
             } else {
                 for dep_id in &detail.dependencies {
                     let id = dep_id.clone();
-                    let label = known_title(p, detail, dep_id)
-                        .map(|title| format!("{title} ({dep_id})"))
-                        .unwrap_or_else(|| dep_id.clone());
-                    body = body.child(button(format!("work-dep-{id}"), &label).on_press(
+                    let label = known_title(p, detail, dep_id).unwrap_or("Task title unavailable");
+                    body = body.child(button(format!("work-dep-{id}"), label).on_press(
                         move |s: &mut State, tx: &mut Tx| {
                             s.open_work_task(id.clone(), false, tx);
                         },
@@ -1737,6 +1768,9 @@ pub(crate) mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
+            let u1 = r#"[{"id":"a492","name":"Ada","run":true}]"#;
+            let tfb = r#"{"task":{"id":"t-fb","teamId":"tm9","ownerAgentId":"u9","title":"F","description":"Kept","doneWhen":[],"state":"accepted","threadId":"th9","reasons":[]},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th9","attachments":[]}"#;
+            let topen = r#"{"task":{"id":"t-open","teamId":"team-1","ownerAgentId":null,"title":"O","doneWhen":[],"state":"proposed","threadId":"th9","reasons":[]},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th9","attachments":[]}"#;
             // 1. No-text search with teamId passes teamId directly to search_tasks.
             for (path, expect_team, expect_text, body) in [
                 (
@@ -1823,11 +1857,22 @@ pub(crate) mod tests {
                         "attachments":["doc-1"]
                     }"#,
                 ),
+                ("search_users", false, false, u1),
+                ("open_task", false, false, tfb),
+                ("search_users", false, true, ""),
+                ("open_task", false, false, topen),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let req = read_http(&mut stream);
                 assert!(req.starts_with(&format!("POST /api/actions/{path} ")));
                 assert!(req.to_lowercase().contains("x-api-key: secret"));
+                if path == "search_users" {
+                    let id = if expect_text { "u9" } else { "a492" };
+                    assert!(
+                        req.ends_with(&format!(r#"{{"ids":["{id}"],"limit":1}}"#)),
+                        "{req}"
+                    );
+                }
                 if path == "search_tasks" {
                     assert!(req.contains(r#""limit":101"#), "{req}");
                     assert!(!req.contains("threadId"));
@@ -1838,14 +1883,18 @@ pub(crate) mod tests {
                         assert!(req.contains(r#""text":"trial""#), "{req}");
                     }
                 }
-                let envelope = format!(r#"{{"ok":true,"data":{body}}}"#);
-                write_http(&mut stream, "200 OK", &envelope);
+                let (st, env) = if path == "search_users" && expect_text {
+                    ("500 Err", "err".into())
+                } else {
+                    ("200 OK", format!(r#"{{"ok":true,"data":{body}}}"#))
+                };
+                write_http(&mut stream, st, &env);
             }
         });
 
-        let (s, _) = state();
-        let mut session = s.status.unwrap();
-        session.link.port = port;
+        let (mut s, jobs) = state();
+        s.status.as_mut().unwrap().link.port = port;
+        let session = s.status.clone().unwrap();
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
 
@@ -1893,6 +1942,8 @@ pub(crate) mod tests {
             panic!()
         };
         assert_eq!(detail.task.owner_id.as_deref(), Some("a492"));
+        assert_eq!(detail.owner_label(), "Ada");
+        assert_eq!(detail.thread_label(), "Thread title unavailable");
         assert_eq!(detail.task.need, Some(Need::Input));
         assert_eq!(detail.task.paused, Some(Paused::Hold));
         assert_eq!(detail.done_when.len(), 1);
@@ -1916,7 +1967,77 @@ pub(crate) mod tests {
         assert_eq!(detail.children[0].children[0].task.id, "grand-1");
         assert_eq!(detail.open_below.review, 1);
         assert_eq!(detail.attachments, vec!["doc-1"]);
+        let open = |id: &str| {
+            let r = Load {
+                id: Some(id.into()),
+                ..Default::default()
+            };
+            match r.run(&client, &session).unwrap() {
+                Output::Detail(d) => d,
+                _ => panic!(),
+            }
+        };
+        let (fb, unassigned) = (open("t-fb"), open("t-open"));
+        assert_eq!(fb.description.as_deref(), Some("Kept"));
         server.join().unwrap();
+
+        let mut rt = Runtime::new(s, crate::view, (720., 720.), Env::new(false, 2.));
+        let rec = r#"[{"id":"fa8e","computedTitle":"Release","position":0,"pinned":false,"resolvedAt":null,"lastActiveAt":"2026-01-01T00:00:00Z"}]"#;
+        let dep = r#"{"id":"dep-1","teamId":"team-1","title":"Prep","state":"done"}"#;
+        rt.update(|s, tx| {
+            s.open_work(tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.teams = teams;
+            s.navigation.work.rows = vec![TaskSummary::parse(&json(dep).unwrap()).unwrap()];
+            s.reader.recent = crate::ordering::parse(json(rec).unwrap()).unwrap();
+        });
+        let show = |rt: &mut Runtime<State>, d: TaskDetail, wants: &[&str], bans: &[&str]| {
+            rt.update(|s, _| {
+                let w = &mut s.navigation.work;
+                (w.pending, w.selected, w.detail) = (None, Some(d.task.id.clone()), Some(d));
+            });
+            rt.frame(1. / 60.);
+            let t: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+            assert!(wants.iter().all(|w| t.iter().any(|x| x == w)), "{t:?}");
+            assert!(
+                !t.iter().any(|x| bans.iter().any(|b| x.contains(b))),
+                "{t:?}"
+            );
+        };
+        let w1 = ["Team: Harbor Studio", "Owner: Ada", "Thread: Release"];
+        show(
+            &mut rt,
+            detail,
+            &w1,
+            &["a492", "fa8e", "doc-1", "dep-1", "dep-2"],
+        );
+        let els = rt.elements();
+        let lbl = |k| {
+            els.iter()
+                .find(|e| e.key.as_deref() == Some(k))?
+                .label
+                .as_deref()
+        };
+        assert_eq!(
+            (lbl("work-dep-dep-1"), lbl("work-dep-dep-2")),
+            (Some("Prep"), Some("Task title unavailable"))
+        );
+        rt.update(|_, tx| tx.focus("work-dep-dep-2", false));
+        rt.frame(1. / 60.);
+        let sp = KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        };
+        (rt.key(sp.clone()), rt.key_up(sp), rt.frame(1. / 60.));
+        assert!(
+            rt.state.navigation.work.selected.as_deref() == Some("dep-2")
+                && jobs.try_recv().is_ok()
+        );
+        let ft = "Team: Team name unavailable";
+        let fo = "Owner: Owner name unavailable";
+        let fth = "Thread: Thread title unavailable";
+        show(&mut rt, fb, &[ft, fo, fth], &["tm9", "u9", "th9"]);
+        show(&mut rt, unassigned, &["Owner: Unassigned"], &[]);
     }
 
     #[test]

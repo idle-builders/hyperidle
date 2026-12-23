@@ -199,7 +199,19 @@ mod tests {
                 ("open_task", r#"{"id":"t1"}"#, ok, t),
                 ("search_documents", r#"{"ids":["d1","d2","d3"]}"#, ok, ls),
                 ("open_document", r#"{"id":"d1"}"#, ok, md),
+                (
+                    "search_users",
+                    r#"{"ids":["u"],"limit":1}"#,
+                    ok,
+                    r#"{"ok":true,"data":[{"id":"u","name":"Ada"}]}"#,
+                ),
                 ("open_document", r#"{"id":"d2"}"#, ok, ht),
+                (
+                    "search_users",
+                    r#"{"ids":["u"],"limit":1}"#,
+                    ok,
+                    r#"{"ok":true,"data":[{"id":"u","name":"Ada"}]}"#,
+                ),
                 ("open_document", r#"{"id":"d1"}"#, err, no),
             ] {
                 let (mut s, _) = l.accept().unwrap();

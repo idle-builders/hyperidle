@@ -143,7 +143,17 @@ pub(super) fn poll(state: &mut State) -> bool {
             p.lifecycle.people = people;
             p.lifecycle.picker = true;
         }
-        Ok(Reply::Updated(id, detail)) if p.selected.as_deref() == Some(id.as_str()) => {
+        Ok(Reply::Updated(id, mut detail)) if p.selected.as_deref() == Some(id.as_str()) => {
+            if detail.owner_name.is_none()
+                && let Some(uid) = detail.task.owner_id.as_deref()
+            {
+                let pick = p.lifecycle.people.iter().find(|x| x.0 == uid).map(|x| &x.1);
+                let prev = p
+                    .detail
+                    .as_ref()
+                    .filter(|d| d.task.owner_id.as_deref() == Some(uid));
+                detail.owner_name = pick.or_else(|| prev?.owner_name.as_ref()).cloned();
+            }
             if let Some(row) = p.rows.iter_mut().find(|row| row.id == detail.task.id) {
                 *row = detail.task.clone();
             }
