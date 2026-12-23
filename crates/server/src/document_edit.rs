@@ -56,6 +56,10 @@ async fn check_parent(
         "thread" => crate::visibility::threads(tx, actor, &[parent.into()])
             .await?
             .contains(parent),
+        "agent" => tx
+            .query_opt("SELECT FROM users WHERE id=$1", &[&parent])
+            .await?
+            .is_some(),
         "task" => tx
             .query_opt("SELECT FROM tasks WHERE id=$1", &[&parent])
             .await?

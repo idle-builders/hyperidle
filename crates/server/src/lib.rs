@@ -25,7 +25,12 @@ mod inbox_rows;
 mod input;
 mod live;
 mod mentions;
+mod plugin_edit;
+mod plugin_files;
+pub use plugin_files::PluginStorage;
+mod plugin_input;
 mod plugin_manifest;
+mod plugin_parts;
 mod plugins;
 pub use plugins::BundledPlugins;
 mod notices;
@@ -166,6 +171,10 @@ fn router_with_log(
         .route(
             "/actions/search_plugins",
             axum::routing::post(actions::search_plugins),
+        )
+        .route(
+            "/actions/edit_plugin",
+            axum::routing::post(actions::edit_plugin),
         )
         .route("/start", axum::routing::post(start::create))
         .route("/search", axum::routing::get(find::get))

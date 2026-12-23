@@ -1241,3 +1241,107 @@ pub(super) async fn search_plugins(
     .map_err(|_| unavailable())?;
     Ok(Json(json!({"ok":true,"data":data})))
 }
+
+pub(super) async fn edit_plugin(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    bundles: Option<Extension<BundledPlugins>>,
+    storage: Option<Extension<PluginStorage>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        plugin_input::parse(v).map_err(validation)
+    })?;
+    let problems = plugin_input::problems(&input);
+    if !problems.is_empty() {
+        return Err(refused(problems));
+    }
+    let failed =
+        |message: String| refused(vec![json!({"code":"install_failed","message":message})]);
+    let unknown_team = |team: &str| {
+        refused(vec![
+            json!({"code":"unknown_team","message":format!("No team \"{team}\" to install the plugin for."),"path":"source.scope.teamId"}),
+        ])
+    };
+    let snapshot = if let Some(source) = input.get("source") {
+        if source["kind"] != "bundled" && storage.as_ref().is_some_and(|s| s.0.shared) {
+            return Err(failed(
+                "On a shared server only bundled plugins can be installed.".into(),
+            ));
+        }
+        let team = source["scope"]["teamId"].as_str().ok_or_else(unavailable)?;
+        if ws
+            .inbox
+            .db
+            .read()
+            .await
+            .query_opt("SELECT 1 FROM teams WHERE id=$1", &[&team])
+            .await
+            .map_err(|_| unavailable())?
+            .is_none()
+        {
+            return Err(unknown_team(team));
+        }
+        let Extension(config) =
+            storage.ok_or_else(|| failed("Plugin storage is not configured.".into()))?;
+        let source = source.clone();
+        Some(
+            tokio::task::spawn_blocking(move || {
+                plugin_files::stage(config, source, bundles.map(|b| b.0))
+            })
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(failed)?,
+        )
+    } else {
+        None
+    };
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let (mut saved, prior) = match plugin_edit::write(&tx, &actor, &input, snapshot.as_ref()).await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Err(match e {
+                changes::Error::Problems(p) => refused(p),
+                changes::Error::Unavailable => unavailable(),
+            });
+        }
+    };
+    let retire = match (snapshot.as_ref(), prior) {
+        (Some(_), Some(old)) => match tx
+            .query_opt(
+                "SELECT 1 FROM plugins WHERE install_path=$1 LIMIT 1",
+                &[&old],
+            )
+            .await
+        {
+            Ok(None) => Some(old),
+            Ok(Some(_)) => None,
+            Err(_) => {
+                let _ = tx.rollback().await;
+                return Err(unavailable());
+            }
+        },
+        _ => None,
+    };
+    // If COMMIT loses its reply the database may already reference the snapshot.
+    let kept = snapshot.map(|s| s.files.keep());
+    tx.commit().await.map_err(|_| unavailable())?;
+    drop(db);
+    for event in saved.events {
+        event.publish(&ws.inbox);
+    }
+    let data = tokio::task::spawn_blocking(move || {
+        if let (Some(current), Some(old)) = (kept, retire) {
+            plugin_files::remove_snapshot(&current, &old);
+        }
+        plugins::decorate(&mut saved.view);
+        saved.view
+    })
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(Json(json!({"ok":true,"data":data})))
+}

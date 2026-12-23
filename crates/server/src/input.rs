@@ -8,6 +8,7 @@ pub(crate) enum Rule {
     Nullable(&'static Rule),
     TextLimit(usize, bool),
     Boolean,
+    True,
     Enum(&'static [&'static str]),
     Object(&'static [Field], bool),
     Array(&'static Rule, bool),
@@ -73,6 +74,7 @@ pub(crate) fn validate(
             })),
             _ => {}
         },
+        True => if input != Some(&Value::Bool(true)){issues.push(json!({"code":"invalid_value","values":[true],"path":path,"message":"Invalid input: expected true"}))},
         Boolean => {
             if input.and_then(Value::as_bool).is_none() {
                 issues.push(invalid_type("boolean", input, path));
