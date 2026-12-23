@@ -4,7 +4,6 @@
 		"**/.claude/**",
 		".hermes/**",
 		"docs/product/.vitepress/**",
-		"applications/website/.astro/**",
 		"tools/eslint-plugin-design/test-fixtures/**",
 		".pipeline/**",
 		"viewer/**",
@@ -51,18 +50,6 @@
 			"ignoreBinaries": ["codex"]
 		},
 		"layers/core-ui": {},
-		"applications/website": {
-			// In the --production lane knip's Astro plugin registers astro.config.ts and
-			// src/content.config.ts as dev-only entries, so the graph never reaches the
-			// lib modules they import. Declare the lib modules as production entries —
-			// for a static site the build-time modules ARE the production surface.
-			"entry": ["src/lib/*.ts!"],
-			// cookie is a resolution shim, never imported: astro's emitted prerender entry
-			// needs cookie@2, and the monorepo hoists cookie@0.7.2 for express@5. Declared
-			// in the package so Node's upward resolution from dist/.prerender/ finds the
-			// nested copy (see JUSTIFIED_UNUSED in tools/repo-gates/src/lib/dep-manifest-verdict.ts).
-			"ignoreDependencies": ["cookie"]
-		},
 		"applications/desktop": {
 			// Native profile locking uses this macOS executable. The Mac CI job checks it.
 			"ignoreUnresolved": ["/usr/bin/lockf"],

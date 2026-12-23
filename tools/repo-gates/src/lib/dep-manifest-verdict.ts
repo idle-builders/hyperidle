@@ -82,12 +82,6 @@ export const JUSTIFIED_UNUSED: ReadonlyArray<{
 		reason:
 			"`tsconfig.json`'s own `types: [\"node\"]` is declared explicitly for this package (ambient Node globals, not an explicit import this scanner's source scan can see) — `ssrf.ts`/`git-runner.ts` import real `node:` builtins, but the ambient-types declaration itself is what this allowance covers.",
 	},
-	{
-		pkg: "@hyperidle/website",
-		dependency: "cookie",
-		reason:
-			"Astro's emitted prerender entry imports { parseCookie } from cookie (a cookie@2 API), but Node resolves it upward from dist/.prerender/ and would hit the cookie@0.7.2 the monorepo hoists for express@5. Declaring cookie@^2 here nests it at applications/website/node_modules where the upward resolution finds it first; nothing in this package imports it directly.",
-	},
 ];
 
 const TYPES_PREFIX = "@types/";

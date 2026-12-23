@@ -1,0 +1,12 @@
+[package]
+name = "hyperidle-website"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+time = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

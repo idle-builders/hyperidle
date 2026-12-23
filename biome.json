@@ -148,8 +148,6 @@
 			"!**/node_modules",
 			"!**/dist",
 			"!target",
-			"!**/.astro",
-			"!**/*.astro",
 			"!**/*.db",
 			"!tools/trace/graph.json",
 			"!**/coverage",

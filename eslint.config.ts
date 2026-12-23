@@ -56,7 +56,6 @@ export default [
 			// on launch (see .pipeline/rules/visual-regression.md). Not our code.
 			"viewer/**",
 			"**/coverage/**",
-			"**/.astro/**",
 		],
 	},
 

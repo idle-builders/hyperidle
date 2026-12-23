@@ -9,7 +9,7 @@ HyperIdle runs as two Node.js processes — the server and the runner — built 
 | `applications/desktop` | Electron shell — runs the server and its agents on this computer over a local database, or opens a team's server; keeps that server's key encrypted with the computer's keychain (Electron `safeStorage`) |
 | `applications/remote-server` | Node HTTP server for shared-backend deployments |
 
-The website (`applications/website`) is an Astro static site that publishes the user-facing docs.
+The website (`applications/website`) is a Rust static site generator. Run `cargo run --locked -p hyperidle-website` to publish the landing page and user-facing docs to `applications/website/dist`. Set `HYPERIDLE_SITE_BASE` to the hosting path for a subdirectory deployment.
 
 ## Layers
 

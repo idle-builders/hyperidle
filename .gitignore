@@ -40,8 +40,6 @@ demo-folders/
 demo-spaces/
 eval-results*.json
 docs/product/.vitepress/cache
-# Astro generated types + content sync cache (applications/website)
-applications/website/.astro/
 .vitepress/cache
 # Compiled output emitted beside a source file by a composite build. A stale emitted `.js` is
 # resolved by Node, tsx, vitest and ESLint in preference to the `.ts` beside it, so the code that

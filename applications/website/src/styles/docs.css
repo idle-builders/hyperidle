@@ -8,7 +8,7 @@
 	grid-template-columns: 300px minmax(0, 1fr);
 	gap: var(--s7);
 	align-items: start;
-	padding: var(--s7) 0 var(--s9);
+	padding-block: var(--s7) var(--s9);
 }
 .docs-main {
 	min-width: 0;
@@ -114,6 +114,7 @@
 	gap: var(--s5);
 }
 .docs-hub-section {
+	overflow-wrap: anywhere;
 	border: var(--border);
 	background: var(--white);
 	box-shadow: var(--sh-card);
@@ -162,6 +163,7 @@
 
 /* ---------- prose ---------- */
 .prose {
+	overflow-wrap: anywhere;
 	max-width: 760px;
 	font-size: 1.0625rem;
 	line-height: 1.7;
@@ -342,7 +344,7 @@
 /* ---------- responsive ---------- */
 @media (max-width: 1024px) {
 	.docs-layout {
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 		gap: var(--s5);
 		padding-top: var(--s5);
 	}
@@ -395,7 +397,7 @@
 		transform: rotate(-90deg);
 	}
 	.docs-hub {
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 	}
 }
 @media (max-width: 640px) {
