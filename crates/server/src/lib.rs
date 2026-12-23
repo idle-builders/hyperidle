@@ -12,13 +12,16 @@ mod documents;
 mod effects;
 mod inbox_rows;
 mod live;
+mod preview;
 mod profile;
+mod reads;
 mod report;
 mod sessions;
 mod stop;
 mod task_rows;
 mod task_search;
 mod task_view;
+mod thread_titles;
 mod tokens;
 mod user_edit;
 mod user_input;
@@ -128,6 +131,14 @@ fn router_with_log(
         log,
     };
     let protected = Router::new()
+        .route(
+            "/reads/read_message",
+            axum::routing::post(actions::read_message),
+        )
+        .route(
+            "/reads/read_thread_window",
+            axum::routing::post(actions::read_window),
+        )
         .route("/health/auth", get(auth_health))
         .route("/auth/ws-token", axum::routing::post(live::issue))
         .route(

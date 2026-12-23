@@ -1,3 +1,4 @@
+mod read_input;
 use super::*;
 use crate::workflows::Search;
 use axum::{
@@ -119,6 +120,76 @@ fn check_keys(map: &serde_json::Map<String, Value>, allowed: &[&str], issues: &m
         issues.push(json!({"code":"unrecognized_keys","keys":keys,"path":[],"message":format!("Unrecognized key{plural}: {names}")}));
     }
 }
+pub(super) async fn read_message(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    read(ws, actor, headers, body, true).await
+}
+pub(super) async fn read_window(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    read(ws, actor, headers, body, false).await
+}
+async fn read(
+    ws: Workspace,
+    actor: String,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+    single: bool,
+) -> Result<Json<Value>, Failure> {
+    use crate::reads::ResultBody::*;
+    if actor.is_empty() {
+        return Err(no_person());
+    }
+    let input = action_body(headers, body)?;
+    read_input::parse(&input, single)?;
+    let mut db = ws.inbox.db.write().await;
+    let tx = db
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await
+        .map_err(|_| unavailable())?;
+    let result = crate::reads::read(&tx, &actor, &input, single).await;
+    tx.rollback().await.map_err(|_| unavailable())?;
+    drop(db);
+    let fail = |code: &str, message: &str| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+        )
+    };
+    let data = match result.map_err(|_| unavailable())? {
+        Missing => return Err(fail("not_found", "Not found")),
+        AnchorMissing => return Err(fail("anchor_missing", "Message anchor not found")),
+        Found(data) => data,
+    };
+    let body = json!({"ok":true,"data":data});
+    if single && body.to_string().len() > 8 * 1024 * 1024 {
+        return Err(fail(
+            "message_too_large",
+            "Message exceeds the read size limit.",
+        ));
+    }
+    Ok(Json(body))
+}
+
+fn no_person() -> Failure {
+    (
+        StatusCode::FORBIDDEN,
+        Json(
+            json!({"ok":false,"problems":[{"code":"no_person","message":"This key belongs to no one yet. Start HyperIdle or join a team first."}]}),
+        ),
+    )
+}
+
 fn action_input<T>(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -128,12 +199,7 @@ fn action_input<T>(
     let value = action_body(headers, body)?;
     let search = parse(value)?;
     if actor.is_empty() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(
-                json!({"ok":false,"problems":[{"code":"no_person","message":"This key belongs to no one yet. Start HyperIdle or join a team first."}]}),
-            ),
-        ));
+        return Err(no_person());
     }
     Ok(search)
 }
