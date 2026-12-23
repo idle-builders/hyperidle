@@ -17,6 +17,17 @@ pub type Job = Box<dyn FnOnce(&Client, &Session, &dyn Fn() -> bool) + Send>;
 pub trait Request: Send + 'static {
     type Output: Send + 'static;
     fn run(self, client: &Client, session: &Session) -> Result<Self::Output>;
+    fn run_verified(
+        self,
+        client: &Client,
+        session: &Session,
+        _verified: &dyn Fn() -> bool,
+    ) -> Result<Self::Output>
+    where
+        Self: Sized,
+    {
+        self.run(client, session)
+    }
 }
 
 // Dropping Pending cancels a queued worker job before it touches the network
@@ -70,7 +81,7 @@ pub fn dispatch<R: Request>(
                     return;
                 }
                 let result = if verified() {
-                    let result = request.run(client, session);
+                    let result = request.run_verified(client, session, verified);
                     if token.strong_count() == 0 {
                         return;
                     }
@@ -261,7 +272,7 @@ impl State {
         }
         match self.navigation.destination {
             Destination::Home => false,
-            Destination::People => self.poll_people(),
+            Destination::People => self.poll_people(tx),
             Destination::Plugins => self.poll_plugins(),
             Destination::Work => self.poll_work(tx),
             Destination::Workflows => self.poll_routines(tx),

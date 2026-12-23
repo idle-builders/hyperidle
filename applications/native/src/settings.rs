@@ -306,6 +306,7 @@ impl State {
                 p.notice = Some("Profile unavailable.");
             }
         }
+        self.navigation.people.cancel_identity();
         self.navigation.people.settings = p;
     }
 

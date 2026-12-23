@@ -183,7 +183,7 @@ fn load_agent_file(
 }
 
 impl Request for Inspect {
-    type Output = (String, Vec<(String, &'static str)>);
+    type Output = (String, Vec<(String, &'static str)>, bool);
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
         let target_id = self.0.trim();
@@ -302,7 +302,11 @@ impl Request for Inspect {
         } else {
             lines.push("Work unavailable. Try again.".into());
         }
-        Ok((lines.join("\n"), profiles::documents(&data, agent)))
+        Ok((
+            lines.join("\n"),
+            profiles::documents(&data, agent),
+            profiles::can_start_identity(user, &session.user),
+        ))
     }
 }
 
@@ -314,7 +318,10 @@ pub struct Panel {
     team_notice: Option<&'static str>,
     saving_team: Option<Pending<crate::teams::Outcome>>,
     browse: Option<Pending<(Vec<Person>, Vec<Team>)>>,
-    inspecting: Option<Pending<(String, Vec<(String, &'static str)>)>>,
+    inspecting: Option<Pending<(String, Vec<(String, &'static str)>, bool)>>,
+    identity: Option<Pending<(String, String)>>,
+    identity_alive: Option<std::sync::Arc<()>>,
+    can_start_identity: bool,
     documents: Vec<(String, &'static str)>,
     selected: Option<String>,
     teams: Vec<Team>,
@@ -335,7 +342,13 @@ impl Panel {
             || self.detail.is_some()
             || self.inspecting.is_some()
             || self.saving_team.is_some()
+            || self.identity.is_some()
             || self.detail_notice.is_some()
+    }
+
+    pub(crate) fn cancel_identity(&mut self) {
+        self.identity_alive = None;
+        self.identity = None;
     }
 
     fn clear_routines(&mut self) {
@@ -355,6 +368,7 @@ impl State {
         let panel = &mut self.navigation.people;
         if panel.saving_team.is_some()
             || panel.inspecting.is_some()
+            || panel.identity.is_some()
             || panel.detail.is_none()
             || panel.team_name.preedit().is_some()
         {
@@ -401,6 +415,8 @@ impl State {
         self.navigation.people.saving_team = None;
         self.navigation.people.team_name = TextEdit::default();
         self.navigation.people.team_notice = None;
+        self.navigation.people.cancel_identity();
+        self.navigation.people.can_start_identity = false;
         self.navigation.people.inspecting = None;
         self.navigation.people.selected = None;
         self.navigation.people.teams.clear();
@@ -434,6 +450,8 @@ impl State {
         self.navigation.people.saving_team = None;
         self.navigation.people.team_name = TextEdit::default();
         self.navigation.people.team_notice = None;
+        self.navigation.people.cancel_identity();
+        self.navigation.people.can_start_identity = false;
         self.navigation.people.inspecting = None;
         self.navigation.people.clear_routines();
         self.navigation.people.selected = Some(id.clone());
@@ -446,6 +464,55 @@ impl State {
         }
         if self.navigation.people.inspecting.is_none() {
             self.navigation.people.detail_notice = Some(UNAVAILABLE);
+        }
+    }
+
+    fn start_identity(&mut self, tx: &mut Tx) {
+        if self.navigation.destination != Destination::People {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        let p = &mut self.navigation.people;
+        if p.identity.is_some()
+            || p.inspecting.is_some()
+            || p.saving_team.is_some()
+            || p.detail.is_none()
+            || p.detail_notice.is_some()
+            || !p.can_start_identity
+            || p.documents
+                .iter()
+                .any(|(_, label)| matches!(*label, "Identity" | "About"))
+        {
+            return;
+        }
+        let Some(id) = p.selected.clone() else {
+            return;
+        };
+        let alive = std::sync::Arc::new(());
+        let dispatched = match (&self.status, &self.commands) {
+            (Ok(session), Some(commands)) => navigation::dispatch(
+                commands,
+                session,
+                profiles::Identity {
+                    id,
+                    alive: std::sync::Arc::downgrade(&alive),
+                },
+            ),
+            _ => None,
+        };
+        if dispatched.is_some() {
+            p.identity_alive = Some(alive);
+            p.identity = dispatched;
+        } else {
+            p.cancel_identity();
+            p.detail = None;
+            p.documents.clear();
+            p.can_start_identity = false;
+            p.detail_notice = Some(UNAVAILABLE);
         }
     }
 
@@ -495,6 +562,8 @@ impl State {
         self.navigation.people.saving_team = None;
         self.navigation.people.team_name = TextEdit::default();
         self.navigation.people.team_notice = None;
+        self.navigation.people.cancel_identity();
+        self.navigation.people.can_start_identity = false;
         self.navigation.people.inspecting = None;
         self.navigation.people.clear_routines();
         self.navigation.people.detail = None;
@@ -514,7 +583,7 @@ impl State {
         tx.focus(target, false);
     }
 
-    pub fn poll_people(&mut self) -> bool {
+    pub fn poll_people(&mut self, tx: &mut Tx) -> bool {
         if self.navigation.destination != Destination::People {
             return false;
         }
@@ -524,13 +593,39 @@ impl State {
         }
         let mut changed = self.poll_settings();
         if let Some(result) = Pending::poll(
+            &mut self.navigation.people.identity,
+            "Save uncertain. Reopen person before trying again.",
+        ) {
+            self.navigation.people.identity_alive = None;
+            changed = true;
+            match result {
+                Ok((target, id))
+                    if self.navigation.people.selected.as_deref() == Some(target.as_str()) =>
+                {
+                    self.open_knowledge(tx);
+                    self.open_knowledge_document(id, tx);
+                    return true;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.navigation.people.detail = None;
+                    self.navigation.people.documents.clear();
+                    self.navigation.people.can_start_identity = false;
+                    self.navigation.people.detail_notice = Some(e);
+                }
+            }
+        }
+        if let Some(result) = Pending::poll(
             &mut self.navigation.people.saving_team,
             "Save uncertain. Reopen person before trying again.",
         ) {
             let panel = &mut self.navigation.people;
             match result {
                 Ok(crate::teams::Outcome::Confirmed) => {
+                    panel.cancel_identity();
                     panel.detail = None;
+                    panel.documents.clear();
+                    panel.can_start_identity = false;
                     panel.team_name = TextEdit::default();
                     panel.team_notice = None;
                     panel.detail_notice = Some("Membership confirmed. Reopen details to refresh.");
@@ -542,7 +637,10 @@ impl State {
                     panel.team_notice = Some("Workspace unavailable. Try again.");
                 }
                 Ok(crate::teams::Outcome::Unknown(msg)) | Err(msg) => {
+                    panel.cancel_identity();
                     panel.detail = None;
+                    panel.documents.clear();
+                    panel.can_start_identity = false;
                     panel.team_notice = None;
                     panel.detail_notice = Some(msg);
                 }
@@ -598,14 +696,16 @@ impl State {
         if let Some(result) = Pending::poll(&mut self.navigation.people.inspecting, UNAVAILABLE) {
             changed = true;
             match result {
-                Ok((detail, documents)) => {
+                Ok((detail, documents, can_start_identity)) => {
                     self.navigation.people.documents = documents;
+                    self.navigation.people.can_start_identity = can_start_identity;
                     self.navigation.people.detail = Some(detail);
                     self.navigation.people.detail_notice = None;
                 }
                 Err(e) => {
                     self.navigation.people.detail = None;
                     self.navigation.people.documents.clear();
+                    self.navigation.people.can_start_identity = false;
                     self.navigation.people.detail_notice = Some(e);
                 }
             }
@@ -688,6 +788,27 @@ pub fn view(state: &State, base: El) -> El {
                 ),
             );
         }
+        if panel.detail.is_some()
+            && panel.inspecting.is_none()
+            && panel.saving_team.is_none()
+            && panel.detail_notice.is_none()
+            && panel.can_start_identity
+            && !panel
+                .documents
+                .iter()
+                .any(|(_, label)| matches!(*label, "Identity" | "About"))
+        {
+            let busy = panel.identity.is_some();
+            detail_box = detail_box.child(
+                button("profile-start-identity", "Start Identity / About")
+                    .disabled(busy)
+                    .focusable(!busy)
+                    .on_press(State::start_identity),
+            );
+            if busy {
+                detail_box = detail_box.child(text("Starting Identity / About…").color(muted));
+            }
+        }
         for (id, label) in &panel.documents {
             let id = id.clone();
             detail_box =
@@ -704,7 +825,11 @@ pub fn view(state: &State, base: El) -> El {
         }
         rows = rows.child(detail_box);
     }
-    if panel.selected.is_some() && panel.detail.is_some() && panel.saving_team.is_none() {
+    if panel.selected.is_some()
+        && panel.detail.is_some()
+        && panel.saving_team.is_none()
+        && panel.identity.is_none()
+    {
         rows = rows
             .child(
                 field(&panel.team_name, "team-name", "Team name (new or existing)")
@@ -900,6 +1025,424 @@ pub(crate) mod tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn identity_start_navigation_cancellation_ownership_and_stale_session() {
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("w", "ada", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        let has = |r: &Runtime<State>, k| {
+            r.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
+        };
+
+        // 1. Inspect determines self/owned eligibility accurately and drives UI visibility.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = session("w", "ada", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            for (want_id, user_json, work_filter) in [
+                (
+                    "ada",
+                    r#"{"id":"ada","kind":"human","name":"Ada","role":"founder","status":"active","teams":[]}"#,
+                    "startedBy",
+                ),
+                (
+                    "bob",
+                    r#"{"id":"bob","kind":"human","name":"Bob","role":"member","status":"active","teams":[]}"#,
+                    "startedBy",
+                ),
+                (
+                    "other-bot",
+                    r#"{"id":"other-bot","kind":"ai","name":"Other","role":"agent","status":"active","ownerUserId":"bob","teams":[]}"#,
+                    "ownerAgentId",
+                ),
+                (
+                    "mira",
+                    r#"{"id":"mira","kind":"ai","name":"Mira","role":"agent","status":"active","ownerUserId":"ada","teams":[]}"#,
+                    "ownerAgentId",
+                ),
+                (
+                    "team-bot",
+                    r#"{"id":"team-bot","kind":"ai","name":"TeamBot","role":"agent","status":"active","ownerUserId":null,"teams":[]}"#,
+                    "ownerAgentId",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(req.ends_with(&format!(r#"{{"id":"{want_id}"}}"#)), "{req}");
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    &format!(r#"{{"ok":true,"data":{{"user":{user_json},"documentIds":[]}}}}"#),
+                );
+                serve_work(&listener, work_filter, want_id);
+            }
+            // Start identity success for mira: open_user empty -> edit_user returns exact id.
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(
+                req.contains("/api/actions/open_user") && req.ends_with(r#"{"id":"mira"}"#),
+                "{req}"
+            );
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","ownerUserId":"ada"},"documentIds":[]}}"#,
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(
+                req.contains("/api/actions/edit_user")
+                    && req.ends_with(r#"{"id":"mira","identity":""}"#),
+                "{req}"
+            );
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","ownerUserId":"ada"},"documentIds":[{"id":"doc-exact-1","slot":"agent_file"}]}}"#,
+            );
+            // Start identity uncertain failure (500 on edit_user) for team-bot.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"team-bot","kind":"ai","ownerUserId":null},"documentIds":[]}}"#,
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(&mut stream, "500 Internal Server Error", "");
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+
+        rt.state.status = Ok(http.clone());
+        rt.update(|s, tx| s.open_people(tx));
+        let _ = jobs.try_recv().unwrap();
+
+        for (id, expected_can_start) in [
+            ("ada", true),
+            ("bob", false),
+            ("other-bot", false),
+            ("mira", true),
+            ("team-bot", true),
+        ] {
+            rt.update(|s, tx| s.inspect_person(id.into(), tx));
+            let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            job(&client, &http, &|| true);
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            rt.frame(1. / 60.);
+            assert_eq!(
+                has(&rt, "profile-start-identity"),
+                expected_can_start,
+                "{id}"
+            );
+            if !expected_can_start {
+                rt.update(|s, tx| s.start_identity(tx));
+                assert!(jobs.try_recv().is_err(), "{id} must not dispatch");
+            }
+        }
+
+        // 2. Existing Identity doc hides button and blocks start_identity.
+        rt.update(|s, _| {
+            s.navigation.people.documents = vec![("doc-existing".into(), "Identity")];
+        });
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "profile-start-identity"));
+        rt.update(|s, tx| s.start_identity(tx));
+        assert!(jobs.try_recv().is_err());
+        rt.update(|s, _| s.navigation.people.documents.clear());
+
+        // 3. Cancellation on close_detail and on edit_profile prevents job execution.
+        rt.update(|s, tx| s.start_identity(tx));
+        let Command::Screen(_, cancelled_by_close) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.update(|s, tx| s.close_detail(tx));
+        cancelled_by_close(&client, &http, &|| panic!("cancelled job must not run"));
+        assert!(rt.state.navigation.people.identity.is_none());
+
+        rt.update(|s, _| {
+            s.navigation.people.selected = Some("mira".into());
+            s.navigation.people.detail = Some("Name: Mira".into());
+            s.navigation.people.can_start_identity = true;
+        });
+        rt.update(|s, tx| s.start_identity(tx));
+        let Command::Screen(_, cancelled_by_editor) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.update(|s, _| s.edit_profile(None, true));
+        cancelled_by_editor(&client, &http, &|| {
+            panic!("editor-cancelled job must not run")
+        });
+        assert!(rt.state.navigation.people.identity.is_none());
+
+        // 4. Success transitions to Knowledge and opens the exact returned document ID.
+        rt.update(|s, _| {
+            s.navigation.people.settings = crate::settings::Panel::default();
+            s.navigation.people.selected = Some("mira".into());
+            s.navigation.people.detail = Some("Name: Mira".into());
+            s.navigation.people.can_start_identity = true;
+        });
+        rt.update(|s, tx| s.start_identity(tx));
+        let Command::Screen(_, ok_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        ok_job(&client, &http, &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Knowledge);
+        assert_eq!(
+            rt.state.navigation.knowledge.selected.as_deref(),
+            Some("doc-exact-1")
+        );
+        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-close-doc"));
+        // Drain search_knowledge + open_knowledge_document commands.
+        let _ = jobs.try_recv().unwrap();
+        let _ = jobs.try_recv().unwrap();
+
+        // 5. Uncertain failure clears detail, hides start button, and shows Retry details.
+        rt.update(|s, tx| s.open_people(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.update(|s, _| {
+            s.navigation.people.selected = Some("team-bot".into());
+            s.navigation.people.detail = Some("Name: TeamBot".into());
+            s.navigation.people.can_start_identity = true;
+        });
+        rt.update(|s, tx| s.start_identity(tx));
+        let Command::Screen(_, fail_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        fail_job(&client, &http, &|| true);
+        server.join().unwrap();
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.people.detail.is_none());
+        assert!(!has(&rt, "profile-start-identity"));
+        assert!(has(&rt, "people-detail-retry"));
+        rt.update(|s, tx| s.start_identity(tx));
+        assert!(jobs.try_recv().is_err());
+
+        // 6. Stale session before start_identity suspends People without dispatching.
+        rt.update(|s, _| {
+            s.navigation.people.selected = Some("ada".into());
+            s.navigation.people.detail = Some("Name: Ada".into());
+            s.navigation.people.detail_notice = None;
+            s.navigation.people.can_start_identity = true;
+        });
+        rt.state.status = Ok(session("w", "other", 1));
+        rt.update(|s, tx| s.start_identity(tx));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(jobs.try_recv().is_err());
+    }
+
+    #[test]
+    fn missing_identity_creates_exact_slot_enforces_ownership_and_guards_midflight() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = session("w", "ada", listener.local_addr().unwrap().port());
+        let drop_alive = Arc::new(Mutex::new(Some(Arc::new(()))));
+        let drop_alive_srv = Arc::clone(&drop_alive);
+        let server = thread::spawn(move || {
+            let steps: [(&str, &str, &str, bool); 11] = [
+                // 1. Owned agent with missing identity -> open_user then edit_user.
+                (
+                    "open_user",
+                    r#"{"id":"mira"}"#,
+                    r#"{"user":{"id":"mira","kind":"ai","ownerUserId":"ada"},"documentIds":[]}"#,
+                    false,
+                ),
+                (
+                    "edit_user",
+                    r#"{"id":"mira","identity":""}"#,
+                    r#"{"user":{"id":"mira","kind":"ai","ownerUserId":"ada"},"documentIds":[{"id":" exact-new ","slot":"agent_file"}]}"#,
+                    false,
+                ),
+                // 2. Unowned team agent -> open_user then edit_user.
+                (
+                    "open_user",
+                    r#"{"id":"team-bot"}"#,
+                    r#"{"user":{"id":"team-bot","kind":"ai","ownerUserId":null},"documentIds":[]}"#,
+                    false,
+                ),
+                (
+                    "edit_user",
+                    r#"{"id":"team-bot","identity":""}"#,
+                    r#"{"user":{"id":"team-bot","kind":"ai","ownerUserId":null},"documentIds":[{"id":"team-doc","slot":"agent_file"}]}"#,
+                    false,
+                ),
+                // 3. Self human with existing agent_file -> open_user ONLY (never writes).
+                (
+                    "open_user",
+                    r#"{"id":"ada"}"#,
+                    r#"{"user":{"id":"ada","kind":"human"},"documentIds":[{"id":"existing","slot":"agent_file"}]}"#,
+                    false,
+                ),
+                // 4. Other human -> open_user ONLY (rejected before edit_user).
+                (
+                    "open_user",
+                    r#"{"id":"bob"}"#,
+                    r#"{"user":{"id":"bob","kind":"human"},"documentIds":[]}"#,
+                    false,
+                ),
+                // 5. Agent owned by another person -> open_user ONLY (rejected before edit_user).
+                (
+                    "open_user",
+                    r#"{"id":"other-bot"}"#,
+                    r#"{"user":{"id":"other-bot","kind":"ai","ownerUserId":"bob"},"documentIds":[]}"#,
+                    false,
+                ),
+                // 6. Mid-flight cancellation during open_user -> never calls edit_user.
+                (
+                    "open_user",
+                    r#"{"id":"cancel-bot"}"#,
+                    r#"{"user":{"id":"cancel-bot","kind":"ai","ownerUserId":"ada"},"documentIds":[]}"#,
+                    true,
+                ),
+                // 7. Mid-flight session change during open_user -> never calls edit_user.
+                (
+                    "open_user",
+                    r#"{"id":"stale-bot"}"#,
+                    r#"{"user":{"id":"stale-bot","kind":"ai","ownerUserId":"ada"},"documentIds":[]}"#,
+                    false,
+                ),
+                // 8. Mismatched user.id in edit_user response -> rejected as uncertain.
+                (
+                    "open_user",
+                    r#"{"id":"mismatch-bot"}"#,
+                    r#"{"user":{"id":"mismatch-bot","kind":"ai","ownerUserId":"ada"},"documentIds":[]}"#,
+                    false,
+                ),
+                (
+                    "edit_user",
+                    r#"{"id":"mismatch-bot","identity":""}"#,
+                    r#"{"user":{"id":"wrong-user","kind":"ai"},"documentIds":[{"id":"wrong-doc","slot":"agent_file"}]}"#,
+                    false,
+                ),
+            ];
+            for (path, want, reply, cancel_now) in steps {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(
+                    req.contains(&format!("/api/actions/{path}")) && req.ends_with(want),
+                    "{req}"
+                );
+                if cancel_now {
+                    drop_alive_srv.lock().unwrap().take();
+                }
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    &format!(r#"{{"ok":true,"data":{reply}}}"#),
+                );
+            }
+            // 9. Missing agent_file slot in edit_user response -> never fabricates doc_af_<id>.
+            for (path, want, reply) in [
+                (
+                    "open_user",
+                    r#"{"id":"noslot-bot"}"#,
+                    r#"{"user":{"id":"noslot-bot","kind":"ai","ownerUserId":"ada"},"documentIds":[]}"#,
+                ),
+                (
+                    "edit_user",
+                    r#"{"id":"noslot-bot","identity":""}"#,
+                    r#"{"user":{"id":"noslot-bot","kind":"ai","ownerUserId":"ada"},"documentIds":[]}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(
+                    req.contains(&format!("/api/actions/{path}")) && req.ends_with(want),
+                    "{req}"
+                );
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    &format!(r#"{{"ok":true,"data":{reply}}}"#),
+                );
+            }
+        });
+        let alive = Arc::new(());
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        assert_eq!(
+            profiles::Identity {
+                id: "mira".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run(&client, &http),
+            Ok(("mira".into(), "exact-new".into()))
+        );
+        assert_eq!(
+            profiles::Identity {
+                id: "team-bot".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run(&client, &http),
+            Ok(("team-bot".into(), "team-doc".into()))
+        );
+        assert_eq!(
+            profiles::Identity {
+                id: "ada".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run(&client, &http),
+            Ok(("ada".into(), "existing".into()))
+        );
+        assert_eq!(
+            profiles::Identity {
+                id: "bob".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run(&client, &http),
+            Err("Person unavailable")
+        );
+        assert_eq!(
+            profiles::Identity {
+                id: "other-bot".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run(&client, &http),
+            Err("Person unavailable")
+        );
+        let cancel_weak = Arc::downgrade(drop_alive.lock().unwrap().as_ref().unwrap());
+        assert_eq!(
+            profiles::Identity {
+                id: "cancel-bot".into(),
+                alive: cancel_weak,
+            }
+            .run(&client, &http),
+            Err("Profile changed. Reopen person.")
+        );
+        assert_eq!(
+            profiles::Identity {
+                id: "stale-bot".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run_verified(&client, &http, &|| false),
+            Err("Workspace changed. Try again.")
+        );
+        assert_eq!(
+            profiles::Identity {
+                id: "mismatch-bot".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run(&client, &http),
+            Err("Save uncertain. Reopen person before trying again.")
+        );
+        assert_eq!(
+            profiles::Identity {
+                id: "noslot-bot".into(),
+                alive: Arc::downgrade(&alive),
+            }
+            .run(&client, &http),
+            Err("Its document was not made. Reopen person.")
+        );
+        server.join().unwrap();
+    }
 
     #[test]
     fn teams_server_invariants_agent_single_team_global_last_and_no_rename() {
