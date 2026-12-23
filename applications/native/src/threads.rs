@@ -1,6 +1,7 @@
 use crate::{
     State,
     app::{Command, Session},
+    conversation,
     local::{Connection, json},
     reader::{Failure, button, object, string},
 };
@@ -19,12 +20,15 @@ const TITLE_LIMIT: usize = 512;
 const LOAD_ERROR: &str = "Could not load conversation details. Refresh to try again.";
 const MUTATION_ERROR: &str = "Request could not be confirmed. Refresh to inspect current state.";
 const UNAVAILABLE_ERROR: &str = "Workspace unavailable. Refresh to try again.";
+const SEARCH_ERROR: &str = "Participant search unavailable. Try again.";
+const NO_PARTICIPANTS_MATCH: &str = "No matching people or agents to add.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Detail {
     title: Option<String>,
     computed: String,
     members: Vec<String>,
+    member_ids: Vec<String>,
     is_member: bool,
     shared_host: bool,
     pinned: bool,
@@ -110,6 +114,7 @@ impl Detail {
             identities.insert(entry_id, (name.trim(), is_agent));
         }
 
+        let ids = member_ids.iter().map(|s| (*s).to_owned()).collect();
         let members = member_ids
             .into_iter()
             .map(|member_id| match identities.get(member_id) {
@@ -136,6 +141,7 @@ impl Detail {
             title,
             computed,
             members,
+            member_ids: ids,
             is_member,
             shared_host,
             pinned,
@@ -223,6 +229,11 @@ pub enum Request {
     Pin(bool),
     Resolve(bool),
     Follow(bool),
+    Member {
+        expected: Vec<String>,
+        id: String,
+        add: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -292,6 +303,76 @@ fn call_action(
 fn load_follows(client: &Client, session: &Session, id: &str) -> Result<Follows, Failure> {
     let data = call_action(client, &session.link, "open_user", object([]), false)?;
     Follows::parse(&data, &session.user, id)
+}
+
+fn membership_patch(
+    current: &[String],
+    expected: &[String],
+    user: &str,
+    target: &str,
+    add: bool,
+) -> Result<Vec<String>, Failure> {
+    let current_set: HashSet<&str> = current.iter().map(String::as_str).collect();
+    let expected_set: HashSet<&str> = expected.iter().map(String::as_str).collect();
+    if target == user
+        || target.trim().is_empty()
+        || target != target.trim()
+        || !current_set.contains(user)
+        || current_set.len() != current.len()
+        || expected_set.len() != expected.len()
+        || current_set != expected_set
+        || current_set.contains(target) == add
+    {
+        return Err(Failure::Other);
+    }
+    let mut next = current.to_vec();
+    if add {
+        next.push(target.to_owned());
+    } else {
+        next.retain(|id| id != target);
+    }
+    Ok(next)
+}
+
+fn valid_add_candidate(client: &Client, session: &Session, target: &str) -> Result<bool, Failure> {
+    let data = call_action(
+        client,
+        &session.link,
+        "search_users",
+        object([("ids", Value::Array(vec![target.into()]))]),
+        false,
+    )?;
+    let rows = data.as_array().ok_or(Failure::Other)?;
+    Ok(rows.iter().any(|row| {
+        string(row, "id") == Some(target)
+            && target != session.user
+            && string(row, "name").is_some_and(|name| !name.trim().is_empty())
+            && matches!(string(row, "kind"), Some("human" | "ai"))
+            && string(row, "role") != Some("system")
+            && string(row, "status") != Some("retired")
+            && row.get("run").and_then(Value::as_bool) != Some(true)
+    }))
+}
+
+fn disambiguated_labels<'a>(
+    items: impl IntoIterator<Item = (&'a str, String)>,
+) -> Vec<(&'a str, String)> {
+    let items: Vec<(&'a str, String)> = items.into_iter().collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (_, label) in &items {
+        *counts.entry(label.as_str()).or_default() += 1;
+    }
+    items
+        .iter()
+        .map(|(id, label)| {
+            let shown = if counts.get(label.as_str()).copied().unwrap_or(0) > 1 {
+                format!("{label} ({id})")
+            } else {
+                label.clone()
+            };
+            (*id, shown)
+        })
+        .collect()
 }
 
 impl Request {
@@ -411,6 +492,51 @@ impl Request {
                 object([("id", id.into()), ("resolved", resolved.into())]),
                 true,
             )?,
+            Self::Member {
+                expected,
+                id: target,
+                add,
+            } => {
+                let data = call_action(
+                    client,
+                    link,
+                    "open_thread",
+                    object([("id", id.into())]),
+                    true,
+                )?;
+                let current = Detail::parse(&data, id, &session.user)?;
+                if current.shared_host {
+                    return Err(Failure::Other);
+                }
+                let next =
+                    membership_patch(&current.member_ids, &expected, &session.user, &target, add)?;
+                if add && !valid_add_candidate(client, session, &target)? {
+                    return Err(Failure::Other);
+                }
+                if !verified() {
+                    return Err(Failure::Other);
+                }
+                let data = call_action(
+                    client,
+                    link,
+                    "adjust_thread",
+                    object([
+                        ("id", id.into()),
+                        (
+                            "members",
+                            Value::Array(next.iter().map(|s| s.as_str().into()).collect()),
+                        ),
+                    ]),
+                    true,
+                )?;
+                let updated = Detail::parse(&data, id, &session.user)?;
+                if updated.member_ids.len() != next.len()
+                    || !next.iter().all(|id| updated.member_ids.contains(id))
+                {
+                    return Err(Failure::Other);
+                }
+                data
+            }
             Self::Follow(_) => unreachable!(),
         };
         let detail = Detail::parse(&data, id, &session.user)?;
@@ -433,6 +559,13 @@ struct Pending {
     reply: Receiver<Result<Output, Failure>>,
 }
 
+struct MemberSearch {
+    session: Session,
+    thread_id: String,
+    query: String,
+    reply: Receiver<Result<conversation::Output, conversation::Failure>>,
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
@@ -440,19 +573,32 @@ pub struct Panel {
     detail: Option<Detail>,
     follows: Follows,
     title: TextEdit,
+    member_search: TextEdit,
+    member_results: Vec<conversation::Member>,
+    member_searching: Option<MemberSearch>,
+    queued_member_search: bool,
+    member_notice: Option<&'static str>,
     editing: bool,
-    last_focus: Option<&'static str>,
+    last_focus: Option<String>,
     notice: Option<&'static str>,
 }
 
 impl Panel {
     pub fn preediting(&self) -> bool {
-        self.title.preedit().is_some()
+        self.title.preedit().is_some() || self.member_search.preedit().is_some()
     }
 
     fn title_valid(&self) -> bool {
         self.title.preedit().is_none()
             && self.title.text.trim().encode_utf16().count() <= TITLE_LIMIT
+    }
+
+    fn reset_member_search(&mut self) {
+        self.member_search = TextEdit::default();
+        self.member_results.clear();
+        self.member_searching = None;
+        self.queued_member_search = false;
+        self.member_notice = None;
     }
 }
 
@@ -468,6 +614,7 @@ impl State {
         tx.clear_text_selection();
         self.reader.controls.open = true;
         self.reader.controls.last_focus = None;
+        self.reader.controls.reset_member_search();
         self.thread_request(Request::Load, None);
         tx.focus("thread-controls-close", false);
     }
@@ -475,6 +622,7 @@ impl State {
     pub fn close_thread_controls(&mut self, tx: &mut Tx) {
         self.reader.controls.open = false;
         self.reader.controls.last_focus = None;
+        self.reader.controls.reset_member_search();
         tx.clear_text_selection();
         self.reader.refresh_now();
         tx.focus("thread-controls", false);
@@ -485,10 +633,61 @@ impl State {
             return;
         }
         let title = self.reader.controls.title.text.clone();
-        self.thread_request(Request::Title(title), Some("thread-title-save"));
+        self.thread_request(Request::Title(title), Some("thread-title-save".into()));
     }
 
-    fn thread_request(&mut self, request: Request, focus: Option<&'static str>) {
+    fn search_thread_members(&mut self) {
+        let panel = &mut self.reader.controls;
+        if !panel.open
+            || panel.pending.is_some()
+            || panel.member_search.preedit().is_some()
+            || !panel
+                .detail
+                .as_ref()
+                .is_some_and(|d| !d.shared_host && d.is_member)
+        {
+            return;
+        }
+        panel.member_results.clear();
+        panel.member_notice = None;
+        if panel.member_searching.is_some() {
+            panel.queued_member_search = true;
+            return;
+        }
+        let (Ok(session), Some(commands), Some(id)) =
+            (&self.status, &self.commands, self.reader.thread_id())
+        else {
+            self.reader.controls.member_notice = Some(SEARCH_ERROR);
+            return;
+        };
+        if session.user.is_empty() {
+            self.reader.controls.member_notice = Some(SEARCH_ERROR);
+            return;
+        }
+        let query = self.reader.controls.member_search.text.trim().to_owned();
+        let thread_id = id.to_owned();
+        let (reply, rx) = mpsc::channel();
+        if commands
+            .send(Command::Conversation(
+                session.clone(),
+                conversation::Request::Search(query.clone()),
+                reply,
+            ))
+            .is_ok()
+        {
+            self.reader.controls.member_searching = Some(MemberSearch {
+                session: session.clone(),
+                thread_id,
+                query,
+                reply: rx,
+            });
+            self.reader.controls.queued_member_search = false;
+        } else {
+            self.reader.controls.member_notice = Some(SEARCH_ERROR);
+        }
+    }
+
+    fn thread_request(&mut self, request: Request, focus: Option<String>) {
         if self.reader.controls.pending.is_some() {
             return;
         }
@@ -505,7 +704,9 @@ impl State {
         let kind = match &request {
             Request::Load => RequestKind::Load,
             Request::Title(_) => RequestKind::Title,
-            Request::Pin(_) | Request::Resolve(_) | Request::Follow(_) => RequestKind::Mutation,
+            Request::Pin(_) | Request::Resolve(_) | Request::Follow(_) | Request::Member { .. } => {
+                RequestKind::Mutation
+            }
         };
         let thread_id = id.to_owned();
         let (reply, rx) = mpsc::channel();
@@ -519,6 +720,7 @@ impl State {
             .is_ok()
         {
             self.reader.controls.last_focus = focus;
+            self.reader.controls.queued_member_search = false;
             self.reader.controls.pending = Some(Pending {
                 session: session.clone(),
                 thread_id,
@@ -532,6 +734,7 @@ impl State {
     }
 
     pub fn poll_thread_controls(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
         let result = match self
             .reader
             .controls
@@ -539,66 +742,161 @@ impl State {
             .as_ref()
             .map(|p| p.reply.try_recv())
         {
-            Some(Ok(result)) => result,
-            Some(Err(mpsc::TryRecvError::Disconnected)) => Err(Failure::Other),
-            _ => return false,
+            Some(Ok(result)) => Some(result),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Some(Err(Failure::Other)),
+            _ => None,
         };
-        let pending = self.reader.controls.pending.take().unwrap();
-        if self.status.as_ref() != Ok(&pending.session)
-            || self.reader.thread_id() != Some(pending.thread_id.as_str())
+        if let Some(result) = result {
+            changed = true;
+            let pending = self.reader.controls.pending.take().unwrap();
+            if self.status.as_ref() != Ok(&pending.session)
+                || self.reader.thread_id() != Some(pending.thread_id.as_str())
+            {
+                return true;
+            }
+            match result {
+                Ok(output) => {
+                    let server_title = output.detail.title.clone().unwrap_or_default();
+                    let panel = &mut self.reader.controls;
+                    if pending.kind == RequestKind::Title || panel.title.text == server_title {
+                        panel.editing = false;
+                    }
+                    if !panel.editing {
+                        panel.title = TextEdit::new(server_title);
+                    }
+                    self.reader.set_title(output.detail.computed.clone());
+                    let panel = &mut self.reader.controls;
+                    let editable = !output.detail.shared_host && output.detail.is_member;
+                    if !editable {
+                        panel.reset_member_search();
+                    }
+                    let restore = panel.open.then(|| panel.last_focus.take()).flatten();
+                    panel.detail = Some(output.detail);
+                    panel.follows = output.follows;
+                    panel.notice = None;
+                    if let Some(key) = restore {
+                        let detail = panel.detail.as_ref().unwrap();
+                        let target = if key == "thread-follow" && !panel.follows.can_follow {
+                            "thread-controls-close".to_owned()
+                        } else if key == "thread-title-save" && !panel.title_valid() {
+                            "thread-title".to_owned()
+                        } else if key == "thread-member-search" && !editable {
+                            "thread-controls-close".to_owned()
+                        } else if let Some(id) = key.strip_prefix("thread-member-add-") {
+                            if !editable {
+                                "thread-controls-close".to_owned()
+                            } else if panel.member_results.iter().any(|m| m.id == id)
+                                && !detail.member_ids.iter().any(|m| m == id)
+                            {
+                                key
+                            } else {
+                                "thread-member-search".to_owned()
+                            }
+                        } else if let Some(id) = key.strip_prefix("thread-member-remove-") {
+                            if !editable {
+                                "thread-controls-close".to_owned()
+                            } else if id != pending.session.user
+                                && detail.member_ids.iter().any(|m| m == id)
+                            {
+                                key
+                            } else {
+                                "thread-member-search".to_owned()
+                            }
+                        } else {
+                            key
+                        };
+                        tx.focus(target.clone(), false);
+                        if target.starts_with("thread-member-") {
+                            tx.scroll_into_view(target);
+                        }
+                    }
+                }
+                Err(Failure::Denied) => {
+                    let cleared = pending
+                        .session
+                        .scope(&pending.thread_id)
+                        .clear(&self.profile)
+                        .is_ok();
+                    self.composer = Default::default();
+                    tx.clear_text_selection();
+                    self.thread_denied(cleared);
+                    return true;
+                }
+                Err(_) => {
+                    let panel = &mut self.reader.controls;
+                    panel.detail = None;
+                    panel.last_focus = None;
+                    panel.member_searching = None;
+                    panel.queued_member_search = false;
+                    panel.member_notice = None;
+                    panel.notice = Some(if pending.kind == RequestKind::Load {
+                        LOAD_ERROR
+                    } else {
+                        MUTATION_ERROR
+                    });
+                    if panel.open {
+                        tx.focus("thread-controls-refresh", false);
+                    }
+                }
+            }
+        }
+
+        let search_result = match self
+            .reader
+            .controls
+            .member_searching
+            .as_ref()
+            .map(|s| s.reply.try_recv())
         {
-            return true;
-        }
-        match result {
-            Ok(output) => {
-                let server_title = output.detail.title.clone().unwrap_or_default();
-                let panel = &mut self.reader.controls;
-                if pending.kind == RequestKind::Title || panel.title.text == server_title {
-                    panel.editing = false;
-                }
-                if !panel.editing {
-                    panel.title = TextEdit::new(server_title);
-                }
-                self.reader.set_title(output.detail.computed.clone());
-                let panel = &mut self.reader.controls;
-                let restore = panel.open.then(|| panel.last_focus.take()).flatten();
-                panel.detail = Some(output.detail);
-                panel.follows = output.follows;
-                panel.notice = None;
-                if let Some(key) = restore {
-                    let target = match key {
-                        "thread-follow" if !panel.follows.can_follow => "thread-controls-close",
-                        "thread-title-save" if !panel.title_valid() => "thread-title",
-                        key => key,
-                    };
-                    tx.focus(target, false);
-                }
+            Some(Ok(result)) => Some(result),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                Some(Err(conversation::Failure::Unavailable))
             }
-            Err(Failure::Denied) => {
-                let cleared = pending
-                    .session
-                    .scope(&pending.thread_id)
-                    .clear(&self.profile)
-                    .is_ok();
-                self.composer = Default::default();
-                tx.clear_text_selection();
-                self.thread_denied(cleared);
+            _ => None,
+        };
+        if let Some(result) = search_result {
+            changed = true;
+            let search = self.reader.controls.member_searching.take().unwrap();
+            let valid = self.status.as_ref() == Ok(&search.session)
+                && self.reader.thread_id() == Some(search.thread_id.as_str())
+                && self.reader.controls.open
+                && self
+                    .reader
+                    .controls
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| !d.shared_host && d.is_member);
+            if !valid {
+                self.reader.controls.queued_member_search = false;
+                return true;
             }
-            Err(_) => {
-                let panel = &mut self.reader.controls;
-                panel.detail = None;
-                panel.last_focus = None;
-                panel.notice = Some(if pending.kind == RequestKind::Load {
-                    LOAD_ERROR
-                } else {
-                    MUTATION_ERROR
-                });
-                if panel.open {
-                    tx.focus("thread-controls-refresh", false);
+            if std::mem::take(&mut self.reader.controls.queued_member_search) {
+                self.search_thread_members();
+                return true;
+            }
+            if search.query != self.reader.controls.member_search.text.trim() {
+                return true;
+            }
+            match result {
+                Ok(conversation::Output::Members(members)) => {
+                    let panel = &mut self.reader.controls;
+                    panel.member_results = members;
+                    let has_addable = panel.detail.as_ref().is_some_and(|detail| {
+                        panel
+                            .member_results
+                            .iter()
+                            .any(|m| !detail.member_ids.contains(&m.id))
+                    });
+                    panel.member_notice = (!has_addable).then_some(NO_PARTICIPANTS_MATCH);
+                }
+                Ok(conversation::Output::Created(_)) | Err(_) => {
+                    let panel = &mut self.reader.controls;
+                    panel.member_results.clear();
+                    panel.member_notice = Some(SEARCH_ERROR);
                 }
             }
         }
-        true
+        changed
     }
 }
 
@@ -615,16 +913,26 @@ pub fn view(state: &State, base: El) -> El {
                 .focusable(!busy)
                 .disabled(busy)
                 .on_press(|s: &mut State| {
-                    s.thread_request(Request::Load, Some("thread-controls-refresh"));
+                    s.thread_request(Request::Load, Some("thread-controls-refresh".into()));
                 }),
         );
 
     let mut body = col().gap(8.).w_full();
     if let Some(notice) = panel.notice {
-        body = body.child(text(notice).color(Color::srgb(MUTED)).wrap());
+        body = body.child(
+            text(notice)
+                .key("thread-controls-notice")
+                .color(Color::srgb(MUTED))
+                .wrap(),
+        );
     }
     if busy {
-        body = body.child(text("Working…").color(Color::srgb(MUTED)).wrap());
+        body = body.child(
+            text("Working…")
+                .key("thread-controls-busy")
+                .color(Color::srgb(MUTED))
+                .wrap(),
+        );
     }
     if let Some(detail) = &panel.detail {
         let pinned = detail.pinned;
@@ -665,6 +973,129 @@ pub fn view(state: &State, base: El) -> El {
             format!("Participants: {}", detail.members.join(", "))
         };
         body = body.child(text(participants).color(Color::srgb(INK)).wrap());
+        if !detail.shared_host && detail.is_member {
+            let mut members_box = col().key("thread-members-controls").gap(8.).w_full().child(
+                row()
+                    .key("thread-member-search-row")
+                    .gap(8.)
+                    .child(
+                        crate::field(
+                            &panel.member_search,
+                            "thread-member-search",
+                            "Search people and agents",
+                        )
+                        .on_edit_opt(|s: &mut State| {
+                            s.reader
+                                .controls
+                                .pending
+                                .is_none()
+                                .then_some(&mut s.reader.controls.member_search)
+                        })
+                        .on_input_change(|s: &mut State, _| {
+                            s.reader.controls.member_results.clear();
+                            s.reader.controls.member_notice = None;
+                        })
+                        .on_submit(|s: &mut State, _| s.search_thread_members()),
+                    )
+                    .child(
+                        button("thread-member-search-run", "Search")
+                            .focusable(!busy)
+                            .disabled(busy)
+                            .press_on_return()
+                            .on_press(|s: &mut State| s.search_thread_members()),
+                    ),
+            );
+            if panel.member_searching.is_some() {
+                members_box = members_box.child(
+                    text("Searching…")
+                        .key("thread-member-status")
+                        .color(Color::srgb(MUTED)),
+                );
+            } else if let Some(notice) = panel.member_notice {
+                members_box = members_box.child(
+                    text(notice)
+                        .key("thread-member-status")
+                        .color(Color::srgb(MUTED))
+                        .wrap(),
+                );
+            }
+            let addable = disambiguated_labels(
+                panel
+                    .member_results
+                    .iter()
+                    .filter(|member| !detail.member_ids.contains(&member.id))
+                    .map(|member| (member.id.as_str(), member.label())),
+            );
+            let mut add_list = col().key("thread-member-add-list").gap(6.).w_full();
+            for (index, (id, label)) in addable.iter().enumerate() {
+                let target = (*id).to_owned();
+                let expected = detail.member_ids.clone();
+                let next_focus = addable
+                    .get(index + 1)
+                    .or_else(|| index.checked_sub(1).and_then(|i| addable.get(i)))
+                    .map(|(next_id, _)| format!("thread-member-add-{next_id}"))
+                    .unwrap_or_else(|| "thread-member-search".to_owned());
+                add_list = add_list.child(
+                    button(format!("thread-member-add-{id}"), &format!("Add {label}"))
+                        .focusable(!busy)
+                        .disabled(busy)
+                        .press_on_return()
+                        .on_press(move |s: &mut State| {
+                            s.thread_request(
+                                Request::Member {
+                                    expected: expected.clone(),
+                                    id: target.clone(),
+                                    add: true,
+                                },
+                                Some(next_focus.clone()),
+                            );
+                        }),
+                );
+            }
+            let removable = disambiguated_labels(
+                detail
+                    .member_ids
+                    .iter()
+                    .zip(&detail.members)
+                    .filter(|(id, _)| {
+                        !state
+                            .status
+                            .as_ref()
+                            .is_ok_and(|session| session.user == **id)
+                    })
+                    .map(|(id, label)| (id.as_str(), label.clone())),
+            );
+            let mut remove_list = col().key("thread-member-remove-list").gap(6.).w_full();
+            for (index, (id, label)) in removable.iter().enumerate() {
+                let target = (*id).to_owned();
+                let expected = detail.member_ids.clone();
+                let next_focus = removable
+                    .get(index + 1)
+                    .or_else(|| index.checked_sub(1).and_then(|i| removable.get(i)))
+                    .map(|(next_id, _)| format!("thread-member-remove-{next_id}"))
+                    .unwrap_or_else(|| "thread-member-search".to_owned());
+                remove_list = remove_list.child(
+                    button(
+                        format!("thread-member-remove-{id}"),
+                        &format!("Remove {label}"),
+                    )
+                    .focusable(!busy)
+                    .disabled(busy)
+                    .press_on_return()
+                    .on_press(move |s: &mut State| {
+                        s.thread_request(
+                            Request::Member {
+                                expected: expected.clone(),
+                                id: target.clone(),
+                                add: false,
+                            },
+                            Some(next_focus.clone()),
+                        );
+                    }),
+                );
+            }
+            body = body.child(members_box.child(add_list).child(remove_list));
+        }
         let membership = if detail.is_member {
             "Membership: You are a participant."
         } else if detail.shared_host {
@@ -723,7 +1154,7 @@ pub fn view(state: &State, base: El) -> El {
                         .on_press(|s: &mut State| {
                             s.thread_request(
                                 Request::Title(String::new()),
-                                Some("thread-title-clear"),
+                                Some("thread-title-clear".into()),
                             );
                         }),
                 ),
@@ -738,7 +1169,7 @@ pub fn view(state: &State, base: El) -> El {
                         .focusable(!busy)
                         .disabled(busy)
                         .on_press(move |s: &mut State| {
-                            s.thread_request(Request::Pin(!pinned), Some("thread-pin"));
+                            s.thread_request(Request::Pin(!pinned), Some("thread-pin".into()));
                         }),
                 )
                 .child(
@@ -749,7 +1180,10 @@ pub fn view(state: &State, base: El) -> El {
                     .focusable(!busy)
                     .disabled(busy)
                     .on_press(move |s: &mut State| {
-                        s.thread_request(Request::Resolve(!resolved), Some("thread-resolve"));
+                        s.thread_request(
+                            Request::Resolve(!resolved),
+                            Some("thread-resolve".into()),
+                        );
                     }),
                 )
                 .child(
@@ -760,7 +1194,7 @@ pub fn view(state: &State, base: El) -> El {
                     .focusable(follow_ready)
                     .disabled(!follow_ready)
                     .on_press(move |s: &mut State| {
-                        s.thread_request(Request::Follow(!following), Some("thread-follow"));
+                        s.thread_request(Request::Follow(!following), Some("thread-follow".into()));
                     }),
                 ),
         );
@@ -801,6 +1235,42 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn membership_patch_preserves_self_and_unrelated_members_and_refuses_stale_state() {
+        let current = vec!["u".to_owned(), "a".to_owned(), "other".to_owned()];
+        assert_eq!(
+            membership_patch(&current, &current, "u", "a", false).unwrap(),
+            vec!["u", "other"]
+        );
+        assert_eq!(
+            membership_patch(&current, &current, "u", "new", true).unwrap(),
+            vec!["u", "a", "other", "new"]
+        );
+        // Self, whitespace, already-present add, missing remove, non-member caller, and stale state are refused.
+        assert!(membership_patch(&current, &current, "u", "u", false).is_err());
+        assert!(membership_patch(&current, &current, "u", "u", true).is_err());
+        assert!(membership_patch(&current, &current, "u", " new ", true).is_err());
+        assert!(membership_patch(&current, &current, "u", "a", true).is_err());
+        assert!(membership_patch(&current, &current, "u", "missing", false).is_err());
+        assert!(membership_patch(&current[..2], &current, "u", "a", false).is_err());
+        let swapped = vec!["u".to_owned(), "a".to_owned(), "someone-else".to_owned()];
+        assert!(membership_patch(&swapped, &current, "u", "a", false).is_err());
+
+        let labels = disambiguated_labels([
+            ("u1", "Ada (Person)".into()),
+            ("u2", "Ada (Person)".into()),
+            ("a1", "Ada (Agent)".into()),
+        ]);
+        assert_eq!(
+            labels,
+            vec![
+                ("u1", "Ada (Person) (u1)".into()),
+                ("u2", "Ada (Person) (u2)".into()),
+                ("a1", "Ada (Agent)".into()),
+            ]
+        );
     }
 
     #[test]
@@ -999,6 +1469,195 @@ mod behavior {
             .into_iter()
             .find(|el| el.focused && !el.exiting)
             .and_then(|el| el.key)
+    }
+
+    fn detail_with_members(ids: &[&str], entries: &[(&str, &str, bool)]) -> Value {
+        object([
+            (
+                "thread",
+                object([
+                    ("id", "thread".into()),
+                    ("hostKind", "user".into()),
+                    (
+                        "members",
+                        Value::Array(ids.iter().map(|id| (*id).into()).collect()),
+                    ),
+                    ("title", Value::Null),
+                    ("computedTitle", "Ada".into()),
+                    ("pinned", true.into()),
+                    ("resolvedAt", Value::Null),
+                    ("deletedAt", Value::Null),
+                ]),
+            ),
+            (
+                "members",
+                Value::Array(
+                    entries
+                        .iter()
+                        .map(|(id, name, is_agent)| {
+                            object([
+                                ("id", (*id).into()),
+                                ("name", (*name).into()),
+                                ("isAgent", (*is_agent).into()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("headMessageId", Value::Null),
+        ])
+    }
+
+    #[test]
+    fn membership_wire_preflights_and_posts_exact_preserved_set() {
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let with_other = detail_with_members(
+            &["u", "other"],
+            &[("u", "Ada", false), ("other", "Rowan", true)],
+        );
+        let with_all = detail_with_members(
+            &["u", "other", "a"],
+            &[
+                ("u", "Ada", false),
+                ("other", "Rowan", true),
+                ("a", "Bob", false),
+            ],
+        );
+
+        // 1. Stale state, retired candidate, unverified mid-flight, and 500 error on add.
+        for case in ["stale", "retired", "unverified", "error"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let session = Session {
+                link: Connection {
+                    workspace: "w".into(),
+                    boot: "b".into(),
+                    port: listener.local_addr().unwrap().port(),
+                    key: "test-key".into(),
+                },
+                user: "u".into(),
+            };
+            let initial = with_other.clone();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let (headers, _) = read_http(&mut socket);
+                assert!(headers.starts_with("POST /api/actions/open_thread "));
+                write_http(
+                    &mut socket,
+                    "200 OK",
+                    &object([("ok", true.into()), ("data", initial)]).to_string(),
+                );
+                if case == "stale" {
+                    listener.set_nonblocking(true).unwrap();
+                    assert!(listener.accept().is_err());
+                    return;
+                }
+                let (mut socket, _) = listener.accept().unwrap();
+                let (headers, body) = read_http(&mut socket);
+                assert!(headers.starts_with("POST /api/actions/search_users "));
+                assert_eq!(body, object([("ids", Value::Array(vec!["a".into()]))]));
+                let candidate = if case == "retired" {
+                    r#"{"ok":true,"data":[{"id":"a","name":"Bob","kind":"human","status":"retired"}]}"#
+                } else {
+                    r#"{"ok":true,"data":[{"id":"a","name":"Bob","kind":"human","status":"active"}]}"#
+                };
+                write_http(&mut socket, "200 OK", candidate);
+                if matches!(case, "retired" | "unverified") {
+                    listener.set_nonblocking(true).unwrap();
+                    assert!(listener.accept().is_err());
+                    return;
+                }
+                let (mut socket, _) = listener.accept().unwrap();
+                let (headers, body) = read_http(&mut socket);
+                assert!(headers.starts_with("POST /api/actions/adjust_thread "));
+                assert_eq!(
+                    body,
+                    object([
+                        ("id", "thread".into()),
+                        (
+                            "members",
+                            Value::Array(vec!["u".into(), "other".into(), "a".into()])
+                        )
+                    ])
+                );
+                write_http(&mut socket, "500 Error", "");
+                listener.set_nonblocking(true).unwrap();
+                assert!(listener.accept().is_err());
+            });
+            assert!(
+                Request::Member {
+                    expected: if case == "stale" {
+                        vec!["u".into()]
+                    } else {
+                        vec!["u".into(), "other".into()]
+                    },
+                    id: "a".into(),
+                    add: true,
+                }
+                .run(&client, &session, "thread", || case != "unverified")
+                .is_err()
+            );
+            server.join().unwrap();
+        }
+
+        // 2. Removal skips search_users, preserves self and unrelated members, and confirms updated set.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let session = Session {
+                link: Connection {
+                    workspace: "w".into(),
+                    boot: "b".into(),
+                    port: listener.local_addr().unwrap().port(),
+                    key: "test-key".into(),
+                },
+                user: "u".into(),
+            };
+            let before = with_all.clone();
+            let after = with_other.clone();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let (headers, _) = read_http(&mut socket);
+                assert!(headers.starts_with("POST /api/actions/open_thread "));
+                write_http(
+                    &mut socket,
+                    "200 OK",
+                    &object([("ok", true.into()), ("data", before)]).to_string(),
+                );
+                let (mut socket, _) = listener.accept().unwrap();
+                let (headers, body) = read_http(&mut socket);
+                assert!(headers.starts_with("POST /api/actions/adjust_thread "));
+                assert_eq!(
+                    body,
+                    object([
+                        ("id", "thread".into()),
+                        ("members", Value::Array(vec!["u".into(), "other".into()]))
+                    ])
+                );
+                write_http(
+                    &mut socket,
+                    "200 OK",
+                    &object([("ok", true.into()), ("data", after)]).to_string(),
+                );
+                let (mut socket, _) = listener.accept().unwrap();
+                let (headers, _) = read_http(&mut socket);
+                assert!(headers.starts_with("POST /api/actions/open_user "));
+                write_http(
+                    &mut socket,
+                    "200 OK",
+                    &object([("ok", true.into()), ("data", user_view(vec![]))]).to_string(),
+                );
+            });
+            let output = Request::Member {
+                expected: vec!["u".into(), "other".into(), "a".into()],
+                id: "a".into(),
+                add: false,
+            }
+            .run(&client, &session, "thread", || true)
+            .unwrap();
+            assert_eq!(output.detail.member_ids, vec!["u", "other"]);
+            assert_eq!(output.detail.members, vec!["Ada (You)", "Rowan (Agent)"]);
+            server.join().unwrap();
+        }
     }
 
     #[test]
@@ -1569,6 +2228,262 @@ mod behavior {
         rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
         assert!(rt.state.reader.thread_id().is_none());
         assert_eq!(scope.load(&profile).unwrap(), None);
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn participant_search_selection_collisions_removal_errors_and_keyboard() {
+        let profile = std::env::temp_dir().join(new_key().unwrap());
+        fs::create_dir(&profile).unwrap();
+        let session = Session {
+            link: Connection {
+                workspace: "w".into(),
+                boot: "b".into(),
+                port: 1,
+                key: "k".into(),
+            },
+            user: "u".into(),
+        };
+        let scope = session.scope("thread");
+        let draft = Record {
+            text: "Draft stays safe".into(),
+            key: None,
+        };
+        scope.save(&profile, &draft).unwrap();
+
+        let (commands, rx) = mpsc::channel();
+        let mut state = test_state(profile.clone(), session.clone(), commands);
+        state.open_composer("thread");
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+
+        let initial_view = detail_with_members(
+            &["u", "other"],
+            &[("u", "Owner", false), ("other", "Rowan", true)],
+        );
+        rt.update(|s, tx| s.open_thread_controls(tx));
+        rt.frame(1. / 60.);
+        let Command::Threads(_, _, Request::Load, load_reply) = rx.try_recv().unwrap() else {
+            panic!("expected load");
+        };
+        load_reply
+            .send(Ok(Output {
+                detail: Detail::parse(&initial_view, "thread", "u").unwrap(),
+                follows: Follows {
+                    can_follow: true,
+                    ..Default::default()
+                },
+            }))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        rt.frame(1. / 60.);
+
+        // Search row fits cleanly; no raw ID input exists; self is never removable; remove shows display name.
+        assert!(rt.find("thread-member-id").is_none());
+        assert!(rt.find("thread-member-remove-u").is_none());
+        let elements = rt.elements();
+        let search_input = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("thread-member-search"))
+            .unwrap();
+        let search_btn = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("thread-member-search-run"))
+            .unwrap();
+        assert!(
+            search_input.rect[2] >= 200.
+                && search_btn.rect[2] >= 40.
+                && search_btn.rect[0] + search_btn.rect[2] <= 720.,
+            "search row layout broken: input={:?} btn={:?}",
+            search_input.rect,
+            search_btn.rect
+        );
+        let remove_other = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("thread-member-remove-other"))
+            .unwrap();
+        assert_eq!(remove_other.label.as_deref(), Some("Remove Rowan (Agent)"));
+        assert!(remove_other.focusable && !remove_other.disabled);
+
+        // Keyboard Enter in search input triggers conversation search; typing + Enter while in flight queues next query.
+        let enter = KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        };
+        rt.update(|_, tx| tx.focus("thread-member-search", false));
+        rt.frame(1. / 60.);
+        rt.paste("Ad");
+        rt.key(enter.clone());
+        rt.key_up(enter.clone());
+        rt.frame(1. / 60.);
+        let Command::Conversation(_, conversation::Request::Search(q1), reply1) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected first conversation search");
+        };
+        assert_eq!(q1, "Ad");
+
+        rt.paste("a");
+        rt.key(enter.clone());
+        rt.key_up(enter.clone());
+        rt.frame(1. / 60.);
+        assert!(rx.try_recv().is_err());
+
+        // Stale first reply is discarded and queued "Ada" search runs immediately.
+        reply1
+            .send(Ok(conversation::Output::Members(vec![
+                conversation::Member::test_member("stale", "Stale", false),
+            ])))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        assert!(rt.state.reader.controls.member_results.is_empty());
+        let Command::Conversation(_, conversation::Request::Search(q2), reply2) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected queued conversation search");
+        };
+        assert_eq!(q2, "Ada");
+
+        // Search failure shows search notice without wiping detail or draft.
+        reply2
+            .send(Err(conversation::Failure::Unavailable))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.reader.controls.detail.is_some());
+        assert_eq!(rt.state.reader.controls.member_notice, Some(SEARCH_ERROR));
+        assert_eq!(scope.load(&profile).unwrap(), Some(draft.clone()));
+
+        // Retry search via Enter; server returns colliding names + already-present member.
+        rt.update(|_, tx| tx.focus("thread-member-search", false));
+        rt.frame(1. / 60.);
+        rt.key(enter.clone());
+        rt.key_up(enter.clone());
+        rt.frame(1. / 60.);
+        let Command::Conversation(_, conversation::Request::Search(q3), reply3) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected retry search");
+        };
+        assert_eq!(q3, "Ada");
+        reply3
+            .send(Ok(conversation::Output::Members(vec![
+                conversation::Member::test_member("other", "Rowan", true),
+                conversation::Member::test_member("u-ada-1", "Ada", false),
+                conversation::Member::test_member("u-ada-2", "Ada", false),
+            ])))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        rt.frame(1. / 60.);
+
+        // Already-present member is filtered out; colliding names are disambiguated by ID.
+        assert!(rt.find("thread-member-add-other").is_none());
+        let els = rt.elements();
+        let add1 = els
+            .iter()
+            .find(|el| el.key.as_deref() == Some("thread-member-add-u-ada-1"))
+            .unwrap();
+        let add2 = els
+            .iter()
+            .find(|el| el.key.as_deref() == Some("thread-member-add-u-ada-2"))
+            .unwrap();
+        assert_eq!(add1.label.as_deref(), Some("Add Ada (Person) (u-ada-1)"));
+        assert_eq!(add2.label.as_deref(), Some("Add Ada (Person) (u-ada-2)"));
+
+        // Selecting the second colliding Ada by keyboard sends its exact ID and restores focus to neighbor.
+        rt.update(|_, tx| tx.focus("thread-member-add-u-ada-2", false));
+        rt.frame(1. / 60.);
+        rt.key(enter.clone());
+        rt.key_up(enter.clone());
+        rt.frame(1. / 60.);
+        let Command::Threads(_, _, Request::Member { expected, id, add }, add_reply) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected add member request");
+        };
+        assert_eq!(expected, vec!["u", "other"]);
+        assert_eq!(id, "u-ada-2");
+        assert!(add);
+
+        let after_add = detail_with_members(
+            &["u", "other", "u-ada-2"],
+            &[
+                ("u", "Owner", false),
+                ("other", "Rowan", true),
+                ("u-ada-2", "Ada", false),
+            ],
+        );
+        add_reply
+            .send(Ok(Output {
+                detail: Detail::parse(&after_add, "thread", "u").unwrap(),
+                follows: Follows {
+                    can_follow: true,
+                    ..Default::default()
+                },
+            }))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(
+            focused_key(&rt).as_deref(),
+            Some("thread-member-add-u-ada-1")
+        );
+
+        // Removal button shows Ada's name; keyboard Enter removes exact ID and moves focus to neighbor.
+        let remove_ada = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("thread-member-remove-u-ada-2"))
+            .unwrap();
+        assert_eq!(remove_ada.label.as_deref(), Some("Remove Ada"));
+        rt.update(|_, tx| tx.focus("thread-member-remove-u-ada-2", false));
+        rt.frame(1. / 60.);
+        rt.key(enter.clone());
+        rt.key_up(enter.clone());
+        rt.frame(1. / 60.);
+        let Command::Threads(_, _, Request::Member { expected, id, add }, rm_reply) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected remove member request");
+        };
+        assert_eq!(expected, vec!["u", "other", "u-ada-2"]);
+        assert_eq!(id, "u-ada-2");
+        assert!(!add);
+        rm_reply
+            .send(Ok(Output {
+                detail: Detail::parse(&initial_view, "thread", "u").unwrap(),
+                follows: Follows {
+                    can_follow: true,
+                    ..Default::default()
+                },
+            }))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(
+            focused_key(&rt).as_deref(),
+            Some("thread-member-remove-other")
+        );
+
+        // Mutation error (e.g. stale guard) clears detail, focuses Refresh, and preserves composer draft.
+        rt.key(enter.clone());
+        rt.key_up(enter);
+        rt.frame(1. / 60.);
+        let Command::Threads(_, _, Request::Member { id, add, .. }, err_reply) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected remove other request");
+        };
+        assert_eq!(id, "other");
+        assert!(!add);
+        err_reply.send(Err(Failure::Other)).unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.reader.controls.detail.is_none());
+        assert_eq!(rt.state.reader.controls.notice, Some(MUTATION_ERROR));
+        assert_eq!(focused_key(&rt).as_deref(), Some("thread-controls-refresh"));
+        assert_eq!(scope.load(&profile).unwrap(), Some(draft));
+
         fs::remove_dir_all(profile).unwrap();
     }
 }

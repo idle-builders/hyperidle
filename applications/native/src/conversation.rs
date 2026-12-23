@@ -27,6 +27,17 @@ pub struct Member {
 
 impl Member {
     #[cfg(test)]
+    pub(crate) fn test_member(id: &str, name: &str, agent: bool) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            handle: id.into(),
+            agent,
+            program: false,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_agent(id: &str, name: &str, handle: &str) -> Self {
         Self {
             id: id.into(),
@@ -51,7 +62,7 @@ impl Member {
         }
     }
 
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         format!(
             "{} ({})",
             self.name,
