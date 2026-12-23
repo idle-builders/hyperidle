@@ -186,6 +186,11 @@ impl State {
     }
 
     pub fn close_screen(&mut self, tx: &mut Tx) {
+        if !self.navigation.is_home() && !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
         if self.return_to_inbox(tx) {
             return;
         }

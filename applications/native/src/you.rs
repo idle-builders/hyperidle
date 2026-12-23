@@ -345,10 +345,18 @@ fn same_identity(status: &Status, workspace: &str, user: &str) -> bool {
         .is_ok_and(|s| !s.user.is_empty() && s.link.workspace == workspace && s.user == user)
 }
 
+#[derive(Clone)]
+struct WorkReturn {
+    workspace: String,
+    user: String,
+    task_id: String,
+    origin: crate::work::ReturnOrigin,
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
-    return_work: Option<(String, String, String)>,
+    return_work: Option<WorkReturn>,
     generation: u64,
     address: Option<Address>,
     newer_rounds: Vec<Address>,
@@ -389,25 +397,28 @@ impl State {
             _ => false,
         };
         let generation = self.you.generation.wrapping_add(1);
-        self.you = if same {
-            Panel {
-                open: self.you.open,
-                generation,
-                return_work: self.you.return_work.clone(),
-                address: self.you.address.clone(),
-                newer_rounds: std::mem::take(&mut self.you.newer_rounds),
-                before: self.you.before.clone(),
-                last_item: self.you.last_item.clone(),
-                list_order: std::mem::take(&mut self.you.list_order),
-                ..Panel::default()
-            }
-        } else {
-            Panel {
-                open: self.you.open,
-                generation,
-                ..Panel::default()
-            }
-        };
+        self.you =
+            if same {
+                Panel {
+                    open: self.you.open,
+                    generation,
+                    return_work: self.you.return_work.clone().filter(|ret| {
+                        next.is_err() || same_identity(next, &ret.workspace, &ret.user)
+                    }),
+                    address: self.you.address.clone(),
+                    newer_rounds: std::mem::take(&mut self.you.newer_rounds),
+                    before: self.you.before.clone(),
+                    last_item: self.you.last_item.clone(),
+                    list_order: std::mem::take(&mut self.you.list_order),
+                    ..Panel::default()
+                }
+            } else {
+                Panel {
+                    open: self.you.open,
+                    generation,
+                    ..Panel::default()
+                }
+            };
     }
 
     pub fn open_you(&mut self) {
@@ -428,7 +439,7 @@ impl State {
             .you
             .return_work
             .clone()
-            .filter(|(ws, user, _)| same_identity(&self.status, ws, user));
+            .filter(|ret| same_identity(&self.status, &ret.workspace, &ret.user));
         let last_item = self.you.last_item.clone();
         let list_order = std::mem::take(&mut self.you.list_order);
         self.you = Panel {
@@ -458,10 +469,10 @@ impl State {
             .you
             .return_work
             .clone()
-            .filter(|(ws, user, _)| same_identity(&self.status, ws, user));
+            .filter(|ret| same_identity(&self.status, &ret.workspace, &ret.user));
         self.close_you(tx);
-        if let Some((_, _, id)) = target {
-            self.reopen_work_task(id, tx);
+        if let Some(ret) = target {
+            self.reopen_work_task(ret.task_id, ret.origin, tx);
         }
     }
 
@@ -519,16 +530,19 @@ impl State {
                 .ok()
                 .filter(|s| !s.user.is_empty())
                 .and_then(|s| {
-                    self.navigation
-                        .work
-                        .task_id()
-                        .map(|id| (s.link.workspace.clone(), s.user.clone(), id))
+                    self.work_return_origin()
+                        .map(|(task_id, origin)| WorkReturn {
+                            workspace: s.link.workspace.clone(),
+                            user: s.user.clone(),
+                            task_id,
+                            origin,
+                        })
                 })
         } else if self.navigation.is_home() && self.you.open {
             self.you
                 .return_work
                 .clone()
-                .filter(|(ws, user, _)| same_identity(&self.status, ws, user))
+                .filter(|ret| same_identity(&self.status, &ret.workspace, &ret.user))
         } else {
             None
         };
@@ -1060,8 +1074,8 @@ pub(crate) fn route_button(key: impl Into<String>, label: &str, thread: &str, me
 pub fn view(state: &State, mut base: El) -> El {
     let panel = &state.you;
     let busy = panel.reply.is_some();
-    if let Some((ws, user, _)) = &panel.return_work
-        && same_identity(&state.status, ws, user)
+    if let Some(ret) = &panel.return_work
+        && same_identity(&state.status, &ret.workspace, &ret.user)
     {
         base =
             base.child(button("you-return-work", "Back to task").on_press(State::return_to_work));

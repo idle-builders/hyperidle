@@ -36,7 +36,7 @@ impl Meta {
 pub(super) struct Order {
     pub custom: bool,
     pub expanded: bool,
-    limit: usize,
+    pub(super) limit: usize,
     pub(super) uncertain: bool,
     pub(super) loaded_query: String,
     pub(super) restore_focus: Option<String>,

@@ -566,6 +566,23 @@ pub(crate) fn action(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ListReturn {
+    query: String,
+    team: Option<String>,
+    custom: bool,
+    expanded: bool,
+    limit: usize,
+    return_task: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReturnOrigin {
+    Inbox(String),
+    Find(String),
+    Work(ListReturn),
+}
+
 #[derive(Default)]
 pub struct Panel {
     requests: requests::Panel,
@@ -583,6 +600,7 @@ pub struct Panel {
     capped_before_team: bool,
     selected: Option<String>,
     return_task: Option<String>,
+    reload_return_list: bool,
     detail: Option<TaskDetail>,
     pending: Option<Pending<Output>>,
     notice: Option<&'static str>,
@@ -609,6 +627,7 @@ impl Panel {
         self.capped_before_team = false;
         self.selected = None;
         self.return_task = None;
+        self.reload_return_list = false;
         self.detail = None;
         self.edit = TextEdit::default();
         self.lifecycle = Default::default();
@@ -850,6 +869,8 @@ impl State {
         self.navigation.inbox_return = None;
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
+        self.navigation.work.reload_return_list = false;
+        self.navigation.work.order.restore_focus = None;
         tx.clear_text_selection();
         self.search_work();
     }
@@ -864,6 +885,8 @@ impl State {
         self.navigation.work.team = team;
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
+        self.navigation.work.reload_return_list = false;
+        self.navigation.work.order.restore_focus = None;
         tx.clear_text_selection();
         self.search_work();
     }
@@ -884,12 +907,46 @@ impl State {
         true
     }
 
-    pub(crate) fn reopen_work_task(&mut self, id: String, tx: &mut Tx) -> bool {
+    pub(crate) fn work_return_origin(&self) -> Option<(String, ReturnOrigin)> {
+        let id = self.navigation.work.task_id()?;
+        let origin = if let Some(key) = self.navigation.inbox_return.clone() {
+            ReturnOrigin::Inbox(key)
+        } else if let Some(key) = self.find.return_target() {
+            ReturnOrigin::Find(key)
+        } else {
+            let p = &self.navigation.work;
+            ReturnOrigin::Work(ListReturn {
+                query: p.order.loaded_query.clone(),
+                team: p.team.clone(),
+                custom: p.order.custom,
+                expanded: p.order.expanded,
+                limit: p.order.limit,
+                return_task: p.return_task.clone(),
+            })
+        };
+        Some((id, origin))
+    }
+
+    pub(crate) fn reopen_work_task(&mut self, id: String, origin: ReturnOrigin, tx: &mut Tx) {
         if !self.open_destination(Destination::Work, "work-list", tx) {
-            return false;
+            return;
+        }
+        match origin {
+            ReturnOrigin::Inbox(key) => self.navigation.inbox_return = Some(key),
+            ReturnOrigin::Find(key) => self.find.set_return(key),
+            ReturnOrigin::Work(list) => {
+                let p = &mut self.navigation.work;
+                p.query = TextEdit::new(&list.query);
+                p.order.loaded_query = list.query;
+                p.team = list.team;
+                p.order.custom = list.custom;
+                p.order.expanded = list.expanded;
+                p.order.limit = list.limit;
+                p.return_task = list.return_task;
+                p.reload_return_list = true;
+            }
         }
         self.open_work_task(id, false, tx);
-        true
     }
 
     pub(crate) fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
@@ -899,6 +956,7 @@ impl State {
         if from_list {
             self.navigation.work.return_task = Some(id.clone());
         }
+        self.navigation.work.order.restore_focus = None;
         self.navigation.work.edit = TextEdit::default();
         self.navigation.work.saving = false;
         self.navigation.work.selected = Some(id);
@@ -908,6 +966,11 @@ impl State {
     }
 
     fn close_work_detail(&mut self, tx: &mut Tx) {
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
         let locked = self
             .navigation
             .work
@@ -933,7 +996,11 @@ impl State {
         p.notice = None;
         p.clear_follow();
         tx.clear_text_selection();
-        if let Some(id) = p.return_task.take()
+        if std::mem::take(&mut p.reload_return_list) {
+            p.order.restore_focus = p.return_task.take().map(|id| format!("work-task-{id}"));
+            tx.focus("work-query", false);
+            self.reload_work();
+        } else if let Some(id) = p.return_task.take()
             && order::reveal(p, &id)
         {
             let key = format!("work-task-{id}");
@@ -1014,6 +1081,7 @@ impl State {
             }) => {
                 p.order.uncertain = false;
                 p.order.loaded_query = query;
+                p.reload_return_list = false;
                 p.teams = teams;
                 p.team = team;
                 p.rows = rows;

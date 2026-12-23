@@ -187,6 +187,10 @@ impl Find {
         self.return_to.is_some()
     }
 
+    pub(crate) fn return_target(&self) -> Option<String> {
+        self.return_to.clone()
+    }
+
     pub fn set_return(&mut self, key: String) {
         self.return_to = Some(key);
     }

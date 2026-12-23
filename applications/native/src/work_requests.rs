@@ -355,6 +355,308 @@ mod tests {
         srv.join().unwrap();
     }
 
+    fn focused(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused && !e.exiting)
+            .and_then(|e| e.key)
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).expect(key);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    }
+
+    #[test]
+    fn nested_task_return_restores_inbox_source_and_clears_stale_reload_on_search() {
+        let (state, jobs) = super::super::tests::state();
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        let inbox_payload = r#"{"ok":true,"data":{"user":{"id":"u"},"inbox":[{"id":"n1","reason":"mention","readAt":null,"createdAt":"2026-01-01T00:00:00Z","change":{"object":"task","objectId":"t1","kind":"updated"}}],"follows":[]}}"#;
+
+        // 1. Inbox > task > question > Back to task > Escape returns to Inbox and focuses source-n1.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        rt.update(|s, tx| {
+            s.status.as_mut().unwrap().link.port = port;
+            s.open_inbox(tx);
+        });
+        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(
+                    super::super::tests::read_http(&mut stream)
+                        .starts_with("POST /api/actions/open_user ")
+                );
+                super::super::tests::write_http(&mut stream, "200 OK", inbox_payload);
+            }
+        });
+        job(&client(), &session, &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        click(&mut rt, "source-n1");
+        let _ = jobs.try_recv().unwrap();
+        rt.update(|s, tx| {
+            s.navigation.work.pending = None;
+            s.navigation.work.detail = Some(td("t1", "null"));
+            s.open_card(("th".into(), "q1".into()), tx);
+        });
+        while jobs.try_recv().is_ok() {}
+        rt.frame(1.);
+        click(&mut rt, "you-return-work");
+        let _ = jobs.try_recv().unwrap();
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(
+            rt.state.navigation.inbox_return.as_deref(),
+            Some("source-n1")
+        );
+        assert!(!rt.state.navigation.work.reload_return_list);
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Inbox);
+        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        job(&client(), &session, &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(focused(&rt).as_deref(), Some("source-n1"));
+        server.join().unwrap();
+
+        // 2. Searching in Work after Inbox Back-to-task clears inbox_return and does not leave a stale reload flag.
+        rt.update(|s, tx| {
+            s.open_source_work("t1".into(), tx);
+            s.navigation.inbox_return = Some("source-n1".into());
+            s.navigation.work.pending = None;
+            s.navigation.work.detail = Some(td("t1", "null"));
+            s.open_card(("th".into(), "q1".into()), tx);
+        });
+        while jobs.try_recv().is_ok() {}
+        rt.frame(1.);
+        click(&mut rt, "you-return-work");
+        while jobs.try_recv().is_ok() {}
+        rt.update(|s, tx| s.submit_work_search(tx));
+        while jobs.try_recv().is_ok() {}
+        assert!(rt.state.navigation.inbox_return.is_none());
+        assert!(!rt.state.navigation.work.reload_return_list);
+        rt.update(|s, tx| {
+            s.navigation.work.pending = None;
+            s.navigation.work.rows = vec![td("t2", "null").task];
+            s.open_work_task("t2".into(), true, tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.navigation.work.detail = Some(td("t2", "null"));
+        });
+        rt.frame(1. / 60.);
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Work);
+        assert!(rt.state.navigation.work.selected.is_none());
+        assert!(
+            jobs.try_recv().is_err(),
+            "loaded search results must not reload"
+        );
+        assert_eq!(focused(&rt).as_deref(), Some("work-task-t2"));
+    }
+
+    #[test]
+    fn nested_task_return_restores_ordinary_work_query_team_order_and_focus() {
+        let (state, jobs) = super::super::tests::state();
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        rt.update(|s, tx| {
+            s.status.as_mut().unwrap().link.port = port;
+            s.open_work(tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.navigation.work.query = TextEdit::new("ship");
+            s.navigation.work.order.loaded_query = "ship".into();
+            s.navigation.work.order.custom = true;
+            s.navigation.work.team = Some("team-1".into());
+            s.navigation.work.rows = vec![td("t1", "null").task];
+            s.open_work_task("t1".into(), true, tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.navigation.work.detail = Some(td("t1", "null"));
+            s.open_card(("th".into(), "q1".into()), tx);
+        });
+        while jobs.try_recv().is_ok() {}
+        rt.frame(1.);
+        // Survives All requests -> another request -> Back to task.
+        click(&mut rt, "you-back");
+        while jobs.try_recv().is_ok() {}
+        rt.update(|s, tx| s.open_card(("th".into(), "q2".into()), tx));
+        while jobs.try_recv().is_ok() {}
+        rt.frame(1.);
+        click(&mut rt, "you-return-work");
+        let _ = jobs.try_recv().unwrap();
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(rt.state.navigation.work.query.text, "ship");
+        assert_eq!(rt.state.navigation.work.team.as_deref(), Some("team-1"));
+        assert!(rt.state.navigation.work.order.custom);
+        assert_eq!(rt.state.navigation.work.return_task.as_deref(), Some("t1"));
+
+        // Unsubmitted edits in work-query must not hijack Escape reloading the loaded query.
+        rt.update(|s, _| s.navigation.work.query = TextEdit::new("draft"));
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Work);
+        assert!(rt.state.navigation.work.selected.is_none());
+        let Command::Screen(session, job) = jobs
+            .try_recv()
+            .expect("Escape must reload ordinary work results")
+        else {
+            panic!()
+        };
+        let server = thread::spawn(move || {
+            let (mut s1, _) = listener.accept().unwrap();
+            assert!(
+                super::super::tests::read_http(&mut s1).starts_with("POST /api/actions/open_user ")
+            );
+            super::super::tests::write_http(
+                &mut s1,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Harbor"}]}}}"#,
+            );
+            let (mut s2, _) = listener.accept().unwrap();
+            let req = super::super::tests::read_http(&mut s2);
+            assert!(
+                req.starts_with("POST /api/actions/search_tasks ")
+                    && req.contains(r#""text":"ship""#)
+                    && req.contains(r#""teamId":"team-1""#)
+                    && !req.contains("draft"),
+                "unexpected search_tasks request: {req}"
+            );
+            super::super::tests::write_http(
+                &mut s2,
+                "200 OK",
+                r#"{"ok":true,"data":[{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","doneWhen":[],"state":"review","threadId":"th","reasons":[]}]}"#,
+            );
+        });
+        job(&client(), &session, &|| true);
+        rt.update(|s, tx| assert!(s.poll_work(tx)));
+        rt.frame(1. / 60.);
+        assert!(has(&rt, "work-task-t1"));
+        assert!(!rt.state.navigation.work.reload_return_list);
+        assert_eq!(rt.state.navigation.work.team.as_deref(), Some("team-1"));
+        assert!(rt.state.navigation.work.order.custom);
+        assert_eq!(focused(&rt).as_deref(), Some("work-task-t1"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn nested_task_return_preserves_find_and_blocks_identity_change_on_escape_or_back() {
+        let (state, jobs) = super::super::tests::state();
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        rt.update(|s, tx| {
+            s.status.as_mut().unwrap().link.port = port;
+            s.show_find(tx);
+        });
+        while jobs.try_recv().is_ok() {}
+        rt.frame(1. / 60.);
+        for ch in "ship".chars() {
+            rt.key(rune::KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(1. / 60.);
+        rt.update(|s, tx| {
+            assert!(s.open_find_work("t1".into(), "work-t1-".into(), tx));
+            s.find.active = false;
+            s.find.purge();
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.navigation.work.detail = Some(td("t1", "null"));
+            s.open_card(("th".into(), "q1".into()), tx);
+        });
+        while jobs.try_recv().is_ok() {}
+        assert!(!rt.state.find.can_go_back());
+        rt.frame(1.);
+        click(&mut rt, "you-return-work");
+        let _ = jobs.try_recv().unwrap();
+        assert!(jobs.try_recv().is_err());
+        assert!(rt.state.find.can_go_back());
+        assert!(!rt.state.navigation.work.reload_return_list);
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.find.active);
+        let Command::Read(session, crate::reader::Query::Find(query), reply) =
+            jobs.try_recv().expect("Escape must return to Find")
+        else {
+            panic!()
+        };
+        assert_eq!(query, "ship");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert!(
+                super::super::tests::read_http(&mut stream).starts_with("GET /api/search?q=ship ")
+            );
+            super::super::tests::write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"conversations":[],"work":[{"id":"t1","title":"Ship","snippet":"hit"}],"documents":[],"apps":[]}"#,
+            );
+        });
+        let hits = crate::find::load(&client(), &session.link, &query).unwrap();
+        reply.send(Ok(crate::reader::Output::Found(hits))).unwrap();
+        rt.update(|s, tx| assert!(s.poll_reader(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(focused(&rt).as_deref(), Some("find-hit-work-t1-"));
+        server.join().unwrap();
+
+        // Identity change after Back-to-task blocks Escape and Back from returning to Find or dispatching.
+        for use_back_button in [false, true] {
+            rt.update(|s, tx| {
+                s.status.as_mut().unwrap().user = "u".into();
+                assert!(s.open_find_work("t1".into(), "work-t1-".into(), tx));
+                s.find.active = false;
+                s.find.purge();
+                let _ = jobs.try_recv();
+                s.navigation.work.pending = None;
+                s.navigation.work.detail = Some(td("t1", "null"));
+                s.open_card(("th".into(), "q1".into()), tx);
+            });
+            while jobs.try_recv().is_ok() {}
+            rt.frame(1.);
+            click(&mut rt, "you-return-work");
+            while jobs.try_recv().is_ok() {}
+            rt.update(|s, _| s.status.as_mut().unwrap().user = "other".into());
+            if use_back_button {
+                rt.update(|s, tx| s.close_screen(tx));
+            } else {
+                rt.key(rune::KeyEvent {
+                    key: Key::Escape,
+                    mods: Mods::default(),
+                });
+            }
+            rt.frame(1. / 60.);
+            assert_eq!(rt.state.navigation.destination, Destination::Home);
+            assert!(!rt.state.find.active && !rt.state.find.can_go_back());
+            assert!(jobs.try_recv().is_err());
+        }
+    }
+
     #[test]
     fn back_to_task_reloads_once_survives_reconnect_and_blocks_identity_or_access_loss() {
         let ln = TcpListener::bind("127.0.0.1:0").unwrap();
