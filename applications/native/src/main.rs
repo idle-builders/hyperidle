@@ -110,6 +110,10 @@ fn setup(state: &mut State, wake: rune::Waker) {
     let (commands, rx) = mpsc::channel();
     let (tx, updates) = mpsc::channel();
     let profile = state.profile.clone();
+    #[cfg(target_os = "macos")]
+    {
+        state.reader.wake = Some(wake.clone())
+    }
     state.commands = Some(commands);
     state.updates = Some(updates);
     thread::spawn(move || app::run(profile, rx, tx, move || wake()));
@@ -156,6 +160,10 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         state.notice = next_notice;
         state.pending &= !finished;
         changed = true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        changed |= state.poll_huddle();
     }
     if state
         .status

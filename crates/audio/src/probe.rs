@@ -486,6 +486,99 @@ fn verify_peer_remove_stops_audio() {
     println!("peer remove verified");
 }
 
+fn verify_on_event() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    // 1. Events queued BEFORE on_event is registered must immediately fire the callback.
+    let call = Call::synthetic(440).unwrap();
+    assert_non_persistent_and_no_real_capture(&call);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(600) {
+        pump(0.02);
+    }
+    let pre_queued_wakes = Arc::new(AtomicUsize::new(0));
+    let w1 = pre_queued_wakes.clone();
+    call.on_event(move || {
+        w1.fetch_add(1, Ordering::SeqCst);
+    });
+    let drained = call.drain();
+    assert!(
+        drained.iter().any(|e| e["type"] == "ready"),
+        "expected ready event to have arrived before on_event registration"
+    );
+    assert!(
+        pre_queued_wakes.load(Ordering::SeqCst) > 0,
+        "on_event must wake immediately when events are already queued"
+    );
+
+    // 2. Replacing on_event must invoke the newly registered callback, not only the first one.
+    let replaced_wakes = Arc::new(AtomicUsize::new(0));
+    let w2 = replaced_wakes.clone();
+    call.on_event(move || {
+        w2.fetch_add(1, Ordering::SeqCst);
+    });
+    let before_old = pre_queued_wakes.load(Ordering::SeqCst);
+    call.end();
+    let end_start = Instant::now();
+    let mut got_ended = false;
+    while !got_ended {
+        pump(0.02);
+        assert!(
+            end_start.elapsed() < Duration::from_secs(5),
+            "on_event replacement end timeout"
+        );
+        if call.drain().iter().any(|e| e["type"] == "ended") {
+            got_ended = true;
+        }
+    }
+    assert!(
+        replaced_wakes.load(Ordering::SeqCst) > 0,
+        "replacing on_event must invoke the new callback"
+    );
+    assert_eq!(
+        pre_queued_wakes.load(Ordering::SeqCst),
+        before_old,
+        "replaced on_event callback must no longer fire"
+    );
+    drop(call);
+
+    // 3. windowWillClose must finish tearing down contentView BEFORE invoking on_event,
+    // and registering on_event on an already-closed window must fire immediately.
+    let call = Call::synthetic(440).unwrap();
+    assert_non_persistent_and_no_real_capture(&call);
+    let close_woke = Arc::new(AtomicBool::new(false));
+    let content_cleared_before_wake = Arc::new(AtomicBool::new(false));
+    let close_woke_cb = close_woke.clone();
+    let cleared_cb = content_cleared_before_wake.clone();
+    let win = call.window.clone();
+    call.on_event(move || {
+        close_woke_cb.store(true, Ordering::SeqCst);
+        if win.contentView().is_none() {
+            cleared_cb.store(true, Ordering::SeqCst);
+        }
+    });
+    call.window.close();
+    assert!(
+        close_woke.load(Ordering::SeqCst),
+        "window close must invoke on_event"
+    );
+    assert!(
+        content_cleared_before_wake.load(Ordering::SeqCst),
+        "window close must detach WKWebView before invoking on_event"
+    );
+    let after_close_wakes = Arc::new(AtomicUsize::new(0));
+    let w3 = after_close_wakes.clone();
+    call.on_event(move || {
+        w3.fetch_add(1, Ordering::SeqCst);
+    });
+    assert_eq!(
+        after_close_wakes.load(Ordering::SeqCst),
+        1,
+        "on_event on an already-closed window must wake immediately"
+    );
+    println!("on_event verified");
+}
+
 pub fn verify() {
     // Non-main thread must return None cleanly without touching AppKit/WebKit.
     assert!(
@@ -502,4 +595,75 @@ pub fn verify() {
     verify_early_commands_and_two_way_audio();
     verify_window_close_stops_audio();
     verify_peer_remove_stops_audio();
+    verify_on_event();
+    if let Ok(port) = std::env::var("HYPERIDLE_TEST_AUDIO_PORT") {
+        verify_workspace(port.parse().unwrap());
+    }
+}
+
+// The fixture uses a disposable local workspace and synthetic tracks only.
+fn verify_workspace(port: u16) {
+    use hyperidle_connect::huddle::Channel;
+    let base = format!("http://127.0.0.1:{port}");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut a = Channel::open(&base, "ada", "ada", "call", None)
+            .await
+            .unwrap();
+        let mut b = Channel::open(&base, "ben", "ben", "call", Some(a.id()))
+            .await
+            .unwrap();
+        let left = Call::synthetic(440).unwrap();
+        let right = Call::synthetic(880).unwrap();
+        right.offer("ada");
+        let start = Instant::now();
+        let mut heard = [false; 2];
+        let mut wake_count = 0;
+        let (send, recv) = std::sync::mpsc::channel();
+        left.on_event(move || {
+            let _ = send.send(());
+        });
+        while heard != [true, true] {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "signalling timeout {heard:?}"
+            );
+            pump(0.015);
+            wake_count += recv.try_iter().count();
+            for (i, window, channel, hz) in [(0, &left, &mut a, 880.), (1, &right, &mut b, 440.)] {
+                for e in window.drain() {
+                    match e["type"].as_str().unwrap() {
+                        "ready" => {}
+                        "signal" => channel
+                            .signal(e["to"].as_str().unwrap(), &e["data"])
+                            .await
+                            .unwrap(),
+                        "tone" => {
+                            if (e["hz"].as_f64().unwrap() - hz).abs() < 18. {
+                                heard[i] = true
+                            }
+                        }
+                        _ => panic!("unexpected call event"),
+                    }
+                }
+                if let Ok(frame) =
+                    tokio::time::timeout(Duration::from_millis(20), channel.next()).await
+                {
+                    let frame = frame.unwrap().unwrap();
+                    if frame["type"] == "signal" {
+                        window.receive(frame["from"].as_str().unwrap(), &frame["data"])
+                    }
+                }
+            }
+        }
+        assert!(wake_count > 0);
+        right.end();
+        b.leave().await.unwrap();
+        left.end();
+        a.leave().await.unwrap();
+        println!("Real workspace exchanged both synthetic tones and received leave requests");
+    });
 }

@@ -957,11 +957,13 @@ dependencies = [
 name = "hyperidle-audio"
 version = "0.1.0"
 dependencies = [
+ "hyperidle-connect",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1010,6 +1012,7 @@ name = "hyperidle-native"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "hyperidle-audio",
  "hyperidle-connect",
  "hyperidle-profile",
  "hyperidle-viewer",
@@ -1021,7 +1024,10 @@ dependencies = [
  "rune-json",
  "rustls",
  "security-framework",
+ "serde_json",
  "tempfile",
+ "tokio",
+ "tungstenite",
 ]
 
 [[package]]

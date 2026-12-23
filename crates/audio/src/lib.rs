@@ -147,6 +147,7 @@ mod mac {
         main_loads: Cell<u8>,
         pending: RefCell<Vec<Value>>,
         queue: RefCell<Vec<Value>>,
+        wake: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
     }
 
     define_class!(
@@ -172,6 +173,9 @@ mod mac {
                         teardown_web(&web, self.ivars());
                     }
                     window.setContentView(None);
+                }
+                if let Some(wake) = self.ivars().wake.borrow_mut().take() {
+                    wake();
                 }
             }
         }
@@ -227,6 +231,10 @@ mod mac {
                     let mut queue = ivars.queue.borrow_mut();
                     if queue.len() < MAX_QUEUED_EVENTS {
                         queue.push(event);
+                        drop(queue);
+                        if let Some(wake) = ivars.wake.borrow().clone() {
+                            wake();
+                        }
                     }
                 }
             }
@@ -358,6 +366,15 @@ mod mac {
             self.delegate.ivars().closed.get()
         }
 
+        pub fn on_event(&self, wake: impl Fn() + 'static) {
+            let ivars = self.delegate.ivars();
+            let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(wake);
+            let pending = ivars.closed.get() || !ivars.queue.borrow().is_empty();
+            *ivars.wake.borrow_mut() = (!ivars.closed.get()).then(|| wake.clone());
+            if pending {
+                wake();
+            }
+        }
         pub fn drain(&self) -> Vec<Value> {
             self.delegate.ivars().queue.take()
         }

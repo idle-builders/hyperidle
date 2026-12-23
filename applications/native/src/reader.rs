@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod huddle;
 use crate::{
     State, app,
     local::{Connection, json},
@@ -748,6 +750,10 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 #[derive(Default)]
 pub struct Reader {
+    #[cfg(target_os = "macos")]
+    pub(crate) wake: Option<rune::Waker>,
+    #[cfg(target_os = "macos")]
+    huddle: huddle::Panel,
     pub(crate) document_discussion: bool,
     pub(crate) controls: crate::threads::Panel,
     pub(crate) comment: crate::discussion::CommentPanel,
@@ -841,6 +847,8 @@ impl State {
         self.tasks = Default::default();
         self.find.purge();
         self.reader = Reader {
+            #[cfg(target_os = "macos")]
+            wake: self.reader.wake.take(),
             thread: self.reader.thread.take(),
             document_discussion: self.reader.document_discussion,
             ..Reader::default()
@@ -866,6 +874,8 @@ impl State {
         self.tasks = Default::default();
         self.messages.reset();
         self.reader = Reader {
+            #[cfg(target_os = "macos")]
+            wake: self.reader.wake.take(),
             notice: Some(if cleared {
                 "Conversation unavailable."
             } else {
@@ -924,6 +934,8 @@ impl State {
         self.tasks = Default::default();
         let ordering = std::mem::take(&mut self.reader.ordering);
         self.reader = Reader {
+            #[cfg(target_os = "macos")]
+            wake: self.reader.wake.take(),
             ordering,
             ..Reader::default()
         };
@@ -1225,12 +1237,20 @@ pub fn view(state: &State, base: El) -> El {
             );
     };
 
-    base = base.child(
-        button("recent", "All conversations").on_press(|s: &mut State| {
-            s.find = Default::default();
-            s.navigate(Query::Recent);
-        }),
-    );
+    let top =
+        row().gap(8.).child(
+            button("recent", "All conversations").on_press(|s: &mut State| {
+                s.find = Default::default();
+                s.navigate(Query::Recent);
+            }),
+        );
+    #[cfg(target_os = "macos")]
+    let top = if reader.controls.open || state.tasks.is_open() {
+        top
+    } else {
+        huddle::controls(state, top)
+    };
+    base = base.child(top);
     let Some(page) = &reader.page else {
         return base.child(text("Loading conversation…").color(Color::srgb(MUTED)));
     };
