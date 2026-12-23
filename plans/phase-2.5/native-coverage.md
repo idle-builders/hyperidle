@@ -140,7 +140,6 @@ These items require new host/server contracts, non-trivial Mac integrations, or 
 | Native → native update | No selected native updater contract yet | Two signed releases; interruption, invalid signature, relaunch and recovery. ZIP alone is insufficient. |
 | Release/distribution | [release-guard.yml](../../.github/workflows/release-guard.yml), [hyperidle.rb](../../deploy/homebrew/Casks/hyperidle.rb), [releases.md](../../docs/deployment/releases.md) | Move manifest inputs, scripts/checksums and packaging together; notarized DMG/update on Apple Silicon and Intel, browser sign-in, links, microphone and prior-version upgrade. |
 | Single writer cutover | [migration.md](migration.md) switch-once rules | Compare counts, relationships, permissions, contents and outstanding work. Stop new writer on failure; restore only before new writes, otherwise preserve/reconcile those writes. Delete replaced Electron callers/packaging/probes after retained browser entry points have explicit owners. |
-| Optional later Rust | [migration.md](migration.md) section 4 | Runner rewrite and workspace rewrite remain separate decisions; prove distribution gain and full current runtime semantics before replacing either. Shared backend remains deployable. |
 
 ## Review gate
 

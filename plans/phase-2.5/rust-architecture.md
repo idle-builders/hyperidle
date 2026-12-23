@@ -2,7 +2,11 @@
 
 Phase 2.5 · Design for implementing agents · macOS first. [Product principles](../../docs/principles.md) · [Current app assessment](current-app.md) · [Current architecture](../../docs/architecture/overview.md)
 
-**Build one native Rust desktop around the work people already do.** Use Rune on macOS. Keep the current TypeScript workspace and runner for the first complete user journey. The desired end state has one client, one authority for shared work and one runner on each participating computer. Replacing either backend component is a separate decision. A rewrite that only replaces the screen must still make a real task easier.
+**Target architecture** · [Seven-wave migration and Idle tasks](migration.md). One Cargo workspace owns the Rune client, Rust background host, Rust runner and Rust server. The shared server runs independently. The host owns local process lifetimes. The runner owns execution and local workspaces for agents. The server owns business transactions and shared state. Window exit leaves work running.
+
+Put deterministic domain rules in `crates/domain`. Keep UI, storage, HTTP and process dependencies out of that library. Applications depend on shared libraries, never the reverse. Add crates when a real caller needs a boundary. Use root `cargo fmt --all --check`, `cargo test --workspace --locked` and `cargo build --workspace --release --locked` on macOS. Run portable domain tests with `cargo test --locked -p hyperidle-domain`.
+
+The following guide describes the earlier desktop proof. Its Node processes are temporary.
 
 ## What earns a place first?
 

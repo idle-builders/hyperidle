@@ -2,6 +2,8 @@
 
 [Guide](rust-architecture.md) · Proposed Phase 3 layout. Paths marked new are deliverables.
 
+For the target Rust runtime see [the current plan](migration.md). This page records the temporary desktop stack.
+
 ## First working machine
 
 Use a disposable local profile. One foreground Node process owns the existing local workspace and starts the existing runner as a separate Node child. One independent Rune process can exit at any time. The developer starts the Node process explicitly and can watch its log. This is the first background host. Keep business logic out of it. No tray, service manager, privileged helper or new RPC server to get the first task running.

@@ -1,6 +1,28 @@
-# Native migration plan
+# Full Rust migration
 
-**First make the whole product easy to run locally. Then replace one complete workflow at a time.** The milestone is a Mac app a small team can use for a working week without opening Electron or a terminal. A second milestone is retiring the old desktop safely. Rewriting the runner and workspace in Rust are separate decisions.
+[Architecture](rust-architecture.md) · [Desktop coverage and remaining proof](native-coverage.md) · Idle root T-84n8kc
+
+**The entire repository moves to Rust.** A clean machine must be able to build, test, develop and ship HyperIdle without Node or npm. This covers the local and shared server, runner, client, website, developer tools and release jobs. Closing the window leaves work running by default. Explicit Stop drains local work without stopping a shared server.
+
+## Delivery order
+
+Each wave starts with the lead proving the difficult foundation. Discuss product trade-offs before committing to them. Sol takes isolated ports with known behavior. Neon independently reviews and fixes each change. The lead replays failures, compares outputs, drives the integrated path locally and merges into `rust`. Remove each task worktree once merged or dropped. Keep real agents and device tests local.
+
+| Wave and Idle task | Lead decisions and proof | Independent ports after proof |
+| --- | --- | --- |
+| 1 · T-pvnp3m | T-xssw7p establishes one root Cargo workspace and lockfile. Run the Mac app and locked checks from a clean build. | T-t7kpgc task and conversation attention, T-n47wy7 task transitions, T-hemda9 dependency decoding. Compare with current TypeScript examples. |
+| 2 · T-myy8a6 | Choose local and shared storage after testing actual SQL, concurrency, backup and restore on copies of both workspace and runner stores. | Schemas, repositories, queries, migration and restore fixtures. |
+| 3 · T-4e4dja | Prove Rust HTTP, authentication, transactions, events and reconnect against the client. | Port API types, validation, actions, scheduling and permissions endpoint by endpoint. |
+| 4 · T-p2jsmv | Prove execution, MCP, ownership, cancellation and recovery with both installed programs locally. | Prompts, adapters, context, protocol types, event normalization, retry policy and workflows. |
+| 5 · T-2zz7vq | Prove host lifecycle, folder ownership, TLS, sign-in, account isolation and Move here on two machines. | UI controls, folders, notifications and settings. |
+| 6 · T-wm5aq9 | Decide browser support before replacing React. Prove rich editing, isolated apps, pinned reviews, audio and OS integration. | Remaining UI, website, fixtures, evaluation, setup, governance and developer tools. Retire checks specific to deleted code. |
+| 7 · T-58vkht | Rehearse installed data migration, updates, recovery and a working week. | Distribution, CI and cleanup. Verify a clean Node-free checkout, both Mac architectures and standalone shared deployment. |
+
+Wave 1 ends at a tested shared library. Port remaining schemas with their first consuming operations. During development the existing implementation supplies expected behavior. At each replacement move all callers and data together and delete the superseded code. Never dual-write. No new Node infrastructure for the target runtime.
+
+## Existing desktop milestones and proof
+
+The sections below describe the desktop workstream. References to Electron, Node, PGlite and npm describe the current baseline and rehearsal inputs. The wave order above governs replacement.
 
 Use `origin/rust` as the parallel integration branch. Ship from `main` until cutover. Keep the [principles](../../docs/principles.md), [runtime](runtime.md), [service contract](contract.md) and [client design](client.md) together. These describe intent. Check each assumption against the running app. The [original assessment](current-app.md) predates the Phase 3 fixes.
 
@@ -57,11 +79,3 @@ Start A and B after the local stack. C joins them. Start the identity and storag
 - **Move release checks with the app.** The [release guard](../../.github/workflows/release-guard.yml) reads Electron package and manifest paths and requires both DMGs. Change those inputs, publishing scripts and checksums together before removing the old paths. Verify both architectures on real targets. A single hosted Mac build does not prove Intel support. Keep the [Homebrew cask](../../deploy/homebrew/Casks/hyperidle.rb) on its current Apple Silicon scope and verify the separate Intel download.
 - **Prove distribution.** Follow the [release checklist](../../docs/deployment/releases.md) on Apple Silicon and Intel. Verify signing, notarization, DMG, update ZIP, checksums, Homebrew, microphone permission, update from the previous release and interrupted upgrade recovery. Verify shared browser sign-in and direct links. Decide what remaining browser-only entry points need before removing web assets.
 - **Switch once.** Compare counts, relationships, permissions, file contents and outstanding work before and after migration. On failure stop the new writer, preserve diagnostics and restore the verified snapshot before reopening the old app. Prevent writes during this rehearsal. Once new writes begin, preserve them during recovery. Never restore a stale snapshot over them. Move all callers and data together. Delete replaced Electron paths, packaging and obsolete probes after every retained path has a replacement. Keep one writer per store.
-
-## 4. Decide how much more Rust earns
-
-The first release replaces the Mac desktop. Keep the TypeScript workspace and runner behind their current contracts. To remove Node from joined installs, evaluate the runner next using both real programs, streaming, steering, worktrees, cancellation, pending reports and crash recovery. A local install still needs the workspace. Evaluate that move separately against PGlite and PostgreSQL behavior, search, concurrent decisions, migrations and restore. Require a concrete distribution or maintenance gain for each replacement. Keep the shared backend deployable throughout.
-
-## How to hand off work
-
-For every task record the current user action, the intended improvement, owned files, dependencies, what is preserved and the smallest proof. Sol implements in an isolated branch based on `rust`. Gemini Neon checks the result and corrects defects. The lead replays the failure, verifies the fix and merges into `rust` after the checks pass. Before each milestone compare changes on `main` against the workflow inventory. Carry over relevant fixes and new capabilities. Keep a link to proof or a specific open gap for every row before cutover.
