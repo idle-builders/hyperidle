@@ -114,6 +114,8 @@ fn parse(value: &Value) -> navigation::Result<Vec<Workflow>> {
 
 enum Action {
     Load,
+    Run(String),
+    Remove(String),
     Set(String, bool),
 }
 
@@ -121,6 +123,33 @@ impl Request for Action {
     type Output = Vec<Workflow>;
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
+        let removed = if let Self::Remove(id) = &self {
+            Some(id.clone())
+        } else {
+            None
+        };
+        if let Self::Run(id) | Self::Remove(id) = &self {
+            let kind = if removed.is_some() { "remove" } else { "run" };
+            let result = post(
+                client,
+                &session.link,
+                "/api/actions/edit_workflow",
+                object([(kind, Value::Array(vec![id.as_str().into()]))]),
+            )
+            .map_err(|_| ERROR)?;
+            let ack = parse(&result)?;
+            let confirmed = if removed.is_some() {
+                ack.is_empty()
+            } else {
+                ack.len() == 1
+                    && raw_steps(&ack[0].raw)
+                        .iter()
+                        .any(|step| string(step, "id") == Some(id.as_str()))
+            };
+            if !confirmed {
+                return Err(ERROR);
+            }
+        }
         if let Self::Set(id, paused) = self {
             let edited = post(
                 client,
@@ -149,7 +178,11 @@ impl Request for Action {
             object([]),
         )
         .map_err(|_| ERROR)?;
-        parse(&value)
+        let rows = parse(&value)?;
+        if removed.is_some_and(|id| rows.iter().any(|row| row.id == id)) {
+            return Err(ERROR);
+        }
+        Ok(rows)
     }
 }
 
@@ -159,6 +192,7 @@ pub struct Panel {
     rows: Vec<Workflow>,
     pending: Option<Pending<Vec<Workflow>>>,
     updating: bool,
+    removing: Option<String>,
     notice: Option<&'static str>,
     focus_after: Option<String>,
 }
@@ -181,12 +215,13 @@ impl State {
         let panel = &self.navigation.routines;
         if panel.pending.is_some()
             || panel.editor.pending()
-            || (matches!(action, Action::Set(..)) && panel.editor.uncertain)
+            || (!matches!(action, Action::Load) && panel.editor.uncertain)
         {
             return;
         }
-        let updating = matches!(action, Action::Set(..));
+        let updating = !matches!(action, Action::Load);
         let panel = &mut self.navigation.routines;
+        panel.removing = None;
         panel.notice = None;
         panel.updating = updating;
         panel.focus_after = focus_after;
@@ -220,6 +255,7 @@ impl State {
         };
         let was_updating = panel.updating;
         panel.updating = false;
+        panel.removing = None;
         let restore = panel.focus_after.take();
         match result {
             Ok(rows) => {
@@ -230,10 +266,13 @@ impl State {
                 }
                 if let Some(target) = restore {
                     let keep = target == "workflows-refresh"
-                        || panel
-                            .rows
-                            .iter()
-                            .any(|workflow| format!("workflow-{}", workflow.id) == target);
+                        || panel.rows.iter().any(|workflow| {
+                            format!("workflow-{}", workflow.id) == target
+                                || raw_steps(&workflow.raw).iter().enumerate().any(|(i, s)| {
+                                    non_empty(s, "id").is_some()
+                                        && format!("workflow-run-{}-{i}", workflow.id) == target
+                                })
+                        });
                     tx.focus(
                         if keep {
                             target
@@ -245,15 +284,22 @@ impl State {
                 }
             }
             Err(message) => {
+                if was_updating {
+                    panel.editor.uncertain = true;
+                }
                 panel.rows.clear();
                 panel.notice = Some(message);
-                if restore.is_some() {
+                if was_updating || restore.is_some() {
                     tx.focus("workflows-refresh", false);
                 }
             }
         }
         true
     }
+}
+
+fn raw_steps(row: &Value) -> &[Value] {
+    row.get("steps").and_then(Value::as_array).unwrap_or(&[])
 }
 
 pub fn view(state: &State, base: El) -> El {
@@ -271,6 +317,8 @@ pub fn view(state: &State, base: El) -> El {
                 }
                 if s.navigation.routines.editor.open {
                     s.navigation.routines.editor.close(tx);
+                } else if let Some(id) = s.navigation.routines.removing.take() {
+                    tx.focus(format!("workflow-remove-{id}"), false);
                 } else {
                     s.close_screen(tx);
                 }
@@ -334,12 +382,13 @@ pub fn view(state: &State, base: El) -> El {
                 .wrap(),
             )
             .child(text(workflow.details.clone()).color(muted).wrap());
+        let edit_raw = raw.clone();
         item = if can_edit {
             item.child(
-                button(format!("workflow-edit-{id}"), "Edit one-step workflow")
+                button(format!("workflow-edit-{id}"), "Edit workflow")
                     .aria_disabled(busy || author_busy || uncertain)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        s.open_author(Some(raw.clone()), tx)
+                        s.open_author(Some(edit_raw.clone()), tx)
                     }),
             )
         } else {
@@ -349,6 +398,81 @@ pub fn view(state: &State, base: El) -> El {
                     .color(muted),
             )
         };
+        for (i, step) in raw_steps(&workflow.raw).iter().enumerate() {
+            if let Some(doc) = non_empty(step, "documentId") {
+                let doc = doc.to_owned();
+                item = item.child(
+                    button(
+                        format!("workflow-prompt-{id}-{i}"),
+                        &format!("Step {} prompt document", i + 1),
+                    )
+                    .aria_disabled(busy || author_busy)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if !s.navigation.same_session(&s.status) {
+                            s.suspend_screens();
+                            tx.clear_text_selection();
+                        } else if s.navigation.routines.pending.is_none()
+                            && !s.navigation.routines.editor.pending()
+                            && s.open_destination(Destination::Knowledge, "knowledge-close-doc", tx)
+                        {
+                            s.open_knowledge_document(doc.clone(), tx);
+                        }
+                    }),
+                );
+            }
+            if let Some(sid) = string(step, "id").filter(|s| !s.trim().is_empty()) {
+                let sid = sid.to_owned();
+                let run_key = format!("workflow-run-{id}-{i}");
+                let run_focus = run_key.clone();
+                item = item.child(
+                    button(run_key, &format!("Run step {}", i + 1))
+                        .aria_disabled(busy || author_busy || uncertain)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.request_routines(
+                                Action::Run(sid.clone()),
+                                Some(run_focus.clone()),
+                                tx,
+                            )
+                        }),
+                );
+            }
+        }
+        let remove_id = id.clone();
+        if panel.removing.as_ref() == Some(&id) {
+            let cancel_id = id.clone();
+            item = item
+                .child(text("Remove this workflow?"))
+                .child(
+                    button(format!("workflow-confirm-remove-{id}"), "Confirm remove")
+                        .aria_disabled(busy || author_busy || uncertain)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.request_routines(
+                                Action::Remove(remove_id.clone()),
+                                Some("workflows-refresh".into()),
+                                tx,
+                            );
+                        }),
+                )
+                .child(
+                    button(format!("workflow-cancel-remove-{id}"), "Cancel remove").on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            s.navigation.routines.removing = None;
+                            tx.focus(format!("workflow-remove-{cancel_id}"), false);
+                        },
+                    ),
+                );
+        } else {
+            item = item.child(
+                button(format!("workflow-remove-{id}"), "Remove workflow")
+                    .aria_disabled(busy || author_busy || uncertain)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if authoring::can_edit(s) {
+                            s.navigation.routines.removing = Some(remove_id.clone());
+                            tx.focus(format!("workflow-cancel-remove-{remove_id}"), false);
+                        }
+                    }),
+            );
+        }
         rows = rows.child(
             item.child(
                 button(key, action_label)
@@ -489,6 +613,46 @@ mod tests {
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
+    }
+
+    #[test]
+    fn run_and_remove_use_exact_wire_contract() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for body in [r#"{"run":["s"]}"#, r#"{"remove":["w"]}"#] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(
+                    req.starts_with("POST /api/actions/edit_workflow ") && req.ends_with(body),
+                    "{req}"
+                );
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    if body.contains("run") {
+                        r#"{"ok":true,"data":[{"id":"w","name":"Chain","paused":false,"steps":[{"id":"s","who":{"type":"person","userId":"u"}}]}]}"#
+                    } else {
+                        r#"{"ok":true,"data":[]}"#
+                    },
+                );
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(
+                    read_http_request(&mut stream)
+                        .starts_with("POST /api/actions/search_workflows ")
+                );
+                write_http(&mut stream, "200 OK", r#"{"ok":true,"data":[]}"#);
+            }
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let session = session("ws", "u", port);
+        assert_eq!(Action::Run("s".into()).run(&client, &session), Ok(vec![]));
+        assert_eq!(
+            Action::Remove("w".into()).run(&client, &session),
+            Ok(vec![])
+        );
+        server.join().unwrap();
     }
 
     #[test]
@@ -761,6 +925,35 @@ mod tests {
                 "200 OK",
                 &ok(&format!("{multi},{edited}")),
             );
+            let wf1 = r#"{"id":"wf-1","teamId":"t1","name":"Build","paused":false,"steps":[{"id":"s1","who":{"type":"agent","agentId":"a-off"},"event":null,"filter":null,"schedule":null,"nextRunAt":null,"prompt":"Go","documentId":"doc-1"}]}"#;
+            let wf_c = r#"{"id":"wf-1","teamId":"t1","name":"Build!","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"event":null,"filter":null,"schedule":null,"nextRunAt":null,"prompt":"Go","documentId":"doc-1"},{"id":"s2","who":{"type":"person","userId":"u"},"event":"task.changed","filter":{"state":"review","step":"s1"},"schedule":null,"nextRunAt":null,"prompt":"Check","documentId":"doc-2"}]}"#;
+            let wf_t = r#"{"id":"wf-1","teamId":"t1","name":"Build!","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"event":null,"filter":null,"schedule":null,"nextRunAt":null,"prompt":"Go","documentId":"doc-1"}]}"#;
+            serve("search_workflows", "{}", "200 OK", &ok(wf1));
+            serve("edit_workflow", r#"{"run":["s1"]}"#, "200 OK", &ok(wf1));
+            serve("search_workflows", "{}", "200 OK", &ok(wf1));
+            serve(
+                "edit_workflow",
+                r#"{"run":["s1"]}"#,
+                "500 Internal Server Error",
+                "",
+            );
+            serve("search_workflows", "{}", "200 OK", &ok(wf1));
+            serve("search_users", "{}", "200 OK", users);
+            serve(
+                "edit_workflow",
+                r#"{"change":[{"name":"Build!","steps":[{"who":{"type":"person","userId":"u"},"prompt":"Go","id":"s1"},{"who":{"type":"person","userId":"u"},"prompt":"Check","event":"task.changed","filter":{"step":"s1","state":"review"}}],"id":"wf-1"}]}"#,
+                "200 OK",
+                &ok(wf_c),
+            );
+            serve("search_users", "{}", "200 OK", users);
+            serve(
+                "edit_workflow",
+                r#"{"change":[{"name":"Build!","steps":[{"who":{"type":"person","userId":"u"},"prompt":"Go","id":"s1"}],"id":"wf-1"}]}"#,
+                "200 OK",
+                &ok(wf_t),
+            );
+            serve("edit_workflow", r#"{"remove":["wf-1"]}"#, "200 OK", &ok(""));
+            serve("search_workflows", "{}", "200 OK", &ok(""));
         });
         let (commands, jobs) = mpsc::channel();
         let session = session("ws", "u", port);
@@ -803,7 +996,20 @@ mod tests {
 
         rt.update(|s, tx| s.open_routines(tx));
         next(&mut rt);
-        assert!(has(&rt, "workflow-readonly-wf-multi") && !has(&rt, "workflow-edit-wf-multi"));
+        assert!(has(&rt, "workflow-edit-wf-multi") && !has(&rt, "workflow-readonly-wf-multi"));
+        act(
+            &mut rt,
+            Some("workflow-remove-wf-multi"),
+            Key::Text(" ".into()),
+        );
+        assert!(has(&rt, "workflow-confirm-remove-wf-multi"));
+        assert!(jobs.try_recv().is_err());
+        act(
+            &mut rt,
+            Some("workflow-cancel-remove-wf-multi"),
+            Key::Text(" ".into()),
+        );
+        assert!(!has(&rt, "workflow-confirm-remove-wf-multi"));
         act(&mut rt, Some("workflow-new"), Key::Text(" ".into()));
         next(&mut rt);
         assert!(
@@ -824,7 +1030,7 @@ mod tests {
         }
         next(&mut rt);
         assert_eq!(rt.state.navigation.routines.rows.len(), 2);
-        assert!(has(&rt, "workflow-readonly-wf-multi") && has(&rt, "workflow-edit-wf-new"));
+        assert!(has(&rt, "workflow-edit-wf-multi") && has(&rt, "workflow-edit-wf-new"));
 
         act(&mut rt, Some("workflow-edit-wf-new"), Key::Text(" ".into()));
         next(&mut rt);
@@ -855,6 +1061,83 @@ mod tests {
         act(&mut rt, Some("workflows-refresh"), Key::Text(" ".into()));
         next(&mut rt);
         assert!(!rt.state.navigation.routines.editor.uncertain && jobs.try_recv().is_err());
+
+        // Run focus & failure -> uncertain, actor eligibility, chain append/edit/remove, Escape remove, prompt link.
+        act(&mut rt, Some("workflows-refresh"), Key::Text(" ".into()));
+        next(&mut rt);
+        act(&mut rt, Some("workflow-run-wf-1-0"), Key::Text(" ".into()));
+        next(&mut rt);
+        assert_eq!(focused_key(&rt).as_deref(), Some("workflow-run-wf-1-0"));
+        act(&mut rt, Some("workflow-run-wf-1-0"), Key::Text(" ".into()));
+        next(&mut rt);
+        assert!(
+            rt.state.navigation.routines.editor.uncertain
+                && focused_key(&rt).as_deref() == Some("workflows-refresh")
+        );
+        act(&mut rt, Some("workflows-refresh"), Key::Text(" ".into()));
+        next(&mut rt);
+        act(&mut rt, Some("workflow-edit-wf-1"), Key::Text(" ".into()));
+        next(&mut rt);
+        act(&mut rt, Some("workflow-save"), Key::Text(" ".into()));
+        assert!(jobs.try_recv().is_err());
+        act(&mut rt, Some("workflow-append"), Key::Text(" ".into()));
+        assert_eq!(focused_key(&rt).as_deref(), Some("workflow-chain-prompt-0"));
+        act(&mut rt, Some("chain-remove-0"), Key::Text(" ".into()));
+        assert_eq!(focused_key(&rt).as_deref(), Some("workflow-append"));
+        act(&mut rt, Some("workflow-append"), Key::Text(" ".into()));
+        for (k, v) in [
+            ("workflow-name", "!"),
+            ("author-who-u", " "),
+            ("chain-after-0-s1-review", " "),
+            ("workflow-chain-prompt-0", "Check"),
+            ("workflow-save", " "),
+        ] {
+            act(&mut rt, Some(k), Key::Text(v.into()));
+        }
+        next(&mut rt);
+        assert_eq!(focused_key(&rt).as_deref(), Some("workflow-edit-wf-1"));
+        act(&mut rt, Some("workflow-edit-wf-1"), Key::Text(" ".into()));
+        next(&mut rt);
+        act(&mut rt, Some("chain-remove-0"), Key::Text(" ".into()));
+        act(&mut rt, Some("workflow-save"), Key::Text(" ".into()));
+        next(&mut rt);
+        act(&mut rt, Some("workflow-remove-wf-1"), Key::Text(" ".into()));
+        assert_eq!(
+            focused_key(&rt).as_deref(),
+            Some("workflow-cancel-remove-wf-1")
+        );
+        act(&mut rt, None, Key::Escape);
+        assert!(
+            rt.state.navigation.destination == Destination::Workflows
+                && focused_key(&rt).as_deref() == Some("workflow-remove-wf-1")
+        );
+        act(
+            &mut rt,
+            Some("workflow-prompt-wf-1-0"),
+            Key::Text(" ".into()),
+        );
+        assert!(
+            rt.state.navigation.destination == Destination::Knowledge
+                && focused_key(&rt).as_deref() == Some("knowledge-close-doc")
+                && jobs.try_recv().is_ok()
+        );
+        let saved = r#"[{"id":"wf-1","teamId":"t1","name":"Build!","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"event":null,"filter":null,"schedule":null,"nextRunAt":null,"prompt":"Go","documentId":"doc-1"}]}]"#;
+        rt.update(|s, tx| {
+            s.open_destination(Destination::Workflows, "workflows-refresh", tx);
+            s.navigation.routines.rows = parse(&crate::local::json(saved).unwrap()).unwrap();
+        });
+        rt.frame(1. / 60.);
+        act(&mut rt, Some("workflow-remove-wf-1"), Key::Text(" ".into()));
+        act(
+            &mut rt,
+            Some("workflow-confirm-remove-wf-1"),
+            Key::Text(" ".into()),
+        );
+        next(&mut rt);
+        assert!(
+            rt.state.navigation.routines.rows.is_empty()
+                && focused_key(&rt).as_deref() == Some("workflows-refresh")
+        );
         server.join().unwrap();
     }
 
