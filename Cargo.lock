@@ -954,6 +954,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-audio"
+version = "0.1.0"
+dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "serde_json",
+]
+
+[[package]]
 name = "hyperidle-connect"
 version = "0.1.0"
 dependencies = [

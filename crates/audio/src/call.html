@@ -1,0 +1,168 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>
+body{font:15px system-ui;background:#fcfaf5;color:#292822;text-align:center;margin:25px}
+button{font:inherit;padding:8px 18px;border-radius:10px;background:white;border:1px solid #ccc;margin:6px}
+#leave{background:#ad362c;color:white;border-color:transparent}
+</style>
+<p id="status" role="status">Waiting for microphone access…</p>
+<button id="mute" disabled>Mute</button><button id="leave">Leave</button>
+<script>
+(()=>{
+"use strict";
+const report=event=>window.webkit?.messageHandlers?.call?.postMessage(JSON.stringify(event));
+const statusLine=document.querySelector("#status"), mute=document.querySelector("#mute");
+const peers=new Map(), waiting=new Map();
+let local, ended=false, muted=false, sequence=Promise.resolve();
+let config={iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]};
+let capture=()=>navigator.mediaDevices.getUserMedia({video:false,audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+let play=stream=>{
+  const audio=new Audio();
+  audio.srcObject=stream;
+  audio.play().catch(()=>{if(!ended)statusLine.textContent="Couldn’t play huddle audio."});
+  return ()=>{audio.pause();audio.srcObject=null};
+};
+let cleanup=()=>{};
+/*TEST*/
+function update(){
+  if(ended)return;
+  const count=[...peers.values()].filter(p=>p.pc.connectionState==="connected").length;
+  statusLine.textContent=count?"In huddle · "+(count+1)+" people":"Waiting for others…";
+}
+function remove(id){
+  if(typeof id!=="string"||!id)return;
+  const p=peers.get(id);
+  peers.delete(id);
+  waiting.delete(id);
+  if(p){p.stop?.();p.pc.close()}
+  update();
+}
+function finish(){
+  if(ended)return;
+  ended=true;
+  const connections=[...peers.values()];
+  for(const id of [...peers.keys()])remove(id);
+  waiting.clear();
+  local?.getTracks().forEach(track=>track.stop());
+  try{cleanup()}catch{}
+  mute.disabled=true;
+  statusLine.textContent="Huddle ended";
+  report({type:"ended",clean:connections.every(p=>p.pc.signalingState==="closed")&&(!local||local.getTracks().every(t=>t.readyState==="ended"))});
+}
+function setMute(value){
+  if(ended)return;
+  muted=Boolean(value);
+  local?.getAudioTracks().forEach(t=>t.enabled=!muted);
+  mute.textContent=muted?"Unmute":"Mute";
+}
+mute.onclick=()=>setMute(!muted);
+document.querySelector("#leave").onclick=finish;
+window.addEventListener("pagehide",finish);
+function makePeer(id){
+  const pc=new RTCPeerConnection(config), p={pc,pendingTrack:null};
+  local.getAudioTracks().forEach(track=>pc.addTrack(track,local));
+  pc.onconnectionstatechange=update;
+  pc.ontrack=e=>{
+    if(e.track.kind!=="audio")return;
+    if(peers.get(id)===p){p.stop?.();p.stop=play(new MediaStream([e.track]))}
+    else p.pendingTrack=e.track;
+  };
+  pc.onicecandidate=e=>{
+    if(e.candidate&&peers.get(id)===p)report({type:"signal",to:id,data:{type:"candidate",candidate:e.candidate}});
+  };
+  return p;
+}
+async function flushCandidates(id,pc){
+  const queued=waiting.get(id)||[];
+  waiting.delete(id);
+  for(const c of queued){
+    if(ended||peers.get(id)?.pc!==pc)return;
+    await pc.addIceCandidate(c).catch(()=>{});
+  }
+}
+async function signal(cmd){
+  if(!cmd||typeof cmd!=="object")return;
+  const {op,peer:id,data}=cmd;
+  if(typeof id!=="string"||!id||ended||!local)return;
+  let p=peers.get(id), pc=p?.pc;
+  if(op==="offer"){
+    if(pc)return;
+    p=makePeer(id);
+    pc=p.pc;
+    peers.set(id,p);
+    try{
+      await pc.setLocalDescription(await pc.createOffer());
+    }catch{
+      if(peers.get(id)===p)peers.delete(id);
+      pc.close();
+      return;
+    }
+    if(ended||peers.get(id)!==p)return;
+    report({type:"signal",to:id,data:{type:pc.localDescription.type,sdp:pc.localDescription}});
+    return;
+  }
+  if(op!=="signal"||!data||typeof data!=="object")return;
+  if(data.type==="candidate"){
+    if(typeof data.candidate?.candidate!=="string"||!data.candidate.candidate)return;
+    if(pc?.remoteDescription)await pc.addIceCandidate(data.candidate).catch(()=>{});
+    else{
+      const q=waiting.get(id)||[];
+      if(q.length<128)q.push(data.candidate);
+      waiting.set(id,q);
+    }
+    return;
+  }
+  if(!["offer","answer"].includes(data.type)||data.sdp?.type!==data.type||typeof data.sdp.sdp!=="string")return;
+  if(data.type==="offer"){
+    const next=makePeer(id);
+    try{
+      await next.pc.setRemoteDescription(data.sdp);
+    }catch{
+      next.pc.close();
+      return;
+    }
+    if(ended){next.pc.close();return}
+    const prev=peers.get(id);
+    if(prev){prev.stop?.();prev.pc.close()}
+    peers.set(id,next);
+    if(next.pendingTrack){
+      next.stop=play(new MediaStream([next.pendingTrack]));
+      next.pendingTrack=null;
+    }
+    await flushCandidates(id,next.pc);
+    if(ended||peers.get(id)!==next)return;
+    try{
+      await next.pc.setLocalDescription(await next.pc.createAnswer());
+    }catch{
+      if(peers.get(id)===next)remove(id);
+      return;
+    }
+    if(ended||peers.get(id)!==next)return;
+    report({type:"signal",to:id,data:{type:next.pc.localDescription.type,sdp:next.pc.localDescription}});
+  }else{
+    if(pc?.signalingState!=="have-local-offer")return;
+    try{
+      await pc.setRemoteDescription(data.sdp);
+    }catch{
+      return;
+    }
+    await flushCandidates(id,pc);
+  }
+}
+window.dispatchCall=function dispatchCall(cmd){
+  if(!cmd||typeof cmd!=="object")return;
+  if(cmd.op==="end")return finish();
+  if(cmd.op==="mute")return setMute(cmd.muted);
+  sequence=sequence.then(()=>cmd.op==="remove"?remove(cmd.peer):signal(cmd)).catch(()=>{});
+};
+sequence=Promise.resolve().then(capture).then(stream=>{
+  if(ended){stream.getTracks().forEach(t=>t.stop());return}
+  local=stream;
+  if(muted)local.getAudioTracks().forEach(t=>t.enabled=false);
+  mute.disabled=false;
+  update();
+  report({type:"ready"});
+}).catch(()=>{report({type:"microphone_failed"});finish()});
+})();
+</script>
