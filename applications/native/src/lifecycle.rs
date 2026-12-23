@@ -189,7 +189,7 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
         });
     }
     if task.state == TaskState::Done {
-        return out.child(if task.archived {
+        return out.child(if task.order.archived {
             muted("Archived")
         } else {
             control(
@@ -297,7 +297,7 @@ mod tests {
             paused,
             need: None,
             owner_id: None,
-            archived,
+            order: order::Meta::for_test(archived),
         }
     }
 

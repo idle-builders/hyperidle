@@ -1,5 +1,6 @@
 #[path = "lifecycle.rs"]
 mod lifecycle;
+mod order;
 mod planning;
 #[path = "standards.rs"]
 mod standards;
@@ -267,6 +268,7 @@ impl OpenBelow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskSummary {
+    order: order::Meta,
     id: String,
     title: String,
     team_id: String,
@@ -274,12 +276,12 @@ struct TaskSummary {
     paused: Option<Paused>,
     need: Option<Need>,
     owner_id: Option<String>,
-    archived: bool,
 }
 
 impl TaskSummary {
     fn parse(value: &Value) -> Option<Self> {
         Some(Self {
+            order: order::Meta::parse(value)?,
             id: non_empty(string(value, "id")?)?,
             title: non_empty(string(value, "title")?)?,
             team_id: non_empty(string(value, "teamId")?)?,
@@ -287,7 +289,6 @@ impl TaskSummary {
             paused: Paused::parse(value.get("paused"))?,
             need: Need::parse(value.get("need"))?,
             owner_id: nullable_id(value, "ownerAgentId")?,
-            archived: nullable_text(value, "archivedAt")?.is_some(),
         })
     }
 
@@ -550,6 +551,7 @@ pub(crate) fn action(
 #[derive(Default)]
 pub struct Panel {
     planning: Option<planning::Draft>,
+    order: order::Order,
     pub(crate) query: TextEdit,
     lifecycle: lifecycle::Panel,
     edit: TextEdit,
@@ -577,6 +579,7 @@ impl Panel {
     }
 
     fn deny_access(&mut self, tx: &mut Tx) {
+        self.order = Default::default();
         self.teams.clear();
         self.team = None;
         self.rows.clear();
@@ -605,12 +608,14 @@ struct Load {
 enum Output {
     Saved(TaskDetail),
     SaveFailed(&'static str),
+    Written,
     List {
         teams: Vec<Team>,
         team: Option<String>,
         rows: Vec<TaskSummary>,
         capped: bool,
         capped_before_team: bool,
+        query: String,
     },
     Detail(TaskDetail),
     ItemDenied(String),
@@ -678,6 +683,8 @@ impl Request for Load {
         let mut fields = vec![("limit", ((LIMIT + 1) as u64).into())];
         if has_text {
             fields.push(("text", query.into()));
+        } else {
+            fields.push(("parentTaskId", Value::Null));
         }
         if let Some(team_id) = &team {
             fields.push(("teamId", team_id.as_str().into()));
@@ -695,12 +702,23 @@ impl Request for Load {
                 return Err(UNAVAILABLE);
             }
         };
+        let fresh_tasks: HashSet<&str> = user_data
+            .get("inbox")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|r| matches!(r.get("readAt"), Some(Value::Null)))
+            .filter_map(|r| r.get("change"))
+            .filter(|c| string(c, "object") == Some("task"))
+            .filter_map(|c| string(c, "objectId"))
+            .collect();
         let raw_rows = data.as_array().ok_or("Unexpected work response.")?;
         let capped = raw_rows.len() > LIMIT;
         let mut seen_rows = HashSet::new();
         let mut rows = Vec::new();
         for item in raw_rows.iter().take(LIMIT) {
-            let summary = TaskSummary::parse(item).ok_or("Unexpected work response.")?;
+            let mut summary = TaskSummary::parse(item).ok_or("Unexpected work response.")?;
+            summary.order.fresh = fresh_tasks.contains(summary.id.as_str());
             if team
                 .as_deref()
                 .is_none_or(|team_id| summary.team_id == team_id)
@@ -717,6 +735,7 @@ impl Request for Load {
             rows,
             capped,
             capped_before_team,
+            query: query.to_owned(),
         })
     }
 }
@@ -749,6 +768,16 @@ impl State {
         }
     }
     pub fn search_work(&mut self) {
+        let query = self.navigation.work.query.text.clone();
+        self.load_work(query, true);
+    }
+
+    fn reload_work(&mut self) {
+        let query = self.navigation.work.order.loaded_query.clone();
+        self.load_work(query, false);
+    }
+
+    fn load_work(&mut self, query: String, respect_preedit: bool) {
         if self.navigation.destination != Destination::Work {
             return;
         }
@@ -757,7 +786,7 @@ impl State {
             return;
         }
         let p = &mut self.navigation.work;
-        if p.selected.is_none() && p.query.preedit().is_some() {
+        if respect_preedit && p.selected.is_none() && p.query.preedit().is_some() {
             return;
         }
         p.pending = None;
@@ -771,16 +800,10 @@ impl State {
             p.capped = false;
             p.capped_before_team = false;
         }
+        let team = p.team.clone();
+        let id = p.selected.clone();
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            p.pending = navigation::dispatch(
-                commands,
-                session,
-                Load {
-                    query: p.query.text.clone(),
-                    team: p.team.clone(),
-                    id: p.selected.clone(),
-                },
-            );
+            p.pending = navigation::dispatch(commands, session, Load { query, team, id });
         }
         if p.pending.is_none() {
             p.notice = Some(UNAVAILABLE);
@@ -856,7 +879,7 @@ impl State {
         p.clear_follow();
         tx.clear_text_selection();
         if let Some(id) = p.return_task.take()
-            && p.rows.iter().any(|row| row.id == id)
+            && order::reveal(p, &id)
         {
             let key = format!("work-task-{id}");
             tx.focus(key.clone(), false);
@@ -901,6 +924,10 @@ impl State {
         };
         let was_saving = std::mem::take(&mut p.saving);
         match result {
+            Ok(Output::Written) => {
+                self.reload_work();
+                return true;
+            }
             Ok(Output::Saved(detail)) => {
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
                     if let Some(row) = p.rows.iter_mut().find(|r| r.id == detail.task.id) {
@@ -920,7 +947,10 @@ impl State {
                 rows,
                 capped,
                 capped_before_team,
+                query,
             }) => {
+                p.order.uncertain = false;
+                p.order.loaded_query = query;
                 p.teams = teams;
                 p.team = team;
                 p.rows = rows;
@@ -929,6 +959,7 @@ impl State {
                 p.detail = None;
                 p.clear_follow();
                 p.notice = None;
+                order::restore_focus(p, tx);
             }
             Ok(Output::Detail(detail)) => {
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
@@ -955,9 +986,9 @@ impl State {
                     p.edit = TextEdit::default();
                     p.detail = None;
                     p.clear_follow();
-                    p.notice = Some(ITEM_UNAVAILABLE);
-                    tx.clear_text_selection();
                 }
+                p.notice = Some(ITEM_UNAVAILABLE);
+                tx.clear_text_selection();
             }
             Ok(Output::AccessDenied) => p.deny_access(tx),
             Err(message) => {
@@ -1110,14 +1141,24 @@ pub fn view(state: &State, base: El) -> El {
             ),
         );
     }
-    page = page.child(el().w_full().scroll_x().child(filters));
+    page = page
+        .child(order::controls(p))
+        .child(el().w_full().scroll_x().child(filters));
     if let Some(message) = p.lifecycle.message() {
         page = page.child(muted(message));
     }
     if let Some(message) = p.notice {
         page = page.child(muted(message));
         if p.pending.is_none() && message != ITEM_UNAVAILABLE {
-            page = page.child(button("work-retry", "Retry").on_press(State::search_work));
+            page = page.child(button("work-retry", "Retry").press_on_return().on_press(
+                |s: &mut State| {
+                    if s.navigation.work.order.uncertain {
+                        s.reload_work();
+                    } else {
+                        s.search_work();
+                    }
+                },
+            ));
         }
     } else if p.pending.is_some() {
         page = page.child(muted(if p.saving {
@@ -1267,12 +1308,8 @@ pub fn view(state: &State, base: El) -> El {
                 "Showing first 100 results. More work matches — narrow your search or team."
             };
             body = body.child(muted(cap_notice).key("work-cap-notice"));
-        } else if p.rows.is_empty() && p.pending.is_none() && p.notice.is_none() {
-            body = body.child(muted("No work found"));
         }
-        for task in &p.rows {
-            body = body.child(task_button("work-task", task, true, None));
-        }
+        body = order::list(p, body);
     }
     page.child(
         col()
@@ -1412,7 +1449,7 @@ mod tests {
 
         // Move UI excludes descendants and killed tasks; 422 refusal unlocks draft.
         let task = |id: &str, state| TaskSummary {
-            archived: false,
+            order: Default::default(),
             id: id.into(),
             title: id.into(),
             team_id: "team".into(),
@@ -1576,6 +1613,7 @@ mod tests {
                 },
             ];
             s.navigation.work.rows = vec![TaskSummary {
+                order: order::Meta::default(),
                 id: "t1".into(),
                 title: "Ship it".into(),
                 team_id: "team-1".into(),
@@ -1583,7 +1621,6 @@ mod tests {
                 paused: None,
                 need: Some(Need::Input),
                 owner_id: None,
-                archived: false,
             }];
         });
         rt.frame(1. / 60.);
@@ -1986,6 +2023,222 @@ mod tests {
         assert_eq!(rt.state.navigation.work.notice, Some(ACCESS_DENIED));
         assert_eq!(focused_key(&rt).as_deref(), Some("work-back"));
 
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn position_writes_stop_after_unknown_result_without_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(false).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for (id, status, body) in [
+                ("a", "200 OK", r#"{"ok":true,"data":{}}"#),
+                ("b", "503 Service Unavailable", "{}"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http(&mut stream);
+                assert!(req.starts_with("POST /api/actions/edit_task "));
+                assert!(req.to_lowercase().contains("x-api-key: secret"));
+                assert!(req.contains(&format!(r#""id":"{id}""#)));
+                assert!(req.contains(r#""position":1"#));
+                write_http(&mut stream, status, body);
+            }
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err());
+        });
+        let (mut s, jobs) = state();
+        s.status.as_mut().unwrap().link.port = port;
+        s.navigation.destination = Destination::Work;
+        // open_work establishes the identity used by screen dispatch.
+        s.open_work(&mut Tx::default());
+        let _ = jobs.try_recv();
+        s.navigation.work.pending = None;
+        let bodies = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| object([("id", id.into()), ("position", 1i64.into())]))
+            .collect();
+        s.write_work(bodies);
+        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        job(&client, &session, &|| true);
+        assert!(s.poll_work(&mut Tx::default()));
+        assert!(s.navigation.work.order.uncertain);
+        assert_eq!(
+            s.navigation.work.notice,
+            Some("Task update incomplete or unknown. Refresh before editing again.")
+        );
+        s.write_work(vec![object([
+            ("id", "c".into()),
+            ("archived", false.into()),
+        ])]);
+        assert!(jobs.try_recv().is_err());
+        server.join().unwrap();
+    }
+
+    fn has_live(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn sum(id: &str, state: &str, pos: i64, extra: &str) -> TaskSummary {
+        let s = format!(
+            r#"{{"id":"{id}","teamId":"t","title":"{id}","state":"{state}","position":{pos}{extra}}}"#
+        );
+        TaskSummary::parse(&json(&s).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn keyboard_switches_work_order_and_archived_fold() {
+        let (s, jobs) = state();
+        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
+        let hit = |rt: &mut Runtime<State>, key: Key| {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(1. / 60.);
+        };
+        rt.update(|s, tx| {
+            s.open_work(tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+        });
+        rt.frame(1. / 60.);
+        assert!(!has_live(&rt, "work-archived"));
+        rt.update(|s, _| {
+            s.navigation.work.rows = vec![
+                sum("d1", "done", 1, ""),
+                sum("a1", "done", 0, r#","archivedAt":"2026-10-21T10:00:00Z""#),
+            ];
+        });
+        rt.frame(1. / 60.);
+        rt.update(|_, tx| tx.focus("work-archived", false));
+        rt.frame(1. / 60.);
+        hit(&mut rt, Key::Enter);
+        rt.repeat_key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.work.order.expanded);
+        hit(&mut rt, Key::Text(" ".into()));
+        assert!(!rt.state.navigation.work.order.expanded);
+        rt.update(|_, tx| tx.focus("work-order", false));
+        rt.frame(1. / 60.);
+        hit(&mut rt, Key::Enter);
+        assert!(
+            rt.state.navigation.work.order.custom
+                && !has_live(&rt, "work-archived")
+                && !has_live(&rt, "work-archive-d1")
+                && has_live(&rt, "work-task-a1")
+                && !has_live(&rt, "work-Up-a1")
+        );
+        rt.update(|s, tx| {
+            s.open_work_task("a1".into(), true, tx);
+            let _ = jobs.try_recv();
+            (
+                s.navigation.work.order.custom,
+                s.navigation.work.order.expanded,
+            ) = (false, false);
+        });
+        rt.frame(1. / 60.);
+        hit(&mut rt, Key::Escape);
+        assert!(rt.state.navigation.work.order.expanded);
+        assert_eq!(focused_key(&rt).as_deref(), Some("work-task-a1"));
+        rt.update(|s, _| {
+            let w = &mut s.navigation.work;
+            (w.pending, w.order.custom, w.order.loaded_query) = (None, true, "child".into());
+            w.rows = vec![
+                sum("d1", "done", 0, ""),
+                sum("c1", "done", 1, r#","parentTaskId":"d1""#),
+                sum("a2", "accepted", 2, ""),
+            ];
+        });
+        rt.frame(1. / 60.);
+        assert!(has_live(&rt, "work-task-c1") && has_live(&rt, "work-reorder-notice"));
+        assert!(!has_live(&rt, "work-Down-d1"));
+        rt.update(|s, _| {
+            s.move_work("d1", true);
+            s.archive_work("c1", true);
+            s.archive_work("a2", true);
+            s.archive_work("d1", false);
+            s.navigation.work.order.loaded_query.clear();
+            s.navigation.work.capped = true;
+            s.move_work("d1", true);
+        });
+        assert!(jobs.try_recv().is_err());
+    }
+
+    #[test]
+    fn browse_requests_roots_and_write_access_or_ime_recovers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let serve = |needle: Option<&str>, status: &str, body: &str| {
+                let (mut s, _) = listener.accept().unwrap();
+                let req = read_http(&mut s);
+                assert!(needle.is_none_or(|n| req.contains(n)), "{req}");
+                write_http(&mut s, status, body);
+            };
+            let user = r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"t","name":"T"}]}}}"#;
+            let denied = r#"{"ok":false,"problems":[{"code":"no_person","message":"No person"}]}"#;
+            serve(None, "200 OK", user);
+            serve(
+                Some(r#""parentTaskId":null"#),
+                "200 OK",
+                r#"{"ok":true,"data":[]}"#,
+            );
+            serve(None, "403 Forbidden", denied);
+            serve(None, "200 OK", r#"{"ok":true,"data":{"task":{"id":"d1"}}}"#);
+        });
+        let (mut s, jobs) = state();
+        s.status.as_mut().unwrap().link.port = port;
+        let cfg = rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None);
+        let client = Client::with_config(cfg);
+        let load = Load {
+            query: String::new(),
+            team: None,
+            id: None,
+        };
+        let res = load.run(&client, s.status.as_ref().unwrap()).unwrap();
+        assert!(matches!(res, Output::List { .. }));
+        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| {
+            s.open_work(tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.navigation.work.rows = vec![sum("d1", "done", 0, "")];
+            s.archive_work("d1", true);
+        });
+        if let Command::Screen(sess, job) = jobs.try_recv().unwrap() {
+            job(&client, &sess, &|| true);
+        }
+        rt.update(|s, tx| assert!(s.poll_work(tx)));
+        assert_eq!(rt.state.navigation.work.notice, Some(ACCESS_DENIED));
+        assert!(rt.state.navigation.work.rows.is_empty());
+        rt.update(|s, tx| {
+            s.open_work(tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.write_work(vec![object([
+                ("id", "d1".into()),
+                ("archived", true.into()),
+            ])]);
+            tx.focus("work-query", false);
+        });
+        rt.frame(1. / 60.);
+        rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
+        rt.frame(1. / 60.);
+        if let Command::Screen(sess, job) = jobs.try_recv().unwrap() {
+            job(&client, &sess, &|| true);
+        }
+        rt.update(|s, tx| assert!(s.poll_work(tx)));
+        assert!(rt.state.navigation.work.pending.is_some() && jobs.try_recv().is_ok());
         server.join().unwrap();
     }
 
