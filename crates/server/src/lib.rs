@@ -3,7 +3,9 @@ mod actions;
 pub mod clock;
 pub mod cron;
 mod live;
+mod sessions;
 mod tokens;
+mod visibility;
 mod workflows;
 use axum::{
     Extension, Json, Router,
@@ -111,6 +113,10 @@ fn router_with_log(
         .route(
             "/actions/search_workflows",
             axum::routing::post(actions::search_workflows),
+        )
+        .route(
+            "/actions/search_sessions",
+            axum::routing::post(actions::search_sessions),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)

@@ -79,19 +79,7 @@ fn parse_search(input: Value) -> Result<Search, Failure> {
             None
         }
     });
-    let keys: Vec<_> = map
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "ids" | "teamIds" | "agentId"))
-        .collect();
-    if !keys.is_empty() {
-        let plural = if keys.len() > 1 { "s" } else { "" };
-        let names = keys
-            .iter()
-            .map(|k| serde_json::to_string(k).unwrap())
-            .collect::<Vec<_>>()
-            .join(", ");
-        issues.push(json!({"code":"unrecognized_keys","keys":keys,"path":[],"message":format!("Unrecognized key{plural}: {names}")}));
-    }
+    check_keys(map, &["ids", "teamIds", "agentId"], &mut issues);
     if issues.is_empty() {
         Ok(Search {
             ids,
@@ -109,6 +97,34 @@ pub(super) async fn search_workflows(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let search = action_input(headers, body, &actor, parse_search)?;
+    let rows = crate::workflows::search(&ws.inbox.db, &actor, search)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(Json(json!({"ok":true,"data":rows})))
+}
+
+fn check_keys(map: &serde_json::Map<String, Value>, allowed: &[&str], issues: &mut Vec<Value>) {
+    let keys: Vec<_> = map
+        .keys()
+        .filter(|k| !allowed.contains(&k.as_str()))
+        .collect();
+    if !keys.is_empty() {
+        let plural = if keys.len() > 1 { "s" } else { "" };
+        let names = keys
+            .iter()
+            .map(|k| serde_json::to_string(k).expect("string"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        issues.push(json!({"code":"unrecognized_keys","keys":keys,"path":[],"message":format!("Unrecognized key{plural}: {names}")}));
+    }
+}
+fn action_input<T>(
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+    actor: &str,
+    parse: impl FnOnce(Value) -> Result<T, Failure>,
+) -> Result<T, Failure> {
     let value = if is_json_content_type(&headers) {
         let bytes = body.map_err(|e| {
             if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -124,7 +140,7 @@ pub(super) async fn search_workflows(
     } else {
         json!({})
     };
-    let search = parse_search(value)?;
+    let search = parse(value)?;
     if actor.is_empty() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -133,7 +149,92 @@ pub(super) async fn search_workflows(
             ),
         ));
     }
-    let rows = crate::workflows::search(&ws.inbox.db, &actor, search)
+    Ok(search)
+}
+fn session_input(input: Value) -> Result<crate::sessions::Search, Failure> {
+    let Some(map) = input.as_object() else {
+        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    };
+    let mut issues = Vec::new();
+    let mut string = |name: &str| {
+        map.get(name).and_then(|v| {
+            if !v.is_string() {
+                issues.push(invalid_type("string", json!([name]), v));
+            }
+            v.as_str().map(str::to_owned)
+        })
+    };
+    let task_id = string("taskId");
+    let thread_id = string("threadId");
+    let agent_id = string("agentId");
+    let state=map.get("state").and_then(|v|match v.as_str(){
+ Some(s @ ("queued"|"running"|"ended"))=>Some(s.to_owned()),
+ _=>{
+issues.push(json!({
+"code":"invalid_value",
+"values":["queued","running","ended"],"path":["state"],"message":"Invalid option: expected one of \"queued\"|\"running\"|\"ended\""}));
+None
+}
+ });
+    let with_handover_notes = match map.get("withHandoverNotes") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(v) => {
+            issues.push(invalid_type("boolean", json!(["withHandoverNotes"]), v));
+            false
+        }
+    };
+    let mut limit = 50;
+    if let Some(v) = map.get("limit") {
+        match v.as_f64() {
+            None => issues.push(invalid_type("number", json!(["limit"]), v)),
+            Some(n) if n.fract() != 0. => {
+                let mut issue = invalid_type("int", json!(["limit"]), v);
+                issue["format"] = json!("safeint");
+                issues.push(issue);
+            }
+            Some(n) if n < 1. => issues.push(json!({
+"origin":"number","code":"too_small","minimum":1,
+"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
+            Some(n) if n > 100. => issues.push(json!({
+"origin":"number","code":"too_big","maximum":100,
+"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=100"})),
+            Some(n) => limit = n as usize,
+        }
+    }
+    check_keys(
+        map,
+        &[
+            "taskId",
+            "threadId",
+            "agentId",
+            "state",
+            "withHandoverNotes",
+            "limit",
+        ],
+        &mut issues,
+    );
+    if !issues.is_empty() {
+        return Err(validation(issues));
+    }
+    Ok(crate::sessions::Search {
+        task_id,
+        thread_id,
+        agent_id,
+        state,
+        with_handover_notes,
+        limit,
+    })
+}
+
+pub(super) async fn search_sessions(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let search = action_input(headers, body, &actor, session_input)?;
+    let rows = crate::sessions::search(&ws.inbox.db, &actor, search)
         .await
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"ok":true,"data":rows})))
