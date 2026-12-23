@@ -269,6 +269,21 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
     assert!(matches!(login.join(None).await, Err(Error::Company)));
     assert!(matches!(login.join(Some("   ")).await, Err(Error::Company)));
     let account = login.join(Some("  Studio  ")).await.unwrap();
+    verify(&base, "1.0", "person-key", "ada", "global")
+        .await
+        .unwrap();
+    assert_eq!(
+        verify(&base, "1.0", "person-key", "ada", "other").await,
+        Err(Error::Identity)
+    );
+    assert_eq!(
+        verify(&base, "1.0", "person-key", "other", "global").await,
+        Err(Error::Identity)
+    );
+    assert_eq!(
+        verify(&base, "2.0", "person-key", "ada", "global").await,
+        Err(Error::Version)
+    );
     assert_eq!(
         (account.address, account.team, account.person, account.key),
         (base, "global".into(), "ada".into(), "person-key".into())
@@ -738,4 +753,203 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
     };
     assert_eq!(login.join(None).await.err(), Some(Error::Unavailable));
     assert_eq!(login.join(None).await.err(), Some(Error::Denied));
+}
+
+#[tokio::test]
+async fn verify_rejects_non_canonical_address_bad_keys_and_malformed_identity() {
+    let hit = Arc::new(AtomicBool::new(false));
+    let hit_health = hit.clone();
+    let base = spawn_router(
+        Router::new()
+            .route(
+                "/api/health",
+                get(move || {
+                    hit_health.store(true, Ordering::SeqCst);
+                    async { Json(json!({"status": "ok", "version": "1.1"})) }
+                }),
+            )
+            .route(
+                "/api/health/auth",
+                get(|h: HeaderMap| async move {
+                    if h.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("person-key") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "denied"})));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"status": "ok", "userId": "ada"})),
+                    )
+                }),
+            )
+            .route(
+                "/api/actions/open_user",
+                post(|| async {
+                    Json(json!({
+                        "ok": true,
+                        "data": {
+                            "user": {
+                                "id": "ada",
+                                "kind": "human",
+                                "teams": [
+                                    {"id": "sub", "isGlobal": false},
+                                    {"id": "global", "isGlobal": true}
+                                ]
+                            }
+                        }
+                    }))
+                }),
+            ),
+    )
+    .await;
+
+    // Non-canonical server URLs must fail with Address BEFORE any network call.
+    assert_eq!(
+        verify(&format!("{base}/"), "1.0", "person-key", "ada", "global").await,
+        Err(Error::Address)
+    );
+    assert_eq!(
+        verify("example.com", "1.0", "person-key", "ada", "global").await,
+        Err(Error::Address)
+    );
+    assert_eq!(
+        verify("http://example.org", "1.0", "person-key", "ada", "global").await,
+        Err(Error::Address)
+    );
+    assert!(
+        !hit.load(Ordering::SeqCst),
+        "non-canonical address must fail before contacting server"
+    );
+
+    // Invalid keys must fail with Identity BEFORE contacting server.
+    for bad_key in ["", "   ", "bad key", "bad\nkey"] {
+        assert_eq!(
+            verify(&base, "1.0", bad_key, "ada", "global").await,
+            Err(Error::Identity),
+            "expected Identity error for bad key {bad_key:?}"
+        );
+    }
+    assert!(
+        !hit.load(Ordering::SeqCst),
+        "malformed key must fail before contacting server"
+    );
+
+    // Valid verify finds the global team even when non-global teams appear first.
+    verify(&base, "1.0", "person-key", "ada", "global")
+        .await
+        .unwrap();
+    // Non-global team id must be rejected.
+    assert_eq!(
+        verify(&base, "1.0", "person-key", "ada", "sub").await,
+        Err(Error::Identity)
+    );
+    // Revoked/wrong key returns Denied.
+    assert_eq!(
+        verify(&base, "1.0", "revoked-key", "ada", "global").await,
+        Err(Error::Denied)
+    );
+
+    // Redirect on /api/health is rejected as Unavailable.
+    let redirect = spawn_router(Router::new().route(
+        "/api/health",
+        get(|| async { (StatusCode::FOUND, [("location", "https://other.example")]) }),
+    ))
+    .await;
+    assert_eq!(
+        verify(&redirect, "1.0", "person-key", "ada", "global").await,
+        Err(Error::Unavailable)
+    );
+
+    // Ambiguous multiple global teams and whitespace-padded userId/teamId/key are rejected.
+    let multi_global = spawn_router(
+        ok_health("1.0")
+            .route(
+                "/api/health/auth",
+                get(|| async { Json(json!({"status": "ok", "userId": "ada"})) }),
+            )
+            .route(
+                "/api/actions/open_user",
+                post(|| async {
+                    Json(json!({
+                        "ok": true,
+                        "data": {
+                            "user": {
+                                "id": "ada",
+                                "kind": "human",
+                                "teams": [
+                                    {"id": "global-a", "isGlobal": true},
+                                    {"id": "global-b", "isGlobal": true}
+                                ]
+                            }
+                        }
+                    }))
+                }),
+            ),
+    )
+    .await;
+    assert_eq!(
+        verify(&multi_global, "1.0", "person-key", "ada", "global-a").await,
+        Err(Error::Identity)
+    );
+
+    let padded_user = spawn_router(
+        ok_health("1.0")
+            .route(
+                "/api/health/auth",
+                get(|| async { Json(json!({"status": "ok", "userId": " ada "})) }),
+            )
+            .route(
+                "/api/actions/open_user",
+                post(|| async {
+                    Json(json!({
+                        "ok": true,
+                        "data": {
+                            "user": {
+                                "id": " ada ",
+                                "kind": "human",
+                                "teams": [{"id": "global", "isGlobal": true}]
+                            }
+                        }
+                    }))
+                }),
+            ),
+    )
+    .await;
+    assert_eq!(
+        verify(&padded_user, "1.0", "person-key", " ada ", "global").await,
+        Err(Error::Identity)
+    );
+
+    // Space in key returned by POST /api/join must be rejected as Unavailable.
+    let bad_join_key = spawn_router(
+        Router::new()
+            .route(
+                "/api/join",
+                post(|| async { Json(json!({"key": "bad key"})) }),
+            )
+            .route(
+                "/api/health/auth",
+                get(|| async { Json(json!({"status": "ok", "userId": "ada"})) }),
+            )
+            .route(
+                "/api/actions/open_user",
+                post(|| async {
+                    Json(json!({
+                        "ok": true,
+                        "data": {
+                            "user": {
+                                "id": "ada",
+                                "kind": "human",
+                                "teams": [{"id": "global", "isGlobal": true}]
+                            }
+                        }
+                    }))
+                }),
+            ),
+    )
+    .await;
+    let login = Login {
+        http: Client::builder().no_proxy().build().unwrap(),
+        base: bad_join_key,
+        token: "signed".into(),
+    };
+    assert_eq!(login.join(None).await.err(), Some(Error::Unavailable));
 }

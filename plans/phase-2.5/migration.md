@@ -32,7 +32,33 @@ The [Rust API](../../crates/server/src/main.rs) runs independently against an al
 
 For a disposable workspace, set `DATABASE_URL` to its Unix socket or loopback IP connection string, supply `HYPERIDLE_API_KEY` through the environment and run `cargo run --locked -p hyperidle-server`. Use `PORT=0` for an available port. The process prints the bound address. The host supplies `HYPERIDLE_VERSION`, `HYPERIDLE_BUNDLED_PLUGINS_DIR` and a separate writable `HYPERIDLE_INSTALLED_PLUGINS_DIR` per workspace. An install stages a new snapshot and commits its path with the contributions. An uncertain commit can leave an unused snapshot for later cleanup.
 
-All 20 domain actions and three read endpoints are routed. The local process also serves health, first start, Find and authenticated WebSockets, and runs schedule and event workers. Shared sign-in and TLS belong to Wave 5. The installed product still runs the TypeScript stack while the runner, host and migration are being replaced. Keep the two stacks on separate databases during rehearsal.
+All 20 domain actions and three read endpoints are routed. The local process also serves health, first start, Find and authenticated WebSockets, and runs schedule and event workers. The installed product still runs the TypeScript stack while the runner, host and migration are being replaced. Keep the two stacks on separate databases during rehearsal.
+
+## Rust host and runner rehearsal on macOS
+
+Build from the repository root with `cargo build --release --locked --workspace`. Set `HYPERIDLE_PG_BIN` to the [relocated PostgreSQL bin directory](storage.md) and `HYPERIDLE_RESOURCES` to the repository root. Use a new absolute profile path for each account. The host refuses existing PGlite profiles.
+
+```sh
+app="$PWD/target/release/hyperidle"
+profile="$HOME/Library/Application Support/HyperIdle Rehearsal/Local"
+"$app" open "$profile"
+"$app" stop "$profile"
+```
+
+`start` brings up the background host. `open` starts or reuses it and opens the window. Quitting the window leaves work running. `stop` drains that profile's runner, stops its local services and releases the profile lock.
+
+For shared use, run the workspace server with a migrated workspace database, a nonempty `HYPERIDLE_VERSION`, `HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID`. Register the system browser callback `http://127.0.0.1:52817/callback` with the provider. Put HTTPS in front of the loopback server. Forward HTTP and WebSocket upgrades, stripping any public path prefix.
+
+```sh
+profile="$HOME/Library/Application Support/HyperIdle Rehearsal/Shared"
+"$app" join "$profile" https://workspace.example.org
+"$app" open "$profile"
+"$app" stop "$profile"
+```
+
+`join` opens the system browser and asks for a company name if the workspace needs one. It saves the person key in Mac Keychain and starts the host. Stop the profile before repeating sign-in. Rejoining must match its address, global team and person. A joined profile keeps its local runner database under `runner/postgres`. It never starts a workspace server or scheduler. Stopping it leaves the shared server running.
+
+For a local test with temporary Keychain items, set `HYPERIDLE_BIN_DIR="$PWD/target/release"` and run `HYPERIDLE_TEST_KEYCHAIN=1 cargo test --locked -p hyperidle-host --test local joined_hosts -- --ignored`. This checks two separate profiles on one Mac, moving an agent, reopening the original profile and keeping the workspace online. Physical two-machine verification and signed application upgrades remain release checks.
 
 ## Existing desktop milestones and proof
 

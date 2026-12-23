@@ -17,7 +17,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "Expected hyperidle start|open|stop /absolute/profile";
+const USAGE: &str = "Expected hyperidle start|open|stop /absolute/profile or hyperidle join /absolute/profile address [company]";
 const MAX_PROFILE_FILE_BYTES: u64 = 64 * 1024;
 
 fn euid() -> u32 {
@@ -31,6 +31,10 @@ fn is_uuid(id: &str) -> bool {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_hexdigit(),
         })
+}
+
+fn valid_field(s: &str) -> bool {
+    !s.is_empty() && s == s.trim() && !s.chars().any(char::is_control)
 }
 
 fn normalize_profile(raw: &Path) -> Result<PathBuf> {
@@ -101,7 +105,7 @@ impl From<DiscoveryError> for Box<dyn std::error::Error> {
     }
 }
 
-fn verify_host(path: &Path) -> std::result::Result<(String, u16), DiscoveryError> {
+fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), DiscoveryError> {
     let mut stream = connect_host_socket(path, Duration::from_secs(2)).map_err(|e| {
         if e.kind() == ErrorKind::InvalidData {
             DiscoveryError::Mismatch(e.to_string())
@@ -147,16 +151,47 @@ fn verify_host(path: &Path) -> std::result::Result<(String, u16), DiscoveryError
             "Profile discovery mismatch".into(),
         ));
     }
+    let has_joined = match fs::symlink_metadata(path.join("joined.json")) {
+        Ok(_) => true,
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => return Err(DiscoveryError::Mismatch(e.to_string())),
+    };
+    if has_joined || data.get("address").is_some() {
+        let Some(address) = data["address"].as_str().filter(|s| valid_field(s)) else {
+            return Err(DiscoveryError::Mismatch("Account mismatch".into()));
+        };
+        let marker = read_regular_file(&path.join("joined.json"))
+            .map_err(|_| DiscoveryError::Mismatch("Missing account".into()))?;
+        let binding: Value = serde_json::from_slice(&marker)
+            .map_err(|_| DiscoveryError::Mismatch("Invalid account".into()))?;
+        let has_key = match fs::symlink_metadata(path.join("key")) {
+            Ok(_) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(DiscoveryError::Mismatch(e.to_string())),
+        };
+        if has_key
+            || binding.as_object().is_none_or(|o| o.len() != 4)
+            || binding["address"].as_str() != Some(address)
+            || binding["id"].as_str() != Some(workspace)
+            || !binding["team"].as_str().is_some_and(valid_field)
+            || !binding["person"].as_str().is_some_and(valid_field)
+            || data.get("port").is_some()
+        {
+            return Err(DiscoveryError::Mismatch("Account mismatch".into()));
+        }
+        return Ok((id.to_owned(), None));
+    }
     let port = data["port"]
         .as_u64()
         .and_then(|p| u16::try_from(p).ok())
         .filter(|&p| p != 0)
         .ok_or_else(|| DiscoveryError::Mismatch("Invalid port".into()))?;
-    Ok((id.to_owned(), port))
+    Ok((id.to_owned(), Some(port)))
 }
 
 fn probe(path: &Path) -> Result<String> {
     let (id, port) = verify_host(path)?;
+    let Some(port) = port else { return Ok(id) };
     let raw_key = read_regular_file(&path.join("key"))?;
     let key = std::str::from_utf8(&raw_key)?.trim();
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
@@ -289,13 +324,14 @@ fn stop(path: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [op, dir] = args.as_slice() else {
+    let [op, dir, extra @ ..] = args.as_slice() else {
         return Err(USAGE.into());
     };
-    let Some(op) = op
-        .to_str()
-        .filter(|op| matches!(*op, "start" | "open" | "stop"))
-    else {
+    let Some(op) = op.to_str().filter(|op| match *op {
+        "join" => matches!(extra.len(), 1 | 2),
+        "start" | "open" | "stop" => extra.is_empty(),
+        _ => false,
+    }) else {
         return Err(USAGE.into());
     };
     let path = normalize_profile(Path::new(dir))?;
@@ -308,6 +344,7 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let mut created = Vec::new();
     if op == "stop" {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -318,6 +355,16 @@ fn main() -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     } else {
+        if op == "join" {
+            let mut cur = path.as_path();
+            while fs::symlink_metadata(cur).is_err() {
+                created.push(cur.to_path_buf());
+                let Some(parent) = cur.parent() else {
+                    break;
+                };
+                cur = parent;
+            }
+        }
         match fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -340,6 +387,36 @@ fn main() -> Result<()> {
     control.lock()?;
     if op == "stop" {
         return stop(&path);
+    }
+    if op == "join" {
+        let joined_ok = match fs::symlink_metadata(path.join("joined.json")) {
+            Ok(meta) => {
+                if !meta.is_file() || meta.uid() != euid() {
+                    return Err("Invalid account".into());
+                }
+                true
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        if !joined_ok && fs::read_dir(&path)?.next().is_some() {
+            return Err("Choose a new profile to join a workspace".into());
+        }
+        let status = Command::new(binary("hyperidle-host")?)
+            .arg(&path)
+            .arg("--join")
+            .args(extra)
+            .status();
+        let ok = matches!(&status, Ok(s) if s.success());
+        if !ok {
+            for dir in &created {
+                if fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+            status?;
+            return Err("Could not join workspace".into());
+        }
     }
     ensure(&path)?;
     drop(control);

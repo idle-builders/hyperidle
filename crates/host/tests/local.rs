@@ -87,7 +87,12 @@ fn start_cmd(mut cmd: Command, root: &Path) -> (Host, Value) {
             let boot = v["bootId"].as_str().unwrap();
             assert!(is_uuid(boot), "bootId must match local.rs uuid");
             assert_eq!(v["protocol"], 1);
-            assert!(v["port"].as_u64().is_some_and(|p| p > 0 && p <= 65535));
+            if root.join("joined.json").exists() {
+                assert!(v.get("port").is_none());
+                assert!(v["address"].is_string());
+            } else {
+                assert!(v["port"].as_u64().is_some_and(|p| p > 0 && p <= 65535));
+            }
             assert!(v.get("key").is_none());
             return (h, v);
         }
@@ -652,4 +657,293 @@ fn rollback_and_supervision_failure_paths() {
             assert!(!p.join(name).exists(), "{name}");
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires disposable local Keychain entries, PostgreSQL and service binaries"]
+fn joined_hosts() {
+    use hyperidle_profile::{Identity, save};
+    if std::env::var_os("HYPERIDLE_TEST_KEYCHAIN").is_none() {
+        return;
+    }
+    struct Cleanup(Vec<String>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for id in &self.0 {
+                let _ = security_framework::passwords::delete_generic_password(
+                    "com.hyperidle.workspace",
+                    id,
+                );
+            }
+        }
+    }
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let mut cleanup = Cleanup(Vec::new());
+    let p = temp.path().join("server");
+    let (_host, v) = start_cmd(
+        {
+            let mut c = command(&p);
+            c.env("HYPERIDLE_VERSION", "1.0");
+            c
+        },
+        &p,
+    );
+    api(&p, &v, "start", json!({"name":"Ada","company":"Studio"}));
+    let user = api(&p, &v, "actions/open_user", json!({}))["data"]["user"].clone();
+    let identity = Identity {
+        address: format!("http://127.0.0.1:{}", v["port"]),
+        person: user["id"].as_str().unwrap().into(),
+        team: user["teams"][0]["id"].as_str().unwrap().into(),
+    };
+    let key = fs::read_to_string(p.join("key")).unwrap();
+    let a = temp.path().join("a");
+    let b = temp.path().join("b");
+    for path in [&a, &b] {
+        save(path, &identity, &key).unwrap();
+        cleanup
+            .0
+            .push(fs::read_to_string(path.join("workspace-id")).unwrap());
+    }
+    // Use the same executable for sign-in and reload so macOS grants the same Keychain ACL.
+    let launch = |path: &Path| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "joined_host_child", "--ignored", "--nocapture"])
+            .env("HI_TEST_CHILD", path);
+        start_cmd(c, path)
+    };
+    let (first, one) = launch(&a);
+    let (second, two) = launch(&b);
+    assert_ne!(one["workspaceId"], two["workspaceId"]);
+    for (path, host, data) in [(&a, &first, &one), (&b, &second, &two)] {
+        assert_eq!(data["address"], identity.address);
+        assert!(!data.to_string().contains(&key));
+        assert!(!path.join("key").exists());
+        assert!(pgrep_child(host.0.id(), "hyperidle-server").is_none());
+        assert!(pgrep_child(host.0.id(), "hyperidle-runner").is_some());
+        assert!(save(path, &identity, &key).is_err());
+    }
+    let bot = api(
+        &p,
+        &v,
+        "actions/edit_user",
+        json!({"name":"Writer","kind":"ai","teams":["Studio"]}),
+    )["data"]["user"]["id"]
+        .clone();
+    assert!(bot.is_string());
+    let check = |path: &Path, discovery: &Value, op: &str, held: bool| {
+        use std::io::{Read, Write};
+        let mut socket = UnixStream::connect(path.join("host.sock")).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let msg = format!(
+            "call{}{}\n",
+            discovery["bootId"].as_str().unwrap(),
+            json!({"type":op,"agentId":bot,"reqId":"move"})
+        );
+        socket.write_all(msg.as_bytes()).unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).unwrap(),
+            json!({"type":"state","reqId":"move","held":held,"movedAway":!held})
+        );
+    };
+    check(&a, &one, "take", true);
+    check(&b, &two, "take", true);
+    check(&a, &one, "state", false);
+    drop(first);
+    save(&a, &identity, &key).unwrap();
+    let (again, new) = launch(&a);
+    assert_ne!(one["bootId"], new["bootId"]);
+    assert_eq!(one["workspaceId"], new["workspaceId"]);
+    check(&a, &new, "state", false);
+    check(&b, &two, "state", true);
+    drop(again);
+    drop(second);
+    assert_eq!(
+        api(&p, &v, "actions/open_user", json!({}))["data"]["user"]["id"],
+        identity.person
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "child process for joined_hosts"]
+fn joined_host_child() {
+    if let Some(path) = std::env::var_os("HI_TEST_CHILD") {
+        hyperidle_host::run(std::iter::once(path)).unwrap();
+    }
+}
+
+#[test]
+fn joined_profile_preflight_isolation_and_version_env() {
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+
+    // Loopback listener that flags if any preflight failure mistakenly reached the network.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let contacted = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let c_flag = contacted.clone();
+    let s_flag = stop_flag.clone();
+    let probe_thread = std::thread::spawn(move || {
+        while !s_flag.load(Ordering::Relaxed) {
+            if listener.accept().is_ok() {
+                c_flag.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let join_cmd = |path: &Path, server: &str| {
+        Command::new(env!("CARGO_BIN_EXE_hyperidle-host"))
+            .arg(path)
+            .arg("--join")
+            .arg(server)
+            .output()
+            .unwrap()
+    };
+
+    // 1. Unknown flag without extra args reports unexpected arguments, not missing address.
+    let out = Command::new(env!("CARGO_BIN_EXE_hyperidle-host"))
+        .arg(temp.path().join("unknown-flag"))
+        .arg("--bogus")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Unexpected arguments"),
+        "got: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Symlink to an empty dir must be rejected BEFORE contacting server/browser.
+    let real_empty = temp.path().join("real-empty");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&real_empty)
+        .unwrap();
+    let link_empty = temp.path().join("link-empty");
+    symlink(&real_empty, &link_empty).unwrap();
+    assert!(!join_cmd(&link_empty, &addr).status.success());
+
+    // 3. Regular file at profile path must be rejected BEFORE contacting server.
+    let file_profile = temp.path().join("file-profile");
+    fs::write(&file_profile, "x").unwrap();
+    assert!(!join_cmd(&file_profile, &addr).status.success());
+
+    // 4. World-readable host.lock on existing joined profile rejected BEFORE contacting server.
+    let bad_lock = temp.path().join("joined-bad-lock");
+    fs::DirBuilder::new().mode(0o700).create(&bad_lock).unwrap();
+    write_private(&bad_lock.join("workspace-id"), id);
+    write_private(
+        &bad_lock.join("joined.json"),
+        &json!({"id": id, "address": addr, "team": "global", "person": "ada"}).to_string(),
+    );
+    fs::write(bad_lock.join("host.lock"), "").unwrap();
+    fs::set_permissions(
+        bad_lock.join("host.lock"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    assert!(!join_cmd(&bad_lock, &addr).status.success());
+
+    // 5. Corrupted joined profile containing local `key` marker rejected BEFORE contacting server.
+    let mixed = temp.path().join("joined-mixed");
+    fs::DirBuilder::new().mode(0o700).create(&mixed).unwrap();
+    write_private(&mixed.join("workspace-id"), id);
+    write_private(
+        &mixed.join("joined.json"),
+        &json!({"id": id, "address": addr, "team": "global", "person": "ada"}).to_string(),
+    );
+    write_private(&mixed.join("key"), "local-secret");
+    assert!(!join_cmd(&mixed, &addr).status.success());
+
+    // 6. Joined profile with mismatched workspace-id rejected BEFORE contacting server.
+    let mismatched = temp.path().join("joined-mismatch");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&mismatched)
+        .unwrap();
+    write_private(
+        &mismatched.join("workspace-id"),
+        "00000000-0000-0000-0000-000000000000",
+    );
+    write_private(
+        &mismatched.join("joined.json"),
+        &json!({"id": id, "address": addr, "team": "global", "person": "ada"}).to_string(),
+    );
+    assert!(!join_cmd(&mismatched, &addr).status.success());
+
+    // 7. Rejoin against a different workspace address rejected BEFORE contacting server.
+    let other_ws = temp.path().join("joined-other-ws");
+    fs::DirBuilder::new().mode(0o700).create(&other_ws).unwrap();
+    write_private(&other_ws.join("workspace-id"), id);
+    write_private(
+        &other_ws.join("joined.json"),
+        &json!({"id": id, "address": "https://other.example", "team": "global", "person": "ada"})
+            .to_string(),
+    );
+    assert!(!join_cmd(&other_ws, &addr).status.success());
+
+    // 8. Running joined profile (locked host.lock) rejected BEFORE contacting server.
+    let running = temp.path().join("joined-running");
+    fs::DirBuilder::new().mode(0o700).create(&running).unwrap();
+    write_private(&running.join("workspace-id"), id);
+    write_private(
+        &running.join("joined.json"),
+        &json!({"id": id, "address": addr, "team": "global", "person": "ada"}).to_string(),
+    );
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(running.join("host.lock"))
+        .unwrap();
+    fs::set_permissions(running.join("host.lock"), fs::Permissions::from_mode(0o600)).unwrap();
+    lock.try_lock().unwrap();
+    assert!(!join_cmd(&running, &addr).status.success());
+    drop(lock);
+
+    stop_flag.store(true, Ordering::Relaxed);
+    probe_thread.join().unwrap();
+    assert!(
+        !contacted.load(Ordering::SeqCst),
+        "preflight validation failure must not contact remote server"
+    );
+
+    // 9. Damaged joined profile (has runner/ subdir + workspace-id, missing joined.json)
+    // must NOT silently turn into a private local profile or mint a local key.
+    let damaged = temp.path().join("damaged-joined");
+    fs::DirBuilder::new().mode(0o700).create(&damaged).unwrap();
+    write_private(&damaged.join("workspace-id"), id);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(damaged.join("runner"))
+        .unwrap();
+    let out = command(&damaged).output().unwrap();
+    assert!(
+        !out.status.success(),
+        "damaged joined profile without joined.json must fail"
+    );
+    assert!(
+        !damaged.join("key").exists(),
+        "must not mint local key in damaged joined profile"
+    );
+    assert!(
+        !damaged.join("installed-plugins").exists(),
+        "must not create installed-plugins in damaged joined profile"
+    );
 }

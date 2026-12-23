@@ -969,11 +969,15 @@ name = "hyperidle-host"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
+ "hyperidle-connect",
+ "hyperidle-profile",
  "hyperidle-storage",
  "libc",
+ "security-framework",
  "serde_json",
  "socket2",
  "tempfile",
+ "tokio",
  "ureq",
  "uuid",
 ]

@@ -76,6 +76,16 @@ fn non_empty<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
     data[key].as_str().filter(|v| !v.trim().is_empty())
 }
 
+fn valid_field<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
+    data[key]
+        .as_str()
+        .filter(|v| !v.is_empty() && *v == v.trim() && !v.chars().any(char::is_control))
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
 fn required<'a>(data: &'a Value, key: &str) -> Result<&'a str, Error> {
     non_empty(data, key).ok_or(Error::Unavailable)
 }
@@ -188,20 +198,7 @@ impl Login {
         version: &str,
         browser: impl FnOnce(Url) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        let base = address(server)?;
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(12))
-            .no_proxy()
-            .build()
-            .map_err(|_| Error::Unavailable)?;
-        let status = read(http.get(format!("{base}/api/health"))).await?;
-        if status["status"] != "ok" {
-            return Err(Error::Unavailable);
-        }
-        if !hyperidle_domain::version_fits(version.trim(), required(&status, "version")?.trim()) {
-            return Err(Error::Version);
-        }
+        let (http, base) = connect(server, version).await?;
         let provider = read(http.get(format!("{base}/api/join"))).await?;
         let (client, auth, token_url) = provider_config(&base, &provider)?;
         let verifier = random::<32>()?;
@@ -240,39 +237,88 @@ impl Login {
         )
         .await?;
         let key = required(&joined, "key")?;
-        let auth = read(
-            self.http
-                .get(format!("{base}/api/health/auth"))
-                .header("X-API-Key", key),
-        )
-        .await?;
-        if auth["status"] != "ok" {
-            return Err(Error::Identity);
+        if !valid_key(key) {
+            return Err(Error::Unavailable);
         }
-        let person = non_empty(&auth, "userId").ok_or(Error::Identity)?;
-        let current = read(
-            self.http
-                .post(format!("{base}/api/actions/open_user"))
-                .header("X-API-Key", key)
-                .json(&json!({})),
-        )
-        .await?;
-        let user = &current["data"]["user"];
-        if current["ok"] != true || user["id"] != person || user["kind"] != "human" {
-            return Err(Error::Identity);
-        }
-        let team = user["teams"]
-            .as_array()
-            .and_then(|teams| teams.iter().find(|t| t["isGlobal"] == true))
-            .and_then(|t| non_empty(t, "id"))
-            .ok_or(Error::Identity)?;
-        Ok(Account {
-            address: base.clone(),
-            team: team.into(),
-            person: person.into(),
-            key: key.into(),
-        })
+        account(&self.http, base, key).await
     }
+}
+async fn connect(server: &str, version: &str) -> Result<(Client, String), Error> {
+    let base = address(server)?;
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .no_proxy()
+        .build()
+        .map_err(|_| Error::Unavailable)?;
+    let status = read(http.get(format!("{base}/api/health"))).await?;
+    if status["status"] != "ok" {
+        return Err(Error::Unavailable);
+    }
+    if !hyperidle_domain::version_fits(version.trim(), required(&status, "version")?.trim()) {
+        return Err(Error::Version);
+    }
+    Ok((http, base))
+}
+pub async fn verify(
+    server: &str,
+    version: &str,
+    key: &str,
+    person: &str,
+    team: &str,
+) -> Result<(), Error> {
+    if address(server)? != server {
+        return Err(Error::Address);
+    }
+    if !valid_key(key) {
+        return Err(Error::Identity);
+    }
+    let (http, base) = connect(server, version).await?;
+    let found = account(&http, &base, key).await?;
+    if found.address != server || found.person != person || found.team != team {
+        return Err(Error::Identity);
+    }
+    Ok(())
+}
+async fn account(http: &Client, base: &str, key: &str) -> Result<Account, Error> {
+    if !valid_key(key) {
+        return Err(Error::Identity);
+    }
+    let auth = read(
+        http.get(format!("{base}/api/health/auth"))
+            .header("X-API-Key", key),
+    )
+    .await?;
+    if auth["status"] != "ok" {
+        return Err(Error::Identity);
+    }
+    let person = valid_field(&auth, "userId").ok_or(Error::Identity)?;
+    let current = read(
+        http.post(format!("{base}/api/actions/open_user"))
+            .header("X-API-Key", key)
+            .json(&json!({})),
+    )
+    .await?;
+    let user = &current["data"]["user"];
+    if current["ok"] != true || user["id"] != person || user["kind"] != "human" {
+        return Err(Error::Identity);
+    }
+    let mut globals = user["teams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["isGlobal"] == true);
+    let team = match (globals.next(), globals.next()) {
+        (Some(t), None) => valid_field(t, "id"),
+        _ => None,
+    }
+    .ok_or(Error::Identity)?;
+    Ok(Account {
+        address: base.to_owned(),
+        team: team.into(),
+        person: person.into(),
+        key: key.into(),
+    })
 }
 
 #[cfg(test)]
