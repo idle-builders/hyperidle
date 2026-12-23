@@ -2,6 +2,7 @@
 mod actions;
 pub mod clock;
 pub mod cron;
+mod directory;
 mod effects;
 mod live;
 mod report;
@@ -128,6 +129,10 @@ fn router_with_log(
         .route(
             "/actions/edit_session",
             axum::routing::post(actions::edit_session),
+        )
+        .route(
+            "/actions/search_users",
+            axum::routing::post(actions::search_users),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)

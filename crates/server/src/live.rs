@@ -15,6 +15,7 @@ struct Update(u64, String, Option<String>);
 
 #[derive(Clone)]
 pub struct Inbox {
+    connections: Arc<Mutex<Connections>>,
     pub(super) db: Arc<tokio::sync::RwLock<Client>>,
     updates: broadcast::Sender<Update>,
     seq: Arc<AtomicU64>,
@@ -37,6 +38,7 @@ impl Inbox {
             db,
             updates: broadcast::channel(128).0,
             seq: Arc::new(AtomicU64::new(0)),
+            connections: Default::default(),
             tickets: Arc::new(Mutex::new(tickets)),
         }
     }
@@ -150,10 +152,15 @@ pub(super) async fn upgrade(
             Json(json!({"error":"WebSocket upgrade required"})),
         )
     })?;
-    Ok(upgrade.on_upgrade(move |socket| serve(socket, ws.inbox, actor, hash)))
+    let runner = params
+        .iter()
+        .find(|(k, _)| k == "runner")
+        .is_some_and(|(_, v)| v == "1");
+    Ok(upgrade.on_upgrade(move |socket| serve(socket, ws.inbox, actor, hash, runner)))
 }
 
-async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String) {
+async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String, runner: bool) {
+    let _presence = inbox.connected(&actor, runner);
     let mut events: Option<broadcast::Receiver<Update>> = None;
     let mut subscribed = std::collections::HashMap::<String, u64>::new();
     let mut reply = json!({"type":"connected"});
@@ -226,6 +233,7 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String)
             }
         }
     }
+    drop(_presence);
     let _ = socket.send(Message::Close(None)).await;
 }
 
@@ -244,4 +252,60 @@ async fn check_access(
         )
         .await?
         .is_some())
+}
+type Connections = std::collections::HashMap<String, (usize, usize)>;
+
+struct Presence<'a> {
+    inbox: &'a Inbox,
+    actor: &'a str,
+    runner: bool,
+}
+
+impl Drop for Presence<'_> {
+    fn drop(&mut self) {
+        let mut clients = self.inbox.connections.lock().unwrap();
+        if let Some((all, runners)) = clients.get_mut(self.actor) {
+            *all -= 1;
+            *runners -= usize::from(self.runner);
+            if *all == 0 {
+                clients.remove(self.actor);
+            }
+        }
+        drop(clients);
+        self.inbox.changed("users".into());
+    }
+}
+
+impl Inbox {
+    fn connected<'a>(&'a self, actor: &'a str, runner: bool) -> Option<Presence<'a>> {
+        if actor.is_empty() {
+            return None;
+        }
+        let mut clients = self.connections.lock().unwrap();
+        let (all, runners) = clients.entry(actor.into()).or_default();
+        *all += 1;
+        *runners += usize::from(runner);
+        drop(clients);
+        self.changed("users".into());
+        Some(Presence {
+            inbox: self,
+            actor,
+            runner,
+        })
+    }
+
+    pub(super) fn add_presence(&self, rows: &mut [Value]) {
+        let clients = self.connections.lock().unwrap();
+        for row in rows {
+            let direct = row["id"]
+                .as_str()
+                .is_some_and(|id| clients.contains_key(id));
+            let owned_run = row["run"] == true
+                && row["ownerUserId"]
+                    .as_str()
+                    .and_then(|id| clients.get(id))
+                    .is_some_and(|(_, n)| *n > 0);
+            row["runnerConnected"] = json!(direct || owned_run);
+        }
+    }
 }

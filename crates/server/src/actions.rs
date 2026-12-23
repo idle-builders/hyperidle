@@ -415,3 +415,114 @@ pub(super) async fn edit_session(
     }
     Ok(Json(json!({"ok":true,"data":session})))
 }
+
+fn directory_input(input: Value) -> Result<Value, Failure> {
+    let Some(map) = input.as_object() else {
+        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    };
+    let mut issues = vec![];
+    if let Some(ids) = map.get("ids") {
+        if let Some(items) = ids.as_array() {
+            for (i, item) in items.iter().enumerate() {
+                if !item.is_string() {
+                    issues.push(invalid_type("string", json!(["ids", i]), item));
+                }
+            }
+        } else {
+            issues.push(invalid_type("array", json!(["ids"]), ids));
+        }
+    }
+    for (field, options) in [
+        ("kind", &["human", "ai"][..]),
+        ("status", &["active", "idle", "inactive", "retired"][..]),
+    ] {
+        if let Some(v) = map.get(field)
+            && !v.as_str().is_some_and(|s| options.contains(&s))
+        {
+            let choices = options
+                .iter()
+                .map(|s| format!("{s:?}"))
+                .collect::<Vec<_>>()
+                .join("|");
+            issues.push(json!({"code":"invalid_value","values":options,"path":[field],"message":format!("Invalid option: expected one of {choices}")}));
+        }
+    }
+    for name in ["teamId", "ownerUserId", "name", "discipline"] {
+        if let Some(v) = map.get(name) {
+            if !v.is_string() {
+                issues.push(invalid_type("string", json!([name]), v));
+            } else if matches!(name, "name" | "discipline") && v == "" {
+                issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":[name],"message":"Too small: expected string to have >=1 characters"}));
+            }
+        }
+    }
+    if let Some(v) = map.get("runs")
+        && !v.is_boolean()
+    {
+        issues.push(invalid_type("boolean", json!(["runs"]), v));
+    }
+    if let Some(v) = map.get("limit") {
+        match v.as_f64() {
+            None => issues.push(invalid_type("number", json!(["limit"]), v)),
+            Some(n) if n.fract() != 0. => {
+                let mut issue = invalid_type("int", json!(["limit"]), v);
+                issue["format"] = json!("safeint");
+                issues.push(issue);
+            }
+            Some(n) if n < 1. => issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
+            Some(n) if n > 500. => issues.push(json!({"origin":"number","code":"too_big","maximum":500,"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=500"})),
+            _ => {}
+        }
+    }
+    check_keys(
+        map,
+        &[
+            "ids",
+            "kind",
+            "teamId",
+            "name",
+            "ownerUserId",
+            "status",
+            "discipline",
+            "limit",
+            "runs",
+        ],
+        &mut issues,
+    );
+    if issues.is_empty() {
+        Ok(input)
+    } else {
+        Err(validation(issues))
+    }
+}
+
+pub(super) async fn search_users(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, directory_input)?;
+    let mut rows = crate::directory::rows(&*ws.inbox.db.read().await, &input)
+        .await
+        .map_err(|_| unavailable())?;
+    let collator = icu_collator::Collator::try_new(Default::default(), Default::default())
+        .map_err(|_| unavailable())?;
+    rows.sort_by(|a, b| {
+        collator.compare(
+            a["name"].as_str().unwrap_or_default(),
+            b["name"].as_str().unwrap_or_default(),
+        )
+    });
+    let limit = input["limit"]
+        .as_f64()
+        .map(|n| n as usize)
+        .unwrap_or(if input["runs"] == true {
+            rows.len()
+        } else {
+            500
+        });
+    rows.truncate(limit);
+    ws.inbox.add_presence(&mut rows);
+    Ok(Json(json!({"ok":true,"data":rows})))
+}
