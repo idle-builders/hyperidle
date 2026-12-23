@@ -3,6 +3,9 @@ mod actions;
 pub mod clock;
 pub mod cron;
 mod directory;
+mod document_input;
+mod document_rows;
+mod documents;
 mod effects;
 mod inbox_rows;
 mod live;
@@ -155,6 +158,14 @@ fn router_with_log(
         .route(
             "/actions/edit_user",
             axum::routing::post(actions::edit_user),
+        )
+        .route(
+            "/actions/search_documents",
+            axum::routing::post(actions::search_documents),
+        )
+        .route(
+            "/actions/open_document",
+            axum::routing::post(actions::open_document),
         )
         .route(
             "/actions/open_task",

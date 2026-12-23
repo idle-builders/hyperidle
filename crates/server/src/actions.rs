@@ -717,12 +717,6 @@ pub(super) async fn edit_user(
     let input = action_input(headers, body, &actor, |v| {
         crate::user_input::parse(v).map_err(validation)
     })?;
-    let refused = |problems: Vec<Value>| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"ok":false,"problems":problems})),
-        )
-    };
     let problems = crate::user_rules::problems(&input);
     if !problems.is_empty() {
         return Err(refused(problems));
@@ -771,4 +765,72 @@ pub(super) async fn open_task(
         ));
     };
     Ok(Json(json!({"ok":true,"data":data})))
+}
+
+pub(super) async fn search_documents(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        crate::document_input::parse(v).map_err(validation)
+    })?;
+    let problems = crate::document_input::problems(&input);
+    if !problems.is_empty() {
+        return Err(refused(problems));
+    }
+    let data = if let Some(session) = input.get("forSession") {
+        let mut db = ws.inbox.db.write().await;
+        let tx = db
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+            .start()
+            .await
+            .map_err(|_| unavailable())?;
+        let result = crate::documents::session(&tx, &actor, session).await;
+        match result {
+            Ok(data) => {
+                tx.commit().await.map_err(|_| unavailable())?;
+                data
+            }
+            Err(_) => {
+                let _ = tx.rollback().await;
+                return Err(unavailable());
+            }
+        }
+    } else {
+        crate::document_rows::rows(&*ws.inbox.db.read().await, &actor, &input)
+            .await
+            .map_err(|_| unavailable())?
+    };
+    Ok(Json(json!({"ok":true,"data":data})))
+}
+
+pub(super) async fn open_document(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        crate::document_input::open(v).map_err(validation)
+    })?;
+    let id = input["id"].as_str().unwrap();
+    let data = crate::documents::open(&*ws.inbox.db.read().await, &actor, id)
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(|| {
+            refused(vec![
+                json!({"code":"not_found","message":format!("Document {id} not found")}),
+            ])
+        })?;
+    Ok(Json(json!({"ok":true,"data":data})))
+}
+
+fn refused(problems: Vec<Value>) -> Failure {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"ok":false,"problems":problems})),
+    )
 }
