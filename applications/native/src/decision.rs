@@ -351,7 +351,7 @@ fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 fn post(client: &Client, session: &Session, path: &str, body: &str) -> Result<Value, Outcome> {
     let link = &session.link;
-    let request = Request::post(format!("http://127.0.0.1:{}/api/{path}", link.port))
+    let request = Request::post(format!("{}/api/{path}", link.endpoint))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))

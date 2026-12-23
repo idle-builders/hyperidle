@@ -222,7 +222,7 @@ mod tests {
             }
         });
         let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.port = port;
+        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));

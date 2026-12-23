@@ -141,7 +141,7 @@ mod tests {
             link: Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: 1,
+                endpoint: crate::local::Endpoint::Local(1),
                 key: "k".into(),
             },
         };
@@ -153,7 +153,8 @@ mod tests {
             ("document", "d", "u", Some(&["d1", "d2"][..]), "x", false),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            sess.link.port = listener.local_addr().unwrap().port();
+            sess.link.endpoint =
+                crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
             let (open_b, edit_b) = (view(user, rows), view(edit_user, "[]"));
             let exp: Option<Vec<Value>> =
                 exp_read.map(|ids| ids.iter().map(|s| (*s).into()).collect());

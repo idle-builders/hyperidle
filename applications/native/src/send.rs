@@ -30,7 +30,7 @@ pub fn deliver(
         fields.push(("text".into(), text.into()));
         "actions/send_message"
     };
-    let request = Request::post(format!("http://127.0.0.1:{}/api/{path}", link.port))
+    let request = Request::post(format!("{}/api/{path}", link.endpoint))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
@@ -207,7 +207,7 @@ mod tests {
         let link = Connection {
             workspace: "workspace".into(),
             boot: "boot".into(),
-            port: listener.local_addr().unwrap().port(),
+            endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
             key: "test-key".into(),
         };
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));

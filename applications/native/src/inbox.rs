@@ -692,7 +692,7 @@ pub(crate) mod tests {
             link: Connection {
                 workspace: workspace.into(),
                 boot: "b".into(),
-                port,
+                endpoint: crate::local::Endpoint::Local(port),
                 key: "secret".into(),
             },
             user: user.into(),

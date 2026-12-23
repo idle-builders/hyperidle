@@ -252,14 +252,11 @@ fn call_action(
     body: Value,
     thread_denial: bool,
 ) -> Result<Value, Failure> {
-    let request = HttpRequest::post(format!(
-        "http://127.0.0.1:{}/api/actions/{action}",
-        link.port
-    ))
-    .header("X-API-Key", &link.key)
-    .header("Content-Type", "application/json")
-    .timeout(Duration::from_secs(5))
-    .body(body.to_string().into_bytes());
+    let request = HttpRequest::post(format!("{}/api/actions/{action}", link.endpoint))
+        .header("X-API-Key", &link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(body.to_string().into_bytes());
     let response = client.send(&request).map_err(|_| Failure::Other)?;
     let status = response.status();
     if !matches!(status, 200 | 422) {
@@ -1592,7 +1589,7 @@ mod behavior {
                 link: Connection {
                     workspace: "w".into(),
                     boot: "b".into(),
-                    port: listener.local_addr().unwrap().port(),
+                    endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                     key: "test-key".into(),
                 },
                 user: "u".into(),
@@ -1667,7 +1664,7 @@ mod behavior {
                 link: Connection {
                     workspace: "w".into(),
                     boot: "b".into(),
-                    port: listener.local_addr().unwrap().port(),
+                    endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                     key: "test-key".into(),
                 },
                 user: "u".into(),
@@ -1736,7 +1733,7 @@ mod behavior {
             let link = Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: listener.local_addr().unwrap().port(),
+                endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                 key: "test-key".into(),
             };
             let server = thread::spawn(move || {
@@ -1777,7 +1774,7 @@ mod behavior {
             let link = Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: listener.local_addr().unwrap().port(),
+                endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                 key: "test-key".into(),
             };
             let code_owned = code.to_owned();
@@ -1816,7 +1813,7 @@ mod behavior {
             let link = Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: listener.local_addr().unwrap().port(),
+                endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                 key: "test-key".into(),
             };
             let status_s = status.to_owned();
@@ -1845,7 +1842,7 @@ mod behavior {
             let link = Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: listener.local_addr().unwrap().port(),
+                endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                 key: "test-key".into(),
             };
             let server = thread::spawn(move || {
@@ -1897,7 +1894,7 @@ mod behavior {
             let link = Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: listener.local_addr().unwrap().port(),
+                endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                 key: "test-key".into(),
             };
             let server = thread::spawn(move || {
@@ -1929,7 +1926,7 @@ mod behavior {
             let link = Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: listener.local_addr().unwrap().port(),
+                endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                 key: "test-key".into(),
             };
             let server = thread::spawn(move || {
@@ -1962,7 +1959,7 @@ mod behavior {
             let link = Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: listener.local_addr().unwrap().port(),
+                endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
                 key: "test-key".into(),
             };
             let server = thread::spawn(move || {
@@ -2053,7 +2050,7 @@ mod behavior {
             link: Connection {
                 workspace: "w".into(),
                 boot: "b1".into(),
-                port: 1,
+                endpoint: crate::local::Endpoint::Local(1),
                 key: "k".into(),
             },
             user: "u".into(),
@@ -2204,7 +2201,7 @@ mod behavior {
                 link: Connection {
                     workspace: "w".into(),
                     boot: "old-boot".into(),
-                    port: 1,
+                    endpoint: crate::local::Endpoint::Local(1),
                     key: "k".into(),
                 },
                 user: "u".into(),
@@ -2260,7 +2257,7 @@ mod behavior {
             link: Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: 1,
+                endpoint: crate::local::Endpoint::Local(1),
                 key: "k".into(),
             },
             user: "u".into(),
@@ -2299,7 +2296,7 @@ mod behavior {
             link: Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port: 1,
+                endpoint: crate::local::Endpoint::Local(1),
                 key: "k".into(),
             },
             user: "u".into(),
@@ -2562,7 +2559,7 @@ mod behavior {
         let link = Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "k".into(),
         };
         let s1 = Session {

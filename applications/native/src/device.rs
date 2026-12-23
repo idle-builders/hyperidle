@@ -454,7 +454,7 @@ mod tests {
             link: Connection {
                 workspace: "ws-1".into(),
                 boot: BOOT.into(),
-                port: 1,
+                endpoint: crate::local::Endpoint::Local(1),
                 key: "top-secret-api-key".into(),
             },
             user: user.into(),

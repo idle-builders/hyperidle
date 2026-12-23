@@ -81,7 +81,7 @@ impl Hit {
 }
 
 pub fn load(client: &Client, link: &Connection, query: &str) -> Result<Vec<Hit>, Failure> {
-    let mut url = format!("http://127.0.0.1:{}/api/search?q=", link.port);
+    let mut url = format!("{}/api/search?q=", link.endpoint);
     for byte in query.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             url.push(char::from(byte));
@@ -418,7 +418,7 @@ mod tests {
                 link: Connection {
                     workspace: "w".into(),
                     boot: "b".into(),
-                    port: 1,
+                    endpoint: crate::local::Endpoint::Local(1),
                     key: "k".into(),
                 },
                 user: "u".into(),
@@ -486,7 +486,8 @@ mod tests {
 
         // Knowledge 422 denial focuses knowledge-back, hides empty notice; Escape -> Find denial focuses find-query.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        rt.state.status.as_mut().unwrap().link.port = listener.local_addr().unwrap().port();
+        rt.state.status.as_mut().unwrap().link.endpoint =
+            crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let _ = crate::inbox::tests::read_http(&mut s);

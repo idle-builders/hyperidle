@@ -87,14 +87,11 @@ enum EditReply {
 }
 
 fn post_edit(client: &Client, session: &Session, body: Value) -> EditReply {
-    let request = HttpRequest::post(format!(
-        "http://127.0.0.1:{}/api/actions/edit_user",
-        session.link.port
-    ))
-    .header("X-API-Key", &session.link.key)
-    .header("Content-Type", "application/json")
-    .timeout(Duration::from_secs(5))
-    .body(body.to_string().into_bytes());
+    let request = HttpRequest::post(format!("{}/api/actions/edit_user", session.link.endpoint))
+        .header("X-API-Key", &session.link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(body.to_string().into_bytes());
     let Ok(response) = client.send(&request) else {
         return EditReply::Unknown;
     };

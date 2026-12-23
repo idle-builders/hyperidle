@@ -380,14 +380,11 @@ fn search_ask(
 }
 
 fn post_adjust_thread(client: &Client, link: &Connection, body: Value) -> Result<String, Failure> {
-    let request = HttpRequest::post(format!(
-        "http://127.0.0.1:{}/api/actions/adjust_thread",
-        link.port
-    ))
-    .header("X-API-Key", &link.key)
-    .header("Content-Type", "application/json")
-    .timeout(Duration::from_secs(5))
-    .body(body.to_string().into_bytes());
+    let request = HttpRequest::post(format!("{}/api/actions/adjust_thread", link.endpoint))
+        .header("X-API-Key", &link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(body.to_string().into_bytes());
     let response = client.send(&request).map_err(|_| Failure::Unknown)?;
     let status = response.status();
     if matches!(status, 400 | 401 | 403) {
@@ -1158,7 +1155,7 @@ mod tests {
             link: Connection {
                 workspace: workspace.into(),
                 boot: boot.into(),
-                port: 1,
+                endpoint: crate::local::Endpoint::Local(1),
                 key: "k".into(),
             },
             user: user.into(),

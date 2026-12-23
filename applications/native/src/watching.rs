@@ -214,7 +214,7 @@ mod tests {
         let link = Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port,
+            endpoint: crate::local::Endpoint::Local(port),
             key: "secret".into(),
         };
         let session = Session {

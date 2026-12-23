@@ -267,7 +267,7 @@ mod tests {
         for (i, (st, body)) in cases.into_iter().enumerate() {
             let (port, h) = serve(st, body);
             let mut sess = state().0.status.unwrap();
-            sess.link.port = port;
+            sess.link.endpoint = crate::local::Endpoint::Local(port);
             let out = Save {
                 id: "t".into(),
                 kind: Kind::Note,
@@ -342,7 +342,7 @@ mod tests {
             "422 Unprocessable Entity",
             r#"{"ok":false,"problems":[{"code":"stale"}]}"#,
         );
-        sess.link.port = port;
+        sess.link.endpoint = crate::local::Endpoint::Local(port);
         job(&client, &sess, &|| true);
         h.join().unwrap();
         rt.update(|s, tx| assert!(s.poll_work(tx)));

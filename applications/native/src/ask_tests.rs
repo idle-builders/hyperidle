@@ -28,7 +28,7 @@ fn session(workspace: &str, user: &str, boot: &str) -> Session {
         link: Connection {
             workspace: workspace.into(),
             boot: boot.into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "k".into(),
         },
         user: user.into(),
@@ -578,7 +578,7 @@ fn ask_wire_contract_programs_shadowing_create_send_and_auth_safety() {
     let link = |port| Connection {
         workspace: "5da661a5-412b-4ce3-b486-d8ca0bfba719".into(),
         boot: "5da661a5-412b-4ce3-b486-d8ca0bfba719".into(),
-        port,
+        endpoint: crate::local::Endpoint::Local(port),
         key: "ask-key".into(),
     };
 

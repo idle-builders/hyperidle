@@ -114,13 +114,12 @@ impl Request for Save {
     fn run(self, client: &Client, session: &Session) -> navigation::Result<SaveOutcome> {
         use SaveOutcome::*;
         let go = || -> Option<SaveOutcome> {
-            let port = session.link.port;
-            let req =
-                HttpRequest::post(format!("http://127.0.0.1:{port}/api/actions/edit_document"))
-                    .header("X-API-Key", &session.link.key)
-                    .header("Content-Type", "application/json")
-                    .timeout(Duration::from_secs(5))
-                    .body(self.payload().to_string().into_bytes());
+            let base = &session.link.endpoint;
+            let req = HttpRequest::post(format!("{base}/api/actions/edit_document"))
+                .header("X-API-Key", &session.link.key)
+                .header("Content-Type", "application/json")
+                .timeout(Duration::from_secs(5))
+                .body(self.payload().to_string().into_bytes());
             let resp = client.send(&req).ok()?;
             let st = resp.status();
             match st {

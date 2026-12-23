@@ -8,7 +8,7 @@ fn create_sends_once_and_marks_lost_reply_unknown() {
     let link = Connection {
         workspace: "workspace".into(),
         boot: "boot".into(),
-        port: listener.local_addr().unwrap().port(),
+        endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
         key: "test-key".into(),
     };
     let server = thread::spawn(move || {
@@ -92,7 +92,7 @@ fn unauthorized_response_is_unavailable_not_field_rejection() {
     let link = Connection {
         workspace: "w".into(),
         boot: "b".into(),
-        port: listener.local_addr().unwrap().port(),
+        endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
         key: "k".into(),
     };
     let server = thread::spawn(move || {
@@ -207,7 +207,7 @@ fn document_search_is_authenticated_thread_scoped_and_bounded() {
         let link = Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port: listener.local_addr().unwrap().port(),
+            endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
             key: "test-key".into(),
         };
         let server = thread::spawn(move || {
@@ -253,7 +253,7 @@ fn document_search_is_authenticated_thread_scoped_and_bounded() {
     let unused_link = Connection {
         workspace: "w".into(),
         boot: "b".into(),
-        port: 1,
+        endpoint: crate::local::Endpoint::Local(1),
         key: "test-key".into(),
     };
     assert_eq!(
@@ -325,7 +325,7 @@ fn serve_action<R>(
     let link = Connection {
         workspace: "w".into(),
         boot: "b".into(),
-        port: listener.local_addr().unwrap().port(),
+        endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
         key: "test-key".into(),
     };
     let server = thread::spawn(move || {
@@ -376,7 +376,7 @@ fn history_search_enforces_task_and_thread_scopes_bounds_and_auth() {
     let unused = Connection {
         workspace: "w".into(),
         boot: "b".into(),
-        port: 1,
+        endpoint: crate::local::Endpoint::Local(1),
         key: "k".into(),
     };
     assert_eq!(
@@ -451,7 +451,7 @@ fn stop_and_start_mutations_use_authenticated_wire_contract_once() {
     let unused = Connection {
         workspace: "w".into(),
         boot: "b".into(),
-        port: 1,
+        endpoint: crate::local::Endpoint::Local(1),
         key: "k".into(),
     };
     assert_eq!(
@@ -528,4 +528,95 @@ fn stop_and_start_mutations_use_authenticated_wire_contract_once() {
             want
         );
     }
+}
+
+#[test]
+fn task_api_uses_tls_connector_and_refuses_redirects_under_path_prefix() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let (der, tls) = crate::transport::tls_server();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let tls_link = Connection {
+        workspace: "w".into(),
+        boot: "b".into(),
+        endpoint: crate::local::Endpoint::Joined {
+            base: format!("https://{addr}/studio"),
+            person: "ada".into(),
+        },
+        key: "person-key".into(),
+    };
+    let server = std::thread::spawn(move || {
+        let accept = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let tcp = loop {
+                match listener.accept() {
+                    Ok((tcp, _)) => break tcp,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "task_api did not dial TLS server (missing TlsConnector)"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            tcp.set_nonblocking(false).unwrap();
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp)
+        };
+        // Public teams() uses system TLS and rejects self-signed cert after dialing.
+        assert!(accept().read(&mut [0]).is_err());
+        // Trusted root succeeds over HTTPS with path prefix and X-API-Key.
+        let mut stream = accept();
+        let sent = crate::transport::read_post(&mut stream);
+        assert!(sent.starts_with("POST /studio/api/actions/open_user "));
+        assert!(sent.to_ascii_lowercase().contains("x-api-key: person-key"));
+        let body = r#"{"ok":true,"data":{"user":{"teams":[]}}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        stream.flush().unwrap();
+    });
+    assert_eq!(teams(&tls_link), Err(Failure::Unavailable));
+    let trusted = crate::transport::client_with_root(&der);
+    assert!(call_with(&trusted, &tls_link, "open_user", object([])).is_ok());
+    server.join().unwrap();
+
+    // Redirect under path prefix must not follow Location or leak X-API-Key.
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    let target_addr = target.local_addr().unwrap();
+    let redirector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let redir_link = Connection {
+        workspace: "w".into(),
+        boot: "b".into(),
+        endpoint: crate::local::Endpoint::Joined {
+            base: format!("http://{}/studio", redirector.local_addr().unwrap()),
+            person: "ada".into(),
+        },
+        key: "person-key".into(),
+    };
+    let handle = std::thread::spawn(move || {
+        let (mut s, _) = redirector.accept().unwrap();
+        let req = crate::transport::read_post(&mut s);
+        assert!(req.starts_with("POST /studio/api/actions/open_user "));
+        write!(
+            s,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+    assert_eq!(teams(&redir_link), Err(Failure::Unavailable));
+    handle.join().unwrap();
+    assert!(matches!(
+        target.accept(),
+        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
 }

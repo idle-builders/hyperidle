@@ -353,7 +353,7 @@ mod tests {
         });
         let (mut state, _) = super::super::tests::state();
         let session = state.status.as_mut().unwrap();
-        session.link.port = port;
+        session.link.endpoint = crate::local::Endpoint::Local(port);
         let run = |v: Option<&str>, edit| {
             Operation {
                 id: "t".into(),
@@ -481,7 +481,7 @@ mod tests {
             }
         });
         let (mut state, jobs) = super::super::tests::state();
-        state.status.as_mut().unwrap().link.port = port;
+        state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let session = state.status.clone().unwrap();
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.update(|s, tx| s.open_work(tx));

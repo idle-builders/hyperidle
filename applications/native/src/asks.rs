@@ -1,5 +1,5 @@
 use crate::local::{Connection, json};
-use rune_http::{Client, ClientConfig, ProxyConfig, Request};
+use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{collections::HashSet, time::Duration};
 
@@ -635,8 +635,16 @@ fn detail(data: &Value, thread_id: &str, message_id: &str) -> Option<Detail> {
 }
 
 fn post(link: &Connection, path: &str, body: Value) -> Result<Value, Failure> {
-    let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-    let request = Request::post(format!("http://127.0.0.1:{}{}", link.port, path))
+    post_with(&crate::transport::client(), link, path, body)
+}
+
+fn post_with(
+    client: &Client,
+    link: &Connection,
+    path: &str,
+    body: Value,
+) -> Result<Value, Failure> {
+    let request = Request::post(format!("{}{}", link.endpoint, path))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))

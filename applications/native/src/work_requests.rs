@@ -260,7 +260,7 @@ mod tests {
             }
         });
         let mut session = super::super::tests::state().0.status.unwrap();
-        session.link.port = port;
+        session.link.endpoint = crate::local::Endpoint::Local(port);
         let cur = asks::Cursor {
             created_at: "2026-01-01".into(),
             message_id: "older-message".into(),
@@ -300,7 +300,7 @@ mod tests {
             );
         });
         let (mut state, jobs) = super::super::tests::state();
-        state.status.as_mut().unwrap().link.port = port;
+        state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         seed_task(&mut rt, &jobs, "t1");
         rt.frame(1. / 60.);
@@ -379,7 +379,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         rt.update(|s, tx| {
-            s.status.as_mut().unwrap().link.port = port;
+            s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
             s.open_inbox(tx);
         });
         let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
@@ -476,7 +476,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         rt.update(|s, tx| {
-            s.status.as_mut().unwrap().link.port = port;
+            s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
             s.open_work(tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
@@ -565,7 +565,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         rt.update(|s, tx| {
-            s.status.as_mut().unwrap().link.port = port;
+            s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
             s.show_find(tx);
         });
         while jobs.try_recv().is_ok() {}
@@ -687,8 +687,11 @@ mod tests {
             s.open_card(("th".into(), "q1".into()), tx);
             let _ = jobs.try_recv();
             let sess = s.status.as_mut().unwrap();
-            (sess.link.boot, sess.link.port, sess.link.key) =
-                ("boot-2".into(), port, "fresh-key".into());
+            (sess.link.boot, sess.link.endpoint, sess.link.key) = (
+                "boot-2".into(),
+                crate::local::Endpoint::Local(port),
+                "fresh-key".into(),
+            );
         });
         rt.frame(1.);
         let (x, y) = rt.find("you-return-work").unwrap();

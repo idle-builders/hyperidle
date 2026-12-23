@@ -503,7 +503,7 @@ mod tests {
             link: Connection {
                 workspace: "w".into(),
                 boot: "b".into(),
-                port,
+                endpoint: crate::local::Endpoint::Local(port),
                 key: "k".into(),
             },
         };

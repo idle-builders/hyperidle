@@ -12,7 +12,10 @@ pub fn request(
     link: &Connection,
     start: Option<(&str, &str)>,
 ) -> Result<String, &'static str> {
-    let base = format!("http://127.0.0.1:{}", link.port);
+    let base = &link.endpoint;
+    if start.is_some() && matches!(base, crate::local::Endpoint::Joined { .. }) {
+        return Err(INVALID);
+    }
     let request = match start {
         Some((name, company)) => Request::post(format!("{base}/api/start"))
             .header("Content-Type", "application/json")
@@ -51,6 +54,12 @@ pub fn request(
     } else {
         "userId"
     };
+    if let crate::local::Endpoint::Joined { person, .. } = base
+        && (person.is_empty()
+            || data.get("userId").and_then(Value::as_str) != Some(person.as_str()))
+    {
+        return Err("Workspace identity changed. Sign in again.");
+    }
     data.get(field)
         .and_then(Value::as_str)
         .filter(|id| start.is_none() || !id.is_empty())
@@ -110,9 +119,85 @@ mod tests {
         Connection {
             workspace: "5da661a5-412b-4ce3-b486-d8ca0bfba719".into(),
             boot: "5da661a5-412b-4ce3-b486-d8ca0bfba719".into(),
-            port,
+            endpoint: crate::local::Endpoint::Local(port),
             key: "k".into(),
         }
+    }
+
+    #[test]
+    fn joined_reads_and_writes_stay_under_the_workspace_and_check_the_person() {
+        let client = crate::transport::client();
+        for who in ["ada", "other", ""] {
+            let (port, server) = serve_once(
+                "200 OK",
+                "",
+                &format!(r#"{{"status":"ok","userId":"{who}"}}"#),
+            );
+            let mut c = link(port);
+            c.endpoint = crate::local::Endpoint::Joined {
+                base: format!("http://127.0.0.1:{port}/studio"),
+                person: "ada".into(),
+            };
+            assert_eq!(request(&client, &c, None).is_ok(), who == "ada");
+            let sent = server.join().unwrap();
+            assert!(sent.starts_with("GET /studio/api/health/auth "));
+            assert!(sent.to_ascii_lowercase().contains("x-api-key: k"));
+            assert!(request(&client, &c, Some(("name", "company"))).is_err());
+        }
+        let (port, server) = serve_once(
+            "200 OK",
+            "",
+            r#"{"ok":true,"data":{"thread":{"id":"new"}}}"#,
+        );
+        let mut c = link(port);
+        c.endpoint = crate::local::Endpoint::Joined {
+            base: format!("http://127.0.0.1:{port}/studio"),
+            person: "ada".into(),
+        };
+        assert!(crate::conversation::create(&client, &c, vec!["p".into()], "Plans").is_ok());
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .starts_with("POST /studio/api/actions/adjust_thread ")
+        );
+    }
+
+    #[test]
+    fn joined_rejects_empty_person_and_never_follows_redirects() {
+        let client = crate::transport::client();
+        let (port, server) = serve_once("200 OK", "", r#"{"status":"ok","userId":""}"#);
+        let mut c = link(port);
+        c.endpoint = crate::local::Endpoint::Joined {
+            base: format!("http://127.0.0.1:{port}/studio"),
+            person: String::new(),
+        };
+        assert_eq!(
+            request(&client, &c, None),
+            Err("Workspace identity changed. Sign in again.")
+        );
+        server.join().unwrap();
+
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let (port, server) = serve_once(
+            "307 Temporary Redirect",
+            &format!("Location: http://{target_addr}/steal\r\n"),
+            "",
+        );
+        let mut c = link(port);
+        c.endpoint = crate::local::Endpoint::Joined {
+            base: format!("http://127.0.0.1:{port}/studio"),
+            person: "ada".into(),
+        };
+        assert_eq!(request(&client, &c, None), Err(OFFLINE));
+        let sent = server.join().unwrap();
+        assert!(sent.starts_with("GET /studio/api/health/auth "));
+        assert!(matches!(
+            target.accept(),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+        ));
     }
 
     #[test]

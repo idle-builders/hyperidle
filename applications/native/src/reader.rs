@@ -572,7 +572,7 @@ pub(crate) fn post(
     path: &str,
     body: Value,
 ) -> Result<Value, Failure> {
-    let request = Request::post(format!("http://127.0.0.1:{}{}", link.port, path))
+    let request = Request::post(format!("{}{}", link.endpoint, path))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
@@ -1492,7 +1492,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
         link: Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "k".into(),
         },
         user: "u".into(),
@@ -1646,7 +1646,7 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
         link: Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "k".into(),
         },
         user: "me".into(),

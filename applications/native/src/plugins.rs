@@ -416,14 +416,12 @@ impl Request for Install {
                 )
             }
         };
-        let request = HttpRequest::post(format!(
-            "http://127.0.0.1:{}/api/actions/edit_plugin",
-            session.link.port
-        ))
-        .header("X-API-Key", &session.link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(15))
-        .body(body.to_string().into_bytes());
+        let request =
+            HttpRequest::post(format!("{}/api/actions/edit_plugin", session.link.endpoint))
+                .header("X-API-Key", &session.link.key)
+                .header("Content-Type", "application/json")
+                .timeout(Duration::from_secs(15))
+                .body(body.to_string().into_bytes());
         let Ok(response) = client.send(&request) else {
             return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN));
         };
@@ -567,14 +565,12 @@ impl Request for Edit {
                 gone: false,
             });
         }
-        let request = HttpRequest::post(format!(
-            "http://127.0.0.1:{}/api/actions/edit_plugin",
-            session.link.port
-        ))
-        .header("X-API-Key", &session.link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(15))
-        .body(self.change.body(&self.plugin.id).to_string().into_bytes());
+        let request =
+            HttpRequest::post(format!("{}/api/actions/edit_plugin", session.link.endpoint))
+                .header("X-API-Key", &session.link.key)
+                .header("Content-Type", "application/json")
+                .timeout(Duration::from_secs(15))
+                .body(self.change.body(&self.plugin.id).to_string().into_bytes());
         let Ok(response) = client.send(&request) else {
             return Ok(EditOutcome::Unknown(EDIT_UNKNOWN));
         };
@@ -1671,7 +1667,7 @@ mod tests {
             link: Connection {
                 workspace: workspace.into(),
                 boot: "b".into(),
-                port,
+                endpoint: crate::local::Endpoint::Local(port),
                 key: "secret".into(),
             },
             user: user.into(),

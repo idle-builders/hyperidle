@@ -27,7 +27,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         link: Connection {
             workspace: "workspace".into(),
             boot: "boot".into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "key".into(),
         },
         user: "person".into(),
@@ -272,7 +272,7 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
         link: Connection {
             workspace: "workspace".into(),
             boot: "boot".into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "key".into(),
         },
         user: "person".into(),

@@ -350,7 +350,7 @@ fn exchange(
     } else {
         Outcome::PreflightFailed
     };
-    let request = HttpRequest::post(format!("http://127.0.0.1:{}/api/{path}", session.link.port))
+    let request = HttpRequest::post(format!("{}/api/{path}", session.link.endpoint))
         .header("X-API-Key", &session.link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))

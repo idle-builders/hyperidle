@@ -28,7 +28,7 @@ fn session_on(port: u16) -> Session {
         link: Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port,
+            endpoint: crate::local::Endpoint::Local(port),
             key: "test-key".into(),
         },
         user: "person".into(),

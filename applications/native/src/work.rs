@@ -513,7 +513,7 @@ pub(crate) fn action(
     name: &str,
     body: Value,
 ) -> Result<Value, ApiError> {
-    let request = HttpRequest::post(format!("http://127.0.0.1:{}/api/actions/{name}", link.port))
+    let request = HttpRequest::post(format!("{}/api/actions/{name}", link.endpoint))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
@@ -1491,7 +1491,7 @@ pub(crate) mod tests {
                     link: Connection {
                         workspace: "w".into(),
                         boot: "b".into(),
-                        port: 1,
+                        endpoint: crate::local::Endpoint::Local(1),
                         key: "secret".into(),
                     },
                     user: "u".into(),
@@ -1555,7 +1555,8 @@ pub(crate) mod tests {
         assert!(jobs.try_recv().is_err());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut session = session;
-        session.link.port = listener.local_addr().unwrap().port();
+        session.link.endpoint =
+            crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let request = read_http(&mut stream);
@@ -1634,7 +1635,8 @@ pub(crate) mod tests {
             panic!()
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        session.link.port = listener.local_addr().unwrap().port();
+        session.link.endpoint =
+            crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let req = read_http(&mut stream);
@@ -1961,7 +1963,7 @@ pub(crate) mod tests {
         });
 
         let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.port = port;
+        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let session = s.status.clone().unwrap();
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
@@ -2172,7 +2174,7 @@ pub(crate) mod tests {
         });
 
         let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.port = port;
+        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let session = s.status.clone().unwrap();
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
@@ -2281,7 +2283,7 @@ pub(crate) mod tests {
             assert!(listener.accept().is_err());
         });
         let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.port = port;
+        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         s.navigation.destination = Destination::Work;
         // open_work establishes the identity used by screen dispatch.
         s.open_work(&mut Tx::default());
@@ -2430,7 +2432,7 @@ pub(crate) mod tests {
             serve(None, "200 OK", r#"{"ok":true,"data":{"task":{"id":"d1"}}}"#);
         });
         let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.port = port;
+        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let cfg = rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None);
         let client = Client::with_config(cfg);
         let load = Load {

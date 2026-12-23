@@ -1,5 +1,5 @@
 use crate::local::{Connection, json};
-use rune_http::{Client, ClientConfig, ProxyConfig, Request};
+use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{io::Read, os::unix::net::UnixStream, path::Path, time::Duration};
 
@@ -126,15 +126,20 @@ fn nullable(value: &Value, key: &str) -> Option<Option<String>> {
 }
 
 pub(crate) fn call(link: &Connection, action: &str, body: Value) -> Result<Value, Failure> {
-    let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-    let request = Request::post(format!(
-        "http://127.0.0.1:{}/api/actions/{action}",
-        link.port
-    ))
-    .header("X-API-Key", &link.key)
-    .header("Content-Type", "application/json")
-    .timeout(Duration::from_secs(5))
-    .body(body.to_string().into_bytes());
+    call_with(&crate::transport::client(), link, action, body)
+}
+
+fn call_with(
+    client: &Client,
+    link: &Connection,
+    action: &str,
+    body: Value,
+) -> Result<Value, Failure> {
+    let request = Request::post(format!("{}/api/actions/{action}", link.endpoint))
+        .header("X-API-Key", &link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(body.to_string().into_bytes());
     let writing = matches!(action, "edit_task" | "stop_session");
     let unavailable = || {
         if writing {

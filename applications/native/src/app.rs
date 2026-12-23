@@ -6,7 +6,7 @@ use crate::{
     send::{Receipt, deliver},
     task,
 };
-use rune_http::{Client, ClientConfig, ProxyConfig};
+use rune_http::Client;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},
@@ -70,7 +70,7 @@ pub fn run(
     updates: Sender<crate::Update>,
     wake: impl Fn(),
 ) {
-    let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+    let client = crate::transport::client();
     let mut expected = None;
     let mut delay = 4;
     let mut notice = None;

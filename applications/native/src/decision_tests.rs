@@ -16,7 +16,7 @@ fn lost_ack_recovers_exact_historical_verdict_without_resending() {
         link: Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port: listener.local_addr().unwrap().port(),
+            endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
             key: "test-key".into(),
         },
         user: "u".into(),
@@ -101,7 +101,7 @@ fn dropped_verdict_recovers_via_replay_and_distinguishes_offline_from_denial() {
         link: Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port: dead_port,
+            endpoint: crate::local::Endpoint::Local(dead_port),
             key: "test-key".into(),
         },
         user: "u".into(),
@@ -114,7 +114,7 @@ fn dropped_verdict_recovers_via_replay_and_distinguishes_offline_from_denial() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let session = Session {
         link: Connection {
-            port: listener.local_addr().unwrap().port(),
+            endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
             ..offline.link
         },
         user: "u".into(),
@@ -211,7 +211,7 @@ fn key_scope_isolation_and_stale_completion_protection() {
         link: Connection {
             workspace: workspace.into(),
             boot: "b".into(),
-            port,
+            endpoint: crate::local::Endpoint::Local(port),
             key: "test-key".into(),
         },
         user: user.into(),

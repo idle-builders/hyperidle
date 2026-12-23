@@ -31,14 +31,11 @@ impl Request for Teams {
 }
 
 fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Result<Value> {
-    let request = HttpRequest::post(format!(
-        "http://127.0.0.1:{}/api/actions/edit_document",
-        link.port
-    ))
-    .header("X-API-Key", &link.key)
-    .header("Content-Type", "application/json")
-    .timeout(Duration::from_secs(5))
-    .body(body.to_string().into_bytes());
+    let request = HttpRequest::post(format!("{}/api/actions/edit_document", link.endpoint))
+        .header("X-API-Key", &link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(body.to_string().into_bytes());
     let response = client.send(&request).map_err(|_| UNCERTAIN)?;
     let status = response.status();
     if matches!(status, 400 | 401 | 403) {

@@ -33,8 +33,22 @@ fn marker(profile: &Path) -> Option<String> {
 pub struct Connection {
     pub workspace: String,
     pub(crate) boot: String,
-    pub port: u16,
+    pub endpoint: Endpoint,
     pub key: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    Local(u16),
+    Joined { base: String, person: String },
+}
+impl std::fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(port) => write!(f, "http://127.0.0.1:{port}"),
+            Self::Joined { base, .. } => f.write_str(base),
+        }
+    }
 }
 
 fn discovery(text: &str, workspace: &str) -> Option<(String, u16)> {
@@ -43,9 +57,51 @@ fn discovery(text: &str, workspace: &str) -> Option<(String, u16)> {
     let port = u16::try_from(data.get("port")?.as_u64()?).ok()?;
     (data.get("protocol")?.as_u64()? == 1
         && data.get("workspaceId")?.as_str()? == workspace
+        && data.get("address").is_none()
         && uuid(boot)
         && port != 0)
         .then(|| (boot.into(), port))
+}
+
+fn joined_discovery(
+    data: &str,
+    workspace: &str,
+    joined: hyperidle_profile::Joined,
+) -> Result<Connection, &'static str> {
+    let data = json(data).ok_or(PROFILE)?;
+    let boot = data
+        .get("bootId")
+        .and_then(Value::as_str)
+        .filter(|s| uuid(s))
+        .ok_or(PROFILE)?;
+    let base = joined.identity.address;
+    if joined.id != workspace
+        || joined.identity.person.is_empty()
+        || joined.key.is_empty()
+        || data.get("workspaceId").and_then(Value::as_str) != Some(workspace)
+        || data.get("protocol").and_then(Value::as_u64) != Some(1)
+        || data.get("port").is_some()
+        || data.get("address").and_then(Value::as_str) != Some(base.as_str())
+        || data
+            .get("person")
+            .is_some_and(|v| v.as_str() != Some(joined.identity.person.as_str()))
+        || data
+            .get("team")
+            .is_some_and(|v| v.as_str() != Some(joined.identity.team.as_str()))
+        || hyperidle_connect::address(&base).as_ref() != Ok(&base)
+        || rune_http::Url::parse(&base).is_err()
+    {
+        return Err(PROFILE);
+    }
+    Ok(Connection {
+        workspace: workspace.into(),
+        boot: boot.into(),
+        endpoint: Endpoint::Joined {
+            base,
+            person: joined.identity.person,
+        },
+        key: joined.key,
+    })
 }
 
 pub fn connection(profile: &Path) -> Result<Connection, &'static str> {
@@ -53,6 +109,11 @@ pub fn connection(profile: &Path) -> Result<Connection, &'static str> {
     UnixStream::connect(profile.join("host.sock")).map_err(|_| offline)?;
     let workspace = marker(profile).ok_or(PROFILE)?;
     let data = fs::read_to_string(profile.join("connection.json")).map_err(|_| offline)?;
+    if let Some(joined) = hyperidle_profile::load(profile)
+        .map_err(|_| "Could not read the signed-in workspace. Sign in again.")?
+    {
+        return joined_discovery(&data, &workspace, joined);
+    }
     let (boot, port) = discovery(&data, &workspace)
         .ok_or("Workspace connection details are invalid or unsupported.")?;
     let key = fs::read_to_string(profile.join("key")).map_err(|_| offline)?;
@@ -63,7 +124,7 @@ pub fn connection(profile: &Path) -> Result<Connection, &'static str> {
     Ok(Connection {
         workspace,
         boot,
-        port,
+        endpoint: Endpoint::Local(port),
         key: key.into(),
     })
 }
@@ -141,6 +202,117 @@ mod tests {
             discovery(&ready.replace("port\":321", "port\":0"), ID),
             None
         );
+        assert_eq!(
+            discovery(
+                &format!(
+                    r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":321,"address":"https://studio.example"}}"#
+                ),
+                ID
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn joined_discovery_rejects_mismatches_and_corrupt_profiles() {
+        use std::os::unix::fs::DirBuilderExt;
+        let sample = |address: &str| hyperidle_profile::Joined {
+            id: ID.into(),
+            identity: hyperidle_profile::Identity {
+                address: address.into(),
+                team: "global".into(),
+                person: "ada".into(),
+            },
+            key: "person-key".into(),
+        };
+        let valid_addr = "https://studio.example/team";
+        let ready = format!(
+            r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}"}}"#
+        );
+        let conn = joined_discovery(&ready, ID, sample(valid_addr)).unwrap();
+        assert!(
+            conn.endpoint
+                == Endpoint::Joined {
+                    base: valid_addr.into(),
+                    person: "ada".into(),
+                }
+        );
+        assert_eq!(conn.key, "person-key");
+
+        // Matching optional person/team fields are accepted; mismatched ones are rejected.
+        let with_identity = format!(
+            r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","person":"ada","team":"global"}}"#
+        );
+        assert!(joined_discovery(&with_identity, ID, sample(valid_addr)).is_ok());
+
+        for bad_json in [
+            ready.replace(ID, "6ea761a5-412b-4ce3-b486-d8ca0bfba719"),
+            ready.replace("protocol\":1", "protocol\":2"),
+            ready.replace(
+                "bootId\":\"5da661a5-412b-4ce3-b486-d8ca0bfba719\"",
+                "bootId\":\"bad\"",
+            ),
+            ready.replace(valid_addr, "https://studio.example/other"),
+            format!(
+                r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","port":3001}}"#
+            ),
+            format!(
+                r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","port":null}}"#
+            ),
+            format!(
+                r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","person":"bob"}}"#
+            ),
+            format!(
+                r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","team":"other"}}"#
+            ),
+            format!(
+                r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","address":"{valid_addr}"}}"#
+            ),
+        ] {
+            assert!(
+                joined_discovery(&bad_json, ID, sample(valid_addr)).is_err(),
+                "expected rejection for {bad_json}"
+            );
+        }
+        assert!(joined_discovery(&ready, "other", sample(valid_addr)).is_err());
+
+        for bad_addr in [
+            "http://studio.example/team",
+            "https://studio.example/team/",
+            "https://studio.example:0/team",
+            "https://user@studio.example/team",
+            "https://studio.example/team?q=1",
+            "https://studio.example/team#frag",
+        ] {
+            let body = format!(
+                r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{bad_addr}"}}"#
+            );
+            assert!(
+                joined_discovery(&body, ID, sample(bad_addr)).is_err(),
+                "expected address rejection for {bad_addr}"
+            );
+        }
+
+        // Corrupt or mixed joined.json must fail before Keychain and never fall back to local key.
+        let profile = std::env::temp_dir().join(format!("hi-joined-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&profile);
+        fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        fs::write(profile.join("workspace-id"), ID).unwrap();
+        fs::write(profile.join("key"), "local-key").unwrap();
+        let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
+        fs::write(
+            profile.join("connection.json"),
+            format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":321}}"#),
+        )
+        .unwrap();
+        fs::write(profile.join("joined.json"), "{}").unwrap();
+        fs::set_permissions(
+            profile.join("joined.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        assert!(connection(&profile).is_err());
+        fs::remove_dir_all(&profile).unwrap();
     }
     #[test]
     fn window_lock_and_host_restart() {

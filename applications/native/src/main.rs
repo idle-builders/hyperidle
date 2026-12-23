@@ -30,6 +30,7 @@ mod task;
 mod task_api;
 mod teams;
 mod threads;
+mod transport;
 mod watching;
 mod work;
 mod you;
@@ -370,3 +371,6 @@ mod reader_tests;
 
 #[cfg(test)]
 mod composer_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod joined_tests;

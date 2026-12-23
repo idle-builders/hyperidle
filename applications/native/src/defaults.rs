@@ -24,7 +24,7 @@ fn post_action(
     body: Value,
     m: [&'static str; 3],
 ) -> navigation::Result<Value> {
-    let url = format!("http://127.0.0.1:{}/api/actions/{act}", s.link.port);
+    let url = format!("{}/api/actions/{act}", s.link.endpoint);
     let req = HttpRequest::post(url)
         .header("X-API-Key", &s.link.key)
         .header("Content-Type", "application/json")
@@ -205,7 +205,7 @@ mod tests {
         let link = Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port,
+            endpoint: crate::local::Endpoint::Local(port),
             key: "secret".into(),
         };
         let s = Session {

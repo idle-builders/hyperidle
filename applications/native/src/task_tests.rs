@@ -54,7 +54,7 @@ fn saved_attempt_blocks_creation_after_reopen() {
         link: Connection {
             workspace: "workspace".into(),
             boot: "boot".into(),
-            port: listener.local_addr().unwrap().port(),
+            endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
             key: "test-key".into(),
         },
         user: "user".into(),
@@ -111,7 +111,7 @@ fn document_failure_is_isolated_from_tasks_form_and_conversation_drafts() {
         link: Connection {
             workspace: "workspace".into(),
             boot: "boot".into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "test-key".into(),
         },
         user: "user".into(),
@@ -455,7 +455,7 @@ fn history_mutations_track_uncertainty_and_steer_focuses_draft() {
         link: Connection {
             workspace: "w".into(),
             boot: "b".into(),
-            port: 1,
+            endpoint: crate::local::Endpoint::Local(1),
             key: "k".into(),
         },
         user: "user".into(),

@@ -986,9 +986,16 @@ dependencies = [
 name = "hyperidle-native"
 version = "0.1.0"
 dependencies = [
+ "hyperidle-connect",
+ "hyperidle-profile",
+ "native-tls",
+ "rcgen",
  "rune",
  "rune-http",
  "rune-json",
+ "rustls",
+ "security-framework",
+ "tempfile",
 ]
 
 [[package]]
