@@ -358,3 +358,83 @@ test("thread reads project only visible content for the authenticated caller", a
 	expect(await (await readDetail("dm", "m82")).text()).toBe(absentDmDetail);
 	expect(await (await readByKey("client-1")).text()).toBe(absentDmDetail);
 });
+
+test("HTTP window includes huddle folding metadata", async ({ app, asPerson, db }) => {
+	await db.insert(users).values({
+		id: "reader",
+		name: "Reader",
+		kind: "human",
+		role: "founder",
+		status: "active",
+		createdAt,
+	});
+	await asPerson("reader");
+	await db.insert(threads).values({
+		id: "folds",
+		hostKind: "user",
+		hostId: "reader",
+		initiatorId: "reader",
+		participants: JSON.stringify(["reader"]),
+		lastActiveAt: createdAt,
+		createdAt,
+	});
+	const startedAt = "2026-10-20T10:00:00.000Z";
+	const endedAt = "2026-10-20T10:12:00.000Z";
+	await db.insert(messages).values(
+		[
+			{
+				id: "h1",
+				type: "huddle",
+				payload: JSON.stringify({ startedAt, endedAt: null, people: ["private"] }),
+			},
+			{
+				id: "h2",
+				type: "huddle",
+				payload: JSON.stringify({ startedAt, endedAt, people: ["private"] }),
+			},
+			{
+				id: "h3",
+				type: "huddle",
+				payload: JSON.stringify({ startedAt, people: ["private"] }),
+			},
+			{
+				id: "h4",
+				type: "huddle",
+				redactedAt: endedAt,
+				payload: JSON.stringify({ startedAt, endedAt, people: ["private"] }),
+			},
+			{
+				id: "t1",
+				type: "plain",
+				payload: JSON.stringify({ text: "Transcript", huddle: "h1", secret: "private" }),
+			},
+			{
+				id: "t2",
+				type: "plain",
+				payload: JSON.stringify({ text: "Removed", huddle: "h1", redacted: true }),
+			},
+		].map((row) => ({
+			...row,
+			threadId: "folds",
+			senderId: "reader",
+			clientKey: row.id,
+			createdAt,
+		})),
+	);
+	const response = await app.request(windowPath, json({ id: "folds" }));
+	expect(response.status).toBe(200);
+	const raw = await response.text();
+	expect(Buffer.byteLength(raw)).toBeLessThan(128 * 1024);
+	expect(raw).not.toMatch(/private|Removed|people/);
+	const body = JSON.parse(raw);
+	expect(
+		body.data.rows.map((row: { id: string; payload: unknown }) => [row.id, row.payload]),
+	).toEqual([
+		["t2", { redacted: true }],
+		["t1", { text: "Transcript", huddle: "h1" }],
+		["h4", { redacted: true }],
+		["h3", { text: "Structured message", startedAt }],
+		["h2", { text: "Structured message", startedAt, endedAt }],
+		["h1", { text: "Structured message", startedAt, endedAt: null }],
+	]);
+});

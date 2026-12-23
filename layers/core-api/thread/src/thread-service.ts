@@ -246,11 +246,18 @@ const messageText = sql<
 	string | null
 >`case when jsonb_typeof(${searchPayload}->'text') = 'string' then ${searchPayload}->>'text' end`;
 const htmlMessage = sql<boolean>`coalesce(${searchPayload}->>'format' = 'html', false)`;
-const liveMessage = and(
-	isNull(messages.deletedAt),
-	isNull(messages.redactedAt),
-	sql`${searchPayload}->'redacted' is distinct from 'true'::jsonb`,
-);
+const notRedacted = sql`(${messages.redactedAt} is null and ${searchPayload}->'redacted' is distinct from 'true'::jsonb)`;
+const liveMessage = and(isNull(messages.deletedAt), notRedacted);
+
+function boundedPayloadString(field: string, maxBytes: number) {
+	const value = sql`${searchPayload}->>${field}::text`;
+	return sql<string | null>`case
+		when jsonb_typeof(${searchPayload}->${field}::text) = 'string'
+			and btrim(${value}) <> ''
+			and octet_length(${value}) <= ${maxBytes}::integer
+		then ${value}
+	end`;
+}
 
 export async function findResolution(
 	db: HyperIdleDb,
@@ -349,6 +356,23 @@ export function readMessageWindow(
 				? await tx
 						.select({
 							...getTableColumns(messages),
+							huddle: sql<string | null>`case when ${notRedacted}
+				and ${messages.type} = 'plain'
+				and not ${htmlMessage}
+				and coalesce(${searchPayload}->>'format', 'markdown') = 'markdown'
+				then ${boundedPayloadString("huddle", 128)} end`,
+							startedAt: sql<string | null>`case when ${notRedacted}
+				and ${messages.type} = 'huddle'
+				then ${boundedPayloadString("startedAt", 64)} end`,
+							endedAt: sql<string | null>`case when ${notRedacted}
+				and ${messages.type} = 'huddle'
+				then ${boundedPayloadString("endedAt", 64)} end`,
+							endedAtNull: sql<boolean>`coalesce(
+				${notRedacted}
+				and ${messages.type} = 'huddle'
+				and jsonb_typeof(${searchPayload}->'endedAt') = 'null',
+				false
+			)`,
 							payload: sql<string | null>`case
 				when ${messages.redactedAt} is not null or ${searchPayload}->'redacted' = 'true'::jsonb then null
 				when ${messages.type} = 'questionnaire' then left(concat_ws(' — ', ${displaySubtitle}, ${displayText}), 2049)

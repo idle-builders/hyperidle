@@ -3,6 +3,7 @@ import { expect, test } from "@hyperidle/db/test-fixtures";
 import { SYSTEM_ACTOR_ID, SYSTEM_ACTOR_NAME } from "@hyperidle/domain-model";
 import { eq } from "drizzle-orm";
 import * as reads from "../index.js";
+import { readMessageWindow } from "../thread-service.js";
 import { ctxFor, seedHuman, seedThreadRow, threadDeps } from "./_helpers.js";
 
 test("reads bounded pages and exact detail from a live conversation", async ({ db }) => {
@@ -428,4 +429,166 @@ test("reads only the live resolution linked to a resolved request", async ({ db 
 		})
 		.where(eq(messages.id, "reply"));
 	expect(await read()).not.toHaveProperty("data.resolution");
+});
+
+test("window preserves visible huddle folding metadata only", async ({ db }) => {
+	await seedHuman(db, "ada");
+	await seedThreadRow(db, "t", {
+		hostKind: "direct",
+		hostId: "ada",
+		initiatorId: "ada",
+		members: ["ada"],
+	});
+	const startedAt = "2026-10-20T10:00:00.000Z";
+	const endedAt = "2026-10-20T10:12:00.000Z";
+	const huge = "x".repeat(200);
+	const cases: ReadonlyArray<{
+		type: string;
+		payload: unknown;
+		raw?: string;
+		redactedAt?: string;
+		expected: unknown;
+	}> = [
+		{
+			type: "plain",
+			payload: { text: "Transcript", huddle: "h1", secret: "hidden" },
+			expected: { text: "Transcript", huddle: "h1" },
+		},
+		{
+			type: "plain",
+			payload: { text: "Markdown transcript", format: "markdown", huddle: "h1" },
+			expected: { text: "Markdown transcript", huddle: "h1" },
+		},
+		{
+			type: "plain",
+			payload: { text: `${"a".repeat(2047)}😀!`, huddle: "h1" },
+			expected: { text: "a".repeat(2047), huddle: "h1" },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt, endedAt: null, people: ["hidden"] },
+			expected: { text: "Structured message", startedAt, endedAt: null },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt, endedAt, people: ["hidden"] },
+			expected: { text: "Structured message", startedAt, endedAt },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt, people: ["hidden"] },
+			expected: { text: "Structured message", startedAt },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt, endedAt: 42, people: [] },
+			expected: { text: "Structured message", startedAt },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt: huge, endedAt: "", people: [] },
+			expected: { text: "Structured message" },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt: "   ", endedAt: huge, people: [] },
+			expected: { text: "Structured message" },
+		},
+		{
+			type: "huddle",
+			payload: null,
+			raw: "{not-json",
+			expected: { text: "Structured message" },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt, endedAt: null, people: ["hidden"], redacted: true },
+			expected: { redacted: true },
+		},
+		{
+			type: "huddle",
+			payload: { startedAt, endedAt, people: ["hidden"] },
+			redactedAt: endedAt,
+			expected: { redacted: true },
+		},
+		{
+			type: "plain",
+			payload: { text: "secret", huddle: "hidden", redacted: true },
+			expected: { redacted: true },
+		},
+		{
+			type: "plain",
+			payload: { text: "secret", huddle: "hidden" },
+			redactedAt: endedAt,
+			expected: { redacted: true },
+		},
+		{
+			type: "plain",
+			payload: { text: "<b>hidden</b>", format: "html", huddle: "hidden" },
+			expected: { text: "HTML message" },
+		},
+		{
+			type: "plain",
+			payload: { text: "<svg>hidden</svg>", format: "svg", huddle: "hidden" },
+			expected: { text: "Structured message" },
+		},
+		{
+			type: "plain",
+			payload: { text: "Visible", huddle: 42 },
+			expected: { text: "Visible" },
+		},
+		{
+			type: "plain",
+			payload: { text: "Visible", huddle: "" },
+			expected: { text: "Visible" },
+		},
+		{
+			type: "plain",
+			payload: { text: "Visible", huddle: "   " },
+			expected: { text: "Visible" },
+		},
+		{
+			type: "plain",
+			payload: { text: "Visible", huddle: huge },
+			expected: { text: "Visible" },
+		},
+		{
+			type: "answer",
+			payload: { option: "Day 7", huddle: "hidden" },
+			expected: { text: "Day 7" },
+		},
+	];
+	for (const [i, entry] of cases.entries()) {
+		const id = String(i).padStart(2, "0");
+		await db.insert(messages).values({
+			id,
+			threadId: "t",
+			senderId: "ada",
+			type: entry.type,
+			clientKey: id,
+			createdAt: "2026-01-01T00:00:00Z",
+			redactedAt: entry.redactedAt ?? null,
+			payload: entry.raw ?? JSON.stringify(entry.payload),
+		});
+	}
+	const result = await reads.readThreadWindow(ctxFor(db, "ada"), { id: "t" }, threadDeps());
+	if (!result.ok) throw new Error(JSON.stringify(result.problems));
+	expect(JSON.stringify(result.data)).not.toMatch(/hidden|secret|people|xxxx/);
+	expect(result.data.rows.map((row) => row.payload)).toEqual(
+		cases.map((c) => c.expected).reverse(),
+	);
+	expect(result.data.rows.find((row) => row.id === "02")?.truncated).toBe(true);
+
+	// SQL projection itself must never return huddle metadata from redacted rows.
+	const rawWindow = await readMessageWindow(db, "t", {}, 40);
+	const redactedRows = rawWindow?.rows.filter((row) => row.payload === null) ?? [];
+	expect(redactedRows).toHaveLength(4);
+	for (const row of redactedRows) {
+		expect(row).toMatchObject({
+			huddle: null,
+			startedAt: null,
+			endedAt: null,
+			endedAtNull: false,
+		});
+	}
 });

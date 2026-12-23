@@ -590,7 +590,13 @@ function authorNameFor(senderId: string, users: ReadonlyMap<string, User>, actor
 }
 
 function displayMessage(
-	row: Omit<MessageRow, "payload"> & { payload: string | null },
+	row: Omit<MessageRow, "payload"> & {
+		payload: string | null;
+		huddle?: string | null;
+		startedAt?: string | null;
+		endedAt?: string | null;
+		endedAtNull?: boolean;
+	},
 	ctx: ActionContext,
 	users: ReadonlyMap<string, User>,
 	preview: boolean,
@@ -603,7 +609,20 @@ function displayMessage(
 			let text = row.payload.slice(0, 2048);
 			truncated = text.length < row.payload.length;
 			if (truncated && /[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
-			payload = { text };
+			payload = {
+				text,
+				...(row.huddle != null ? { huddle: row.huddle } : {}),
+				...(row.type === "huddle"
+					? {
+							...(row.startedAt != null ? { startedAt: row.startedAt } : {}),
+							...(row.endedAt != null
+								? { endedAt: row.endedAt }
+								: row.endedAtNull
+									? { endedAt: null }
+									: {}),
+						}
+					: {}),
+			};
 		} else {
 			try {
 				const original: unknown = JSON.parse(row.payload);
