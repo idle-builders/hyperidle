@@ -108,6 +108,7 @@ fn state_for(profile: std::path::PathBuf, session: Session, commands: Sender<Com
         find: Default::default(),
         conversation: Default::default(),
         composer: Default::default(),
+        messages: Default::default(),
         delivery: None,
         updates: None,
     }

@@ -412,6 +412,7 @@ impl State {
             let cleared = scope.clear(&self.profile).is_ok();
             if self.reader.is_thread(&scope.thread) {
                 self.composer = Composer::default();
+                self.messages.reset();
                 if lookup {
                     self.suspend_reader();
                     tx.clear_text_selection();

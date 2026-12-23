@@ -683,6 +683,7 @@ mod tests {
             tasks: Default::default(),
             you: Default::default(),
             composer: Default::default(),
+            messages: Default::default(),
             delivery: None,
             updates: None,
         }

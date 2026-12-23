@@ -8,6 +8,7 @@ mod decision;
 mod draft;
 mod find;
 mod local;
+mod messages;
 mod navigation;
 mod people;
 mod reader;
@@ -42,6 +43,7 @@ struct State {
     tasks: task::Panel,
     you: you::Panel,
     composer: composer::Composer,
+    messages: messages::Panel,
     delivery: Option<composer::Delivery>,
     updates: Option<Receiver<Update>>,
 }
@@ -125,6 +127,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             }
             state.suspend_screens();
             state.suspend_composer(&status);
+            state.suspend_message_edit(&status);
         }
         let switched = state.status != status;
         state.status = status;
@@ -151,6 +154,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= state.poll_delivery(tx);
+    changed |= state.poll_message_edit(tx);
     changed |= state.poll_mentions(tx);
     changed |= state.poll_tasks();
     state.reconcile_composer();
@@ -219,6 +223,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                         s.find.clear_return();
                         s.show_find(tx);
                     }
+                    return true;
+                }
+                if !s.find.active
+                    && !s.tasks.is_open()
+                    && s.reader.can_compose()
+                    && s.messages.is_open()
+                    && matches!(event.key, rune::Key::Escape)
+                    && !event.mods.cmd
+                    && !event.mods.ctrl
+                    && !event.mods.alt
+                    && !event.mods.shift
+                    && !s.messages.preediting()
+                {
+                    s.cancel_message_edit(tx);
                     return true;
                 }
                 false
@@ -294,6 +312,7 @@ fn launch() -> Result<(), &'static str> {
         tasks: Default::default(),
         you: Default::default(),
         composer: composer::Composer::default(),
+        messages: messages::Panel::default(),
         delivery: None,
         updates: None,
     })
@@ -308,6 +327,7 @@ fn launch() -> Result<(), &'static str> {
                 s.suspend_reader();
                 s.suspend_screens();
                 s.suspend_composer(&Err("Reconnecting…"));
+                s.suspend_message_edit(&Err("Reconnecting…"));
                 tx.clear_text_selection();
                 s.status = Err("Reconnecting…");
             }

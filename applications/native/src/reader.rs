@@ -340,12 +340,20 @@ impl Reader {
     }
     #[cfg(test)]
     pub fn test_thread() -> Self {
-        Self {
-            thread: Some("thread".into()),
-            page: Page::parse(
+        Self::test_thread_with(
+            Page::parse(
                 json(r#"{"thread":{"id":"thread","computedTitle":"Thread"},"rows":[]}"#).unwrap(),
                 "thread",
-            ),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn test_thread_with(page: Page) -> Self {
+        Self {
+            thread: Some("thread".into()),
+            page: Some(page),
             ..Self::default()
         }
     }
@@ -365,6 +373,17 @@ impl Reader {
 
     pub fn is_thread(&self, thread: &str) -> bool {
         self.thread.as_deref() == Some(thread)
+    }
+
+    pub fn message_row(&self, thread: &str, id: &str) -> Option<&Value> {
+        if !self.is_thread(thread) {
+            return None;
+        }
+        self.page
+            .as_ref()?
+            .rows
+            .iter()
+            .find(|row| string(row, "id") == Some(id))
     }
 
     pub fn refresh_now(&mut self) {
@@ -398,6 +417,7 @@ impl State {
             });
         let cleared = cleared && attempt_removed;
         self.tasks = Default::default();
+        self.messages.reset();
         self.reader = Reader {
             notice: Some(if cleared {
                 "Conversation unavailable."
@@ -447,6 +467,7 @@ impl State {
         self.tasks = Default::default();
         self.reader = Reader::default();
         self.composer = Default::default();
+        self.messages.reset();
         if let Query::Window(id, _) = &query {
             self.reader.thread = Some(id.clone());
         }
@@ -841,7 +862,7 @@ pub fn view(state: &State, base: El) -> El {
                     .on_press(move |s: &mut State| s.read(query.clone())),
             );
         }
-        list = list.child(item);
+        list = list.child(crate::messages::controls(state, message, item));
     }
     let timeline = col()
         .key("messages")
@@ -885,7 +906,11 @@ pub fn view(state: &State, base: El) -> El {
             );
     }
     if reader.can_compose() {
-        base.child(crate::composer::view(state))
+        if let Some(edit) = crate::messages::view(state) {
+            base.child(edit)
+        } else {
+            base.child(crate::composer::view(state))
+        }
     } else {
         base
     }
@@ -909,6 +934,7 @@ fn select_during_refresh() {
         commands: None,
         updates: None,
         composer: Default::default(),
+        messages: Default::default(),
         delivery: None,
         find: Default::default(),
         conversation: Default::default(),
@@ -995,6 +1021,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
+        messages: Default::default(),
         delivery: None,
     };
     state.open_composer("thread");
@@ -1044,6 +1071,7 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
         tasks: Default::default(),
         you: Default::default(),
         composer: Default::default(),
+        messages: Default::default(),
         delivery: None,
         find: Default::default(),
         conversation: Default::default(),

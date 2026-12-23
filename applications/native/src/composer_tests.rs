@@ -50,6 +50,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
+        messages: Default::default(),
         delivery: None,
     };
     state.open_composer("thread");
@@ -294,6 +295,7 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
+        messages: Default::default(),
         delivery: None,
     };
     state.open_composer("thread");

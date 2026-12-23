@@ -235,6 +235,7 @@ mod tests {
     ) -> State {
         State {
             navigation: Default::default(),
+            messages: Default::default(),
             profile,
             status,
             notice: None,

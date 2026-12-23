@@ -975,6 +975,7 @@ mod behavior {
     ) -> State {
         State {
             navigation: Default::default(),
+            messages: Default::default(),
             profile,
             status: Ok(session),
             notice: None,

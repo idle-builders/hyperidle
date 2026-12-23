@@ -132,6 +132,7 @@ fn document_failure_is_isolated_from_tasks_form_and_conversation_drafts() {
     };
     let mut state = State {
         navigation: Default::default(),
+        messages: Default::default(),
         profile: profile.clone(),
         status: Ok(session.clone()),
         notice: None,
@@ -280,6 +281,7 @@ fn document_view_renders_plain_markdown_and_blocks_html_inspection() {
 
     let state = State {
         navigation: Default::default(),
+        messages: Default::default(),
         profile: Default::default(),
         status: Err(""),
         notice: None,
