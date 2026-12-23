@@ -707,3 +707,47 @@ pub(super) async fn search_tasks(
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"ok":true,"data":tasks})))
 }
+
+pub(super) async fn edit_user(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        crate::user_input::parse(v).map_err(validation)
+    })?;
+    let refused = |problems: Vec<Value>| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"ok":false,"problems":problems})),
+        )
+    };
+    let problems = crate::user_rules::problems(&input);
+    if !problems.is_empty() {
+        return Err(refused(problems));
+    }
+    if input["id"] == "system:propagation" {
+        return Err(refused(vec![
+            json!({"code":"system_actor","message":"HyperIdle's own voice cannot be edited."}),
+        ]));
+    }
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let saved = match crate::user_edit::write(&tx, &actor, &input, &now()).await {
+        Ok(saved) => saved,
+        Err(err) => {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Err(match err {
+                crate::user_edit::Error::Problems(p) => refused(p),
+                crate::user_edit::Error::Unavailable => unavailable(),
+            });
+        }
+    };
+    tx.commit().await.map_err(|_| unavailable())?;
+    drop(db);
+    for topic in saved.topics {
+        ws.inbox.changed(topic)
+    }
+    Ok(Json(json!({"ok":true,"data":saved.data})))
+}

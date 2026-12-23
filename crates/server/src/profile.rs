@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
-use tokio_postgres::{Client, Error};
+use tokio_postgres::{Error, GenericClient};
 
 /// Returns None only when an explicit profile ID was not found.
 pub async fn open(
-    db: &Client,
+    db: &impl GenericClient,
     actor: &str,
     target: Option<&str>,
     unread: bool,

@@ -13,6 +13,11 @@ mod stop;
 mod task_rows;
 mod task_search;
 mod tokens;
+mod user_edit;
+mod user_input;
+mod user_links;
+mod user_rules;
+mod user_teams;
 mod visibility;
 mod workflows;
 use axum::{
@@ -145,6 +150,10 @@ fn router_with_log(
         .route(
             "/actions/search_tasks",
             axum::routing::post(actions::search_tasks),
+        )
+        .route(
+            "/actions/edit_user",
+            axum::routing::post(actions::edit_user),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)

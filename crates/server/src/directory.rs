@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use tokio_postgres::{Client, Error};
+use tokio_postgres::{Error, GenericClient};
 
 /// Builds the public directory rows before ordering, limiting, or adding live runner state.
-pub async fn rows(db: &Client, input: &Value) -> Result<Vec<Value>, Error> {
+pub async fn rows(db: &impl GenericClient, input: &Value) -> Result<Vec<Value>, Error> {
     let ids = input["ids"].as_array().map(|ids| {
         ids.iter()
             .map(|id| id.as_str().expect("validated user ID"))
@@ -92,7 +92,7 @@ pub async fn rows(db: &Client, input: &Value) -> Result<Vec<Value>, Error> {
 }
 
 async fn teams_by_user(
-    db: &Client,
+    db: &impl GenericClient,
     user_ids: &[&str],
 ) -> Result<HashMap<String, Vec<Value>>, Error> {
     let mut teams = HashMap::<String, Vec<Value>>::new();
@@ -124,7 +124,7 @@ async fn teams_by_user(
 }
 
 async fn edges_by_user(
-    db: &Client,
+    db: &impl GenericClient,
     user_ids: &[&str],
 ) -> Result<HashMap<String, Vec<Value>>, Error> {
     let edge_rows = db

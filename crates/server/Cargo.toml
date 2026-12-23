@@ -21,3 +21,5 @@ icu_collator = "2.4.1"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.29"
 tokio = { version = "1", features = ["io-util","test-util"] }
+hyperidle-storage = { path = "../storage" }
+postgres = "0.19"

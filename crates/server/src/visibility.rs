@@ -1,9 +1,13 @@
 use hyperidle_domain::access::{can_read_document, can_read_thread};
 use std::collections::HashSet;
-use tokio_postgres::{Client, Error};
+use tokio_postgres::{Error, GenericClient};
 
 /// Resolve hosts and the viewer's owned identities in one snapshot.
-pub async fn threads(db: &Client, actor: &str, ids: &[String]) -> Result<HashSet<String>, Error> {
+pub async fn threads(
+    db: &impl GenericClient,
+    actor: &str,
+    ids: &[String],
+) -> Result<HashSet<String>, Error> {
     if ids.is_empty() || actor.is_empty() {
         return Ok(HashSet::new());
     }
@@ -57,7 +61,7 @@ pub async fn threads(db: &Client, actor: &str, ids: &[String]) -> Result<HashSet
     Ok(visible)
 }
 
-pub async fn topic(db: &Client, actor: &str, topic: &str) -> Result<bool, Error> {
+pub async fn topic(db: &tokio_postgres::Client, actor: &str, topic: &str) -> Result<bool, Error> {
     if actor.is_empty() {
         return Ok(false);
     }

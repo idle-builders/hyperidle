@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use tokio_postgres::types::{FromSql, Type};
-use tokio_postgres::{Client, Error};
+use tokio_postgres::{Error, GenericClient};
 
 const PAGE_SIZE: usize = 50;
 
@@ -20,7 +20,11 @@ impl<'a> FromSql<'a> for ChangeJson {
 }
 
 /// Read an authenticated user's inbox, filling the page after thread visibility checks.
-pub async fn visible(db: &Client, actor: &str, unread: bool) -> Result<Vec<Value>, Error> {
+pub async fn visible(
+    db: &impl GenericClient,
+    actor: &str,
+    unread: bool,
+) -> Result<Vec<Value>, Error> {
     let page = if unread {
         "WHERE page.user_id = $1 AND (page.change_id IS NULL OR c.id IS NOT NULL) AND page.read_at IS NULL
          AND ($2::text IS NULL OR (page.priority, page.created_at, page.id) > ($4, $2, $3))
