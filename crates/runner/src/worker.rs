@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 struct TurnRequest {
     pub prompt: String,
+    pub space: PathBuf,
 
     pub cancel: CancellationToken,
 }
@@ -67,12 +68,100 @@ fn map_owner_error(err: ownership::Error) -> Error {
     }
 }
 
+fn is_blank(text: &str) -> bool {
+    text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+        .is_empty()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoteSlot {
+    Session,
+    Task,
+}
+
+struct HandoverNote {
+    slot: NoteSlot,
+    body: String,
+}
+
+#[derive(Default)]
+struct NotesSnapshot {
+    session: Option<String>,
+    task: Option<String>,
+}
+
+fn read_note_file(work: &Path, name: &str) -> std::result::Result<Option<String>, ()> {
+    let file = work.join(name);
+    match std::fs::symlink_metadata(&file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.is_file() => std::fs::read_to_string(file).map(Some).map_err(|_| ()),
+        _ => Err(()),
+    }
+}
+
+fn handover_note(root: &Path) -> Option<HandoverNote> {
+    let work = root.join("work");
+    match std::fs::symlink_metadata(&work) {
+        Ok(meta) if meta.is_dir() => {}
+        _ => return None,
+    }
+    for (slot, name) in [
+        (NoteSlot::Session, "session-notes.md"),
+        (NoteSlot::Task, "task-notes.md"),
+    ] {
+        match read_note_file(&work, name) {
+            Ok(None) => continue,
+            Err(()) => return None,
+            Ok(Some(body)) => {
+                return (!is_blank(&body)).then_some(HandoverNote { slot, body });
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+fn handover(root: &Path) -> Option<String> {
+    handover_note(root).map(|note| note.body)
+}
+
+impl NotesSnapshot {
+    fn capture(root: &Path) -> Self {
+        let work = root.join("work");
+        match std::fs::symlink_metadata(&work) {
+            Ok(meta) if meta.is_dir() => Self {
+                session: read_note_file(&work, "session-notes.md").ok().flatten(),
+                task: read_note_file(&work, "task-notes.md").ok().flatten(),
+            },
+            _ => Self::default(),
+        }
+    }
+
+    fn prior_for(&self, slot: NoteSlot) -> Option<&str> {
+        match slot {
+            NoteSlot::Session => self.session.as_deref(),
+            NoteSlot::Task => self.task.as_deref(),
+        }
+    }
+}
+
+fn choose_handover(prior: &NotesSnapshot, root: &Path, turn_text: &str) -> Option<String> {
+    if let Some(note) = handover_note(root)
+        && prior.prior_for(note.slot) != Some(note.body.as_str())
+    {
+        return Some(note.body);
+    }
+    (!is_blank(turn_text)).then(|| turn_text.to_owned())
+}
+
 struct Active {
     lease: Lease,
     session: String,
     cancel: CancellationToken,
     turn: JoinHandle<io::Result<Turn>>,
     harness: String,
+    space: PathBuf,
+    prior_notes: NotesSnapshot,
 }
 pub struct Worker {
     owner: Owner,
@@ -258,6 +347,8 @@ impl Worker {
             .map(str::to_owned);
         let token = cancel.clone();
         let executor = self.executor.clone();
+        let prior_notes = NotesSnapshot::capture(&space);
+        let turn_space = space.clone();
         let turn = self.runtime.spawn(async move {
             let actions = Actions::new(
                 local,
@@ -273,7 +364,7 @@ impl Worker {
                 Executor::Live => {
                     Run {
                         program,
-                        space: &space,
+                        space: &turn_space,
                         bridge: &bridge,
                     }
                     .turn(&prompt, resume.as_deref(), token)
@@ -282,6 +373,7 @@ impl Worker {
                 #[cfg(test)]
                 Executor::Custom(run) => {
                     run(TurnRequest {
+                        space: turn_space,
                         prompt,
                         cancel: token,
                     })
@@ -297,6 +389,8 @@ impl Worker {
             cancel,
             turn,
             harness,
+            space,
+            prior_notes,
         });
         Ok(())
     }
@@ -336,12 +430,13 @@ impl Worker {
                 }
             };
             let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
-            let (message, after);
+            let (message, after, chosen_notes);
             let outcome = match &result {
                 Ok(turn) if !shutdown && !ownership_lost && !turn.id.is_empty() => {
+                    chosen_notes = choose_handover(&a.prior_notes, &a.space, &turn.text);
                     ResultOfTurn::Completed {
                         program_id: &turn.id,
-                        notes: Some(&turn.text),
+                        notes: chosen_notes.as_deref(),
                         tokens: None,
                     }
                 }

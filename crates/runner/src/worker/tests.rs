@@ -382,6 +382,12 @@ fn prompt_contains_task_context() {
         move |req: TurnRequest| {
             let prompts = prompts_run.clone();
             async move {
+                std::fs::create_dir_all(req.space.join("work")).unwrap();
+                std::fs::write(
+                    req.space.join("work/session-notes.md"),
+                    "Handover from disk.",
+                )
+                .unwrap();
                 prompts.lock().unwrap().push(req.prompt);
                 Ok(Turn {
                     id: "prog-sess-1".into(),
@@ -407,6 +413,15 @@ fn prompt_contains_task_context() {
                 == 1
     });
 
+    assert_eq!(
+        ws.query_one(
+            "SELECT handover_notes FROM agent_sessions WHERE task_id='task-1' AND id<>'prev-sess'",
+            &[]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "Handover from disk."
+    );
     let full_prompt = prompts.lock().unwrap()[0].clone();
     let space = std::path::PathBuf::from(
         h.local()
@@ -1121,4 +1136,809 @@ fn no_active_processes_after_drop() {
         2
     );
     reopened.shutdown().unwrap();
+}
+
+#[test]
+fn handover_files_take_precedence_and_ignore_blank_or_external_notes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    assert_eq!(super::handover(path), None);
+
+    let work = path.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let task = work.join("task-notes.md");
+    let session = work.join("session-notes.md");
+    assert_eq!(super::handover(path), None);
+
+    std::fs::write(&task, "Task notes only.").unwrap();
+    assert_eq!(super::handover(path).as_deref(), Some("Task notes only."));
+
+    std::fs::write(&session, "Session wins.\n").unwrap();
+    assert_eq!(super::handover(path).as_deref(), Some("Session wins.\n"));
+
+    // Blank session notes (including UTF-8 BOM) suppress fallback to task-notes.md.
+    std::fs::write(&session, " \n\u{feff}").unwrap();
+    assert_eq!(super::handover(path), None);
+
+    // JS String.prototype.trim() does not strip U+0085 (NEL).
+    std::fs::write(&session, "\u{85}").unwrap();
+    assert_eq!(super::handover(path).as_deref(), Some("\u{85}"));
+
+    // Symlink session-notes.md is rejected and suppresses fallback.
+    std::fs::remove_file(&session).unwrap();
+    std::os::unix::fs::symlink(&task, &session).unwrap();
+    assert_eq!(super::handover(path), None);
+
+    // Directory named session-notes.md is rejected and suppresses fallback.
+    std::fs::remove_file(&session).unwrap();
+    std::fs::create_dir(&session).unwrap();
+    assert_eq!(super::handover(path), None);
+
+    // Symlinked work/ directory is rejected even if target has session-notes.md.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("session-notes.md"), "Outside notes.").unwrap();
+    let linked_root = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), linked_root.path().join("work")).unwrap();
+    assert_eq!(super::handover(linked_root.path()), None);
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn handover_notes_selection_precedence_seeded_and_blank_summary() {
+    let h = Harness::new("handover_select");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+    let mut ws = h.ws();
+
+    let base_space = h.spaces.path().join("bot-handover");
+    db.execute(
+        "INSERT INTO agent_run_config(agent_user_id,harness_type,space_path,login)
+         VALUES('bot','claude-code',$1,'owner')",
+        &[&base_space.to_str().unwrap()],
+    )
+    .unwrap();
+    let task_space = base_space.join("tasks/task-1");
+    let work = task_space.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    type Action = Box<dyn FnOnce(&std::path::Path) -> io::Result<Turn> + Send>;
+    let next_action: Arc<Mutex<Option<Action>>> = Arc::new(Mutex::new(None));
+    let next_run = next_action.clone();
+
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let action = next_run
+                .lock()
+                .unwrap()
+                .take()
+                .expect("expected test action");
+            async move { action(&req.space) }
+        },
+    )
+    .unwrap();
+
+    let mut run_turn = |key: &str, action: Action| -> (Option<String>, Option<String>) {
+        *next_action.lock().unwrap() = Some(action);
+        let req_id = enqueue(
+            &mut db,
+            &json!({
+                "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+                "defaultAgentId":"bot","streamId":"task:task-1",
+                "sourceCorrelation":{"taskId":"task-1"}
+            }),
+            key,
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+        worker.tick().unwrap();
+        wait_until(Duration::from_secs(3), || {
+            worker.tick().unwrap();
+            db.query_one(
+                "SELECT status FROM agent_session_requests WHERE id=$1",
+                &[&req_id],
+            )
+            .unwrap()
+            .get::<_, String>(0)
+                == "completed"
+        });
+        let sess_id: String = db
+            .query_one(
+                "SELECT session_id FROM agent_session_requests WHERE id=$1",
+                &[&req_id],
+            )
+            .unwrap()
+            .get(0);
+        let local_notes: Option<String> = db
+            .query_one("SELECT notes FROM sessions WHERE id=$1", &[&sess_id])
+            .unwrap()
+            .get(0);
+        let ws_notes: Option<String> = ws
+            .query_one(
+                "SELECT handover_notes FROM agent_sessions WHERE id=$1",
+                &[&sess_id],
+            )
+            .unwrap()
+            .get(0);
+        (local_notes, ws_notes)
+    };
+
+    // 1. task-notes.md written during turn beats turn summary when session-notes.md is absent.
+    let (local_notes, ws_notes) = run_turn(
+        "h-task-only",
+        Box::new(|space| {
+            std::fs::write(space.join("work/task-notes.md"), "Task notes only.").unwrap();
+            Ok(Turn {
+                id: "p-1".into(),
+                text: "Turn summary 1".into(),
+            })
+        }),
+    );
+    assert_eq!(local_notes.as_deref(), Some("Task notes only."));
+    assert_eq!(ws_notes.as_deref(), Some("Task notes only."));
+
+    // 2. Seeded task-notes.md left unchanged must NOT overwrite a new turn summary.
+    let (local_notes, ws_notes) = run_turn(
+        "h-seeded-unchanged",
+        Box::new(|_space| {
+            Ok(Turn {
+                id: "p-2".into(),
+                text: "New turn summary wins.".into(),
+            })
+        }),
+    );
+    assert_eq!(local_notes.as_deref(), Some("New turn summary wins."));
+    assert_eq!(ws_notes.as_deref(), Some("New turn summary wins."));
+
+    // 3. New session-notes.md written with the SAME text as pre-existing task-notes.md still beats turn.text.
+    let (local_notes, ws_notes) = run_turn(
+        "h-new-session-same-body",
+        Box::new(|space| {
+            std::fs::write(space.join("work/session-notes.md"), "Task notes only.").unwrap();
+            Ok(Turn {
+                id: "p-3".into(),
+                text: "Verbose chat reply".into(),
+            })
+        }),
+    );
+    assert_eq!(local_notes.as_deref(), Some("Task notes only."));
+    assert_eq!(ws_notes.as_deref(), Some("Task notes only."));
+
+    // 4. session-notes.md beats task-notes.md when both are updated.
+    let (local_notes, ws_notes) = run_turn(
+        "h-session-wins",
+        Box::new(|space| {
+            std::fs::write(space.join("work/task-notes.md"), "Updated task notes.").unwrap();
+            std::fs::write(space.join("work/session-notes.md"), "Session wins.\n").unwrap();
+            Ok(Turn {
+                id: "p-4".into(),
+                text: "Chat reply 4".into(),
+            })
+        }),
+    );
+    assert_eq!(local_notes.as_deref(), Some("Session wins.\n"));
+    assert_eq!(ws_notes.as_deref(), Some("Session wins.\n"));
+
+    // 5. Blank session-notes.md suppresses fallback to task-notes.md -> falls back to non-blank turn.text.
+    let (local_notes, ws_notes) = run_turn(
+        "h-blank-session-uses-turn",
+        Box::new(|space| {
+            std::fs::write(space.join("work/task-notes.md"), "Fresh task notes.").unwrap();
+            std::fs::write(space.join("work/session-notes.md"), " \n\u{feff}").unwrap();
+            Ok(Turn {
+                id: "p-5".into(),
+                text: "Summary after blank session notes.".into(),
+            })
+        }),
+    );
+    assert_eq!(
+        local_notes.as_deref(),
+        Some("Summary after blank session notes.")
+    );
+    assert_eq!(
+        ws_notes.as_deref(),
+        Some("Summary after blank session notes.")
+    );
+
+    // 6. Blank session-notes.md + BOM-only blank turn.text -> NULL (never persists BOM or task-notes.md).
+    let (local_notes, ws_notes) = run_turn(
+        "h-blank-session-and-bom-turn",
+        Box::new(|_space| {
+            Ok(Turn {
+                id: "p-6".into(),
+                text: " \u{feff}\n".into(),
+            })
+        }),
+    );
+    assert_eq!(local_notes, None);
+    assert_eq!(ws_notes, None);
+
+    // 7. Removing pre-existing blank session-notes.md without modifying seeded task-notes.md
+    //    must NOT let unchanged seeded task-notes.md overwrite the new turn summary.
+    let (local_notes, ws_notes) = run_turn(
+        "h-delete-blank-session-keep-seeded-task",
+        Box::new(|space| {
+            std::fs::remove_file(space.join("work/session-notes.md")).unwrap();
+            Ok(Turn {
+                id: "p-7".into(),
+                text: "New summary after deleting blank session-notes.".into(),
+            })
+        }),
+    );
+    assert_eq!(
+        local_notes.as_deref(),
+        Some("New summary after deleting blank session-notes.")
+    );
+    assert_eq!(
+        ws_notes.as_deref(),
+        Some("New summary after deleting blank session-notes.")
+    );
+
+    // 8. Modifying seeded task-notes.md overrides turn summary.
+    let (local_notes, ws_notes) = run_turn(
+        "h-modify-seeded-task",
+        Box::new(|space| {
+            std::fs::write(space.join("work/task-notes.md"), "Revised task notes.").unwrap();
+            Ok(Turn {
+                id: "p-8".into(),
+                text: "Ignored chat reply".into(),
+            })
+        }),
+    );
+    assert_eq!(local_notes.as_deref(), Some("Revised task notes."));
+    assert_eq!(ws_notes.as_deref(), Some("Revised task notes."));
+
+    // 9. Non-whitespace under JS trim() (U+0085) in session-notes.md survives collect() verbatim.
+    let (local_notes, ws_notes) = run_turn(
+        "h-nel-session",
+        Box::new(|space| {
+            std::fs::write(space.join("work/session-notes.md"), "\u{85}").unwrap();
+            Ok(Turn {
+                id: "p-9".into(),
+                text: "Ignored reply".into(),
+            })
+        }),
+    );
+    assert_eq!(local_notes.as_deref(), Some("\u{85}"));
+    assert_eq!(ws_notes.as_deref(), Some("\u{85}"));
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn handover_notes_across_retries_stop_and_handoff() {
+    let h = Harness::new("handover_lifecycle");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+    let mut ws = h.ws();
+
+    let base_space = h.spaces.path().join("bot-lifecycle");
+    db.execute(
+        "INSERT INTO agent_run_config(agent_user_id,harness_type,space_path,login)
+         VALUES('bot','claude-code',$1,'owner')",
+        &[&base_space.to_str().unwrap()],
+    )
+    .unwrap();
+
+    type Step = Box<dyn FnOnce(TurnRequest) -> super::TurnFuture + Send>;
+    let steps: Arc<Mutex<std::collections::VecDeque<Step>>> =
+        Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let steps_run = steps.clone();
+
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let step = steps_run
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("expected test step");
+            step(req)
+        },
+    )
+    .unwrap();
+
+    // 1. Retry cycle A: attempt 1 writes session-notes.md then crashes (retryable) -> no handover notes
+    //    recorded on failed attempt; attempt 2 leaves file unchanged and returns a new turn summary.
+    steps.lock().unwrap().push_back(Box::new(|req| {
+        Box::pin(async move {
+            std::fs::create_dir_all(req.space.join("work")).unwrap();
+            std::fs::write(req.space.join("work/session-notes.md"), "Attempt 1 draft.").unwrap();
+            Err(io::Error::other("transient crash boom"))
+        })
+    }));
+    steps.lock().unwrap().push_back(Box::new(|_req| {
+        Box::pin(async move {
+            Ok(Turn {
+                id: "retry-a-2".into(),
+                text: "Completed on attempt 2.".into(),
+            })
+        })
+    }));
+
+    let retry_a1 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "retry-a",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&retry_a1],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "failed"
+    });
+    let retry_a1_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&retry_a1],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&retry_a1_sess])
+            .unwrap()
+            .get::<_, Option<String>>(0),
+        None
+    );
+    let ws_retry_a = ws
+        .query_one(
+            "SELECT state, handover_notes FROM agent_sessions WHERE id=$1",
+            &[&retry_a1_sess],
+        )
+        .unwrap();
+    assert_eq!(ws_retry_a.get::<_, String>(0), "queued");
+    assert_eq!(ws_retry_a.get::<_, Option<String>>(1), None);
+
+    // Make retry attempt 2 immediately due.
+    let retry_a2: String = db
+        .query_one(
+            "UPDATE agent_session_requests
+             SET retry_after='2025-01-01T00:00:00.000Z'
+             WHERE idempotency_key='retry-a:retry:1'
+             RETURNING id",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&retry_a2],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "completed"
+    });
+    let retry_a2_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&retry_a2],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&retry_a2_sess])
+            .unwrap()
+            .get::<_, Option<String>>(0)
+            .as_deref(),
+        Some("Completed on attempt 2.")
+    );
+    let ws_retry_a_done = ws
+        .query_one(
+            "SELECT state, outcome, handover_notes FROM agent_sessions WHERE id=$1",
+            &[&retry_a1_sess],
+        )
+        .unwrap();
+    assert_eq!(ws_retry_a_done.get::<_, String>(0), "ended");
+    assert_eq!(ws_retry_a_done.get::<_, String>(1), "completed");
+    assert_eq!(
+        ws_retry_a_done.get::<_, Option<String>>(2).as_deref(),
+        Some("Completed on attempt 2.")
+    );
+
+    // 2. Retry cycle B: attempt 1 writes draft and crashes; attempt 2 updates session-notes.md -> updated file wins.
+    steps.lock().unwrap().push_back(Box::new(|req| {
+        Box::pin(async move {
+            std::fs::write(req.space.join("work/session-notes.md"), "Retry B draft 1.").unwrap();
+            Err(io::Error::other("transient crash boom"))
+        })
+    }));
+    steps.lock().unwrap().push_back(Box::new(|req| {
+        Box::pin(async move {
+            std::fs::write(req.space.join("work/session-notes.md"), "Retry B final.").unwrap();
+            Ok(Turn {
+                id: "retry-b-2".into(),
+                text: "Ignored reply".into(),
+            })
+        })
+    }));
+
+    let retry_b1 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "retry-b",
+        "2026-01-01T00:01:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&retry_b1],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "failed"
+    });
+    let retry_b1_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&retry_b1],
+        )
+        .unwrap()
+        .get(0);
+    let retry_b2: String = db
+        .query_one(
+            "UPDATE agent_session_requests
+             SET retry_after='2025-01-01T00:00:00.000Z'
+             WHERE idempotency_key='retry-b:retry:1'
+             RETURNING id",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&retry_b2],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "completed"
+    });
+    let retry_b2_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&retry_b2],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&retry_b2_sess])
+            .unwrap()
+            .get::<_, Option<String>>(0)
+            .as_deref(),
+        Some("Retry B final.")
+    );
+    assert_eq!(
+        ws.query_one(
+            "SELECT handover_notes FROM agent_sessions WHERE id=$1",
+            &[&retry_b1_sess],
+        )
+        .unwrap()
+        .get::<_, Option<String>>(0)
+        .as_deref(),
+        Some("Retry B final.")
+    );
+
+    // 3. Stop (cancelled): turn writes session-notes.md, then stop_session cancels it -> no handover notes.
+    let stop_entered = Arc::new(AtomicBool::new(false));
+    let stop_entered_r = stop_entered.clone();
+    steps.lock().unwrap().push_back(Box::new(move |req| {
+        Box::pin(async move {
+            std::fs::write(
+                req.space.join("work/session-notes.md"),
+                "Partial notes before stop.",
+            )
+            .unwrap();
+            stop_entered_r.store(true, Ordering::SeqCst);
+            req.cancel.cancelled().await;
+            Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+        })
+    }));
+
+    let stop_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "stop-notes",
+        "2026-01-01T00:02:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        stop_entered.load(Ordering::SeqCst)
+    });
+    let stop_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&stop_req],
+        )
+        .unwrap()
+        .get(0);
+    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
+        .header("X-API-Key", "person-key")
+        .header("Content-Type", "application/json")
+        .send(json!({"id": stop_sess}).to_string().as_str())
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one("SELECT state FROM sessions WHERE id=$1", &[&stop_sess])
+            .unwrap()
+            .get::<_, String>(0)
+            == "stopped"
+    });
+    assert_eq!(
+        db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&stop_sess])
+            .unwrap()
+            .get::<_, Option<String>>(0),
+        None
+    );
+    let ws_stop = ws
+        .query_one(
+            "SELECT outcome, handover_notes FROM agent_sessions WHERE id=$1",
+            &[&stop_sess],
+        )
+        .unwrap();
+    assert_eq!(ws_stop.get::<_, String>(0), "stopped");
+    assert_eq!(ws_stop.get::<_, Option<String>>(1), None);
+
+    // 4. Stop raced with Ok(turn): even if turn writes session-notes.md and returns Ok(Turn),
+    //    user_done settles as stopped with NO handover notes; and the next turn in the same space
+    //    is not overwritten by the stopped turn's leftover file.
+    let race_entered = Arc::new(AtomicBool::new(false));
+    let race_release = Arc::new(AtomicBool::new(false));
+    let race_entered_r = race_entered.clone();
+    let race_release_r = race_release.clone();
+    steps.lock().unwrap().push_back(Box::new(move |req| {
+        Box::pin(async move {
+            std::fs::write(
+                req.space.join("work/session-notes.md"),
+                "Leftover stopped turn notes.",
+            )
+            .unwrap();
+            race_entered_r.store(true, Ordering::SeqCst);
+            while !race_release_r.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(Turn {
+                id: "raced-stop-prog".into(),
+                text: "Raced summary".into(),
+            })
+        })
+    }));
+    steps.lock().unwrap().push_back(Box::new(|_req| {
+        Box::pin(async move {
+            Ok(Turn {
+                id: "after-stop-prog".into(),
+                text: "Clean summary after stop.".into(),
+            })
+        })
+    }));
+
+    let race_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "stop-race",
+        "2026-01-01T00:03:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        race_entered.load(Ordering::SeqCst)
+    });
+    let race_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&race_req],
+        )
+        .unwrap()
+        .get(0);
+    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
+        .header("X-API-Key", "person-key")
+        .header("Content-Type", "application/json")
+        .send(json!({"id": race_sess}).to_string().as_str())
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    // Let tick pick up user_done stop before releasing the turn to return Ok(Turn).
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT termination_reason FROM agent_session_requests WHERE id=$1",
+            &[&race_req],
+        )
+        .unwrap()
+        .get::<_, Option<String>>(0)
+        .as_deref()
+            == Some("user_done")
+    });
+    race_release.store(true, Ordering::SeqCst);
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one("SELECT state FROM sessions WHERE id=$1", &[&race_sess])
+            .unwrap()
+            .get::<_, String>(0)
+            == "stopped"
+    });
+    assert_eq!(
+        db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&race_sess])
+            .unwrap()
+            .get::<_, Option<String>>(0),
+        None
+    );
+    assert_eq!(
+        ws.query_one(
+            "SELECT handover_notes FROM agent_sessions WHERE id=$1",
+            &[&race_sess],
+        )
+        .unwrap()
+        .get::<_, Option<String>>(0),
+        None
+    );
+
+    // Follow-up turn in the same space does not let the stopped turn's leftover file overwrite its summary.
+    let after_stop_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "after-stop",
+        "2026-01-01T00:04:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&after_stop_req],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "completed"
+    });
+    let after_stop_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&after_stop_req],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.query_one(
+            "SELECT notes FROM sessions WHERE id=$1",
+            &[&after_stop_sess],
+        )
+        .unwrap()
+        .get::<_, Option<String>>(0)
+        .as_deref(),
+        Some("Clean summary after stop.")
+    );
+    assert_eq!(
+        ws.query_one(
+            "SELECT handover_notes FROM agent_sessions WHERE id=$1",
+            &[&after_stop_sess],
+        )
+        .unwrap()
+        .get::<_, Option<String>>(0)
+        .as_deref(),
+        Some("Clean summary after stop.")
+    );
+
+    // 5. Handoff completion chooses updated handover file from disk.
+    let handoff_entered = Arc::new(AtomicBool::new(false));
+    let handoff_release = Arc::new(AtomicBool::new(false));
+    let handoff_entered_r = handoff_entered.clone();
+    let handoff_release_r = handoff_release.clone();
+    steps.lock().unwrap().push_back(Box::new(move |req| {
+        Box::pin(async move {
+            std::fs::write(
+                req.space.join("work/session-notes.md"),
+                "Handoff notes from disk.",
+            )
+            .unwrap();
+            handoff_entered_r.store(true, Ordering::SeqCst);
+            while !handoff_release_r.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(Turn {
+                id: "handoff-prog-2".into(),
+                text: "Handoff chat text".into(),
+            })
+        })
+    }));
+    let handoff_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "handoff-notes",
+        "2026-01-01T00:05:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        handoff_entered.load(Ordering::SeqCst)
+    });
+    db.execute(
+        "UPDATE agent_session_requests SET termination_reason='handoff' WHERE id=$1",
+        &[&handoff_req],
+    )
+    .unwrap();
+    handoff_release.store(true, Ordering::SeqCst);
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&handoff_req],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "completed"
+    });
+    let handoff_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&handoff_req],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&handoff_sess])
+            .unwrap()
+            .get::<_, Option<String>>(0)
+            .as_deref(),
+        Some("Handoff notes from disk.")
+    );
+    assert_eq!(
+        ws.query_one(
+            "SELECT handover_notes FROM agent_sessions WHERE id=$1",
+            &[&handoff_sess],
+        )
+        .unwrap()
+        .get::<_, Option<String>>(0)
+        .as_deref(),
+        Some("Handoff notes from disk.")
+    );
+
+    worker.shutdown().unwrap();
 }
