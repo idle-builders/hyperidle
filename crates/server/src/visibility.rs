@@ -20,8 +20,15 @@ pub async fn threads(db: &Client, actor: &str, ids: &[String]) -> Result<HashSet
         .await?;
     let mut visible = HashSet::new();
     for row in rows {
-        let members: Vec<String> =
-            serde_json::from_str(row.try_get("participants")?).unwrap_or_default();
+        let host: &str = row.try_get("host_kind")?;
+        let members: Vec<String> = if host == "document" {
+            vec![]
+        } else {
+            let Ok(parts) = serde_json::from_str(row.try_get("participants")?) else {
+                continue;
+            };
+            parts
+        };
         let members = if members.iter().any(String::is_empty) {
             vec![]
         } else {
@@ -43,9 +50,38 @@ pub async fn threads(db: &Client, actor: &str, ids: &[String]) -> Result<HashSet
             }
             _ => None,
         };
-        if can_read_thread(actor, row.try_get("host_kind")?, &members, document) {
+        if can_read_thread(actor, host, &members, document) {
             visible.insert(row.try_get("id")?);
         }
     }
     Ok(visible)
+}
+
+pub async fn topic(db: &Client, actor: &str, topic: &str) -> Result<bool, Error> {
+    if actor.is_empty() {
+        return Ok(false);
+    }
+    match topic {
+        "sessions:running" | "tasks" | "users" | "conversations" | "documents" => Ok(true),
+        _ => match topic.split_once(':').filter(|(_, id)| !id.is_empty()) {
+            Some(("task", _)) => Ok(true),
+            Some(("user", id)) => Ok(actor == id),
+            Some(("thread", id)) => Ok(threads(db, actor, &[id.to_owned()]).await?.contains(id)),
+            Some(("document", id)) => {
+                let sql = "SELECT parent_kind,scope_kind,scope_id,slot,CASE WHEN scope_id=$2 OR EXISTS(SELECT 1 FROM users WHERE id=d.scope_id AND owner_user_id=$2) THEN scope_id END FROM documents d WHERE d.id=$1";
+                let Some(r) = db.query_opt(sql, &[&id, &actor]).await? else {
+                    return Ok(false);
+                };
+                let s: Option<&str> = r.try_get(4)?;
+                Ok(can_read_document(
+                    s.as_slice(),
+                    r.try_get(0)?,
+                    r.try_get(1)?,
+                    r.try_get(2)?,
+                    r.try_get(3)?,
+                ))
+            }
+            _ => Ok(false),
+        },
+    }
 }

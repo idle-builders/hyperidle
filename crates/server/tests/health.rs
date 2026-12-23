@@ -334,6 +334,12 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
  insert into users values ('ada',encode(sha256('ada-key'),'hex')),('ben',encode(sha256('ben-key'),'hex'));
  create temp table inbox(id text, user_id text, read_at text check(id!='fail' or read_at is null), seen_at text);
  insert into inbox(id,user_id) values ('mine','ada'),('mine-2','ada'),('theirs','ben'),('fail','ada')").await.unwrap();
+    db.batch_execute(r#"alter table users add column owner_user_id text;
+ insert into users values('bot',null,'ada');
+ create temp table documents(id text,parent_kind text,scope_kind text,scope_id text,slot text);
+ insert into documents values('doc',null,'user','ada','ordinary'),('other',null,'user','ben','ordinary'),('bot-doc',null,'user','bot','ordinary'),('art','task','user','ben','ordinary'),('skill',null,'user','ben','skill');
+ create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);
+ insert into threads values ('owned','document','doc','[]',null),('hidden','document','other','["ada"]',null),('bot-thr','document','bot-doc','[]',null),('dangling','document','missing','[]',null),('team','team','t','[]',null),('bad-team','team','t','not-json',null),('private','user','ben','["ada"]',null),('removed','user','ben','["ada"]','2025');"#).await.unwrap();
     let db = std::sync::Arc::new(db);
     let inbox = hyperidle_server::Inbox::new(db.clone());
     let app = hyperidle_server::router(inbox.clone(), "deploy", "1.0").unwrap();
@@ -390,8 +396,15 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .await
         .unwrap();
     assert_eq!(receive!(deploy_sock), json!({"type":"connected"}));
-    send_msg!(deploy_sock, "subscribe", "user:");
-    assert_eq!(receive!(deploy_sock)["type"], "forbidden");
+    macro_rules! cmd {
+        ($s:expr, $kind:expr, $topic:expr, $want:expr) => {{
+            send_msg!($s, $kind, $topic);
+            assert_eq!(receive!($s)["type"], $want, "topic={}", $topic);
+        }};
+    }
+    for topic in ["user:", "users", "thread:team"] {
+        cmd!(deploy_sock, "subscribe", topic, "forbidden");
+    }
     deploy_sock.close(None).await.unwrap();
 
     let ticket = token_for("ada-key").await;
@@ -402,16 +415,46 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .unwrap();
     assert_eq!(receive!(socket), json!({"type":"connected"}));
     assert_eq!(receive!(ben_sock), json!({"type":"connected"}));
-    send_msg!(ben_sock, "subscribe", "user:ben");
-    assert_eq!(receive!(ben_sock)["type"], "subscribed");
-    for (topic, reply) in [
-        ("user:ben", "forbidden"),
-        ("users", "forbidden"),
-        ("thread:1", "forbidden"),
-        ("user:ada", "subscribed"),
-    ] {
-        send_msg!(socket, "subscribe", topic);
-        assert_eq!(receive!(socket)["type"], reply);
+    cmd!(ben_sock, "subscribe", "user:ben", "subscribed");
+    cmd!(ben_sock, "subscribe", "document:bot-doc", "forbidden");
+    cmd!(ben_sock, "subscribe", "document:other", "subscribed");
+    for topic in "users tasks sessions:running documents conversations task:work document:doc document:bot-doc document:art document:skill thread:owned thread:bot-thr thread:team thread:private user:ada".split_whitespace() {
+        cmd!(socket, "subscribe", topic, "subscribed");
+    }
+    for topic in "user:ben evil:1 thread: document: task: document:other document:missing thread:hidden thread:dangling thread:bad-team thread:removed thread:1".split_whitespace() {
+        cmd!(socket, "subscribe", topic, "forbidden");
+    }
+    for topic in "thread:owned document:doc sessions:running task:work".split_whitespace() {
+        inbox.changed(topic.to_owned());
+        assert_eq!(receive!(socket), json!({"type":"update","topic":topic}));
+    }
+    inbox.changed("document:other".to_owned());
+    inbox.changed("users".to_owned());
+    assert_eq!(receive!(ben_sock)["topic"], "document:other");
+    assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
+    db.batch_execute("update documents set scope_id='ben' where id='doc'; update threads set participants='[]' where id='private'; update users set owner_user_id=null where id='bot'").await.unwrap();
+    cmd!(socket, "subscribe", "document:bot-doc", "forbidden");
+    db.batch_execute("update users set owner_user_id='ada' where id='bot'")
+        .await
+        .unwrap();
+    "thread:owned document:doc document:bot-doc thread:private thread:hidden tasks"
+        .split_whitespace()
+        .for_each(|t| inbox.changed(t.to_owned()));
+    assert_eq!(receive!(socket), json!({"type":"update","topic":"tasks"}));
+    db.batch_execute("update documents set scope_id='ada' where id='doc'")
+        .await
+        .unwrap();
+    inbox.changed("document:doc".to_owned());
+    cmd!(socket, "unsubscribe", "tasks", "unsubscribed");
+    for _ in 0..16 {
+        send_msg!(socket, "subscribe", "document:art");
+        inbox.changed("tasks".to_owned());
+        send_msg!(socket, "subscribe", "tasks");
+        assert_eq!(receive!(socket)["type"], "subscribed");
+        assert_eq!(receive!(socket)["topic"], "tasks");
+        inbox.changed("users".to_owned());
+        assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
+        cmd!(socket, "unsubscribe", "tasks", "unsubscribed");
     }
     assert!(inbox.mark_read("ada", &["mine", "fail"]).await.is_err());
     assert_eq!(inbox.mark_read("ada", &["theirs"]).await.unwrap(), 0);
@@ -446,7 +489,6 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         receive!(ben_sock),
         json!({"type":"update","topic":"user:ben"})
     );
-    ben_sock.close(None).await.unwrap();
     assert_eq!(read().await, 3);
     let stale_ticket = token_for("ada-key").await;
     db.execute(
@@ -471,6 +513,23 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .unwrap();
     inbox.mark_read("ada", &["mine"]).await.unwrap();
     expect_closed!(socket);
+    cmd!(ben_sock, "unsubscribe", "user:ben", "unsubscribed");
+    db.batch_execute("update documents set scope_id='ada' where id='other'")
+        .await
+        .unwrap();
+    cmd!(ben_sock, "subscribe", "document:other", "forbidden");
+    (0..130).for_each(|_| inbox.changed("tasks".to_owned()));
+    cmd!(ben_sock, "subscribe", "users", "subscribed");
+    (0..130).for_each(|_| inbox.changed("users".to_owned()));
+    expect_closed!(ben_sock);
+    let (mut ben_sock, _) = connect_async(url(&token_for("ben-key").await))
+        .await
+        .unwrap();
+    assert_eq!(receive!(ben_sock), json!({"type":"connected"}));
+    cmd!(ben_sock, "subscribe", "users", "subscribed");
+    inbox.changed("users".to_owned());
+    assert_eq!(receive!(ben_sock), json!({"type":"update","topic":"users"}));
+    ben_sock.close(None).await.unwrap();
     let ben_ticket = token_for("ben-key").await;
     driver.abort();
     let _ = driver.await;
