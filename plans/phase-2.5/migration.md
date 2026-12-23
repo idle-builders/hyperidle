@@ -11,7 +11,7 @@ Each wave starts with the lead proving the difficult foundation. Discuss product
 | Wave and Idle task | Lead decisions and proof | Independent ports after proof |
 | --- | --- | --- |
 | 1 · T-pvnp3m | T-xssw7p establishes one root Cargo workspace and lockfile. Run the Mac app and locked checks from a clean build. | T-t7kpgc task and conversation attention, T-n47wy7 task transitions, T-hemda9 dependency decoding. Compare with current TypeScript examples. |
-| 2 · T-myy8a6 | Choose local and shared storage after testing actual SQL, concurrency, backup and restore on copies of both workspace and runner stores. | Schemas, repositories, queries, migration and restore fixtures. |
+| 2 · T-myy8a6 | Choose [local and shared storage](storage.md) after testing actual SQL, concurrency, backup and restore on copies of both workspace and runner stores. | Schemas, repositories, queries, migration and restore fixtures. |
 | 3 · T-4e4dja | Prove Rust HTTP, authentication, transactions, events and reconnect against the client. | Port API types, validation, actions, scheduling and permissions endpoint by endpoint. |
 | 4 · T-p2jsmv | Prove execution, MCP, ownership, cancellation and recovery with both installed programs locally. | Prompts, adapters, context, protocol types, event normalization, retry policy and workflows. |
 | 5 · T-2zz7vq | Prove host lifecycle, folder ownership, TLS, sign-in, account isolation and Move here on two machines. | UI controls, folders, notifications and settings. |
