@@ -6,12 +6,13 @@ use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
 
 const LIMIT: usize = 40;
+const RUN_MS: i64 = 5 * 60_000;
 const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const INVALID: &str = "Unexpected workspace response.";
@@ -52,6 +53,7 @@ pub fn display(row: &Value) -> &str {
         Some("questionnaire") => Some("question"),
         Some("review") => Some("title"),
         Some("verdict") => Some("note"),
+        Some("huddle") => return "Huddle",
         _ => return "Unsupported message",
     };
     if let Some(field) = visible {
@@ -66,6 +68,398 @@ pub fn display(row: &Value) -> &str {
         None | Some("markdown") => string(payload, "text").unwrap_or("Message unavailable"),
         Some(_) => "Unsupported message",
     }
+}
+
+fn parse_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+fn days_in_month(year: i64, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_iso_ms(raw: &str) -> Option<i64> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = parse_digits(&bytes[0..4])?;
+    let month: u8 = parse_digits(&bytes[5..7])?.try_into().ok()?;
+    let day: u8 = parse_digits(&bytes[8..10])?.try_into().ok()?;
+    let hour = parse_digits(&bytes[11..13])?;
+    let minute = parse_digits(&bytes[14..16])?;
+    let second = parse_digits(&bytes[17..19])?;
+    if !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let mut index = 19;
+    let mut millis = 0i64;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        let frac = &bytes[start..index];
+        if frac.is_empty() {
+            return None;
+        }
+        for i in 0..3 {
+            let digit = frac.get(i).map_or(0, |b| i64::from(b - b'0'));
+            millis = millis * 10 + digit;
+        }
+    }
+    let offset_secs = match bytes.get(index)? {
+        b'Z' | b'z' if index + 1 == bytes.len() => 0,
+        sign @ (b'+' | b'-') if index + 6 == bytes.len() && bytes.get(index + 3) == Some(&b':') => {
+            let off_h = parse_digits(&bytes[index + 1..index + 3])?;
+            let off_m = parse_digits(&bytes[index + 4..index + 6])?;
+            if !(0..=23).contains(&off_h) || !(0..=59).contains(&off_m) {
+                return None;
+            }
+            let total = off_h * 3600 + off_m * 60;
+            if *sign == b'+' { total } else { -total }
+        }
+        _ => return None,
+    };
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?
+        .checked_sub(offset_secs)?;
+    secs.checked_mul(1_000)?.checked_add(millis)
+}
+
+fn format_duration(ms: i64) -> Option<String> {
+    if ms < 0 {
+        return None;
+    }
+    let minutes = ((ms + 30_000) / 60_000).max(1);
+    if minutes < 60 {
+        Some(format!("{minutes}m"))
+    } else if minutes % 60 == 0 {
+        Some(format!("{}h", minutes / 60))
+    } else {
+        Some(format!("{}h {}m", minutes / 60, minutes % 60))
+    }
+}
+
+fn huddle_label(payload: &Value) -> String {
+    let Some(started) = string(payload, "startedAt").filter(|s| !s.is_empty()) else {
+        return "Huddle".into();
+    };
+    match payload.get("endedAt") {
+        Some(Value::Null) => "Huddle · live".into(),
+        Some(Value::String(ended)) if !ended.is_empty() => {
+            match parse_iso_ms(started)
+                .zip(parse_iso_ms(ended))
+                .and_then(|(start, end)| format_duration(end - start))
+            {
+                Some(duration) => format!("Huddle · {duration}"),
+                None => "Huddle · ended".into(),
+            }
+        }
+        _ => "Huddle".into(),
+    }
+}
+
+pub(crate) fn details(row: &Value) -> String {
+    if redacted(row) {
+        return "Message removed".into();
+    }
+    let Some(payload) = row.get("payload") else {
+        return "Message unavailable".into();
+    };
+    let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
+    match string(row, "type") {
+        Some("plain") => display(row).into(),
+        Some("huddle") => huddle_label(payload),
+        Some("questionnaire") => {
+            let mut text = match (non_empty("title"), non_empty("question")) {
+                (Some(title), Some(question)) if title != question => {
+                    format!("{title} — {question}")
+                }
+                (Some(title), _) => title.into(),
+                (None, Some(question)) => question.into(),
+                (None, None) => non_empty("text").unwrap_or("Structured message").into(),
+            };
+            if let Some(options) = payload.get("options").and_then(Value::as_array) {
+                let items: Vec<&str> = options
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !items.is_empty() {
+                    text.push_str("\nOptions: ");
+                    text.push_str(&items.join(", "));
+                }
+            }
+            text
+        }
+        Some("review") => {
+            let mut lines = vec![
+                non_empty("title")
+                    .or_else(|| non_empty("text"))
+                    .unwrap_or("Structured message")
+                    .to_owned(),
+            ];
+            if let Some(reasoning) = payload.get("reasoning").and_then(Value::as_array) {
+                for line in reasoning
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !lines.iter().any(|existing| existing == line) {
+                        lines.push(line.into());
+                    }
+                }
+            }
+            lines.join("\n")
+        }
+        Some("verdict") => {
+            let note = non_empty("note")
+                .or_else(|| non_empty("text").filter(|s| *s != "Structured message"));
+            match (string(payload, "decision"), note) {
+                (Some("approve"), Some(note)) => format!("Approved: {note}"),
+                (Some("approve"), None) => "Approved".into(),
+                (Some("reject"), Some(note)) => format!("Rejected: {note}"),
+                (Some("reject"), None) => "Rejected".into(),
+                (Some(_), _) => "Unsupported message".into(),
+                (None, Some(note)) => note.into(),
+                (None, None) => "Structured message".into(),
+            }
+        }
+        Some("answer") => non_empty("option")
+            .or_else(|| non_empty("text"))
+            .unwrap_or("Structured message")
+            .into(),
+        _ => "Unsupported message".into(),
+    }
+}
+
+fn author_label<'a>(row: &'a Value, current_user: Option<&str>) -> &'a str {
+    if current_user.is_some_and(|me| !me.is_empty() && string(row, "senderId") == Some(me)) {
+        "You"
+    } else {
+        string(row, "authorName")
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Unknown author")
+    }
+}
+
+fn collect_review_titles(rows: &[Value]) -> HashMap<&str, &str> {
+    let mut titles = HashMap::new();
+    for row in rows {
+        if redacted(row) || string(row, "type") != Some("review") {
+            continue;
+        }
+        let Some(id) = string(row, "id") else {
+            continue;
+        };
+        let Some(payload) = row.get("payload") else {
+            continue;
+        };
+        let title = string(payload, "title")
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                string(payload, "text").filter(|s| !s.is_empty() && *s != "Structured message")
+            });
+        if let Some(title) = title {
+            titles.insert(id, title);
+        }
+    }
+    titles
+}
+
+pub(crate) fn event_text(
+    row: &Value,
+    current_user: Option<&str>,
+    review_titles: &HashMap<&str, &str>,
+) -> Option<String> {
+    if redacted(row) {
+        return None;
+    }
+    let payload = row.get("payload")?;
+    let by = author_label(row, current_user);
+    let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
+    match string(row, "type") {
+        Some("answer") => {
+            if let Some(option) = non_empty("option") {
+                Some(format!("{by} went with {option}"))
+            } else if let Some(text) = non_empty("text") {
+                if text == "Structured message"
+                    && payload.get("option").is_none()
+                    && payload.get("resolvesMessageId").is_none()
+                {
+                    Some(format!("{by} answered"))
+                } else {
+                    Some(format!("{by} answered: {text}"))
+                }
+            } else {
+                Some(format!("{by} answered"))
+            }
+        }
+        Some("verdict") => {
+            let title = non_empty("resolvesMessageId")
+                .and_then(|id| review_titles.get(id).copied())
+                .unwrap_or("the review");
+            match string(payload, "decision") {
+                Some("approve") => Some(format!("{by} approved {title}")),
+                Some("reject") => Some(format!("{by} rejected {title}")),
+                Some(_) => None,
+                None => {
+                    let note = non_empty("note")
+                        .or_else(|| non_empty("text").filter(|s| *s != "Structured message"));
+                    Some(match note {
+                        Some(note) => format!("{by} left a verdict: {note}"),
+                        None => format!("{by} left a verdict"),
+                    })
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+fn same_run(prev: &Value, cur: &Value) -> bool {
+    if redacted(prev) || redacted(cur) {
+        return false;
+    }
+    let Some(prev_sender) = string(prev, "senderId").filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if string(cur, "senderId") != Some(prev_sender) {
+        return false;
+    }
+    let (Some(prev_at), Some(cur_at)) = (
+        string(prev, "createdAt").and_then(parse_iso_ms),
+        string(cur, "createdAt").and_then(parse_iso_ms),
+    ) else {
+        return false;
+    };
+    (0..=RUN_MS).contains(&(cur_at - prev_at))
+}
+
+pub(crate) enum TimelineEntry<'a> {
+    Message {
+        row: &'a Value,
+        grouped: bool,
+    },
+    Event {
+        row: &'a Value,
+        text: String,
+    },
+    Huddle {
+        row: &'a Value,
+        transcript: Vec<&'a Value>,
+    },
+}
+
+pub(crate) fn build_timeline<'a>(
+    rows: &'a [Value],
+    current_user: Option<&str>,
+) -> Vec<TimelineEntry<'a>> {
+    let review_titles = collect_review_titles(rows);
+    let mut entries = Vec::with_capacity(rows.len());
+    let mut huddle_index = HashMap::new();
+    let mut last_said: Option<&Value> = None;
+    for row in rows.iter().rev() {
+        if redacted(row) {
+            entries.push(TimelineEntry::Message {
+                row,
+                grouped: false,
+            });
+            last_said = None;
+            continue;
+        }
+        if string(row, "type") == Some("huddle") {
+            if let Some(id) = string(row, "id") {
+                huddle_index.insert(id, entries.len());
+            }
+            entries.push(TimelineEntry::Huddle {
+                row,
+                transcript: Vec::new(),
+            });
+            last_said = None;
+            continue;
+        }
+        if string(row, "type") == Some("plain")
+            && let Some(parent) = row
+                .get("payload")
+                .and_then(|p| string(p, "huddle"))
+                .filter(|h| !h.is_empty())
+            && let Some(&idx) = huddle_index.get(parent)
+        {
+            if let TimelineEntry::Huddle { transcript, .. } = &mut entries[idx] {
+                transcript.push(row);
+            }
+            continue;
+        }
+        if let Some(text) = event_text(row, current_user, &review_titles) {
+            entries.push(TimelineEntry::Event { row, text });
+            last_said = None;
+            continue;
+        }
+        let grouped = last_said.is_some_and(|prev| same_run(prev, row));
+        entries.push(TimelineEntry::Message { row, grouped });
+        last_said = Some(row);
+    }
+    entries
+}
+
+fn folded_parent_in_page<'a>(rows: &'a [Value], target_id: &str) -> Option<&'a str> {
+    let mut huddles = HashSet::new();
+    for row in rows.iter().rev() {
+        if redacted(row) {
+            continue;
+        }
+        let Some(id) = string(row, "id") else {
+            continue;
+        };
+        if string(row, "type") == Some("huddle") {
+            huddles.insert(id);
+            continue;
+        }
+        if id == target_id && string(row, "type") == Some("plain") {
+            let parent = row
+                .get("payload")
+                .and_then(|p| string(p, "huddle"))
+                .filter(|h| !h.is_empty())?;
+            return huddles.contains(parent).then_some(parent);
+        }
+    }
+    None
 }
 
 fn expandable(row: &Value) -> bool {
@@ -287,17 +681,7 @@ impl Query {
                 if redacted(message) {
                     return Err(Failure::Denied);
                 }
-                let detail = if string(message, "type") == Some("questionnaire")
-                    && let Some(payload) = message.get("payload")
-                    && let (Some(title), Some(question)) = (
-                        string(payload, "title").filter(|s| !s.is_empty()),
-                        string(payload, "question").filter(|s| !s.is_empty()),
-                    ) {
-                    format!("{title} — {question}")
-                } else {
-                    display(message).into()
-                };
-                Ok(Output::Detail(detail))
+                Ok(Output::Detail(details(message)))
             }
         }
     }
@@ -309,6 +693,7 @@ pub type Reply = Sender<Result<Output, Failure>>;
 pub struct Reader {
     pub(crate) controls: crate::threads::Panel,
     scrolled_up: bool,
+    folds: HashSet<String>,
     matched: Option<String>,
     thread: Option<String>,
     pub(crate) recent: Vec<crate::ordering::Item>,
@@ -542,9 +927,19 @@ impl State {
                         }
                         return true;
                     }
+                    reader.folds.retain(|huddle_id| {
+                        page.rows.iter().any(|row| {
+                            string(row, "id") == Some(huddle_id.as_str())
+                                && string(row, "type") == Some("huddle")
+                                && !redacted(row)
+                        })
+                    });
                     match &mode {
                         Window::Match(id) => {
                             reader.matched = Some(id.clone());
+                            if let Some(parent) = folded_parent_in_page(&page.rows, id) {
+                                reader.folds.insert(parent.to_owned());
+                            }
                             tx.release_stick_bottom("messages");
                             tx.scroll_center_in_instant("messages", format!("message-{id}"));
                         }
@@ -836,30 +1231,31 @@ pub fn view(state: &State, base: El) -> El {
     if page.rows.is_empty() {
         list = list.child(text("No messages yet").color(Color::srgb(MUTED)));
     }
-    for message in page.rows.iter().rev() {
+    let current_user = state
+        .status
+        .as_ref()
+        .ok()
+        .map(|session| session.user.as_str())
+        .filter(|user| !user.is_empty());
+    let render_message = |message: &Value, show_author: bool| {
         let id = string(message, "id").unwrap();
-        let mut item = col()
-            .key(format!("message-{id}"))
-            .w_full()
-            .gap(4.)
-            .child(
-                text(
-                    string(message, "authorName")
-                        .unwrap_or("Unknown author")
-                        .to_owned(),
-                )
-                .font(TextStyle::new(13., 650.))
-                .color(Color::srgb(MUTED))
-                .wrap(),
-            )
-            .child(
-                text(display(message).to_owned())
-                    .key(format!("body-{id}"))
-                    .selectable(true)
-                    .w_full()
-                    .wrap()
-                    .color(Color::srgb(INK)),
+        let mut item = col().key(format!("message-{id}")).w_full().gap(4.);
+        if show_author {
+            item = item.child(
+                text(author_label(message, current_user).to_owned())
+                    .font(TextStyle::new(13., 650.))
+                    .color(Color::srgb(MUTED))
+                    .wrap(),
             );
+        }
+        item = item.child(
+            text(details(message))
+                .key(format!("body-{id}"))
+                .selectable(true)
+                .w_full()
+                .wrap()
+                .color(Color::srgb(INK)),
+        );
         if reader.matched.as_deref() == Some(id) {
             item = item.fill(Color::srgb(0xffedb4));
         }
@@ -870,7 +1266,68 @@ pub fn view(state: &State, base: El) -> El {
                     .on_press(move |s: &mut State| s.read(query.clone())),
             );
         }
-        list = list.child(crate::messages::controls(state, message, item));
+        crate::messages::controls(state, message, item)
+    };
+    for entry in build_timeline(&page.rows, current_user) {
+        match entry {
+            TimelineEntry::Message { row, grouped } => {
+                list = list.child(render_message(row, !grouped));
+            }
+            TimelineEntry::Event { row, text: wording } => {
+                let id = string(row, "id").unwrap();
+                let mut item = col().key(format!("message-{id}")).w_full().gap(4.).child(
+                    text(wording)
+                        .key(format!("body-{id}"))
+                        .selectable(true)
+                        .w_full()
+                        .wrap()
+                        .color(Color::srgb(MUTED)),
+                );
+                if reader.matched.as_deref() == Some(id) {
+                    item = item.fill(Color::srgb(0xffedb4));
+                }
+                if expandable(row) {
+                    let query = Query::Detail(string(row, "threadId").unwrap().into(), id.into());
+                    item = item.child(
+                        button(format!("detail-{id}"), "Read full message")
+                            .on_press(move |s: &mut State| s.read(query.clone())),
+                    );
+                }
+                list = list.child(item);
+            }
+            TimelineEntry::Huddle { row, transcript } => {
+                let id = string(row, "id").unwrap();
+                let mut item = render_message(row, true);
+                if !transcript.is_empty() {
+                    let fold = id.to_owned();
+                    let expanded = reader.folds.contains(id);
+                    let label = if expanded {
+                        "Hide transcript".to_owned()
+                    } else {
+                        format!("Show transcript in this window ({})", transcript.len())
+                    };
+                    item = item.child(button(format!("fold-{id}"), &label).on_press(
+                        move |s: &mut State| {
+                            if !s.reader.folds.remove(&fold) {
+                                s.reader.folds.insert(fold.clone());
+                            }
+                        },
+                    ));
+                    if expanded {
+                        let mut nested = col()
+                            .key(format!("transcript-{id}"))
+                            .w_full()
+                            .gap(8.)
+                            .px(12.);
+                        for message in transcript {
+                            nested = nested.child(render_message(message, true));
+                        }
+                        item = item.child(nested);
+                    }
+                }
+                list = list.child(item);
+            }
+        }
     }
     let timeline = col()
         .key("messages")
@@ -1118,4 +1575,278 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
         "{card:?} outside {vp:?}"
     );
     assert_eq!(rt.state.reader.matched.as_deref(), Some("m17"));
+}
+
+#[cfg(test)]
+#[test]
+fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune() {
+    use crate::{app::Session, local::Connection};
+    use rune::{Env, Runtime};
+
+    // Page.rows are newest-first, matching read_thread_window.
+    let rows = [
+        r#"{"id":"v3","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:14:00.000Z","type":"verdict","payload":{"text":"Needs billing day"}}"#,
+        r#"{"id":"v2","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:13:00.000Z","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"r-red"}}"#,
+        r#"{"id":"v1","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:12:00.000Z","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"r1"}}"#,
+        r#"{"id":"r-red","threadId":"t","senderId":"builder","authorName":"Builder","createdAt":"2026-10-20T10:11:00.000Z","type":"review","payload":{"redacted":true,"title":"Secret title"}}"#,
+        r#"{"id":"r1","threadId":"t","senderId":"builder","authorName":"Builder","createdAt":"2026-10-20T10:10:00.000Z","type":"review","payload":{"text":"Trial-end explainer"}}"#,
+        r#"{"id":"a1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:09:00.000Z","type":"answer","payload":{"resolvesMessageId":"q1","option":"Day 7","huddle":"h1"}}"#,
+        r#"{"id":"p-red","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:08:00.000Z","type":"plain","redactedAt":"2026-10-20T10:09:00.000Z","payload":{"text":"Hidden","huddle":"h1"}}"#,
+        r#"{"id":"p2","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:07:00.000Z","type":"plain","payload":{"text":"Second huddle line","huddle":"h1"}}"#,
+        r#"{"id":"outside","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:06:00.000Z","type":"plain","payload":{"text":"Outside the huddle"}}"#,
+        r#"{"id":"p1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:05:00.000Z","type":"plain","payload":{"text":"First huddle line","huddle":"h1"}}"#,
+        r#"{"id":"h1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:00:00.000Z","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z","people":[]}}"#,
+        r#"{"id":"h-red","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T09:55:00.000Z","type":"huddle","payload":{"redacted":true,"startedAt":"2026-10-20T09:55:00.000Z","endedAt":null,"people":[]}}"#,
+        r#"{"id":"h-preview","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T09:50:00.000Z","type":"huddle","payload":{"text":"Structured message"}}"#,
+    ]
+    .join(",");
+    let page = Page::parse(
+        json(&format!(
+            r#"{{"thread":{{"id":"t","computedTitle":"Timeline"}},"rows":[{rows}]}}"#
+        ))
+        .unwrap(),
+        "t",
+    )
+    .unwrap();
+    let session = Session {
+        link: Connection {
+            workspace: "w".into(),
+            boot: "b".into(),
+            port: 1,
+            key: "k".into(),
+        },
+        user: "me".into(),
+    };
+    let state = State {
+        navigation: Default::default(),
+        messages: Default::default(),
+        tasks: Default::default(),
+        you: Default::default(),
+        profile: Default::default(),
+        status: Ok(session),
+        notice: None,
+        pending: false,
+        name: Default::default(),
+        company: Default::default(),
+        commands: None,
+        updates: None,
+        composer: Default::default(),
+        delivery: None,
+        find: Default::default(),
+        conversation: Default::default(),
+        reader: Reader {
+            thread: Some("t".into()),
+            page: Some(page),
+            ..Default::default()
+        },
+    };
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let text_of = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
+            .and_then(|el| el.text)
+    };
+    let label_of = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
+            .and_then(|el| el.label)
+    };
+    let rect_of = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
+            .map(|el| el.rect)
+    };
+
+    // Initial state: h1 is folded; h-preview and h-red have no fold buttons; events use timeline wording.
+    assert_eq!(text_of(&rt, "body-h-preview").as_deref(), Some("Huddle"));
+    assert!(rect_of(&rt, "fold-h-preview").is_none());
+    assert_eq!(
+        text_of(&rt, "body-h-red").as_deref(),
+        Some("Message removed")
+    );
+    assert!(rect_of(&rt, "fold-h-red").is_none());
+    assert_eq!(text_of(&rt, "body-h1").as_deref(), Some("Huddle · 12m"));
+    assert_eq!(
+        label_of(&rt, "fold-h1").as_deref(),
+        Some("Show transcript in this window (2)")
+    );
+    assert!(rect_of(&rt, "message-p1").is_none());
+    assert!(rect_of(&rt, "message-p2").is_none());
+    assert!(rect_of(&rt, "message-outside").is_some());
+    assert_eq!(
+        text_of(&rt, "body-p-red").as_deref(),
+        Some("Message removed")
+    );
+    assert_eq!(
+        text_of(&rt, "body-a1").as_deref(),
+        Some("You went with Day 7")
+    );
+    assert_eq!(
+        text_of(&rt, "body-v1").as_deref(),
+        Some("Maya approved Trial-end explainer")
+    );
+    assert_eq!(
+        text_of(&rt, "body-v2").as_deref(),
+        Some("You approved the review")
+    );
+    assert_eq!(
+        text_of(&rt, "body-v3").as_deref(),
+        Some("Maya left a verdict: Needs billing day")
+    );
+
+    // Click fold-h1 to expand transcript.
+    let (x, y) = rt.find("fold-h1").expect("fold button laid out");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(label_of(&rt, "fold-h1").as_deref(), Some("Hide transcript"));
+    assert_eq!(
+        text_of(&rt, "body-p1").as_deref(),
+        Some("First huddle line")
+    );
+    assert_eq!(
+        text_of(&rt, "body-p2").as_deref(),
+        Some("Second huddle line")
+    );
+    let p1_rect = rect_of(&rt, "message-p1").unwrap();
+    let p2_rect = rect_of(&rt, "message-p2").unwrap();
+    let outside_rect = rect_of(&rt, "message-outside").unwrap();
+    assert!(
+        p1_rect[1] + p1_rect[3] <= p2_rect[1] && p2_rect[1] + p2_rect[3] <= outside_rect[1],
+        "transcript must stay grouped inside huddle before outside message: p1={p1_rect:?} p2={p2_rect:?} outside={outside_rect:?}"
+    );
+
+    // Click fold-h1 again to collapse transcript.
+    let (x, y) = rt.find("fold-h1").expect("fold button still laid out");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(
+        label_of(&rt, "fold-h1").as_deref(),
+        Some("Show transcript in this window (2)")
+    );
+    assert!(rect_of(&rt, "message-p1").is_none());
+    assert!(rect_of(&rt, "message-p2").is_none());
+    assert!(rect_of(&rt, "message-outside").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
+    let page = Page::parse(
+        json(
+            r#"{"thread":{"id":"t","computedTitle":"Timeline"},"rows":[
+                {"id":"p1","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:01:00.000Z","type":"plain","payload":{"text":"Found inside huddle","huddle":"h1"}},
+                {"id":"h1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:00:00.000Z","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":null,"people":[]}}
+            ]}"#,
+        )
+        .unwrap(),
+        "t",
+    )
+    .unwrap();
+    let (reply, response) = mpsc::channel();
+    let mut folds = HashSet::new();
+    folds.insert("stale-huddle".to_owned());
+    let state = State {
+        navigation: Default::default(),
+        messages: Default::default(),
+        profile: Default::default(),
+        status: Err(""),
+        notice: None,
+        pending: false,
+        name: Default::default(),
+        company: Default::default(),
+        commands: None,
+        updates: None,
+        tasks: Default::default(),
+        you: Default::default(),
+        composer: Default::default(),
+        delivery: None,
+        find: Default::default(),
+        conversation: Default::default(),
+        reader: Reader {
+            thread: Some("t".into()),
+            folds,
+            pending: Some((
+                Query::Window("t".into(), Window::Match("p1".into())),
+                response,
+            )),
+            ..Default::default()
+        },
+    };
+    reply.send(Ok(Output::Page(page))).unwrap();
+    let mut rt = rune::Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 580.),
+        rune::Env::new(false, 2.),
+    );
+    rt.update(|s, tx| assert!(s.poll_reader(tx)));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!rt.state.reader.folds.contains("stale-huddle"));
+    assert!(rt.state.reader.folds.contains("h1"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("message-p1") && !el.exiting)
+    );
+
+    // Refresh where h1 is redacted prunes h1 from folds and keeps p1 visible outside any fold.
+    let ceiling = Cursor::parse(&rt.state.reader.page.as_ref().unwrap().rows[0]).unwrap();
+    let refreshed = Page::parse(
+        json(
+            r#"{"thread":{"id":"t","computedTitle":"Timeline"},"rows":[
+                {"id":"p1","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:01:00.000Z","type":"plain","payload":{"text":"Found inside huddle","huddle":"h1"}},
+                {"id":"h1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:00:00.000Z","type":"huddle","payload":{"redacted":true}}
+            ]}"#,
+        )
+        .unwrap(),
+        "t",
+    )
+    .unwrap();
+    let (reply, response) = mpsc::channel();
+    rt.state.reader.pending = Some((
+        Query::Window(
+            "t".into(),
+            Window::Refresh {
+                anchor: "p1".into(),
+                neighbor: None,
+                ceiling,
+            },
+        ),
+        response,
+    ));
+    reply.send(Ok(Output::Page(refreshed))).unwrap();
+    rt.update(|s, tx| assert!(s.poll_reader(tx)));
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.reader.folds.is_empty());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("message-p1") && !el.exiting)
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("fold-h1") && !el.exiting)
+    );
 }

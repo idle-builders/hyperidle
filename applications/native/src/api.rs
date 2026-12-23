@@ -510,6 +510,47 @@ mod tests {
     }
 
     #[test]
+    fn detail_route_respects_redaction_access_html_and_structured_contracts() {
+        use crate::reader::{Failure, Output, Query};
+
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        for (status, body, expected) in [
+            (
+                "200 OK",
+                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z","people":[{"id":"u1","joinedAt":"2026-10-20T10:00:00.000Z","leftAt":"2026-10-20T10:12:00.000Z"}]}}}}"#,
+                Ok(Output::Detail("Huddle · 12m".into())),
+            ),
+            (
+                "200 OK",
+                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"review","payload":{"title":"Ship","reasoning":["Names day 10"],"description":"Ignored"}}}}"#,
+                Ok(Output::Detail("Ship\nNames day 10".into())),
+            ),
+            (
+                "200 OK",
+                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"plain","payload":{"format":"html","text":"<b>Secret</b>"}}}}"#,
+                Ok(Output::Detail("HTML message".into())),
+            ),
+            (
+                "200 OK",
+                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"plain","payload":{"redacted":true,"text":"Secret"}}}}"#,
+                Err(Failure::Denied),
+            ),
+            (
+                "422 Unprocessable Content",
+                r#"{"ok":false,"problems":[{"code":"message_too_large","message":"Too large"}]}"#,
+                Err(Failure::TooLarge),
+            ),
+            ("403 Forbidden", "", Err(Failure::Other)),
+        ] {
+            let (port, handle) = serve_once(status, "", body);
+            let result = Query::Detail("t".into(), "m".into()).load(&client, &link(port));
+            let raw = handle.join().unwrap();
+            assert!(raw.starts_with("POST /api/reads/read_message "));
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[test]
     fn find_get_and_anchored_window_use_visible_answer() {
         use crate::reader::{Failure, Output, Query, Window, display};
 
