@@ -1,0 +1,418 @@
+use super::*;
+use crate::asks::{self, Kind, Page};
+
+const REQUESTS_UNAVAILABLE: &str = "Requests unavailable. Try again.";
+
+struct Loaded {
+    task_id: String,
+    older: bool,
+    page: Page,
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    task_id: Option<String>,
+    older: bool,
+    page: Option<Page>,
+    pending: Option<Pending<Loaded>>,
+    notice: Option<&'static str>,
+}
+
+fn relevant(item: &asks::Item, detail: &TaskDetail) -> bool {
+    let id = item.cursor.message_id.trim();
+    !id.is_empty()
+        && item.thread_id == detail.thread_id
+        && detail.review_message_id.as_deref() != Some(id)
+        && match item.kind {
+            Kind::Questionnaire => true,
+            Kind::Review => item.task_id.as_deref() == Some(detail.task.id.as_str()),
+        }
+}
+
+struct Load {
+    task_id: String,
+    before: Option<asks::Cursor>,
+}
+
+impl Request for Load {
+    type Output = Loaded;
+    fn run(self, _: &Client, session: &Session) -> navigation::Result<Loaded> {
+        let page = asks::list_requests(&session.link, 20, self.before.as_ref())
+            .map_err(|_| REQUESTS_UNAVAILABLE)?;
+        if let Some(before) = &self.before
+            && (page.next.as_ref() == Some(before)
+                || page.items.iter().any(|item| &item.cursor == before))
+        {
+            return Err(REQUESTS_UNAVAILABLE);
+        }
+        Ok(Loaded {
+            task_id: self.task_id,
+            older: self.before.is_some(),
+            page,
+        })
+    }
+}
+
+impl State {
+    fn load_work_requests(&mut self, older: bool) {
+        if self.navigation.destination != Destination::Work {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        let p = &mut self.navigation.work;
+        if p.planning.is_some() || p.pending.is_some() || p.requests.pending.is_some() {
+            return;
+        }
+        let Some(task_id) = p.task_id() else {
+            return;
+        };
+        let before = if older {
+            if p.requests.task_id.as_deref() != Some(task_id.as_str()) {
+                return;
+            }
+            let Some(cursor) = p.requests.page.as_ref().and_then(|p| p.next.clone()) else {
+                return;
+            };
+            Some(cursor)
+        } else {
+            None
+        };
+        p.requests.notice = None;
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+            p.requests.pending = navigation::dispatch(
+                commands,
+                session,
+                Load {
+                    task_id: task_id.clone(),
+                    before,
+                },
+            );
+        }
+        if p.requests.pending.is_none() {
+            p.requests.task_id = Some(task_id);
+            p.requests.older = false;
+            p.requests.page = None;
+            p.requests.notice = Some(REQUESTS_UNAVAILABLE);
+        }
+    }
+}
+
+pub(super) fn poll(p: &mut super::Panel) -> bool {
+    let Some(result) = Pending::poll(&mut p.requests.pending, REQUESTS_UNAVAILABLE) else {
+        return false;
+    };
+    let current = p.task_id();
+    match result {
+        Ok(loaded) if current.as_deref() == Some(loaded.task_id.as_str()) => {
+            p.requests.task_id = Some(loaded.task_id);
+            p.requests.older = loaded.older;
+            p.requests.page = Some(loaded.page);
+            p.requests.notice = None;
+        }
+        Ok(_) => {}
+        Err(message) => {
+            p.requests.task_id = current;
+            p.requests.older = false;
+            p.requests.page = None;
+            p.requests.notice = Some(message);
+        }
+    }
+    true
+}
+
+pub(super) fn view(p: &super::Panel, detail: &TaskDetail) -> El {
+    let busy = p.requests.pending.is_some();
+    let same_task = p.requests.task_id.as_deref() == Some(detail.task.id.as_str());
+    let mut body = col().gap(6.).child(
+        button("work-requests", "Open requests in conversation")
+            .disabled(busy)
+            .focusable(!busy)
+            .on_press(|s: &mut State, _: &mut Tx| s.load_work_requests(false)),
+    );
+    if same_task && let Some(message) = p.requests.notice {
+        body = body.child(muted(message));
+    }
+    if same_task && let Some(page) = &p.requests.page {
+        body = body.child(muted(
+            "Questions belong to this conversation. Reviews name this task.",
+        ));
+        if p.requests.older {
+            body = body.child(
+                button("work-requests-newest", "Newest requests")
+                    .disabled(busy)
+                    .focusable(!busy)
+                    .on_press(|s: &mut State, _: &mut Tx| s.load_work_requests(false)),
+            );
+        }
+        let mut seen = HashSet::new();
+        for item in page.items.iter().filter(|item| relevant(item, detail)) {
+            let id = item.cursor.message_id.trim();
+            if !seen.insert(id) {
+                continue;
+            }
+            let kind = match item.kind {
+                Kind::Questionnaire => "Question",
+                Kind::Review => "Review",
+            };
+            let title = item.title.trim();
+            let label = if title.is_empty() {
+                kind.into()
+            } else {
+                format!("{kind} · {title}")
+            };
+            body = body.child(crate::you::route_button(
+                format!("work-request-{id}"),
+                &label,
+                &item.thread_id,
+                id,
+            ));
+        }
+        if seen.is_empty() {
+            body = body.child(muted("No matching requests on this page."));
+        }
+        if page.next.is_some() {
+            body = body.child(
+                button("work-requests-older", "Older requests")
+                    .disabled(busy)
+                    .focusable(!busy)
+                    .on_press(|s: &mut State, _: &mut Tx| s.load_work_requests(true)),
+            );
+        }
+    }
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Command;
+    use rune::{Env, Runtime};
+    use std::{net::TcpListener, thread};
+
+    fn td(id: &str, rev: &str) -> TaskDetail {
+        let r = format!(
+            r#"{{"task":{{"id":"{id}","teamId":"team","ownerAgentId":null,"title":"Ship","doneWhen":[],"state":"review","threadId":"th","reviewMessageId":{rev},"reasons":[]}},"ancestors":[],"children":[],"openBelow":{{"input":0,"review":0}}}}"#
+        );
+        TaskDetail::parse(&json(&r).unwrap(), id).unwrap()
+    }
+    fn has(rt: &Runtime<State>, k: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(k))
+    }
+    fn client() -> Client {
+        Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
+    }
+    fn item(id: &str, kind: Kind, task: Option<&str>) -> asks::Item {
+        asks::Item {
+            thread_id: "th".into(),
+            cursor: asks::Cursor {
+                created_at: "2026-01-01T00:00:00Z".into(),
+                message_id: id.into(),
+            },
+            kind,
+            sender_id: "u".into(),
+            title: "Ask".into(),
+            task_id: task.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn questions_are_conversation_scoped_reviews_require_exact_task_and_skip_link() {
+        let d = td("t1", r#""linked""#);
+        let mut q = item("question", Kind::Questionnaire, Some("other"));
+        assert!(relevant(&q, &d) && !relevant(&item("  ", Kind::Questionnaire, None), &d));
+        assert!(!relevant(&item("linked", Kind::Questionnaire, None), &d));
+        assert!(!relevant(&item("r", Kind::Review, Some("other")), &d));
+        assert!(!relevant(&item("r", Kind::Review, None), &d));
+        assert!(relevant(&item("r", Kind::Review, Some("t1")), &d));
+        assert!(!relevant(&item("linked", Kind::Review, Some("t1")), &d));
+        q.thread_id = "elsewhere".into();
+        assert!(!relevant(&q, &d));
+    }
+
+    #[test]
+    fn wire_fetches_one_bounded_page_with_explicit_cursor_and_refuses_denial() {
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ln.local_addr().unwrap().port();
+        let srv = thread::spawn(move || {
+            for (st, body) in [
+                (
+                    "403 Forbidden",
+                    r#"{"ok":false,"problems":[{"code":"forbidden"}]}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"items":[{"threadId":"th","createdAt":"2026-01-01","messageId":"older-message","kind":"questionnaire","senderId":"a","title":"Loop","taskId":null}],"next":{"createdAt":"2026-01-01","messageId":"older-message"}}}"#,
+                ),
+            ] {
+                let (mut s, _) = ln.accept().unwrap();
+                let req = super::super::tests::read_http(&mut s);
+                assert!(
+                    req.starts_with("POST /api/reads/list_requests ")
+                        && req.contains("\"limit\":20")
+                        && req.contains("\"before\":")
+                );
+                super::super::tests::write_http(&mut s, st, body);
+            }
+        });
+        let mut session = super::super::tests::state().0.status.unwrap();
+        session.link.port = port;
+        let cur = asks::Cursor {
+            created_at: "2026-01-01".into(),
+            message_id: "older-message".into(),
+        };
+        for _ in 0..2 {
+            let req = Load {
+                task_id: "t1".into(),
+                before: Some(cur.clone()),
+            };
+            assert!(req.run(&client(), &session).is_err());
+        }
+        srv.join().unwrap();
+    }
+
+    fn seed_task(rt: &mut Runtime<State>, jobs: &std::sync::mpsc::Receiver<Command>, id: &str) {
+        rt.update(|s, tx| {
+            s.you.open = false;
+            s.open_work(tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.navigation.work.selected = Some(id.into());
+            s.navigation.work.detail = Some(td(id, "null"));
+        });
+    }
+
+    #[test]
+    fn requests_are_on_demand_deduplicated_and_ignore_stale_task_replies() {
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ln.local_addr().unwrap().port();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = ln.accept().unwrap();
+            let _ = super::super::tests::read_http(&mut s);
+            super::super::tests::write_http(
+                &mut s,
+                "200 OK",
+                r#"{"ok":true,"data":{"items":[{"threadId":"th","createdAt":"2026-01-01T00:00:01Z","messageId":"dup","kind":"questionnaire","senderId":"a","title":"One","taskId":null},{"threadId":"th","createdAt":"2026-01-01T00:00:00Z","messageId":"dup","kind":"questionnaire","senderId":"a","title":"Two","taskId":null}],"next":null}}"#,
+            );
+        });
+        let (mut state, jobs) = super::super::tests::state();
+        state.status.as_mut().unwrap().link.port = port;
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        seed_task(&mut rt, &jobs, "t1");
+        rt.frame(1. / 60.);
+        assert!(has(&rt, "work-requests") && jobs.try_recv().is_err());
+        rt.update(|s, _| {
+            let r = &mut s.navigation.work.requests;
+            r.task_id = Some("t1".into());
+            r.older = true;
+            let q = item("dup", Kind::Questionnaire, None);
+            r.page = Some(Page {
+                items: vec![q, item("dup", Kind::Questionnaire, None)],
+                next: None,
+            });
+        });
+        rt.frame(1. / 60.);
+        let dups = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some("work-request-dup"))
+            .count();
+        assert!(dups == 1 && has(&rt, "work-requests-newest"));
+        rt.update(|s, _| {
+            let saved = s.commands.take();
+            s.load_work_requests(false);
+            s.commands = saved;
+        });
+        assert!(rt.state.navigation.work.requests.page.is_none());
+        rt.update(|s, _| {
+            s.load_work_requests(false);
+            s.load_work_requests(false);
+        });
+        let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(jobs.try_recv().is_err());
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("work-requests") && !e.focusable)
+        );
+        rt.update(|s, _| {
+            s.navigation.work.selected = Some("t2".into());
+            s.navigation.work.detail = Some(td("t2", "null"));
+        });
+        job(&client(), &sess, &|| true);
+        rt.update(|s, tx| {
+            let _ = s.poll_work(tx);
+        });
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "work-request-dup"));
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn back_to_task_reloads_once_survives_reconnect_and_blocks_identity_or_access_loss() {
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ln.local_addr().unwrap().port();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = ln.accept().unwrap();
+            let req = super::super::tests::read_http(&mut s);
+            assert!(
+                req.starts_with("POST /api/actions/open_task ")
+                    && req.contains(r#""id":"t1""#)
+                    && req.to_lowercase().contains("x-api-key: fresh-key")
+            );
+            super::super::tests::write_http(
+                &mut s,
+                "403 Forbidden",
+                r#"{"ok":false,"problems":[{"code":"no_person"}]}"#,
+            );
+        });
+        let (state, jobs) = super::super::tests::state();
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, _| s.open_you());
+        let _ = jobs.try_recv();
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "you-return-work"));
+
+        seed_task(&mut rt, &jobs, "t1");
+        rt.update(|s, tx| {
+            s.open_card(("th".into(), "q1".into()), tx);
+            let _ = jobs.try_recv();
+            let sess = s.status.as_mut().unwrap();
+            (sess.link.boot, sess.link.port, sess.link.key) =
+                ("boot-2".into(), port, "fresh-key".into());
+        });
+        rt.frame(1.);
+        let (x, y) = rt.find("you-return-work").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert!(!rt.state.you.open && rt.state.navigation.destination == Destination::Work);
+        let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(jobs.try_recv().is_err());
+        job(&client(), &sess, &|| true);
+        rt.update(|s, tx| assert!(s.poll_work(tx)));
+        assert!(
+            rt.state.navigation.work.detail.is_none()
+                && rt.state.navigation.work.notice == Some(ACCESS_DENIED)
+        );
+        srv.join().unwrap();
+
+        seed_task(&mut rt, &jobs, "t1");
+        rt.update(|s, tx| {
+            s.open_card(("th".into(), "q1".into()), tx);
+            let _ = jobs.try_recv();
+            s.status.as_mut().unwrap().user = "other".into();
+        });
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "you-return-work"));
+    }
+}

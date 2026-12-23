@@ -2,6 +2,8 @@
 mod lifecycle;
 mod order;
 mod planning;
+#[path = "work_requests.rs"]
+mod requests;
 #[path = "standards.rs"]
 mod standards;
 use crate::{
@@ -552,6 +554,7 @@ pub(crate) fn action(
 
 #[derive(Default)]
 pub struct Panel {
+    requests: requests::Panel,
     planning: Option<planning::Draft>,
     order: order::Order,
     pub(crate) references: crate::references::Panel,
@@ -576,6 +579,7 @@ pub struct Panel {
 
 impl Panel {
     fn clear_follow(&mut self) {
+        self.requests = Default::default();
         self.followed = None;
         self.follow_pending = None;
         self.follow_notice = None;
@@ -858,6 +862,14 @@ impl State {
         true
     }
 
+    pub(crate) fn reopen_work_task(&mut self, id: String, tx: &mut Tx) -> bool {
+        if !self.open_destination(Destination::Work, "work-list", tx) {
+            return false;
+        }
+        self.open_work_task(id, false, tx);
+        true
+    }
+
     pub(crate) fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
         if self.navigation.work.planning.is_some() {
             return;
@@ -920,6 +932,7 @@ impl State {
             return true;
         }
         let mut changed = self.poll_references() | lifecycle::poll(self) | planning::poll(self);
+        changed |= requests::poll(&mut self.navigation.work);
         let p = &mut self.navigation.work;
         if let Some(follow) = Pending::poll(
             &mut p.follow_pending,
@@ -1257,6 +1270,7 @@ pub fn view(state: &State, base: El) -> El {
                     message,
                 ));
             }
+            body = body.child(requests::view(p, detail));
             let team_name = p
                 .teams
                 .iter()
@@ -2376,5 +2390,14 @@ pub(crate) mod tests {
         rt.update(|s, tx| s.open_card(("th-1".into(), "rev-1".into()), tx));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(!rt.state.you.open && jobs.try_recv().is_err());
+    }
+}
+
+impl Panel {
+    pub(crate) fn task_id(&self) -> Option<String> {
+        self.detail
+            .as_ref()
+            .filter(|d| self.selected.as_deref() == Some(d.task.id.as_str()))
+            .map(|d| d.task.id.clone())
     }
 }

@@ -339,9 +339,16 @@ struct Pending {
     decision: Option<Decision>,
 }
 
+fn same_identity(status: &Status, workspace: &str, user: &str) -> bool {
+    status
+        .as_ref()
+        .is_ok_and(|s| !s.user.is_empty() && s.link.workspace == workspace && s.user == user)
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
+    return_work: Option<(String, String, String)>,
     generation: u64,
     address: Option<Address>,
     newer_rounds: Vec<Address>,
@@ -386,6 +393,7 @@ impl State {
             Panel {
                 open: self.you.open,
                 generation,
+                return_work: self.you.return_work.clone(),
                 address: self.you.address.clone(),
                 newer_rounds: std::mem::take(&mut self.you.newer_rounds),
                 before: self.you.before.clone(),
@@ -416,11 +424,17 @@ impl State {
         self.flush_you_draft();
         tx.clear_text_selection();
         let generation = self.you.generation.wrapping_add(1);
+        let return_work = self
+            .you
+            .return_work
+            .clone()
+            .filter(|(ws, user, _)| same_identity(&self.status, ws, user));
         let last_item = self.you.last_item.clone();
         let list_order = std::mem::take(&mut self.you.list_order);
         self.you = Panel {
             open: true,
             generation,
+            return_work,
             last_item,
             list_order,
             ..Panel::default()
@@ -437,6 +451,18 @@ impl State {
             ..Panel::default()
         };
         self.reader.refresh_now();
+    }
+
+    fn return_to_work(&mut self, tx: &mut Tx) {
+        let target = self
+            .you
+            .return_work
+            .clone()
+            .filter(|(ws, user, _)| same_identity(&self.status, ws, user));
+        self.close_you(tx);
+        if let Some((_, _, id)) = target {
+            self.reopen_work_task(id, tx);
+        }
     }
 
     fn request_you(&mut self, request: Request) {
@@ -485,6 +511,27 @@ impl State {
         if address.0.trim().is_empty() || address.1.trim().is_empty() {
             return;
         }
+        let return_work = if self.navigation.destination == crate::navigation::Destination::Work
+            && self.navigation.same_session(&self.status)
+        {
+            self.status
+                .as_ref()
+                .ok()
+                .filter(|s| !s.user.is_empty())
+                .and_then(|s| {
+                    self.navigation
+                        .work
+                        .task_id()
+                        .map(|id| (s.link.workspace.clone(), s.user.clone(), id))
+                })
+        } else if self.navigation.is_home() && self.you.open {
+            self.you
+                .return_work
+                .clone()
+                .filter(|(ws, user, _)| same_identity(&self.status, ws, user))
+        } else {
+            None
+        };
         if !self.navigation.is_home() {
             if !self.navigation.same_session(&self.status) {
                 self.suspend_screens();
@@ -506,6 +553,7 @@ impl State {
             };
             tx.focus("you-back", false);
         }
+        self.you.return_work = return_work;
         self.you.newer_rounds.clear();
         self.open_card_preserving_history(address, tx);
     }
@@ -1012,6 +1060,12 @@ pub(crate) fn route_button(key: impl Into<String>, label: &str, thread: &str, me
 pub fn view(state: &State, mut base: El) -> El {
     let panel = &state.you;
     let busy = panel.reply.is_some();
+    if let Some((ws, user, _)) = &panel.return_work
+        && same_identity(&state.status, ws, user)
+    {
+        base =
+            base.child(button("you-return-work", "Back to task").on_press(State::return_to_work));
+    }
     base = base.child(
         button(
             "you-back",
