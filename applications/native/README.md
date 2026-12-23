@@ -52,9 +52,9 @@ If the runner exits unexpectedly, check the host log. Once the cause is fixed, s
 Run the native checks from this directory.
 
 ```sh
-cargo fmt --check
-cargo test --locked
-cargo build --release --locked
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo build --workspace --release --locked
 ```
 
 ## Try a full handoff

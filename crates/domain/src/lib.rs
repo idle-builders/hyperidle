@@ -1,0 +1,34 @@
+//! Pure business rules shared by HyperIdle applications.
+
+/// Unknown versions are allowed so development builds can connect.
+pub fn version_fits(client: &str, server: &str) -> bool {
+    fn major(version: &str) -> Option<&str> {
+        let (prefix, _) = version.split_once('.')?;
+        (!prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit())).then_some(prefix)
+    }
+
+    match (major(client), major(server)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn version_compatibility_uses_only_known_major_strings() {
+        for (a, b, fits) in [
+            ("1.0.0-rc.7", "1.2", true),
+            ("1.x", "2.x", false),
+            ("01.", "1.", false),
+            ("", "2.", true),
+            ("1", "2.", true),
+            ("dev", "2.", true),
+            (".", "2.", true),
+        ] {
+            assert_eq!(version_fits(a, b), fits);
+            assert_eq!(version_fits(b, a), fits);
+        }
+    }
+}

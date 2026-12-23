@@ -188,8 +188,7 @@ async function run(args: string[]) {
 
 	const profile = advance || reopen ? await existingProfile(path) : await mkdtemp("/tmp/hi-");
 	process.stdout.write(`Native profile: ${profile}\n`);
-	const nativeDir = join(root, "applications/native");
-	const targetDir = resolve(nativeDir, process.env.CARGO_TARGET_DIR || "target");
+	const targetDir = resolve(root, process.env.CARGO_TARGET_DIR || "target");
 	const interrupted = Symbol("interrupted");
 	const stop = new AbortController();
 	const interrupt = () => stop.abort(interrupted);
@@ -244,8 +243,8 @@ async function run(args: string[]) {
 		build = launch(
 			"Native window build",
 			"cargo",
-			["build", "--locked", "--target-dir", targetDir],
-			nativeDir,
+			["build", "--locked", "-p", "hyperidle-native", "--target-dir", targetDir],
+			root,
 		);
 		const buildResult = await Promise.race([build.done, cancelled]);
 		stop.signal.throwIfAborted();
@@ -260,7 +259,7 @@ async function run(args: string[]) {
 			"Native window",
 			join(targetDir, "debug/hyperidle-native"),
 			["--profile", profile],
-			nativeDir,
+			root,
 		);
 		const windowResult = await Promise.race([window.done, cancelled]);
 		stop.signal.throwIfAborted();

@@ -113,3 +113,5 @@ hyperidle-pg-backup-*
 # Deep-research outputs written to the cwd; keep them outside the repo.
 /reports/
 /research_notes/
+
+/target/

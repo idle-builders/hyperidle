@@ -34,7 +34,7 @@ npm run verify:release           # verify + test:full + test:integration (incl. 
 
 On `main`, CI runs affected tests with a full run at release. On `rust`, every push and PR targeting the branch runs `npm run verify`, `npm run test:full` and `npm run test:integration:service`. The local `npm run test` shortcut still compares against `origin/main`.
 
-Both branches also run **Native macOS** on Rust 1.100.1. From `applications/native`, run `cargo +1.100.1 fmt --check`, `cargo +1.100.1 test --locked` and `cargo +1.100.1 build --release --locked`. Before merging changes to a user journey, exercise it in a [disposable profile](../../../applications/native/README.md) and record the result. CI does not launch a window or call a paid model.
+Both branches also run **Native macOS** on Rust 1.100.1. From the repository root, run `cargo +1.100.1 fmt --all --check`, `cargo +1.100.1 test --workspace --locked` and `cargo +1.100.1 build --workspace --release --locked`. Before merging changes to a user journey, exercise it in a [disposable profile](../../../applications/native/README.md) and record the result. CI does not launch a window or call a paid model.
 
 E2E runs only on your machine, as part of `verify:release` or by hand.
 

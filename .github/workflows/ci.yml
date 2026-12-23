@@ -81,13 +81,10 @@ jobs:
     name: Native macOS
     runs-on: macos-latest
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: applications/native
     steps:
       - uses: actions/checkout@v7
       - run: test -x /usr/bin/lockf
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
-      - run: cargo +1.100.1 fmt --check
-      - run: cargo +1.100.1 test --locked
-      - run: cargo +1.100.1 build --release --locked
+      - run: cargo +1.100.1 fmt --all --check
+      - run: cargo +1.100.1 test --workspace --locked
+      - run: cargo +1.100.1 build --workspace --release --locked

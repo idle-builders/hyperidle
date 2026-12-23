@@ -1,8 +1,8 @@
 [package]
 name = "hyperidle-native"
 version = "0.1.0"
-edition = "2024"
-publish = false
+edition.workspace = true
+publish.workspace = true
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false, features = ["accessibility", "metal-backend", "embedded-sans", "png", "text-edit", "uber-shaders", "macos-standard-menus"] }
