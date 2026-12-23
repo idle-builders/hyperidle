@@ -125,21 +125,7 @@ fn action_input<T>(
     actor: &str,
     parse: impl FnOnce(Value) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let value = if is_json_content_type(&headers) {
-        let bytes = body.map_err(|e| {
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(json!({"error":"Request body too large","code":"PAYLOAD_TOO_LARGE"})),
-                )
-            } else {
-                malformed_json()
-            }
-        })?;
-        serde_json::from_slice(&bytes).map_err(|_| malformed_json())?
-    } else {
-        json!({})
-    };
+    let value = action_body(headers, body)?;
     let search = parse(value)?;
     if actor.is_empty() {
         return Err((
@@ -416,6 +402,80 @@ pub(super) async fn edit_session(
     Ok(Json(json!({"ok":true,"data":session})))
 }
 
+fn action_body(headers: HeaderMap, body: Result<Bytes, BytesRejection>) -> Result<Value, Failure> {
+    let value = if is_json_content_type(&headers) {
+        let bytes = body.map_err(|e| {
+            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(json!({"error":"Request body too large","code":"PAYLOAD_TOO_LARGE"})),
+                )
+            } else {
+                malformed_json()
+            }
+        })?;
+        serde_json::from_slice(&bytes).map_err(|_| malformed_json())?
+    } else {
+        json!({})
+    };
+    Ok(value)
+}
+
+fn profile_input(input: Value) -> Result<(Option<String>, bool), Failure> {
+    let Some(map) = input.as_object() else {
+        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    };
+    let mut issues = vec![];
+    if let Some(v) = map.get("id") {
+        match v.as_str(){
+ None=>issues.push(invalid_type("string",json!(["id"]),v)),
+ Some("")=>issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":["id"],"message":"Too small: expected string to have >=1 characters"})),
+ _=>{}
+ }
+    }
+    if let Some(v) = map.get("unread")
+        && !v.is_boolean()
+    {
+        issues.push(invalid_type("boolean", json!(["unread"]), v));
+    }
+    check_keys(map, &["id", "unread"], &mut issues);
+    if issues.is_empty() {
+        Ok((
+            input["id"].as_str().map(str::to_owned),
+            input["unread"] == true,
+        ))
+    } else {
+        Err(validation(issues))
+    }
+}
+
+pub(super) async fn open_user(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    // First start uses the unbound deployment key to discover that no profile exists.
+    let (target, unread) = profile_input(action_body(headers, body)?)?;
+    let Some(data) = crate::profile::open(
+        &*ws.inbox.db.read().await,
+        &actor,
+        target.as_deref(),
+        unread,
+    )
+    .await
+    .map_err(|_| unavailable())?
+    else {
+        let id = target.unwrap_or_default();
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(
+                json!({"ok":false,"problems":[{"code":"not_found","message":format!("No user with id '{id}'."),"path":"id"}]}),
+            ),
+        ));
+    };
+    Ok(Json(json!({"ok":true,"data":data})))
+}
 fn directory_input(input: Value) -> Result<Value, Failure> {
     let Some(map) = input.as_object() else {
         return Err(validation(vec![invalid_type("object", json!([]), &input)]));

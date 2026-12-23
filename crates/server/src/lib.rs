@@ -4,7 +4,9 @@ pub mod clock;
 pub mod cron;
 mod directory;
 mod effects;
+mod inbox_rows;
 mod live;
+mod profile;
 mod report;
 mod sessions;
 mod stop;
@@ -133,6 +135,10 @@ fn router_with_log(
         .route(
             "/actions/search_users",
             axum::routing::post(actions::search_users),
+        )
+        .route(
+            "/actions/open_user",
+            axum::routing::post(actions::open_user),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
