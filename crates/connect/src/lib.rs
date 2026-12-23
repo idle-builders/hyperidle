@@ -1,3 +1,4 @@
+pub mod huddle;
 use axum::{
     Router,
     extract::Query,

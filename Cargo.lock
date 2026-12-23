@@ -970,12 +970,14 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "futures-util",
  "getrandom 0.4.4",
  "hyperidle-domain",
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -1068,6 +1070,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "getrandom 0.4.4",
+ "hyperidle-connect",
  "hyperidle-domain",
  "hyperidle-storage",
  "icu_collator",
