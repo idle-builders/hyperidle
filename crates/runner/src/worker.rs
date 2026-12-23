@@ -1,4 +1,5 @@
 //! The profile lock lives on the same connection as recovery and admission.
+use crate::Server;
 use crate::{
     Bridge, Program, Run, Turn,
     actions::Actions,
@@ -12,7 +13,6 @@ use hyperidle_storage::keys::{AgentRunnerKeyRow, load_held_agent_runner_keys};
 use postgres::{Client, NoTls};
 use std::{
     io,
-    net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -191,7 +191,7 @@ pub struct Worker {
     owner: Owner,
     runtime: Runtime,
     local: Arc<tokio_postgres::Client>,
-    addr: SocketAddr,
+    addr: Server,
     root: PathBuf,
     active: Vec<Active>,
     db: Client,
@@ -214,13 +214,13 @@ fn timestamp(db: &mut Client, delay: i64) -> Result<String> {
     Ok(db.query_one("SELECT to_char((clock_timestamp()+$1::bigint * interval '1 millisecond') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",&[&delay])?.try_get(0)?)
 }
 impl Worker {
-    pub fn open(url: &str, addr: SocketAddr, person: &str, root: &Path) -> Result<Self> {
-        Self::open_inner(url, addr, person, root, Executor::Live)
+    pub fn open(url: &str, addr: impl Into<Server>, person: &str, root: &Path) -> Result<Self> {
+        Self::open_inner(url, addr.into(), person, root, Executor::Live)
     }
     #[cfg(test)]
     fn open_with<F, Fut>(
         url: &str,
-        addr: SocketAddr,
+        addr: impl Into<Server>,
         person: &str,
         root: &Path,
         run: F,
@@ -231,7 +231,7 @@ impl Worker {
     {
         Self::open_inner(
             url,
-            addr,
+            addr.into(),
             person,
             root,
             Executor::Custom(Arc::new(move |req| Box::pin(run(req)))),
@@ -239,7 +239,7 @@ impl Worker {
     }
     fn open_inner(
         url: &str,
-        addr: SocketAddr,
+        addr: Server,
         person: &str,
         root: &Path,
         executor: Executor,
@@ -254,8 +254,8 @@ impl Worker {
         {
             return Err(Error::Busy);
         }
-        let owner =
-            Owner::new(Client::connect(url, NoTls)?, addr, person).map_err(map_owner_error)?;
+        let owner = Owner::new(Client::connect(url, NoTls)?, addr.clone(), person)
+            .map_err(map_owner_error)?;
         let runtime = Runtime::new()?;
         let (local, driver) = runtime.block_on(tokio_postgres::connect(url, NoTls))?;
         runtime.spawn(driver);
@@ -364,7 +364,7 @@ impl Worker {
         };
         let program = program.expect("program present when failure is none");
         let local = self.local.clone();
-        let addr = self.addr;
+        let addr = self.addr.clone();
         let agent = lease.agent.clone();
         let id = session.clone();
         let task = lease
@@ -543,8 +543,13 @@ impl Worker {
     }
     fn flush(&mut self) -> Result<()> {
         let now = timestamp(&mut self.db, 0)?;
-        delivery::flush(&mut self.db, self.addr, &now, &CancellationToken::new())
-            .map_err(|_| Error::Unavailable)
+        delivery::flush(
+            &mut self.db,
+            self.addr.clone(),
+            &now,
+            &CancellationToken::new(),
+        )
+        .map_err(|_| Error::Unavailable)
     }
     pub fn wakeup(&self) -> Arc<tokio::sync::Notify> {
         self.live.ready.clone()
@@ -586,7 +591,7 @@ impl Worker {
     fn sync_live(&mut self) -> Result<Vec<AgentRunnerKeyRow>> {
         let keys = load_held_agent_runner_keys(&mut self.db)?;
         self.live
-            .sync(&self.runtime, self.addr, &self.person, &keys);
+            .sync(&self.runtime, self.addr.clone(), &self.person, &keys);
         Ok(keys)
     }
     pub fn control(&mut self, request: serde_json::Value) -> serde_json::Value {
@@ -619,7 +624,7 @@ impl Worker {
             }
             let Ok(view) = ownership::post(
                 &ownership::client(),
-                self.addr,
+                &self.addr,
                 &self.person,
                 "actions/open_user",
                 json!({"id":id}),
@@ -674,7 +679,7 @@ impl Worker {
         let keys = self.sync_live()?;
         for key in keys {
             let now = timestamp(&mut self.db, 0)?;
-            match inbox::pickup(&mut self.db, self.addr, &key.agent_id, &now) {
+            match inbox::pickup(&mut self.db, self.addr.clone(), &key.agent_id, &now) {
                 Ok(_) => {}
                 Err(ownership::Error::Storage(err)) => {
                     let _ = self.collect(false);

@@ -697,6 +697,8 @@ impl Stream {
     }
 }
 
+mod server;
+pub use server::Server;
 pub mod retry;
 #[cfg(test)]
 mod tests;

@@ -24,6 +24,30 @@ fn runner() -> Command {
 }
 #[test]
 fn invalid_config() {
+    let out = runner()
+        .env("HYPERIDLE_SERVER_URL", "https://workspace.example/team")
+        .env("DATABASE_URL", "host=external.invalid")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Expected local DATABASE_URL"));
+    for unsafe_url in [
+        "https://me:key@workspace.example",
+        "https://example.org:0",
+        "http://[2001:db8::1]:8080",
+        "http://localhost:3001",
+        "https://work\nspace.example",
+        " https://workspace.example ",
+        "https://example.org?query",
+        "https://example.org#fragment",
+    ] {
+        let out = runner()
+            .env("HYPERIDLE_SERVER_URL", unsafe_url)
+            .env("DATABASE_URL", "host=external.invalid")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains("HYPERIDLE_SERVER_URL"));
+    }
+
     for (name, value) in [
         ("HYPERIDLE_PARENT_FD", "5"),
         ("HYPERIDLE_CONTROL", "bogus"),

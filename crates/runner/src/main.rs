@@ -3,7 +3,7 @@ use hyperidle_runner::worker::{Error, Worker};
 use std::{
     env,
     io::{self, Write},
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     path::PathBuf,
     time::Duration,
 };
@@ -78,11 +78,8 @@ fn main() -> Result<(), &'static str> {
             .filter(|s| !s.is_empty())
             .ok_or("Missing HYPERIDLE_SPACES_DIR")?,
     );
-    let addr = required("HYPERIDLE_SERVER_URL")?
-        .strip_prefix("http://")
-        .and_then(|s| s.trim_end_matches('/').parse::<SocketAddr>().ok())
-        .filter(|a| a.ip().is_loopback() && a.port() != 0)
-        .ok_or("Expected a loopback HYPERIDLE_SERVER_URL")?;
+    let addr = hyperidle_runner::Server::parse(&required("HYPERIDLE_SERVER_URL")?)
+        .ok_or("Expected HTTPS or local HYPERIDLE_SERVER_URL")?;
     let url = required("DATABASE_URL")?;
     let cfg = url
         .parse::<tokio_postgres::Config>()

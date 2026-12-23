@@ -1,8 +1,9 @@
+use crate::Server;
 use crate::report_queue::{self, Delivery};
 use hyperidle_storage::reports::*;
 use postgres::{Client, Error};
 use serde_json::Value;
-use std::{net::SocketAddr, time::Duration};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Matches the TS `reportDoor` request timeout (`AbortSignal.timeout(5_000)`).
@@ -11,21 +12,16 @@ const MAX_REPLY_BYTES: u64 = 1024 * 1024;
 const FLUSH_LOCK_KEY: i32 = 106_514;
 
 fn build_http(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .proxy(None)
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent()
+    crate::server::http(timeout)
 }
 
-fn send_report(http: &ureq::Agent, addr: SocketAddr, key: &str, body: &Value) -> bool {
-    if !addr.ip().is_loopback() {
+fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Value) -> bool {
+    let addr = addr.into();
+    if !addr.allowed() {
         return false;
     }
     let Ok(mut response) = http
-        .post(format!("http://{addr}/api/actions/edit_session"))
+        .post(addr.api("actions/edit_session"))
         .header("X-API-Key", key)
         .header("Content-Type", "application/json")
         .send(body.to_string().as_str())
@@ -96,7 +92,7 @@ impl Drop for AdvisoryLockGuard<'_> {
 
 struct Local<'a> {
     db: &'a mut Client,
-    addr: SocketAddr,
+    addr: Server,
     http: ureq::Agent,
     now: &'a str,
     cancel: &'a CancellationToken,
@@ -120,7 +116,7 @@ impl Delivery for Local<'_> {
     }
 
     fn send(&mut self, key: &str, body: &Value) -> bool {
-        send_report(&self.http, self.addr, key, body)
+        send_report(&self.http, self.addr.clone(), key, body)
     }
 
     fn remove(&mut self, sequence: i32) -> Result<(), Error> {
@@ -135,11 +131,12 @@ impl Delivery for Local<'_> {
 /// Flush on a dedicated blocking connection. Each acknowledgment commits independently.
 pub fn flush(
     db: &mut Client,
-    addr: SocketAddr,
+    addr: impl Into<Server>,
     now: &str,
     cancel: &CancellationToken,
 ) -> Result<(), Error> {
-    if cancel.is_cancelled() || !addr.ip().is_loopback() {
+    let addr = addr.into();
+    if cancel.is_cancelled() || !addr.allowed() {
         return Ok(());
     }
     let Some(lock) = AdvisoryLockGuard::try_acquire(db)? else {
@@ -173,7 +170,7 @@ mod tests {
     use serde_json::json;
     use std::{
         io::{Read, Write},
-        net::TcpListener,
+        net::{SocketAddr, TcpListener},
         sync::mpsc,
         thread,
         time::Instant,

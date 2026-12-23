@@ -2024,7 +2024,7 @@ fn live_inbox_wakes_and_releases_presence() {
     let mut worker = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
     let http = crate::ownership::client();
     let call = |path: &str, input| {
-        crate::ownership::post(&http, h.addr, "person-key", path, input).unwrap()
+        crate::ownership::post(&http, &h.addr.into(), "person-key", path, input).unwrap()
     };
     let online =
         || call("actions/search_users", json!({"ids":["bot"]}))[0]["runnerConnected"] == true;
@@ -2333,7 +2333,7 @@ fn key_movement_drops_presence_even_when_discover_fails_and_reclaims_cleanly() {
     let online = |id: &str| {
         crate::ownership::post(
             &http,
-            h.addr,
+            &h.addr.into(),
             "obs-key",
             "actions/search_users",
             json!({"ids":[id]}),
@@ -2365,7 +2365,7 @@ fn key_movement_drops_presence_even_when_discover_fails_and_reclaims_cleanly() {
         .unwrap();
     let rotated = crate::ownership::post(
         &http,
-        h.addr,
+        &h.addr.into(),
         "person-key",
         "actions/edit_user",
         json!({"id":"bot","key":"new"}),
@@ -2410,7 +2410,7 @@ fn shutdown_releases_presence_before_draining_turns() {
                     let http = crate::ownership::client();
                     crate::ownership::post(
                         &http,
-                        addr,
+                        &addr.into(),
                         "person-key",
                         "actions/search_users",
                         json!({"ids":["bot"]}),
@@ -2431,7 +2431,7 @@ fn shutdown_releases_presence_before_draining_turns() {
     let online = || {
         crate::ownership::post(
             &http,
-            h.addr,
+            &h.addr.into(),
             "person-key",
             "actions/search_users",
             json!({"ids":["bot"]}),
@@ -2639,4 +2639,395 @@ async fn return_requires_success_and_durable_ask_link() {
     actions.call("send_message", ask).await.unwrap();
     assert!(actions.gate.satisfied());
     server.abort();
+}
+
+#[test]
+fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    use tokio_tungstenite::{accept_hdr_async, connect_async, tungstenite::Message};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // 1. Base path + no redirects on both ws-token mint and WebSocket upgrade.
+    let redirect_target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    redirect_target.set_nonblocking(true).unwrap();
+    let target_addr = redirect_target.local_addr().unwrap();
+
+    let mint_hits = Arc::new(AtomicUsize::new(0));
+    let ws_hits = Arc::new(AtomicUsize::new(0));
+    let seen_ws_uri = Arc::new(Mutex::new(String::new()));
+    let mint_hits_srv = mint_hits.clone();
+    let ws_hits_srv = ws_hits.clone();
+    let seen_ws_uri_srv = seen_ws_uri.clone();
+
+    let server_port = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mint_hits = mint_hits_srv.clone();
+                let ws_hits = ws_hits_srv.clone();
+                let seen_ws_uri = seen_ws_uri_srv.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 2048];
+                    let Ok(n) = stream.peek(&mut peek).await else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&peek[..n]);
+                    if head.starts_with("POST ") {
+                        let mut buf = [0u8; 2048];
+                        let _ = stream.read(&mut buf).await;
+                        let req = String::from_utf8_lossy(&buf);
+                        assert!(
+                            req.starts_with("POST /company/api/auth/ws-token HTTP/1.1"),
+                            "unexpected mint request: {req}"
+                        );
+                        let resp = if mint_hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                            format!(
+                                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal-mint\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            )
+                        } else {
+                            let body = r#"{"token":"base_tok"}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        };
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    if ws_hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let mut buf = [0u8; 2048];
+                        let _ = stream.read(&mut buf).await;
+                        let req = String::from_utf8_lossy(&buf);
+                        assert!(
+                            req.starts_with("GET /company/api/ws?token=base_tok&runner=1 HTTP/1.1"),
+                            "unexpected ws redirect request: {req}"
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal-ws\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    let uri_capture = seen_ws_uri.clone();
+                    let Ok(mut ws) = accept_hdr_async(
+                        stream,
+                        move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                              resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                            *uri_capture.lock().unwrap() = req.uri().to_string();
+                            Ok(resp)
+                        },
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    if let Some(Ok(Message::Text(_))) = ws.next().await {
+                        let _ = ws
+                            .send(Message::text(
+                                json!({"type":"subscribed","topic":"users"}).to_string(),
+                            ))
+                            .await;
+                        let _ = ws
+                            .send(Message::text(
+                                json!({"type":"update","topic":"users"}).to_string(),
+                            ))
+                            .await;
+                        while ws.next().await.is_some() {}
+                    }
+                });
+            }
+        });
+        port
+    });
+
+    let base_server =
+        crate::Server::parse(&format!("http://127.0.0.1:{server_port}/company/")).unwrap();
+    let mut live = super::live::Live::with_timings(super::live::Timings {
+        connect: Duration::from_secs(2),
+        initial_delay: Duration::from_millis(25),
+        max_delay: Duration::from_millis(50),
+        ping: Duration::from_secs(30),
+    });
+    let ready = live.ready.clone();
+    live.sync(&rt, base_server, "person-key", &[]);
+    wait_until(Duration::from_secs(3), || {
+        ws_hits.load(Ordering::SeqCst) >= 2 && !seen_ws_uri.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        seen_ws_uri.lock().unwrap().as_str(),
+        "/company/api/ws?token=base_tok&runner=1"
+    );
+    assert!(
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), ready.notified())
+                .await
+                .is_ok()
+        }),
+        "live update on base-path socket must wake worker"
+    );
+    live.stop(&rt);
+    assert!(matches!(
+        redirect_target.accept(),
+        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
+
+    // 2. System TLS trust on HTTPS mint and WSS connect, plus trusted HTTPS mint with base path.
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let tls = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+        )
+        .unwrap(),
+    );
+    let tls_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let tls_server = crate::Server::parse(&format!(
+        "https://localhost:{}/company/",
+        tls_listener.local_addr().unwrap().port()
+    ))
+    .unwrap();
+    let wss_sni = Arc::new(Mutex::new(None::<String>));
+    let wss_sni_srv = wss_sni.clone();
+    let tls_task = std::thread::spawn(move || {
+        // Attempt 1: default reqwest system TLS trust must reject self-signed cert.
+        let (tcp, _) = tls_listener.accept().unwrap();
+        let mut conn =
+            rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp);
+        assert!(conn.read(&mut [0]).is_err());
+
+        // Attempt 2: custom-trusted reqwest client succeeds over HTTPS + base path.
+        let (tcp, _) = tls_listener.accept().unwrap();
+        let mut incoming = BufReader::new(rustls::StreamOwned::new(
+            rustls::ServerConnection::new(tls.clone()).unwrap(),
+            tcp,
+        ));
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(incoming.read_line(&mut head).unwrap() > 0);
+        }
+        assert!(head.starts_with("POST /company/api/auth/ws-token HTTP/1.1"));
+        assert!(head.to_ascii_lowercase().contains("x-api-key: person-key"));
+        let body = r#"{"token":"tls_tok"}"#;
+        write!(
+            incoming.get_mut(),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        incoming.get_mut().flush().unwrap();
+
+        // Attempt 3: default WSS connect_async uses TLS (with SNI) and rejects self-signed cert.
+        let (tcp, _) = tls_listener.accept().unwrap();
+        let mut conn =
+            rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp);
+        assert!(conn.read(&mut [0]).is_err());
+        *wss_sni_srv.lock().unwrap() = conn.conn.server_name().map(str::to_owned);
+    });
+
+    assert!(matches!(
+        rt.block_on(super::live::mint(&tls_server, "person-key")),
+        super::live::Mint::Unavailable
+    ));
+    let trusted_client = reqwest::Client::builder()
+        .tls_backend_native()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_certs_only([reqwest::Certificate::from_pem(cert.cert.pem().as_bytes()).unwrap()])
+        .build()
+        .unwrap();
+    assert!(matches!(
+        rt.block_on(super::live::mint_with(&trusted_client, &tls_server, "person-key")),
+        super::live::Mint::Token(ref t) if t == "tls_tok"
+    ));
+    let wss_url = format!("{}?token=tls_tok&runner=1", tls_server.ws("ws"));
+    assert!(rt.block_on(connect_async(wss_url)).is_err());
+    tls_task.join().unwrap();
+    assert_eq!(wss_sni.lock().unwrap().as_deref(), Some("localhost"));
+
+    // 3. Stalled HTTPS/TLS handshake must not block Live drop / runtime shutdown.
+    let stalled_tls = Arc::new(AtomicBool::new(false));
+    let stalled_tls_srv = stalled_tls.clone();
+    let stall_rt = tokio::runtime::Runtime::new().unwrap();
+    let stall_port = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                stalled_tls_srv.store(true, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                });
+            }
+        });
+        port
+    });
+    let stall_server =
+        crate::Server::parse(&format!("https://localhost:{stall_port}/company")).unwrap();
+    let mut live_tls_stall = super::live::Live::default();
+    live_tls_stall.sync(&stall_rt, stall_server, "person-key", &[]);
+    wait_until(Duration::from_secs(2), || {
+        stalled_tls.load(Ordering::SeqCst)
+    });
+    let drop_start = Instant::now();
+    drop(live_tls_stall);
+    drop(stall_rt);
+    assert!(
+        drop_start.elapsed() < Duration::from_secs(1),
+        "dropping Live + Runtime blocked on stalled HTTPS handshake for {:?}",
+        drop_start.elapsed()
+    );
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn all_runner_paths_honor_same_base_path() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let remote = temp.prepare(&url, "base_ws", Store::LocalWorkspace, "db");
+    let local = temp.prepare(&url, "base_local", Store::Runner, "runner-db");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let remote_clone = remote.clone();
+    let port = rt.block_on(async move {
+        let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
+        tokio::spawn(driver);
+        let inner = hyperidle_server::router(
+            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            "deployment",
+            "1",
+        )
+        .unwrap();
+        let app = axum::Router::new().nest("/company", inner);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        port
+    });
+    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    ws.batch_execute(
+        r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash,owner_user_id) VALUES
+            ('person','Person','human','founder','active','2025',encode(sha256('person-key'),'hex'),NULL),
+            ('bot','Bot','ai','agent','active','2025',NULL,'person');
+           INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025');
+           INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
+            ('person','t',true),('bot','t',false);
+           INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+            ('th','team','t','person','["person","bot"]','2025','2025');
+           INSERT INTO tasks(id,team_id,title,description,owner_agent_id,state,thread_id,created_at,updated_at) VALUES
+            ('task-1','t','Nested task','Do work','bot','accepted','th','2025','2025');"#,
+    )
+    .unwrap();
+
+    let server = crate::Server::parse(&format!("http://127.0.0.1:{port}/company/")).unwrap();
+    let spaces = tempfile::tempdir().unwrap();
+    let mut worker = Worker::open(&local, server.clone(), "person-key", spaces.path()).unwrap();
+
+    // 1. Claims/discover + live presence all use /company/api/*.
+    let http = crate::ownership::client();
+    let call = |path: &str, input| {
+        crate::ownership::post(&http, &server, "person-key", path, input).unwrap()
+    };
+    let online =
+        || call("actions/search_users", json!({"ids":["bot"]}))[0]["runnerConnected"] == true;
+    worker.tick().unwrap();
+    let mut local_db = Client::connect(&local, NoTls).unwrap();
+    assert_eq!(
+        load_held_agent_runner_keys(&mut local_db)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.agent_id)
+            .collect::<Vec<_>>(),
+        ["bot"]
+    );
+    wait_until(Duration::from_secs(3), online);
+
+    // 2. Actions bridge uses /company/api/actions/*.
+    let (async_local, driver) = rt.block_on(tokio_postgres::connect(&local, NoTls)).unwrap();
+    rt.spawn(driver);
+    let actions = crate::actions::Actions::new(
+        Arc::new(async_local),
+        server.clone(),
+        "bot",
+        "s-base",
+        Some("task-1"),
+        Some("th"),
+    )
+    .unwrap();
+    let tasks = rt
+        .block_on(actions.call("search_tasks", json!({"ids":["task-1"]})))
+        .unwrap();
+    assert_eq!(tasks[0]["id"], "task-1");
+
+    // 3. Report delivery flush uses /company/api/actions/edit_session.
+    hyperidle_storage::reports::persist_pending_report(
+        &mut local_db,
+        "sess-base",
+        "bot",
+        r#"{"state":"running","taskId":"task-1"}"#,
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    crate::delivery::flush(
+        &mut local_db,
+        server.clone(),
+        "2026-01-01T00:00:01.000Z",
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(
+        hyperidle_storage::reports::load_pending_reports(&mut local_db)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        ws.query_one("SELECT state FROM agent_sessions WHERE id='sess-base'", &[])
+            .unwrap()
+            .get::<_, &str>(0),
+        "running"
+    );
+
+    // 4. Live wake + inbox pickup use /company/api/ws + /company/api/actions/*.
+    let ready = worker.wakeup();
+    while rt.block_on(async {
+        tokio::time::timeout(Duration::from_millis(120), ready.notified())
+            .await
+            .is_ok()
+    }) {}
+    call("actions/stop_session", json!({"id":"sess-base"}));
+    assert!(rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), ready.notified())
+            .await
+            .is_ok()
+    }));
+    worker.tick().unwrap();
+    assert!(
+        ws.query_one(
+            "SELECT read_at IS NOT NULL FROM inbox WHERE object_id='sess-base'",
+            &[]
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+
+    // 5. Shutdown releases live presence cleanly on /company/api/ws.
+    worker.shutdown().unwrap();
+    wait_until(Duration::from_secs(3), || !online());
 }

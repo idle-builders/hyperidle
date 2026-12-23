@@ -1,5 +1,6 @@
 //! Acknowledge server work only after the runner store commits.
 mod relay;
+use crate::Server;
 use crate::{
     bake,
     ownership::{Error, client, post},
@@ -7,7 +8,6 @@ use crate::{
 };
 use postgres::{Client, GenericClient, Transaction, error::SqlState};
 use serde_json::{Value, json};
-use std::net::SocketAddr;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -78,7 +78,7 @@ fn verify_key(db: &mut Client, agent: &str, key: &str) -> Result<()> {
 }
 
 struct Door<'a> {
-    addr: SocketAddr,
+    addr: Server,
     http: ureq::Agent,
     key: &'a str,
 }
@@ -87,7 +87,7 @@ impl Door<'_> {
     fn call(&self, action: &str, args: Value) -> Result<Value> {
         post(
             &self.http,
-            self.addr,
+            &self.addr,
             self.key,
             &format!("actions/{action}"),
             args,
@@ -350,8 +350,9 @@ fn schedule(
     Ok(true)
 }
 
-pub fn pickup(db: &mut Client, addr: SocketAddr, agent: &str, now: &str) -> Result<usize> {
-    if !addr.ip().is_loopback() || agent.is_empty() || agent == "system:propagation" {
+pub fn pickup(db: &mut Client, addr: impl Into<Server>, agent: &str, now: &str) -> Result<usize> {
+    let addr = addr.into();
+    if !addr.allowed() || agent.is_empty() || agent == "system:propagation" {
         return Err(Error::Refused);
     }
     let now = normalize_timestamp(db, now)?;

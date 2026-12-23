@@ -1,15 +1,10 @@
+use crate::Server;
 use futures_util::{SinkExt, StreamExt};
 use hyperidle_storage::keys::AgentRunnerKeyRow;
 use serde_json::{Value, json};
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    runtime::Runtime,
-    sync::Notify,
-    task::JoinHandle,
-};
-use tokio_tungstenite::{client_async, tungstenite::Message};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[derive(Clone, Copy)]
 pub(super) struct Timings {
@@ -50,10 +45,11 @@ impl Live {
     pub fn sync(
         &mut self,
         rt: &Runtime,
-        addr: SocketAddr,
+        addr: impl Into<Server>,
         person: &str,
         keys: &[AgentRunnerKeyRow],
     ) {
+        let addr = addr.into();
         let wanted = std::iter::once(("users".to_owned(), person))
             .chain(
                 keys.iter()
@@ -87,7 +83,7 @@ impl Live {
             }
             let runner_presence = topic == "users";
             let task = rt.spawn(listen(
-                addr,
+                addr.clone(),
                 key.to_owned(),
                 topic.clone(),
                 runner_presence,
@@ -115,130 +111,52 @@ impl Drop for Live {
     }
 }
 
-enum Mint {
+pub(super) enum Mint {
     Token(String),
     Unauthorized,
     Unavailable,
 }
 
-fn decode_chunked(mut src: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let end = src.windows(2).position(|w| w == b"\r\n")?;
-        let line = std::str::from_utf8(&src[..end]).ok()?;
-        let size = usize::from_str_radix(line.split(';').next()?.trim(), 16).ok()?;
-        src = &src[end + 2..];
-        if size == 0 {
-            return Some(out);
-        }
-        if out.len().checked_add(size)? > 4096
-            || src.len() < size + 2
-            || &src[size..size + 2] != b"\r\n"
-        {
-            return None;
-        }
-        out.extend_from_slice(&src[..size]);
-        src = &src[size + 2..];
-    }
+fn mint_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .tls_backend_native()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
 }
 
-async fn mint(addr: SocketAddr, key: &str) -> Mint {
-    if !addr.ip().is_loopback()
-        || key.trim().is_empty()
-        || key.bytes().any(|b| b.is_ascii_control())
-    {
+pub(super) async fn mint_with(client: &reqwest::Client, addr: &Server, key: &str) -> Mint {
+    if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
         return Mint::Unauthorized;
     }
-    let Ok(mut stream) = TcpStream::connect(addr).await else {
+    let Ok(mut response) = client
+        .post(addr.api("auth/ws-token"))
+        .header("X-API-Key", key)
+        .send()
+        .await
+    else {
         return Mint::Unavailable;
     };
-    let req = format!(
-        "POST /api/auth/ws-token HTTP/1.1\r\nHost: {addr}\r\nX-API-Key: {key}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(req.as_bytes()).await.is_err() {
-        return Mint::Unavailable;
-    }
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 1024];
-    let mut header_end = None;
-    let mut content_len = None;
-    loop {
-        let Ok(n) = stream.read(&mut buf).await else {
-            return Mint::Unavailable;
-        };
-        if n == 0 {
-            break;
-        }
-        let room = 8192usize.saturating_sub(raw.len());
-        if room == 0 {
-            return Mint::Unavailable;
-        }
-        raw.extend_from_slice(&buf[..n.min(room)]);
-        if header_end.is_none()
-            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            header_end = Some(pos + 4);
-            if let Ok(head) = std::str::from_utf8(&raw[..pos]) {
-                for line in head.lines().skip(1) {
-                    if let Some((name, val)) = line.split_once(':')
-                        && name.trim().eq_ignore_ascii_case("content-length")
-                    {
-                        content_len = val.trim().parse::<usize>().ok();
-                    }
-                }
-            }
-        }
-        if let (Some(end), Some(len)) = (header_end, content_len) {
-            if len > 4096 {
-                return Mint::Unavailable;
-            }
-            if raw.len() >= end + len {
-                break;
-            }
-        }
-    }
-    let Some(end) = header_end else {
-        return Mint::Unavailable;
-    };
-    let Ok(head) = std::str::from_utf8(&raw[..end - 4]) else {
-        return Mint::Unavailable;
-    };
-    let mut lines = head.lines();
-    let status = lines
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok());
-    match status {
-        Some(401) => return Mint::Unauthorized,
-        Some(200) => {}
+    match response.status().as_u16() {
+        401 => return Mint::Unauthorized,
+        200 => {}
         _ => return Mint::Unavailable,
     }
-    let chunked = lines.any(|line| {
-        line.split_once(':').is_some_and(|(name, val)| {
-            name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
-        })
-    });
-    let raw_body = &raw[end..];
-    let decoded;
-    let body = if let Some(len) = content_len {
-        if raw_body.len() < len {
-            return Mint::Unavailable;
+    if response.content_length().is_some_and(|n| n > 4096) {
+        return Mint::Unavailable;
+    }
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(bytes)) if body.len().saturating_add(bytes.len()) <= 4096 => {
+                body.extend_from_slice(&bytes)
+            }
+            Ok(None) => break,
+            _ => return Mint::Unavailable,
         }
-        &raw_body[..len]
-    } else if chunked {
-        let Some(bytes) = decode_chunked(raw_body) else {
-            return Mint::Unavailable;
-        };
-        decoded = bytes;
-        &decoded
-    } else {
-        if raw_body.len() > 4096 {
-            return Mint::Unavailable;
-        }
-        raw_body
-    };
-    let Ok(data) = serde_json::from_slice::<Value>(body) else {
+    }
+    let Ok(data) = serde_json::from_slice::<Value>(&body) else {
         return Mint::Unavailable;
     };
     let Some(token) = data["token"].as_str().filter(|t| {
@@ -251,8 +169,18 @@ async fn mint(addr: SocketAddr, key: &str) -> Mint {
     Mint::Token(token.to_owned())
 }
 
+pub(super) async fn mint(addr: &Server, key: &str) -> Mint {
+    if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
+        return Mint::Unauthorized;
+    }
+    let Ok(client) = mint_client() else {
+        return Mint::Unavailable;
+    };
+    mint_with(&client, addr, key).await
+}
+
 async fn listen(
-    addr: SocketAddr,
+    addr: Server,
     key: String,
     topic: String,
     runner_presence: bool,
@@ -262,7 +190,7 @@ async fn listen(
     let mut delay = timings.initial_delay;
     loop {
         let attempt = async {
-            let token = match mint(addr, &key).await {
+            let token = match mint(&addr, &key).await {
                 Mint::Token(token) => token,
                 Mint::Unauthorized => {
                     ready.notify_one();
@@ -270,13 +198,12 @@ async fn listen(
                 }
                 Mint::Unavailable => return None,
             };
-            let tcp = TcpStream::connect(addr).await.ok()?;
-            let url = if runner_presence {
-                format!("ws://{addr}/api/ws?token={token}&runner=1")
-            } else {
-                format!("ws://{addr}/api/ws?token={token}")
-            };
-            let (mut ws, _) = client_async(url, tcp).await.ok()?;
+            let mut url = addr.ws("ws");
+            url.push_str(&format!("?token={token}"));
+            if runner_presence {
+                url.push_str("&runner=1")
+            }
+            let (mut ws, _) = connect_async(url).await.ok()?;
             ws.send(Message::text(
                 json!({"type":"subscribe","topic":topic}).to_string(),
             ))

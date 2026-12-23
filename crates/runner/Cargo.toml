@@ -7,12 +7,13 @@ publish.workspace = true
 [dependencies]
 sha2 = "0.10"
 futures-util = { version = "0.3", features = ["sink"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 sha1 = "0.10"
 hyperidle-storage = { path = "../storage" }
 postgres = "0.19"
 tokio-postgres = "0.7"
-ureq = { version = "3.6", default-features = false }
+ureq = { version = "3.6", default-features = false, features=["native-tls-no-default"] }
+reqwest = { version = "0.13", default-features = false, features=["native-tls"] }
 axum = "0.8"
 getrandom = "0.4"
 libc = "0.2"
@@ -22,5 +23,7 @@ tokio = { version = "1", features = ["macros","rt-multi-thread","io-util","net",
 tokio-util = "0.7"
 
 [dev-dependencies]
+rustls={version="0.23",default-features=false,features=["aws_lc_rs","std","tls12"]}
+rcgen = "0.14"
 hyperidle-server = { path = "../server" }
 tempfile = "3"

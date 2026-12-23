@@ -1,13 +1,14 @@
+use crate::Server;
 use rmcp::{RoleServer, ServerHandler, model::*, service::RequestContext};
 use serde_json::{Value, json};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio_postgres::Client;
 
 #[derive(Clone)]
 pub struct Actions {
     pub(crate) gate: crate::returns::Gate,
     local: Arc<Client>,
-    addr: SocketAddr,
+    addr: Server,
     agent: String,
     context: Value,
     catalog: Arc<Vec<Tool>>,
@@ -93,24 +94,18 @@ fn parse_refusal(reply: &Value) -> Value {
 impl Actions {
     pub fn new(
         local: Arc<Client>,
-        addr: SocketAddr,
+        addr: impl Into<Server>,
         agent: &str,
         session: &str,
         task: Option<&str>,
         thread: Option<&str>,
     ) -> Result<Self, serde_json::Error> {
         let catalog = Arc::new(serde_json::from_str(include_str!("actions.json"))?);
-        let http = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .new_agent();
+        let http = crate::server::http(Duration::from_secs(30));
         Ok(Self {
             gate: Default::default(),
             local,
-            addr,
+            addr: addr.into(),
             agent: agent.into(),
             context: json!({
                 "sessionId": session,
@@ -128,7 +123,7 @@ impl Actions {
         if self.get_tool(name).is_none() {
             return Err(error("NOT_FOUND", format!("Unknown tool: {name}")));
         }
-        if !self.addr.ip().is_loopback() {
+        if !self.addr.allowed() {
             return Err(unavailable());
         }
         let row = self
@@ -151,7 +146,7 @@ impl Actions {
         let ask = name == "send_message"
             && (args.get("review").is_some_and(|v| !v.is_null())
                 || args.get("questionnaire").is_some_and(|v| !v.is_null()));
-        let url = format!("http://{}/api/actions/{name}", self.addr);
+        let url = self.addr.api(&format!("actions/{name}"));
         let http = self.http.clone();
         let context = self.context.to_string();
         let body = args.to_string();

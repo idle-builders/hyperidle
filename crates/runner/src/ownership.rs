@@ -1,10 +1,10 @@
 //! One blocking ownership loop per local runner database.
+use crate::Server;
 use hyperidle_storage::keys::*;
 use postgres::Client;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    net::SocketAddr,
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -23,7 +23,7 @@ impl From<postgres::Error> for Error {
 type Result<T> = std::result::Result<T, Error>;
 pub struct Owner {
     db: Client,
-    addr: SocketAddr,
+    addr: Server,
     http: ureq::Agent,
     person: String,
     active: HashMap<String, CancellationToken>,
@@ -59,8 +59,9 @@ fn may_hold(agent: &Value, person_id: &str, person_teams: &HashSet<&str>) -> boo
         })
 }
 impl Owner {
-    pub fn new(mut db: Client, addr: SocketAddr, person: &str) -> Result<Self> {
-        if !addr.ip().is_loopback()
+    pub fn new(mut db: Client, addr: impl Into<Server>, person: &str) -> Result<Self> {
+        let addr = addr.into();
+        if !addr.allowed()
             || person.trim().is_empty()
             || person.bytes().any(|b| b.is_ascii_control())
         {
@@ -85,7 +86,7 @@ impl Owner {
         self.active.get(id).map(CancellationToken::child_token)
     }
     fn post(&self, path: &str, body: Value) -> Result<Value> {
-        post(&self.http, self.addr, &self.person, path, body)
+        post(&self.http, &self.addr, &self.person, path, body)
     }
     fn install(&mut self, id: &str, key: &str) -> Result<()> {
         if id.is_empty() || key.is_empty() {
@@ -155,7 +156,7 @@ impl Owner {
             }
             let mut res = self
                 .http
-                .get(format!("http://{}/api/health/auth", self.addr))
+                .get(self.addr.api("health/auth"))
                 .header("X-API-Key", &row.agent_key)
                 .call()
                 .map_err(|_| Error::Unavailable)?;
@@ -197,23 +198,20 @@ impl Owner {
 }
 
 pub(crate) fn client() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .proxy(None)
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .new_agent()
+    crate::server::http(Duration::from_secs(10))
 }
 pub(crate) fn post(
     http: &ureq::Agent,
-    addr: SocketAddr,
+    addr: &Server,
     key: &str,
     path: &str,
     body: Value,
 ) -> Result<Value> {
+    if !addr.allowed() {
+        return Err(Error::Unavailable);
+    }
     let mut res = http
-        .post(format!("http://{}/api/{path}", addr))
+        .post(addr.api(path))
         .header("X-API-Key", key)
         .header("Content-Type", "application/json")
         .send(body.to_string().as_str())
