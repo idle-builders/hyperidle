@@ -60,6 +60,10 @@ async fn check_parent(
             .query_opt("SELECT FROM tasks WHERE id=$1", &[&parent])
             .await?
             .is_some(),
+        "workflow" => tx
+            .query_opt("SELECT FROM workflow_steps WHERE id=$1", &[&parent])
+            .await?
+            .is_some(),
         _ => false,
     };
     if !exists {
@@ -100,6 +104,16 @@ pub async fn write(
     run: &Value,
     now: &str,
 ) -> Result<Saved, Error> {
+    save(tx, actor, v, run, now, false).await
+}
+pub async fn save(
+    tx: &Transaction<'_>,
+    actor: &str,
+    v: &Value,
+    run: &Value,
+    now: &str,
+    internal: bool,
+) -> Result<Saved, Error> {
     // Serialize tree changes across hosts so two simultaneous moves cannot create a cycle.
     tx.query_one(
         "SELECT pg_advisory_xact_lock(104730,hashtext(current_schema()))",
@@ -133,7 +147,7 @@ pub async fn write(
         (!create).then_some(&old),
         task.is_some(),
         thread.is_some(),
-        false,
+        internal,
     );
     if !problems.is_empty() {
         return Err(Error::Problems(problems));

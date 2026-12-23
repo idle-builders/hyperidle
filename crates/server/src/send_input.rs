@@ -5,22 +5,25 @@ use crate::{
 use serde_json::Value;
 
 const ENTITY: Rule = Object(&[Field("id", String, true)], false);
-const REFERENCE: Rule = Tagged(&[
-    ("document", ENTITY),
-    ("task", ENTITY),
-    ("message", ENTITY),
-    (
-        "mention",
-        Object(
-            &[
-                Field("identityId", Nonempty, true),
-                Field("displayName", Nonempty, true),
-                Field("sourceText", Nonempty, true),
-            ],
-            false,
+const REFERENCE: Rule = Discriminated(
+    "kind",
+    &[
+        ("document", ENTITY),
+        ("task", ENTITY),
+        ("message", ENTITY),
+        (
+            "mention",
+            Object(
+                &[
+                    Field("identityId", Nonempty, true),
+                    Field("displayName", Nonempty, true),
+                    Field("sourceText", Nonempty, true),
+                ],
+                false,
+            ),
         ),
-    ),
-]);
+    ],
+);
 const INPUT: Rule = Object(
     &[
         Field("threadId", Nonempty, false),

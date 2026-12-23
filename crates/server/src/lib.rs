@@ -33,6 +33,7 @@ mod send_input;
 mod send_rules;
 mod send_target;
 mod sessions;
+mod step_rules;
 mod stop;
 mod task_edit;
 mod task_input;
@@ -48,6 +49,8 @@ mod user_links;
 mod user_rules;
 mod user_teams;
 mod visibility;
+mod workflow_edit;
+mod workflow_input;
 mod workflows;
 use axum::{
     Extension, Json, Router,
@@ -179,6 +182,10 @@ fn router_with_log(
         .route(
             "/reads/list_requests",
             axum::routing::post(actions::list_requests),
+        )
+        .route(
+            "/actions/edit_workflow",
+            axum::routing::post(actions::edit_workflow),
         )
         .route(
             "/actions/search_workflows",

@@ -702,6 +702,15 @@ pub async fn write(
     input: &Value,
     now: &str,
 ) -> Result<Written, Error> {
+    stage(tx, actor, input, now, false).await
+}
+pub async fn stage(
+    tx: &Transaction<'_>,
+    actor: &str,
+    input: &Value,
+    now: &str,
+    internal: bool,
+) -> Result<Written, Error> {
     let mut graph = Graph {
         tx,
         actor,
@@ -709,7 +718,7 @@ pub async fn write(
         events: vec![],
         nudges: vec![],
     };
-    let id = graph.edit(input, false).await?;
+    let id = graph.edit(input, internal).await?;
     let view = crate::task_view::open(tx.client(), actor, &id)
         .await?
         .ok_or(Error::Unavailable)?;

@@ -233,7 +233,10 @@ impl Conversation<'_> {
             &self.members,
             self.actor,
             &users,
-            false,
+            self.actor == "system:propagation"
+                && payload["refs"]
+                    .as_array()
+                    .is_some_and(|refs| refs.iter().any(|r| r["kind"] == "mention")),
         );
         if !found.programs.is_empty() {
             let ctx=tx.query_one("SELECT (SELECT team_id FROM user_teams WHERE user_id=$1 ORDER BY team_id LIMIT 1),(SELECT discipline FROM users WHERE id=$2 AND $3='agent')",&[&self.actor,&self.host_id,&self.host]).await?;

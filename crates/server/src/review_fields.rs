@@ -2,50 +2,53 @@ use crate::input::{Field, Rule, Rule::*};
 
 const ID: Rule = TextLimit(64, true);
 
-const SPOT: Rule = Tagged(&[
-    (
-        "element",
-        Object(&[Field("selector", TextLimit(512, true), true)], false),
-    ),
-    (
-        "line",
-        Object(
-            &[
-                Field("file", TextLimit(512, true), true),
-                Field("line", Positive, true),
-                Field("removed", Boolean, false),
-            ],
-            false,
+const SPOT: Rule = Discriminated(
+    "kind",
+    &[
+        (
+            "element",
+            Object(&[Field("selector", TextLimit(512, true), true)], false),
         ),
-    ),
-    (
-        "region",
-        Object(
-            &[
-                Field("x", Fraction, true),
-                Field("y", Fraction, true),
-                Field("w", Fraction, true),
-                Field("h", Fraction, true),
-            ],
-            false,
+        (
+            "line",
+            Object(
+                &[
+                    Field("file", TextLimit(512, true), true),
+                    Field("line", Positive, true),
+                    Field("removed", Boolean, false),
+                ],
+                false,
+            ),
         ),
-    ),
-    (
-        "figure",
-        Object(&[Field("label", TextLimit(128, true), true)], false),
-    ),
-    (
-        "range",
-        Object(
-            &[
-                Field("start", Integer { min: 0, max: None }, true),
-                Field("end", Positive, true),
-            ],
-            false,
+        (
+            "region",
+            Object(
+                &[
+                    Field("x", Fraction, true),
+                    Field("y", Fraction, true),
+                    Field("w", Fraction, true),
+                    Field("h", Fraction, true),
+                ],
+                false,
+            ),
         ),
-    ),
-    ("item", Object(&[Field("item", ID, true)], false)),
-]);
+        (
+            "figure",
+            Object(&[Field("label", TextLimit(128, true), true)], false),
+        ),
+        (
+            "range",
+            Object(
+                &[
+                    Field("start", Integer { min: 0, max: None }, true),
+                    Field("end", Positive, true),
+                ],
+                false,
+            ),
+        ),
+        ("item", Object(&[Field("item", ID, true)], false)),
+    ],
+);
 
 pub const ANCHOR: Rule = Object(
     &[
@@ -107,83 +110,86 @@ const ITEM: Rule = Object(
     false,
 );
 
-const PART: Rule = Tagged(&[
-    (
-        "preview",
-        Object(
-            &[
-                Field("id", ID, true),
-                Field("label", TextLimit(64, true), true),
-                Field("title", TextLimit(256, true), true),
-                Field("url", TextLimit(200_000, true), true),
-            ],
-            false,
+const PART: Rule = Discriminated(
+    "kind",
+    &[
+        (
+            "preview",
+            Object(
+                &[
+                    Field("id", ID, true),
+                    Field("label", TextLimit(64, true), true),
+                    Field("title", TextLimit(256, true), true),
+                    Field("url", TextLimit(200_000, true), true),
+                ],
+                false,
+            ),
         ),
-    ),
-    (
-        "code",
-        Object(
-            &[
-                Field("id", ID, true),
-                Field("label", TextLimit(64, true), true),
-                Field("title", TextLimit(256, true), true),
-                Field("files", List(&CODE_FILE, 1, 50), true),
-            ],
-            false,
+        (
+            "code",
+            Object(
+                &[
+                    Field("id", ID, true),
+                    Field("label", TextLimit(64, true), true),
+                    Field("title", TextLimit(256, true), true),
+                    Field("files", List(&CODE_FILE, 1, 50), true),
+                ],
+                false,
+            ),
         ),
-    ),
-    (
-        "image",
-        Object(
-            &[
-                Field("id", ID, true),
-                Field("label", TextLimit(64, true), true),
-                Field("title", TextLimit(256, true), true),
-                Field("url", TextLimit(2_000_000, true), true),
-                Field("alt", TextLimit(512, false), false),
-            ],
-            false,
+        (
+            "image",
+            Object(
+                &[
+                    Field("id", ID, true),
+                    Field("label", TextLimit(64, true), true),
+                    Field("title", TextLimit(256, true), true),
+                    Field("url", TextLimit(2_000_000, true), true),
+                    Field("alt", TextLimit(512, false), false),
+                ],
+                false,
+            ),
         ),
-    ),
-    (
-        "numbers",
-        Object(
-            &[
-                Field("id", ID, true),
-                Field("label", TextLimit(64, true), true),
-                Field("title", TextLimit(256, true), true),
-                Field("figures", List(&FIGURE, 1, 24), true),
-            ],
-            false,
+        (
+            "numbers",
+            Object(
+                &[
+                    Field("id", ID, true),
+                    Field("label", TextLimit(64, true), true),
+                    Field("title", TextLimit(256, true), true),
+                    Field("figures", List(&FIGURE, 1, 24), true),
+                ],
+                false,
+            ),
         ),
-    ),
-    (
-        "text",
-        Object(
-            &[
-                Field("id", ID, true),
-                Field("label", TextLimit(64, true), true),
-                Field("title", TextLimit(256, true), true),
-                Field("subject", TextLimit(512, false), false),
-                Field("to", TextLimit(512, false), false),
-                Field("body", TextLimit(20_000, true), true),
-            ],
-            false,
+        (
+            "text",
+            Object(
+                &[
+                    Field("id", ID, true),
+                    Field("label", TextLimit(64, true), true),
+                    Field("title", TextLimit(256, true), true),
+                    Field("subject", TextLimit(512, false), false),
+                    Field("to", TextLimit(512, false), false),
+                    Field("body", TextLimit(20_000, true), true),
+                ],
+                false,
+            ),
         ),
-    ),
-    (
-        "items",
-        Object(
-            &[
-                Field("id", ID, true),
-                Field("label", TextLimit(64, true), true),
-                Field("title", TextLimit(256, true), true),
-                Field("items", List(&ITEM, 1, 50), true),
-            ],
-            false,
+        (
+            "items",
+            Object(
+                &[
+                    Field("id", ID, true),
+                    Field("label", TextLimit(64, true), true),
+                    Field("title", TextLimit(256, true), true),
+                    Field("items", List(&ITEM, 1, 50), true),
+                ],
+                false,
+            ),
         ),
-    ),
-]);
+    ],
+);
 
 pub const REVIEW: Rule = Object(
     &[

@@ -98,8 +98,7 @@ fn parse_field(field: &str, min: u64, max: u64) -> Result<u64, CronError> {
     Ok(values)
 }
 
-/// Find the first matching UTC minute strictly after `from`.
-pub fn next_run(expression: &str, from: OffsetDateTime) -> Result<OffsetDateTime, CronError> {
+pub(crate) fn parse(expression: &str) -> Result<[u64; 5], CronError> {
     let fields: Vec<_> = expression
         .trim_matches(cron_whitespace)
         .split(cron_whitespace)
@@ -118,6 +117,12 @@ pub fn next_run(expression: &str, from: OffsetDateTime) -> Result<OffsetDateTime
     let month = parse_field(month, 1, 12)?;
     let weekday = parse_field(weekday, 0, 6)?;
 
+    Ok([minute, hour, day, month, weekday])
+}
+
+/// Find the first matching UTC minute strictly after `from`.
+pub fn next_run(expression: &str, from: OffsetDateTime) -> Result<OffsetDateTime, CronError> {
+    let [minute, hour, day, month, weekday] = parse(expression)?;
     let next_minute = (from.unix_timestamp().div_euclid(60) + 1) * 60;
     let mut candidate =
         OffsetDateTime::from_unix_timestamp(next_minute).map_err(|_| CronError::NoMatch)?;

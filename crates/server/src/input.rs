@@ -16,7 +16,7 @@ pub(crate) enum Rule {
     Positive,
     Fraction,
     List(&'static Rule, usize, usize),
-    Tagged(&'static [(&'static str, Rule)]),
+    Discriminated(&'static str, &'static [(&'static str, Rule)]),
 }
 
 use Rule::*;
@@ -149,15 +149,15 @@ pub(crate) fn validate(
          Some(n) if n>1.0=>issues.push(json!({"origin":"number","code":"too_big","maximum":1,"inclusive":true,"path":path,"message":"Too big: expected number to be <=1"})),
          _=>{}
         },
-        Tagged(variants)=>{
+        Discriminated(key, variants)=>{
           let Some(obj)=input.and_then(Value::as_object) else {issues.push(invalid_type("object",input,path));return;};
-          let kind=obj.get("kind").and_then(Value::as_str);
+          let kind=obj.get(key).and_then(Value::as_str);
           if let Some((_,variant))=variants.iter().find(|(tag,_)|Some(*tag)==kind){
            validate(*variant,input,path,issues)
           }else{
            let options:Vec<_>=variants.iter().map(|(k,_)|*k).collect();
-           path.push(json!("kind"));
-           issues.push(json!({"code":"invalid_union","errors":[],"note":"No matching discriminator","discriminator":"kind","options":options,"path":path,"message":format!("Invalid discriminator value. Expected '{}'", options.join("' | '"))}));
+           path.push(json!(key));
+           issues.push(json!({"code":"invalid_union","errors":[],"note":"No matching discriminator","discriminator":key,"options":options,"path":path,"message":format!("Invalid discriminator value. Expected '{}'", options.join("' | '"))}));
            path.pop();
           }
         }
@@ -251,27 +251,27 @@ fn validate_integer(
 }
 
 // Match non-strict Zod objects: validate first, then strip fields outside the schema.
-fn project(rule: Rule, value: &mut Value, tagged: bool) {
+fn project(rule: Rule, value: &mut Value, tagged: Option<&str>) {
     match rule {
-        Tagged(variants) => {
-            if let Some((_, variant)) = variants.iter().find(|(tag, _)| value["kind"] == *tag) {
-                project(*variant, value, true)
+        Discriminated(key, variants) => {
+            if let Some((_, variant)) = variants.iter().find(|(tag, _)| value[key] == *tag) {
+                project(*variant, value, Some(key))
             }
         }
         Object(fields, _) => value.as_object_mut().unwrap().retain(|key, v| {
             if let Some(field) = fields.iter().find(|f| f.0 == key) {
-                project(field.1, v, false);
+                project(field.1, v, None);
                 true
             } else {
-                tagged && key == "kind"
+                tagged == Some(key.as_str())
             }
         }),
         Array(item, _) | List(item, _, _) => {
             for v in value.as_array_mut().unwrap() {
-                project(*item, v, false)
+                project(*item, v, None)
             }
         }
-        Nullable(inner) if !value.is_null() => project(*inner, value, false),
+        Nullable(inner) if !value.is_null() => project(*inner, value, None),
         Integer { .. } | Positive => {
             if let Some(n) = value.as_f64() {
                 *value = json!(n as i64);
@@ -295,7 +295,7 @@ pub fn parse_fields(rule: Rule, mut value: Value) -> Result<Value, Vec<Value>> {
     if !issues.is_empty() {
         return Err(issues);
     }
-    project(rule, &mut value, false);
+    project(rule, &mut value, None);
     Ok(value)
 }
 pub fn by_id(input: Value) -> Result<Value, Vec<Value>> {
@@ -318,8 +318,16 @@ mod tests {
     use super::*;
     #[test]
     fn tagged_fields_are_projected_and_bounded() {
+        const TYPED: Rule = Discriminated("type", &[("person", Object(&[], false))]);
+        assert_eq!(
+            parse_fields(TYPED, json!({"type":"person","kind":"other"})).unwrap(),
+            json!({"type":"person"})
+        );
         const VALUE: Rule = List(
-            &Tagged(&[("area", Object(&[Field("x", Fraction, true)], false))]),
+            &Discriminated(
+                "kind",
+                &[("area", Object(&[Field("x", Fraction, true)], false))],
+            ),
             1,
             2,
         );

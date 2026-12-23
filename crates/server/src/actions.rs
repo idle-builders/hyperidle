@@ -1188,3 +1188,34 @@ pub(super) async fn edit_task(
     }
     Ok(Json(json!({"ok":true,"data":saved.saved.view})))
 }
+
+pub(super) async fn edit_workflow(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        crate::workflow_input::parse(v).map_err(validation)
+    })?;
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let saved =
+        match crate::workflow_edit::write(&tx, &actor, &input, time::OffsetDateTime::now_utc())
+            .await
+        {
+            Ok(saved) => saved,
+            Err(e) => {
+                tx.rollback().await.map_err(|_| unavailable())?;
+                return Err(match e {
+                    crate::changes::Error::Problems(p) => refused(p),
+                    crate::changes::Error::Unavailable => unavailable(),
+                });
+            }
+        };
+    tx.commit().await.map_err(|_| unavailable())?;
+    drop(db);
+    let (views, effects) = saved;
+    effects.publish(&ws.inbox);
+    Ok(Json(json!({"ok":true,"data":views})))
+}

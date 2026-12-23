@@ -15,32 +15,35 @@ const DONE_WHEN_LINE: Rule = Object(
     ],
     false,
 );
-const REASON: Rule = Tagged(&[
-    (
-        "decision",
-        Object(
-            &[
-                Field("id", String, true),
-                Field("what", Nonempty, true),
-                Field("state", Enum(&["made", "waiting"]), true),
-                Field("why", NULLABLE_STRING, true),
-            ],
-            false,
+const REASON: Rule = Discriminated(
+    "kind",
+    &[
+        (
+            "decision",
+            Object(
+                &[
+                    Field("id", String, true),
+                    Field("what", Nonempty, true),
+                    Field("state", Enum(&["made", "waiting"]), true),
+                    Field("why", NULLABLE_STRING, true),
+                ],
+                false,
+            ),
         ),
-    ),
-    (
-        "assumption",
-        Object(
-            &[
-                Field("id", String, true),
-                Field("what", Nonempty, true),
-                Field("state", Enum(&["held", "open", "broke"]), true),
-                Field("why", NULLABLE_STRING, true),
-            ],
-            false,
+        (
+            "assumption",
+            Object(
+                &[
+                    Field("id", String, true),
+                    Field("what", Nonempty, true),
+                    Field("state", Enum(&["held", "open", "broke"]), true),
+                    Field("why", NULLABLE_STRING, true),
+                ],
+                false,
+            ),
         ),
-    ),
-]);
+    ],
+);
 const OUTCOME: Rule = Object(
     &[
         Field(
