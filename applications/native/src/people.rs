@@ -21,6 +21,7 @@ pub struct Person {
     id: String,
     name: String,
     agent: bool,
+    teams: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -28,6 +29,8 @@ pub struct Team {
     id: String,
     name: String,
     members: Vec<String>,
+    current: bool,
+    default_runner_id: Option<String>,
 }
 
 pub struct Browse(pub String);
@@ -70,41 +73,50 @@ impl Request for Browse {
             {
                 continue;
             }
-            if query.is_empty() || name.to_lowercase().contains(&query) {
-                people.push(Person {
-                    id: id.to_owned(),
-                    name: name.to_owned(),
-                    agent,
-                });
-            }
+            let mut person_teams = Vec::new();
             if let Some(ts) = row.get("teams").and_then(Value::as_array) {
                 let mut user_teams = HashSet::new();
                 for t in ts {
                     let Some(tid) = string(t, "id").filter(|id| !id.trim().is_empty()) else {
                         continue;
                     };
-                    let Some(tname) = string(t, "name")
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty())
-                    else {
-                        continue;
-                    };
                     if !user_teams.insert(tid) {
                         continue;
                     }
+                    person_teams.push(tid.to_owned());
+                    let Some(tname) = string(t, "name").map(str::trim).filter(|n| !n.is_empty())
+                    else {
+                        continue;
+                    };
                     if !query.is_empty() && !tname.to_lowercase().contains(&query) {
                         continue;
                     }
+                    let runner = string(t, "defaultRunnerId")
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned);
                     if let Some(team) = teams.iter_mut().find(|team| team.id == tid) {
                         team.members.push(name.to_owned());
+                        team.current |= id == session.user;
+                        team.default_runner_id = team.default_runner_id.take().or(runner);
                     } else {
                         teams.push(Team {
                             id: tid.to_owned(),
                             name: tname.to_owned(),
                             members: vec![name.to_owned()],
+                            current: id == session.user,
+                            default_runner_id: runner,
                         });
                     }
                 }
+            }
+            if query.is_empty() || name.to_lowercase().contains(&query) {
+                people.push(Person {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    agent,
+                    teams: person_teams,
+                });
             }
         }
         teams.sort_by(|a, b| {
@@ -271,6 +283,11 @@ pub struct Panel {
     detail_notice: Option<&'static str>,
     rows: Vec<Person>,
     notice: Option<&'static str>,
+    runner: Option<Pending<crate::defaults::RunnerUpdated>>,
+    runner_notice: Option<&'static str>,
+    routines: Option<Pending<(String, String)>>,
+    routines_text: Option<String>,
+    routines_notice: Option<&'static str>,
 }
 
 impl Panel {
@@ -280,6 +297,10 @@ impl Panel {
             || self.inspecting.is_some()
             || self.saving_team.is_some()
             || self.detail_notice.is_some()
+    }
+
+    fn clear_routines(&mut self) {
+        (self.routines, self.routines_text, self.routines_notice) = (None, None, None);
     }
 }
 
@@ -334,6 +355,9 @@ impl State {
         if self.navigation.people.query.preedit().is_some() {
             return;
         }
+        self.navigation.people.runner = None;
+        self.navigation.people.runner_notice = None;
+        self.navigation.people.clear_routines();
         self.navigation.people.browse = None;
         self.navigation.people.saving_team = None;
         self.navigation.people.team_name = TextEdit::default();
@@ -371,6 +395,7 @@ impl State {
         self.navigation.people.team_name = TextEdit::default();
         self.navigation.people.team_notice = None;
         self.navigation.people.inspecting = None;
+        self.navigation.people.clear_routines();
         self.navigation.people.selected = Some(id.clone());
         self.navigation.people.detail = None;
         self.navigation.people.detail_notice = None;
@@ -383,12 +408,54 @@ impl State {
         }
     }
 
+    fn people_ready(&mut self) -> bool {
+        if self.navigation.destination != Destination::People {
+            return false;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return false;
+        }
+        true
+    }
+
+    fn set_default_runner(&mut self, person: String, team: String) {
+        if !self.people_ready() || self.navigation.people.runner.is_some() {
+            return;
+        }
+        let p = &mut self.navigation.people;
+        p.runner_notice = None;
+        p.runner = match (&self.status, &self.commands) {
+            (Ok(s), Some(c)) => navigation::dispatch(c, s, crate::defaults::Set(person, team)),
+            _ => None,
+        };
+        if p.runner.is_none() {
+            p.runner_notice = Some(UNAVAILABLE);
+        }
+    }
+
+    fn load_agent_routines(&mut self, id: String) {
+        if !self.people_ready() || self.navigation.people.routines.is_some() {
+            return;
+        }
+        let p = &mut self.navigation.people;
+        p.clear_routines();
+        p.routines = match (&self.status, &self.commands) {
+            (Ok(s), Some(c)) => navigation::dispatch(c, s, crate::defaults::Routines(id)),
+            _ => None,
+        };
+        if p.routines.is_none() {
+            p.routines_notice = Some("Agent routines unavailable. Try again.");
+        }
+    }
+
     fn close_detail(&mut self, tx: &mut Tx) {
         let selected = self.navigation.people.selected.take();
         self.navigation.people.saving_team = None;
         self.navigation.people.team_name = TextEdit::default();
         self.navigation.people.team_notice = None;
         self.navigation.people.inspecting = None;
+        self.navigation.people.clear_routines();
         self.navigation.people.detail = None;
         self.navigation.people.detail_notice = None;
         tx.clear_text_selection();
@@ -439,6 +506,37 @@ impl State {
                 }
             }
             changed = true;
+        }
+        let p = &mut self.navigation.people;
+        if let Some(res) = Pending::poll(
+            &mut p.runner,
+            "Runner update uncertain. Search people to check current state.",
+        ) {
+            changed = true;
+            match res {
+                Ok(crate::defaults::RunnerUpdated(team, person)) => {
+                    if let Some(t) = p.teams.iter_mut().find(|t| t.id == team) {
+                        t.default_runner_id = Some(person);
+                    }
+                    p.runner_notice = Some("Default runner updated.");
+                }
+                Err(e) => p.runner_notice = Some(e),
+            }
+        }
+        if let Some(res) = Pending::poll(&mut p.routines, "Agent routines unavailable. Try again.")
+        {
+            changed = true;
+            match res {
+                Ok((id, txt)) if p.selected.as_deref() == Some(id.as_str()) => {
+                    p.routines_text = Some(txt);
+                    p.routines_notice = None;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    p.routines_text = None;
+                    p.routines_notice = Some(e);
+                }
+            }
         }
         if let Some(result) = Pending::poll(&mut self.navigation.people.browse, UNAVAILABLE) {
             changed = true;
@@ -507,6 +605,32 @@ pub fn view(state: &State, base: El) -> El {
             }
         } else if let Some(detail) = &panel.detail {
             detail_box = detail_box.child(text(detail).key("people-detail").color(ink).wrap());
+            if let Some(person) = panel
+                .rows
+                .iter()
+                .find(|p| p.agent && panel.selected.as_ref() == Some(&p.id))
+            {
+                let id = person.id.clone();
+                let busy = panel.routines.is_some();
+                detail_box = detail_box.child(
+                    button(
+                        "people-agent-routines",
+                        &format!("Open {} routines", person.name),
+                    )
+                    .disabled(busy)
+                    .focusable(!busy)
+                    .on_press(move |s: &mut State| s.load_agent_routines(id.clone())),
+                );
+                if busy {
+                    detail_box = detail_box.child(text("Loading routines…").color(muted));
+                } else if let Some(m) = panel.routines_notice {
+                    detail_box =
+                        detail_box.child(text(m).key("people-routines-notice").color(muted).wrap());
+                } else if let Some(r) = &panel.routines_text {
+                    detail_box = detail_box
+                        .child(text(r).key("people-agent-routines-list").color(ink).wrap());
+                }
+            }
         }
         rows = rows.child(detail_box);
     }
@@ -539,6 +663,11 @@ pub fn view(state: &State, base: El) -> El {
             );
         }
     }
+    if panel.runner.is_some() {
+        rows = rows.child(text("Updating default runner…").color(muted));
+    } else if let Some(m) = panel.runner_notice {
+        rows = rows.child(text(m).key("people-runner-notice").color(muted).wrap());
+    }
     for person in &panel.rows {
         let id = person.id.clone();
         rows = rows.child(
@@ -565,16 +694,42 @@ pub fn view(state: &State, base: El) -> El {
             );
         }
     }
+    for team in panel.teams.iter().filter(|t| t.current) {
+        for person in panel
+            .rows
+            .iter()
+            .filter(|p| !p.agent && p.teams.contains(&team.id))
+        {
+            let (pid, tid) = (person.id.clone(), team.id.clone());
+            let cur = team.default_runner_id.as_deref() == Some(person.id.as_str());
+            let dis = panel.runner.is_some() || cur;
+            rows = rows.child(
+                button(
+                    format!("runner-{tid}-{pid}"),
+                    &format!("Use {} as {} runner", person.name, team.name),
+                )
+                .disabled(dis)
+                .focusable(!dis)
+                .on_press(move |s: &mut State| s.set_default_runner(pid.clone(), tid.clone())),
+            );
+        }
+    }
     for team in &panel.teams {
+        let mut label = format!("Team: {}\nMembers: {}", team.name, team.members.join(", "));
+        if let Some(rid) = &team.default_runner_id {
+            let name = panel
+                .rows
+                .iter()
+                .find(|p| p.id == *rid)
+                .map(|p| p.name.as_str())
+                .unwrap_or(rid);
+            label.push_str(&format!("\nDefault runner: {name}"));
+        }
         rows = rows.child(
-            text(format!(
-                "Team: {}\nMembers: {}",
-                team.name,
-                team.members.join(", ")
-            ))
-            .key(format!("team-{}", team.id))
-            .color(ink)
-            .wrap(),
+            text(label)
+                .key(format!("team-{}", team.id))
+                .color(ink)
+                .wrap(),
         );
     }
     let mut page = base
@@ -1114,6 +1269,8 @@ pub(crate) mod tests {
             id: "t".into(),
             name: "Harbor Studio".into(),
             members: vec!["Ada".into()],
+            current: false,
+            default_runner_id: None,
         });
         state.navigation.people.detail = Some("Name: Ada\nStatus: active".into());
         let mut rt = Runtime::new(
@@ -1453,16 +1610,19 @@ pub(crate) mod tests {
                     id: "ada".into(),
                     name: "Ada".into(),
                     agent: false,
+                    teams: vec!["t-z".into(), "t-h".into()],
                 },
                 Person {
                     id: "mira".into(),
                     name: "Mira".into(),
                     agent: true,
+                    teams: vec!["t-h".into()],
                 },
                 Person {
                     id: "idle-bot".into(),
                     name: "Idle Bot".into(),
                     agent: true,
+                    teams: vec![],
                 },
             ]
         );
@@ -1473,11 +1633,15 @@ pub(crate) mod tests {
                     id: "t-h".into(),
                     name: "Harbor Studio".into(),
                     members: vec!["Ada".into(), "Mira".into()],
+                    current: true,
+                    default_runner_id: None,
                 },
                 Team {
                     id: "t-z".into(),
                     name: "Zeta".into(),
                     members: vec!["Ada".into()],
+                    current: true,
+                    default_runner_id: None,
                 },
             ]
         );
@@ -1497,6 +1661,8 @@ pub(crate) mod tests {
                 id: "t-h".into(),
                 name: "Harbor Studio".into(),
                 members: vec!["Ada".into(), "Mira".into()],
+                current: true,
+                default_runner_id: None,
             }]
         );
 
@@ -1990,5 +2156,90 @@ pub(crate) mod tests {
         assert!(rt.state.navigation.people.detail.is_none());
 
         let _ = fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn default_runner_and_agent_routines_ui_access_and_identity() {
+        let (commands, jobs) = mpsc::channel();
+        let state = state_with(
+            PathBuf::new(),
+            Ok(session("w", "ada", 1)),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_people(tx));
+        let _ = jobs.try_recv().unwrap();
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = session("w", "ada", ln.local_addr().unwrap().port());
+        let srv = thread::spawn(move || {
+            let dir = r#"{"ok":true,"data":[{"id":"ada","name":"Ada","kind":"human","status":"active","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"ada"}]},{"id":"bo","name":"Bo","kind":"human","status":"active","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"ada"},{"id":"t-o","name":"Other","defaultRunnerId":"bo"}]},{"id":"mira","name":"Mira","kind":"ai","status":"active","teams":[{"id":"t-h","name":"Harbor"}]}]}"#;
+            let u = r#"{"ok":true,"data":{"user":{"id":"bo","kind":"human","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"bo"}]}}}"#;
+            let w = r#"{"ok":true,"data":[{"id":"w1","name":"Daily","paused":false,"steps":[{"id":"s1","who":{"type":"agent","agentId":"mira"},"schedule":"0 9 * * *"}]}]}"#;
+            for (want, body) in [
+                ("{}", dir),
+                (r#"{"id":"bo","defaultRunnerFor":"t-h"}"#, u),
+                (r#"{"agentId":"mira"}"#, w),
+            ] {
+                let (mut s, _) = ln.accept().unwrap();
+                assert!(read_http_request(&mut s).ends_with(want));
+                write_http(&mut s, "200 OK", body);
+            }
+        });
+        let c =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let (rows, teams) = Browse(String::new()).run(&c, &http).unwrap();
+        rt.update(|s, _| {
+            let p = &mut s.navigation.people;
+            (p.browse, p.rows, p.teams, p.selected, p.detail) = (
+                None,
+                rows,
+                teams,
+                Some("mira".into()),
+                Some("Name: Mira".into()),
+            );
+        });
+        rt.frame(1. / 60.);
+        let has = |r: &Runtime<State>, k| {
+            r.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
+        };
+        assert!(
+            has(&rt, "runner-t-h-bo")
+                && !has(&rt, "runner-t-h-mira")
+                && !has(&rt, "runner-t-o-bo")
+                && has(&rt, "people-agent-routines")
+        );
+
+        rt.update(|s, _| s.set_default_runner("bo".into(), "t-h".into()));
+        let Command::Screen(_, j) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        j(&c, &http, &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert_eq!(
+            rt.state.navigation.people.teams[0]
+                .default_runner_id
+                .as_deref(),
+            Some("bo")
+        );
+
+        rt.update(|s, _| s.load_agent_routines("mira".into()));
+        let Command::Screen(_, j) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        j(&c, &http, &|| true);
+        srv.join().unwrap();
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(has(&rt, "people-agent-routines-list") && has(&rt, "runner-t-h-ada"));
+        rt.update(|s, tx| s.close_detail(tx));
+        assert!(rt.state.navigation.people.routines_text.is_none());
+
+        rt.state.status = Ok(session("w", "other", 1));
+        rt.update(|s, _| s.set_default_runner("bo".into(), "t-h".into()));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(jobs.try_recv().is_err());
     }
 }
