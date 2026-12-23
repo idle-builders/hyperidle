@@ -177,6 +177,21 @@ fn migrate_real_stores() {
                 "{results:?}"
             );
             assert_eq!(migrate(&mut db, mode, path).unwrap(), 0);
+            if matches!(mode, Runner) {
+                use hyperidle_storage::{keys::*, reports::*};
+                let now = "2026-12-23T10:00:00.000Z";
+                persist_agent_runner_key(&mut db, "agent", "held", now).unwrap();
+                persist_pending_report(&mut db, "session", "agent", "{}", now).unwrap();
+                drop(db);
+                db = config.connect(NoTls).unwrap();
+                release_agent_runner_key(&mut db, "agent", "held").unwrap();
+                assert_eq!(load_held_agent_runner_keys(&mut db).unwrap().len(), 1);
+                let reports = load_pending_reports(&mut db).unwrap();
+                assert_eq!(reports.len(), 1);
+                delete_pending_report(&mut db, reports[0].sequence).unwrap();
+                release_agent_runner_key(&mut db, "agent", "held").unwrap();
+                assert!(load_held_agent_runner_keys(&mut db).unwrap().is_empty());
+            }
             db.query(&format!("SELECT * FROM {table} LIMIT 0"), &[])
                 .unwrap();
 

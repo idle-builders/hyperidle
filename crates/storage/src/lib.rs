@@ -1,4 +1,6 @@
 //! PostgreSQL migrations for a single workspace or runner database.
+pub mod keys;
+pub mod reports;
 use postgres::{Client, IsolationLevel};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
