@@ -1,4 +1,5 @@
 //! One private server per profile. Only the background host owns this handle.
+mod recovery;
 use postgres::{Client, Config, NoTls, error::SqlState};
 use std::{
     error::Error,
@@ -143,6 +144,7 @@ impl Cluster {
             .port(5432)
             .user("hyperidle")
             .connect_timeout(Duration::from_secs(1));
+        recovery::prepare(&data, &owner, socket.path())?;
         let child = Command::new(bin.join("postgres"))
             .arg("-D")
             .arg(&data)

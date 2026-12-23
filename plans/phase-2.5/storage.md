@@ -12,7 +12,7 @@ The trade-off is a background database service and engine upgrades on every Mac,
 
 The [storage crate](../../crates/storage/src/lib.rs) accepts a dedicated PostgreSQL connection. The caller sets the shared tenant search path. Local databases retain the drizzle schema. The migrator serializes startup in one transaction per database, compares existing timestamps and SHA-256 hashes and rolls back on failure. Migration 0119 has three explicit public references. Shared installs bind those references to the tenant while hashing the original SQL.
 
-Use a disposable PostgreSQL 18 service with database creation rights. Set `HYPERIDLE_TEST_PG` to its connection string and run `cargo test --locked -p hyperidle-storage -- --include-ignored`. The [CI job](../../.github/workflows/ci.yml) supplies an isolated service. No agents run in this test.
+Use a disposable PostgreSQL 18 service with database creation rights. Set `HYPERIDLE_TEST_PG` to its connection string and run `cargo test --locked -p hyperidle-storage --lib --test postgres -- --include-ignored`. The [CI job](../../.github/workflows/ci.yml) supplies an isolated service. No agents run in this test.
 
 Local upgrade check on PostgreSQL 18.6 used the existing Drizzle journal reader to seed the first 129 workspace, 7 runner and 118 shared entries. Rust applied 1, 1 and 12 remaining entries respectively. All 268 hashes and timestamps matched Drizzle and a second run applied zero changes. This tests migration history. The installed application still uses its existing storage until its callers move.
 
@@ -46,3 +46,11 @@ A second probe built PostgreSQL 18.6 from the upstream source archive (SHA-256 `
 The installation occupied 32 MiB. Nine processes summed to 59,152 KiB resident after a search with default settings, including shared pages counted repeatedly. The server listened only on a private Unix socket. The three partial upgrades above passed again on this build. After a restart, uncompressed custom dumps restored all 130 workspace and eight runner history entries into separate databases. A pending report kept its UUID, sequence and matching key. The next sequence was 2.
 
 This proves local relocation for the tested tools. Distribution still needs a reproducible bundle, license notices, signing and notarization, Intel verification and sustained resource measurements. Test the installed app offline on a Mac without development tools.
+
+## Rust host lifecycle · T-anvaqn
+
+The [cluster owner](../../crates/storage/src/cluster.rs) takes the PostgreSQL bin directory, profile path and connection mode. It initializes PostgreSQL 18 in a staging directory on first use. A joined profile creates only the runner database. Local mode also creates the workspace database. The caller opens each store and supplies its migration journal before serving requests. The owner stays in the background host when the window closes.
+
+Use a disposable profile. Set `HI_POSTGRES_BIN` to the directory containing initdb, postgres and pg_ctl. Run `cargo test --locked -p hyperidle-storage --test cluster --test restart -- --ignored`. The tests start real servers with TCP disabled and exercise duplicate launch, shutdown, invalid configuration, incompatible data and abrupt host loss.
+
+A separate local probe started an empty local profile, applied 130 workspace and eight runner migrations, then saved an agent key and a terminal report. Killing the host with SIGKILL originally left a server blocking startup. With recovery enabled, reopening applied zero migrations, retained the key until the report was removed and then released it. The tests use scratch databases. Installed profiles remain untouched.
