@@ -1,3 +1,5 @@
+#[path = "lifecycle.rs"]
+mod lifecycle;
 use crate::{
     State,
     app::Session,
@@ -269,6 +271,7 @@ struct TaskSummary {
     paused: Option<Paused>,
     need: Option<Need>,
     owner_id: Option<String>,
+    archived: bool,
 }
 
 impl TaskSummary {
@@ -281,6 +284,7 @@ impl TaskSummary {
             paused: Paused::parse(value.get("paused"))?,
             need: Need::parse(value.get("need"))?,
             owner_id: nullable_id(value, "ownerAgentId")?,
+            archived: nullable_text(value, "archivedAt")?.is_some(),
         })
     }
 
@@ -336,6 +340,7 @@ impl PartNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskDetail {
     task: TaskSummary,
+    updated_at: Option<String>,
     description: Option<String>,
     description_html: bool,
     thread_id: String,
@@ -369,6 +374,7 @@ impl TaskDetail {
             _ => return None,
         };
         let description = nullable_text(raw_task, "description")?;
+        let updated_at = nullable_text(raw_task, "updatedAt")?;
         let notes = nullable_text(raw_task, "notes")?;
         let done_when = raw_task
             .get("doneWhen")?
@@ -410,6 +416,7 @@ impl TaskDetail {
         };
         Some(Self {
             task,
+            updated_at,
             description,
             description_html,
             thread_id,
@@ -470,6 +477,8 @@ fn parse_dependencies(value: Option<&Value>) -> Option<Vec<String>> {
 enum ApiError {
     Access,
     Denied,
+    Stale,
+    Refused,
     Unavailable,
     Invalid,
 }
@@ -484,6 +493,9 @@ fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result
     let status = response.status();
     if matches!(status, 401 | 403) {
         return Err(ApiError::Access);
+    }
+    if status == 400 {
+        return Err(ApiError::Refused);
     }
     if !matches!(status, 200 | 422) {
         return Err(ApiError::Unavailable);
@@ -501,20 +513,22 @@ fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result
             let problems = data
                 .get("problems")
                 .and_then(Value::as_array)
-                .filter(|p| !p.is_empty())
+                .filter(|p| !p.is_empty() && p.iter().all(|item| string(item, "code").is_some()))
                 .ok_or(ApiError::Invalid)?;
             if problems
                 .iter()
                 .any(|p| string(p, "code") == Some("no_person"))
             {
                 Err(ApiError::Access)
+            } else if problems.iter().any(|p| string(p, "code") == Some("stale")) {
+                Err(ApiError::Stale)
             } else if problems
                 .iter()
                 .any(|p| matches!(string(p, "code"), Some("not_found" | "forbidden")))
             {
                 Err(ApiError::Denied)
             } else {
-                Err(ApiError::Unavailable)
+                Err(ApiError::Refused)
             }
         }
         _ => Err(ApiError::Invalid),
@@ -524,6 +538,7 @@ fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result
 #[derive(Default)]
 pub struct Panel {
     pub(crate) query: TextEdit,
+    lifecycle: lifecycle::Panel,
     team: Option<String>,
     teams: Vec<Team>,
     rows: Vec<TaskSummary>,
@@ -572,14 +587,18 @@ impl Request for Load {
                 Err(ApiError::Access) => Ok(Output::AccessDenied),
                 Err(ApiError::Denied) => Ok(Output::ItemDenied(id)),
                 Err(ApiError::Invalid) => Err("Unexpected task response."),
-                Err(ApiError::Unavailable) => Err(UNAVAILABLE),
+                Err(ApiError::Stale | ApiError::Refused | ApiError::Unavailable) => {
+                    Err(UNAVAILABLE)
+                }
             };
         }
         let user_data = match action(client, &session.link, "open_user", object([])) {
             Ok(data) => data,
             Err(ApiError::Access) => return Ok(Output::AccessDenied),
             Err(ApiError::Invalid) => return Err("Unexpected teams response."),
-            Err(ApiError::Denied | ApiError::Unavailable) => return Err(UNAVAILABLE),
+            Err(ApiError::Denied | ApiError::Stale | ApiError::Refused | ApiError::Unavailable) => {
+                return Err(UNAVAILABLE);
+            }
         };
         let user = match user_data.get("user") {
             Some(Value::Null) => return Ok(Output::AccessDenied),
@@ -625,7 +644,9 @@ impl Request for Load {
             Ok(data) => data,
             Err(ApiError::Access) => return Ok(Output::AccessDenied),
             Err(ApiError::Invalid) => return Err("Unexpected work response."),
-            Err(ApiError::Denied | ApiError::Unavailable) => return Err(UNAVAILABLE),
+            Err(ApiError::Denied | ApiError::Stale | ApiError::Refused | ApiError::Unavailable) => {
+                return Err(UNAVAILABLE);
+            }
         };
         let raw_rows = data.as_array().ok_or("Unexpected work response.")?;
         let capped = raw_rows.len() > LIMIT;
@@ -667,6 +688,7 @@ impl State {
             return;
         }
         p.pending = None;
+        p.lifecycle = Default::default();
         p.notice = None;
         p.detail = None;
         if p.selected.is_none() {
@@ -724,6 +746,7 @@ impl State {
     fn close_work_detail(&mut self, tx: &mut Tx) {
         let p = &mut self.navigation.work;
         p.pending = None;
+        p.lifecycle = Default::default();
         p.selected = None;
         p.detail = None;
         p.notice = None;
@@ -748,9 +771,10 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
+        let changed = lifecycle::poll(self);
         let p = &mut self.navigation.work;
         let Some(result) = Pending::poll(&mut p.pending, UNAVAILABLE) else {
-            return false;
+            return changed;
         };
         match result {
             Ok(Output::List {
@@ -770,8 +794,12 @@ impl State {
             }
             Ok(Output::Detail(detail)) => {
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
+                    if let Some(row) = p.rows.iter_mut().find(|row| row.id == detail.task.id) {
+                        *row = detail.task.clone();
+                    }
                     p.detail = Some(detail);
                     p.notice = None;
+                    p.lifecycle.unlock();
                 }
             }
             Ok(Output::ItemDenied(id)) => {
@@ -938,6 +966,9 @@ pub fn view(state: &State, base: El) -> El {
         );
     }
     page = page.child(el().w_full().scroll_x().child(filters));
+    if let Some(message) = p.lifecycle.message() {
+        page = page.child(muted(message));
+    }
     if let Some(message) = p.notice {
         page = page.child(muted(message));
         if p.pending.is_none() && message != ITEM_UNAVAILABLE {
@@ -998,6 +1029,7 @@ pub fn view(state: &State, base: El) -> El {
             } else {
                 detail.description.as_deref().unwrap_or("None")
             };
+            body = body.child(lifecycle::view(state, &detail.task));
             body = body.child(line("Description", description));
             if let Some(notes) = &detail.notes {
                 body = body.child(line("Notes", notes));
@@ -1091,7 +1123,7 @@ mod tests {
         thread,
     };
 
-    fn state() -> (State, mpsc::Receiver<Command>) {
+    pub(super) fn state() -> (State, mpsc::Receiver<Command>) {
         let (commands, jobs) = mpsc::channel();
         (
             State {
@@ -1132,7 +1164,7 @@ mod tests {
             .and_then(|el| el.key)
     }
 
-    fn read_http(stream: &mut std::net::TcpStream) -> String {
+    pub(super) fn read_http(stream: &mut std::net::TcpStream) -> String {
         let mut bytes = Vec::new();
         loop {
             let mut buf = [0; 8192];
@@ -1234,6 +1266,7 @@ mod tests {
                 paused: None,
                 need: Some(Need::Input),
                 owner_id: None,
+                archived: false,
             }];
         });
         rt.frame(1. / 60.);
