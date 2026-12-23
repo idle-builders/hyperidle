@@ -246,7 +246,7 @@ fn missing_tasks_empty_objects_and_non_task_reasons() {
             ('empty-sess','bot','stop','k5',NULL,'2025-01-05'),
             ('done-run','bot','task_run','k6','done-t','2025-01-06'),
             ('moved-run','bot','task_run','k7','moved-t','2025-01-07'),
-            ('msg-row','bot','message','k8','some-thread','2025-01-08');",
+            ('msg-row','bot','follow','k8','some-thread','2025-01-08');",
     )
     .unwrap();
     // Seed local pending + running for gone-stop (owned by bot) and another agent's row.
@@ -290,7 +290,7 @@ fn missing_tasks_empty_objects_and_non_task_reasons() {
         None,
     );
 
-    // All 7 task/stop rows are marked read; message row stays unread.
+    // All 7 task/stop rows are marked read; unrelated notice stays unread.
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 7);
     let unread: Vec<String> =
         h.ws.query(

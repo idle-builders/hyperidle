@@ -1,4 +1,5 @@
 //! Acknowledge server work only after the runner store commits.
+mod relay;
 use crate::{
     bake,
     ownership::{Error, client, post},
@@ -386,6 +387,12 @@ pub fn pickup(db: &mut Client, addr: SocketAddr, agent: &str, now: &str) -> Resu
                 .ok_or(Error::Unavailable)?;
             let object_id = row["objectId"].as_str().filter(|s| !s.is_empty());
             match row["reason"].as_str() {
+                Some("message" | "review_answered") => {
+                    if !retired_run && !relay::handle(db, &door, me, row, &now)? {
+                        continue;
+                    }
+                    verify_key(db, agent, &key)?;
+                }
                 Some("stop") => match object_id {
                     Some(id) => stop_session(db, agent, &key, id, &now)?,
                     None => verify_key(db, agent, &key)?,
