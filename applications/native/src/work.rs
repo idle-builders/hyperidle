@@ -816,6 +816,7 @@ impl State {
             return;
         }
         self.find.clear_return();
+        self.navigation.inbox_return = None;
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
         tx.clear_text_selection();
@@ -828,6 +829,7 @@ impl State {
             return;
         }
         self.find.clear_return();
+        self.navigation.inbox_return = None;
         self.navigation.work.team = team;
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
@@ -836,10 +838,17 @@ impl State {
     }
 
     pub fn open_find_work(&mut self, id: String, return_to: String, tx: &mut Tx) -> bool {
-        if !self.open_destination(crate::navigation::Destination::Work, "work-list", tx) {
+        if !self.open_source_work(id, tx) {
             return false;
         }
         self.find.set_return(return_to);
+        true
+    }
+
+    pub(crate) fn open_source_work(&mut self, id: String, tx: &mut Tx) -> bool {
+        if !self.open_destination(crate::navigation::Destination::Work, "work-list", tx) {
+            return false;
+        }
         self.open_work_task(id, false, tx);
         true
     }
@@ -860,14 +869,20 @@ impl State {
     }
 
     fn close_work_detail(&mut self, tx: &mut Tx) {
+        let locked = self
+            .navigation
+            .work
+            .planning
+            .as_ref()
+            .is_some_and(planning::Draft::is_locked);
+        if locked || self.return_to_inbox(tx) {
+            return;
+        }
         if self.find.can_go_back() {
             self.show_find(tx);
             return;
         }
         let p = &mut self.navigation.work;
-        if p.planning.as_ref().is_some_and(planning::Draft::is_locked) {
-            return;
-        }
         p.planning = None;
         p.pending = None;
         p.lifecycle = Default::default();

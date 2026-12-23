@@ -122,6 +122,7 @@ impl Destination {
 pub struct Navigation {
     pub destination: Destination,
     owner: Option<(String, String)>,
+    pub(crate) inbox_return: Option<String>,
     pub(crate) routines: crate::routines::Panel,
     pub(crate) inbox: crate::inbox::Panel,
     pub(crate) people: crate::people::Panel,
@@ -174,6 +175,9 @@ impl State {
     }
 
     pub fn close_screen(&mut self, tx: &mut Tx) {
+        if self.return_to_inbox(tx) {
+            return;
+        }
         if self.find.can_go_back() {
             self.show_find(tx);
             return;
@@ -215,6 +219,24 @@ impl State {
         if self.open_destination(Destination::Workflows, "workflows-refresh", tx) {
             self.load_routines(tx);
         }
+    }
+
+    pub(crate) fn return_to_inbox(&mut self, tx: &mut Tx) -> bool {
+        if self.navigation.inbox_return.is_none() {
+            return false;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return true;
+        }
+        let Some(key) = self.navigation.inbox_return.take() else {
+            return false;
+        };
+        if self.open_destination(Destination::Inbox, "inbox-back", tx) {
+            self.refresh_inbox_focus(key);
+        }
+        true
     }
 
     pub fn open_inbox(&mut self, tx: &mut Tx) {

@@ -349,10 +349,17 @@ pub struct Panel {
 
 impl State {
     pub fn open_find_document(&mut self, id: String, return_to: String, tx: &mut Tx) -> bool {
-        if !self.open_destination(Destination::Knowledge, "knowledge-close-doc", tx) {
+        if !self.open_source_document(id, tx) {
             return false;
         }
         self.find.set_return(return_to);
+        true
+    }
+
+    pub(crate) fn open_source_document(&mut self, id: String, tx: &mut Tx) -> bool {
+        if !self.open_destination(Destination::Knowledge, "knowledge-close-doc", tx) {
+            return false;
+        }
         self.open_knowledge_document(id, tx);
         true
     }
@@ -385,6 +392,9 @@ impl State {
 
     pub fn close_knowledge_document(&mut self, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
+            return;
+        }
+        if self.return_to_inbox(tx) {
             return;
         }
         if self.find.can_go_back() {
@@ -421,6 +431,7 @@ impl State {
             return;
         }
         self.find.clear_return();
+        self.navigation.inbox_return = None;
         let p = &mut self.navigation.knowledge;
         p.opening = None;
         p.opened = None;
@@ -466,11 +477,12 @@ impl State {
                         p.rows.retain(|row| row.id != id);
                         p.doc_notice = Some(DENIED);
                         tx.clear_text_selection();
-                        let focus = if self.find.can_go_back() {
-                            "knowledge-back"
-                        } else {
-                            "knowledge-query"
-                        };
+                        let focus =
+                            if self.find.can_go_back() || self.navigation.inbox_return.is_some() {
+                                "knowledge-back"
+                            } else {
+                                "knowledge-query"
+                            };
                         tx.focus(focus, false);
                     }
                 }

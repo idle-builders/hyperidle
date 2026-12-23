@@ -19,6 +19,8 @@ pub enum Source {
         id: String,
         message_id: Option<String>,
     },
+    Task(String),
+    Document(String),
     Unsupported {
         object: String,
         id: String,
@@ -128,6 +130,10 @@ impl InboxData {
                             id: object_id.to_owned(),
                             message_id,
                         }
+                    } else if object_kind == "task" {
+                        Source::Task(object_id.to_owned())
+                    } else if object_kind == "document" {
+                        Source::Document(object_id.to_owned())
                     } else {
                         Source::Unsupported {
                             object: object_kind.to_owned(),
@@ -254,6 +260,10 @@ impl State {
         self.inbox_request(None, None, None);
     }
 
+    pub(crate) fn refresh_inbox_focus(&mut self, key: String) {
+        self.inbox_request(None, Some(key), None);
+    }
+
     fn inbox_request(
         &mut self,
         update: Option<Mutation>,
@@ -336,6 +346,28 @@ impl State {
         tx.focus("recent", false);
     }
 
+    fn open_inbox_object(&mut self, source: Source, key: String, tx: &mut Tx) {
+        if self.navigation.destination != Destination::Inbox {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        if self.navigation.inbox.pending.is_some() {
+            return;
+        }
+        let opened = match source {
+            Source::Task(id) => self.open_source_work(id, tx),
+            Source::Document(id) => self.open_source_document(id, tx),
+            _ => false,
+        };
+        if opened {
+            self.navigation.inbox_return = Some(key);
+        }
+    }
+
     pub fn poll_inbox(&mut self, tx: &mut Tx) -> bool {
         if self.navigation.destination != Destination::Inbox {
             return false;
@@ -352,7 +384,10 @@ impl State {
         match result {
             Ok(data) => {
                 let focus_target = restore.filter(|key| {
-                    key == "inbox-refresh"
+                    data.notifications.iter().any(|item| {
+                        !matches!(item.source, None | Some(Source::Unsupported { .. }))
+                            && key == &format!("source-{}", item.id)
+                    }) || key == "inbox-refresh"
                         || data
                             .follows
                             .iter()
@@ -361,7 +396,8 @@ impl State {
                 self.navigation.inbox.data = Some(data);
                 self.navigation.inbox.notice = None;
                 if let Some(key) = focus_target {
-                    tx.focus(key, false);
+                    tx.focus(key.clone(), false);
+                    tx.scroll_into_view(key);
                 }
             }
             Err(error) => {
@@ -439,6 +475,18 @@ pub fn view(state: &State, base: El) -> El {
                             .focusable(!busy)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 s.open_inbox_source(thread_id.clone(), message_id.clone(), tx);
+                            }),
+                    );
+                }
+                Some(source @ (Source::Task(_) | Source::Document(_))) => {
+                    let source = source.clone();
+                    let key = format!("source-{}", item.id);
+                    content = content.child(
+                        button(key.clone(), "Open source")
+                            .disabled(busy)
+                            .focusable(!busy)
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                s.open_inbox_object(source.clone(), key.clone(), tx);
                             }),
                     );
                 }
@@ -538,7 +586,7 @@ pub fn view(state: &State, base: El) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         app::{Command, IDENTITY_CHANGED, Status, run},
@@ -685,7 +733,7 @@ mod tests {
             .and_then(|el| el.key)
     }
 
-    fn read_http(socket: &mut std::net::TcpStream) -> String {
+    pub(crate) fn read_http(socket: &mut std::net::TcpStream) -> String {
         let mut request = Vec::new();
         loop {
             let mut bytes = [0; 4096];
@@ -720,6 +768,139 @@ mod tests {
 
     fn client() -> Client {
         Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
+    }
+
+    #[test]
+    fn rune_source_escape_denial_search_clear_and_identity() {
+        let row = |o, id| {
+            format!(
+                r#"{{"ok":true,"data":{{"user":{{"id":"u"}},"inbox":[{{"id":"n","reason":"follow","change":{{"id":"c","object":"{o}","objectId":"{id}","kind":"changed","actor":"a","before":null,"after":{{"id":"wrong"}},"at":"t"}},"createdAt":"t","readAt":null}}],"follows":[]}}}}"#
+            )
+        };
+        let src = |k| {
+            let v = crate::local::json(&row(k, "x")).unwrap();
+            let mut d = InboxData::parse(v.get("data").unwrap(), "u").unwrap();
+            d.notifications.remove(0).source
+        };
+        assert_eq!(src("task"), Some(Source::Task("x".into())));
+        assert_eq!(src("document"), Some(Source::Document("x".into())));
+        let u_src = src("user");
+        assert!(
+            matches!(u_src, Some(Source::Unsupported { object, id }) if object == "user" && id == "x")
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = thread::spawn(move || {
+            let (d, e) = (
+                r#"{"ok":false,"problems":[{"code":"not_found","message":"no"}]}"#,
+                "422 Unprocessable Entity",
+            );
+            for (p, exp, st, body) in [
+                (
+                    "open_user",
+                    r#"{"id":"u"}"#,
+                    "200 OK",
+                    row("document", "d1"),
+                ),
+                ("open_document", r#"{"id":"d1"}"#, e, d.into()),
+                ("open_user", r#"{"id":"u"}"#, "200 OK", row("task", "t1")),
+                ("open_task", r#"{"id":"t1"}"#, e, d.into()),
+                ("open_user", r#"{"id":"u"}"#, "200 OK", row("user", "u2")),
+            ] {
+                let (mut s, _) = listener.accept().unwrap();
+                let req = read_http(&mut s);
+                assert!(req.starts_with(&format!("POST /api/actions/{p} ")) && req.ends_with(exp));
+                write_http(&mut s, st, &body);
+            }
+        });
+        let (tx_cmd, jobs) = mpsc::channel();
+        let s0 = Ok(session("ws", "u", port));
+        let st = state_with(PathBuf::new(), s0, tx_cmd, Default::default());
+        let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
+        let step = |rt: &mut Runtime<State>| {
+            let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            job(&client(), &sess, &|| true);
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            rt.frame(1. / 60.);
+        };
+        let key = |k| KeyEvent {
+            key: k,
+            mods: Mods::default(),
+        };
+        let esc = |rt: &mut Runtime<State>| {
+            rt.key(key(Key::Escape));
+            rt.frame(1. / 60.);
+        };
+        let doc = || Source::Document("d1".into());
+        let task = || Source::Task("t1".into());
+
+        // Denied Document -> knowledge-back focused (no empty notice), Escape reloads & restores source-n.
+        rt.update(|s, tx| s.open_inbox(tx));
+        step(&mut rt);
+        rt.update(|s, tx| s.open_inbox_object(doc(), "source-n".into(), tx));
+        assert!(!rt.state.find.can_go_back());
+        step(&mut rt);
+        let els = rt.elements();
+        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-back"));
+        assert!(
+            !els.iter()
+                .any(|e| e.key.as_deref() == Some("knowledge-empty"))
+        );
+        esc(&mut rt);
+        assert_eq!(rt.state.navigation.destination, Destination::Inbox);
+        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-back"));
+        step(&mut rt);
+        assert_eq!(focused_key(&rt).as_deref(), Some("source-n"));
+
+        // Denied Task -> Escape reloads; unsupported row keeps focus on inbox-back.
+        rt.update(|s, tx| s.open_inbox_object(task(), "source-n".into(), tx));
+        step(&mut rt);
+        esc(&mut rt);
+        step(&mut rt);
+        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-back"));
+        srv.join().unwrap();
+
+        // Knowledge/Work search clears inbox_return; changed identity suspends on Escape or open without dispatching.
+        rt.update(|s, tx| {
+            s.open_inbox_object(doc(), "source-n".into(), tx);
+            s.search_knowledge(tx);
+        });
+        assert!(rt.state.navigation.inbox_return.is_none());
+        let prep = |rt: &mut Runtime<State>, open_task: bool| {
+            rt.state.status = Ok(session("ws", "u", port));
+            rt.update(|s, tx| {
+                s.open_inbox(tx);
+                s.navigation.inbox.pending = None;
+                if open_task {
+                    s.open_inbox_object(task(), "source-n".into(), tx);
+                }
+            });
+            rt.frame(1. / 60.);
+        };
+        prep(&mut rt, true);
+        rt.update(|_, tx| tx.focus("work-search", false));
+        rt.frame(1. / 60.);
+        let sp = key(Key::Text(" ".into()));
+        rt.key(sp.clone());
+        rt.key_up(sp);
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.inbox_return.is_none());
+
+        for on_open in [false, true] {
+            prep(&mut rt, !on_open);
+            let _ = jobs.try_iter().count();
+            rt.state.status = Ok(session("ws", "other", port));
+            if on_open {
+                rt.update(|s, tx| s.open_inbox_object(doc(), "source-n".into(), tx));
+            } else {
+                esc(&mut rt);
+            }
+            assert_eq!(rt.state.navigation.destination, Destination::Home);
+            assert!(rt.state.navigation.inbox_return.is_none() && jobs.try_recv().is_err());
+        }
     }
 
     #[test]
@@ -1001,14 +1182,9 @@ mod tests {
             scroll_rect[2] >= 600. && mark_all_rect[0] + mark_all_rect[2] <= 720.,
             "inbox layout broken: scroll={scroll_rect:?} mark_all={mark_all_rect:?}"
         );
-        // Non-thread notification renders explicit unsupported notice and no broken Open source button.
+        // Task notifications expose a keyboard-focusable source control.
         assert!(
             elements
-                .iter()
-                .any(|el| !el.exiting && el.key.as_deref() == Some("source-unsupported-n-2"))
-        );
-        assert!(
-            !elements
                 .iter()
                 .any(|el| !el.exiting && el.key.as_deref() == Some("source-n-2"))
         );

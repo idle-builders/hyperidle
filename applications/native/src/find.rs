@@ -53,6 +53,7 @@ impl Hit {
         }
     }
 
+    #[cfg(test)]
     pub fn window(&self) -> Query {
         match &self.target {
             Target::Conversation(id, msg) => Query::Window(
@@ -402,7 +403,7 @@ mod tests {
             app::Command, app::Session, local::Connection, navigation::Destination, reader::Output,
         };
         use rune::{Env, Key, KeyEvent, Mods, Runtime};
-        use std::{io::Read, io::Write, net::TcpListener, path::PathBuf, sync::mpsc, thread};
+        use std::{io::Write, net::TcpListener, path::PathBuf, sync::mpsc, thread};
 
         let (commands, jobs) = mpsc::channel();
         let state = State {
@@ -484,9 +485,10 @@ mod tests {
         rt.state.status.as_mut().unwrap().link.port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let _ = s.read(&mut [0u8; 1024]);
+            let _ = crate::inbox::tests::read_http(&mut s);
             let b = r#"{"ok":false,"problems":[{"code":"not_found","message":"nope"}]}"#;
             write!(s, "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).unwrap();
+            let _ = s.flush();
         });
         rt.update(|s, tx| s.open_find_hit("documents-d-".into(), Target::Document("d".into()), tx));
         let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
