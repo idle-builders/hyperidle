@@ -133,10 +133,26 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
         "SELECT pg_advisory_xact_lock($1, hashtext($2))",
         &[&MIGRATION_LOCK_NAMESPACE, &lock_scope],
     )?;
+    // Keep unqualified references (including DROP IF EXISTS) inside this store.
+    tx.query_one(
+        "SELECT set_config('search_path', $1, true)",
+        &[&quoted_schema],
+    )?;
     let history_schema = match store {
-        Store::SharedWorkspace => quoted_schema,
+        Store::SharedWorkspace => quoted_schema.clone(),
         Store::LocalWorkspace | Store::Runner => {
-            tx.batch_execute("CREATE SCHEMA IF NOT EXISTS drizzle")?;
+            // Read the committed catalog in a fresh statement after the lock wait.
+            // Querying pg_namespace acquires AccessShareLock, flushing stale negative
+            // syscache entries if a concurrent first boot just created drizzle.
+            if tx
+                .query_opt(
+                    "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'drizzle'",
+                    &[],
+                )?
+                .is_none()
+            {
+                tx.batch_execute("CREATE SCHEMA IF NOT EXISTS drizzle")?;
+            }
             "drizzle".into()
         }
     };
@@ -159,16 +175,24 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
         return Err("database is newer than this application".into());
     }
     for entry in &migrations[applied.len()..] {
-        // 0119 alone hardcodes public. Preserve the shipped file hash, but bind
-        // its three foreign keys to the same tenant as agent_sessions.
-        let sql = if matches!(store, Store::SharedWorkspace) && entry.tag == "0119_server_sessions"
-        {
-            entry.sql.replace(
+        // Scope legacy catalog probes and public FKs without altering shipped files or journal hashes.
+        let sql = match entry.tag.as_str() {
+            "0004_boolean_coerce" | "0019_U2_at_risk_integer" => entry.sql.replace(
+                "information_schema.columns WHERE table_name=",
+                "information_schema.columns WHERE table_schema=current_schema() AND table_name=",
+            ),
+            "0018_U1_schema_migration" => entry
+                .sql
+                .replace("table_schema = 'public'", "table_schema = current_schema()"),
+            "0058_AU44_fold_team_members" => entry.sql.replace(
+                "WHERE src.relname = 'users'",
+                "WHERE src.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = current_schema()) AND ref.relnamespace = src.relnamespace AND src.relname = 'users'",
+            ),
+            "0119_server_sessions" if matches!(store, Store::SharedWorkspace) => entry.sql.replace(
                 r#"REFERENCES "public"."#,
-                &format!("REFERENCES {history_schema}."),
-            )
-        } else {
-            entry.sql.clone()
+                &format!("REFERENCES {quoted_schema}."),
+            ),
+            _ => entry.sql.clone(),
         };
         for statement in sql.split("--> statement-breakpoint") {
             tx.batch_execute(statement)

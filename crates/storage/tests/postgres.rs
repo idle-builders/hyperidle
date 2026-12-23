@@ -314,3 +314,217 @@ fn migrate_real_stores() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a disposable PostgreSQL service with CREATEDB"]
+fn migrate_shared_tenant_with_visible_public() {
+    let base: Config = std::env::var("HYPERIDLE_TEST_PG")
+        .expect("test service required")
+        .parse()
+        .unwrap();
+    let mut admin = base.connect(NoTls).unwrap();
+    let workspace_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework/db/drizzle");
+    let suffix: String = admin
+        .query_one("SELECT replace(gen_random_uuid()::text, '-', '')", &[])
+        .unwrap()
+        .get(0);
+    let name = format!("hi_test_{suffix}");
+    admin
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut config = base.clone();
+        config.dbname(&name);
+        let mut db = config.connect(NoTls).unwrap();
+
+        let local_count = migrate(&mut db, LocalWorkspace, &workspace_path).unwrap();
+        assert!(local_count > 0);
+
+        // Seed legacy peer objects in public alongside migrated public.threads(pinned boolean)
+        // to exercise every catalog probe (0004, 0018, 0019, 0058, 0060) and DROP IF EXISTS guard.
+        db.batch_execute(
+            "CREATE TABLE public.items (id text PRIMARY KEY, blocking integer DEFAULT 0);
+             CREATE TABLE public.routines (
+                 id text PRIMARY KEY,
+                 delegation_allowed integer DEFAULT 0,
+                 human_review integer DEFAULT 0,
+                 silent integer DEFAULT 0,
+                 active integer DEFAULT 1,
+                 description text
+             );
+             ALTER TABLE public.tasks ADD COLUMN cross_team integer DEFAULT 0;
+             CREATE TABLE public.bets (id text PRIMARY KEY, at_risk boolean DEFAULT false);
+             INSERT INTO public.propagation_log (
+                 id, source_level, source_id, source_event, target_level, target_id, status, created_at
+             ) VALUES ('keep', 'task', 't1', 'done', 'product', 'p1', 'pending', '2026-01-01T00:00:00Z');
+             CREATE TABLE public.team_members (id text PRIMARY KEY);
+             ALTER TABLE public.users ADD COLUMN team_id text;
+             ALTER TABLE public.users
+                 ADD CONSTRAINT legacy_public_users_tm_fk
+                 FOREIGN KEY (team_id) REFERENCES public.team_members(id);
+             CREATE TABLE public.filesystems (id text PRIMARY KEY);
+             CREATE INDEX workflows_event_idx ON public.workflows (id);",
+        )
+        .unwrap();
+
+        // Mixed-case, hyphenated tenant schema with public also visible on search_path.
+        db.batch_execute(r#"CREATE SCHEMA "Tenant-1"; SET search_path = "Tenant-1", public"#)
+            .unwrap();
+        let initial_search_path: String = db
+            .query_one("SELECT current_setting('search_path')", &[])
+            .unwrap()
+            .get(0);
+
+        // Failed migration rolls back and restores search_path.
+        db.batch_execute(r#"CREATE TABLE "Tenant-1".workflow_steps (id text)"#)
+            .unwrap();
+        let err = migrate(&mut db, SharedWorkspace, &workspace_path)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0130_workflow_chain"), "{err}");
+        let after_rollback_path: String = db
+            .query_one("SELECT current_setting('search_path')", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(after_rollback_path, initial_search_path);
+        db.batch_execute(r#"DROP TABLE "Tenant-1".workflow_steps"#)
+            .unwrap();
+
+        // Successful migration applies every entry and restores search_path.
+        let tenant_count = migrate(&mut db, SharedWorkspace, &workspace_path).unwrap();
+        assert_eq!(tenant_count, local_count);
+        let after_commit_path: String = db
+            .query_one("SELECT current_setting('search_path')", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(after_commit_path, initial_search_path);
+
+        // Repeat call is a no-op and preserves search_path.
+        assert_eq!(
+            migrate(&mut db, SharedWorkspace, &workspace_path).unwrap(),
+            0
+        );
+        let after_noop_path: String = db
+            .query_one("SELECT current_setting('search_path')", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(after_noop_path, initial_search_path);
+
+        // Journal hashes and timestamps match local public history exactly.
+        let same_history: bool = db
+            .query_one(
+                r#"SELECT
+                    ARRAY(SELECT ROW(created_at, hash) FROM drizzle.__drizzle_migrations ORDER BY id)
+                    =
+                    ARRAY(SELECT ROW(created_at, hash) FROM "Tenant-1".__drizzle_migrations ORDER BY id)"#,
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert!(same_history);
+
+        // 0004 coerced Tenant-1.threads.pinned to boolean despite visible public.threads.
+        let pinned_type: String = db
+            .query_one(
+                "SELECT data_type FROM information_schema.columns
+                 WHERE table_schema = 'Tenant-1' AND table_name = 'threads' AND column_name = 'pinned'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(pinned_type, "boolean");
+
+        // Zero cross-schema foreign keys or trigger functions in Tenant-1.
+        let tenant_agent_session_fks: i64 = db
+            .query_one(
+                r#"SELECT count(*) FROM pg_constraint c
+                   JOIN pg_class dst ON dst.oid = c.confrelid
+                   WHERE c.contype = 'f'
+                     AND c.conrelid = '"Tenant-1".agent_sessions'::regclass
+                     AND dst.relnamespace = '"Tenant-1"'::regnamespace"#,
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(tenant_agent_session_fks, 3);
+
+        let cross_schema_fks: i64 = db
+            .query_one(
+                r#"SELECT count(*) FROM pg_constraint c
+                   JOIN pg_class src ON src.oid = c.conrelid
+                   JOIN pg_class dst ON dst.oid = c.confrelid
+                   WHERE c.contype = 'f'
+                     AND src.relnamespace = '"Tenant-1"'::regnamespace
+                     AND dst.relnamespace <> src.relnamespace"#,
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(cross_schema_fks, 0);
+
+        let cross_schema_triggers: i64 = db
+            .query_one(
+                r#"SELECT count(*) FROM pg_trigger t
+                   JOIN pg_class rel ON rel.oid = t.tgrelid
+                   JOIN pg_proc fn ON fn.oid = t.tgfoid
+                   WHERE NOT t.tgisinternal
+                     AND rel.relnamespace = '"Tenant-1"'::regnamespace
+                     AND fn.pronamespace <> rel.relnamespace"#,
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(cross_schema_triggers, 0);
+
+        let tenant_trigger_exists: bool = db
+            .query_one(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM pg_trigger
+                       WHERE tgrelid = '"Tenant-1".threads'::regclass
+                         AND tgname = 'threads_host_immutable_trg'
+                   )"#,
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert!(tenant_trigger_exists);
+
+        // Public sentinel tables, columns, rows, constraints, and indexes are untouched.
+        let public_intact: bool = db
+            .query_one(
+                "SELECT
+                    (SELECT data_type FROM information_schema.columns
+                     WHERE table_schema = 'public' AND table_name = 'items' AND column_name = 'blocking') = 'integer'
+                 AND (SELECT data_type FROM information_schema.columns
+                      WHERE table_schema = 'public' AND table_name = 'routines' AND column_name = 'active') = 'integer'
+                 AND EXISTS (
+                     SELECT 1 FROM information_schema.columns
+                     WHERE table_schema = 'public' AND table_name = 'routines' AND column_name = 'description'
+                 )
+                 AND (SELECT data_type FROM information_schema.columns
+                      WHERE table_schema = 'public' AND table_name = 'tasks' AND column_name = 'cross_team') = 'integer'
+                 AND (SELECT data_type FROM information_schema.columns
+                      WHERE table_schema = 'public' AND table_name = 'bets' AND column_name = 'at_risk') = 'boolean'
+                 AND (SELECT target_level FROM public.propagation_log WHERE id = 'keep') = 'product'
+                 AND EXISTS (
+                     SELECT 1 FROM pg_constraint
+                     WHERE conrelid = 'public.users'::regclass
+                       AND conname = 'legacy_public_users_tm_fk'
+                 )
+                 AND to_regclass('public.filesystems') IS NOT NULL
+                 AND to_regclass('public.workflows_event_idx') IS NOT NULL",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert!(public_intact, "tenant migration mutated public objects");
+    }));
+
+    admin
+        .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .unwrap();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e)
+    }
+}
