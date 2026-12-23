@@ -834,3 +834,38 @@ fn refused(problems: Vec<Value>) -> Failure {
         Json(json!({"ok":false,"problems":problems})),
     )
 }
+
+pub(super) async fn edit_document(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let mut runs = headers.get_all("x-hyperidle-run").iter();
+    let run = runs
+        .next()
+        .filter(|_| runs.next().is_none())
+        .and_then(|h| serde_json::from_slice(h.as_bytes()).ok())
+        .unwrap_or(Value::Null);
+    let input = action_input(headers, body, &actor, |v| {
+        crate::document_input::edit(v).map_err(validation)
+    })?;
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let saved = match crate::document_edit::write(&tx, &actor, &input, &run, &now()).await {
+        Ok(saved) => saved,
+        Err(err) => {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Err(match err {
+                crate::document_edit::Error::Problems(p) => refused(p),
+                crate::document_edit::Error::Unavailable => unavailable(),
+            });
+        }
+    };
+    tx.commit().await.map_err(|_| unavailable())?;
+    drop(db);
+    for event in saved.events {
+        ws.inbox.document(event)
+    }
+    Ok(Json(json!({"ok":true,"data":saved.view})))
+}

@@ -292,7 +292,7 @@ fn skip_blank_lines(mut s: &str) -> &str {
     }
 }
 
-fn strip_leading_title_heading<'a>(body: &'a str, title: &str) -> &'a str {
+pub(crate) fn strip_leading_title_heading<'a>(body: &'a str, title: &str) -> &'a str {
     if title.is_empty() {
         return body;
     }

@@ -450,6 +450,9 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     "thread:owned document:doc document:bot-doc thread:private thread:hidden tasks"
         .split_whitespace()
         .for_each(|t| inbox.changed(t.to_owned()));
+    for topic in ["thread:owned", "document:doc", "thread:private"] {
+        assert_eq!(receive!(socket), json!({"type":"update","topic":topic}));
+    }
     assert_eq!(receive!(socket), json!({"type":"update","topic":"tasks"}));
     db.read()
         .await

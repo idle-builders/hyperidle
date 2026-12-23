@@ -5,11 +5,14 @@ use serde_json::{Value, json};
 enum Rule {
     String,
     Nonempty,
+    Nullable(&'static Rule),
+    Icon,
     Boolean,
     Enum(&'static [&'static str]),
     Object(&'static [Field], bool),
     Array(&'static Rule, bool),
     Integer { min: i64, max: Option<i64> },
+    Positive,
 }
 
 use Rule::*;
@@ -122,6 +125,20 @@ fn invalid_type(expected: &str, input: Option<&Value>, path: &[Value]) -> Value 
 
 fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &mut Vec<Value>) {
     match rule {
+        Nullable(inner) => {
+            if !input.is_some_and(Value::is_null) {
+                validate(*inner, input, path, issues)
+            }
+        }
+        Icon => {
+            validate(Nonempty, input, path, issues);
+            if input
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.chars().count() > 16)
+            {
+                issues.push(json!({"origin":"string","code":"too_big","maximum":16,"inclusive":true,"path":path,"message":"Too big: expected string to have <=16 characters"}));
+            }
+        }
         String | Nonempty => match input.and_then(Value::as_str) {
             None => issues.push(invalid_type("string", input, path)),
             Some("") if matches!(rule, Nonempty) => issues.push(json!({
@@ -208,13 +225,15 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
                 }));
             }
         }
-        Integer { min, max } => validate_integer(input, min, max, path, issues),
+        Integer { min, max } => validate_integer(input, min, true, max, path, issues),
+        Positive => validate_integer(input, 0, false, None, path, issues),
     }
 }
 
 fn validate_integer(
     input: Option<&Value>,
     min: i64,
+    min_inclusive: bool,
     max: Option<i64>,
     path: &[Value],
     issues: &mut Vec<Value>,
@@ -231,21 +250,30 @@ fn validate_integer(
         return;
     }
 
-    for (minimum, bound, origin) in [
-        (true, Some(-SAFE_MAX), "int"),
-        (false, Some(SAFE_MAX), "int"),
-        (true, Some(min), "number"),
-        (false, max, "number"),
+    for (minimum, bound, inclusive, origin) in [
+        (true, Some(-SAFE_MAX), true, "int"),
+        (false, Some(SAFE_MAX), true, "int"),
+        (true, Some(min), min_inclusive, "number"),
+        (false, max, true, "number"),
     ] {
         let Some(bound) = bound else { continue };
         let (size, key, comparison, failed) = if minimum {
-            ("small", "minimum", ">=", number < bound as f64)
+            (
+                "small",
+                "minimum",
+                if inclusive { ">=" } else { ">" },
+                if inclusive {
+                    number < bound as f64
+                } else {
+                    number <= bound as f64
+                },
+            )
         } else {
             ("big", "maximum", "<=", number > bound as f64)
         };
         if failed {
             let mut issue = json!({
-                "origin": origin, "code": format!("too_{size}"), "inclusive": true,
+                "origin": origin, "code": format!("too_{size}"), "inclusive": inclusive,
                 "path": path, "message": format!("Too {size}: expected {origin} to be {comparison}{bound}")
             });
             issue[key] = json!(bound);
@@ -306,4 +334,57 @@ pub fn open(input: Value) -> Result<Value, Vec<Value>> {
     } else {
         Err(issues)
     }
+}
+
+pub fn edit(mut input: Value) -> Result<Value, Vec<Value>> {
+    const EDIT: Rule = Object(
+        &[
+            Field("id", Nonempty, false),
+            Field("title", Nonempty, false),
+            Field("body", String, false),
+            Field("format", Enum(&["markdown", "html"]), false),
+            Field(
+                "status",
+                Enum(&["proposed", "active", "stale", "archived"]),
+                false,
+            ),
+            Field("as", Enum(&["memory", "artifact", "document"]), false),
+            Field(
+                "slot",
+                Enum(&["ordinary", "skill", "rule", "agent_file", "prompt"]),
+                false,
+            ),
+            Field("scopeKind", Enum(&["factory", "team", "user"]), false),
+            Field("scopeId", Nullable(&String), false),
+            Field("discipline", Nullable(&String), false),
+            Field("icon", Nullable(&Icon), false),
+            Field(
+                "parent",
+                Nullable(&Object(
+                    &[
+                        Field(
+                            "kind",
+                            Enum(&["document", "task", "thread", "agent", "workflow"]),
+                            true,
+                        ),
+                        Field("id", Nonempty, true),
+                    ],
+                    false,
+                )),
+                false,
+            ),
+            Field("position", Integer { min: 0, max: None }, false),
+            Field("version", Positive, false),
+        ],
+        true,
+    );
+    let mut issues = vec![];
+    validate(EDIT, Some(&input), &mut vec![], &mut issues);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    if let Some(p) = input.get_mut("parent").and_then(Value::as_object_mut) {
+        p.retain(|k, _| k == "id" || k == "kind");
+    }
+    Ok(input)
 }

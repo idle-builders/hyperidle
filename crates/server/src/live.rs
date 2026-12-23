@@ -11,7 +11,7 @@ use tokio::sync::broadcast;
 use tokio_postgres::Client;
 
 #[derive(Clone)]
-struct Update(u64, String, Option<String>);
+struct Update(u64, String, Option<Arc<Value>>);
 
 #[derive(Clone)]
 pub struct Inbox {
@@ -43,9 +43,9 @@ impl Inbox {
         }
     }
 
-    fn publish(&self, topic: String, inbox_id: Option<String>) {
+    fn publish(&self, topic: String, payload: Option<Arc<Value>>) {
         let seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.updates.send(Update(seq, topic, inbox_id));
+        let _ = self.updates.send(Update(seq, topic, payload));
     }
 
     /// Publish a content-free invalidation after the owning transaction commits.
@@ -54,7 +54,24 @@ impl Inbox {
     }
 
     pub(super) fn inserted(&self, recipient: String, inbox_id: String) {
-        self.publish(format!("user:{recipient}"), Some(inbox_id));
+        self.payload(format!("user:{recipient}"), "inbox", json!({"id":inbox_id}));
+    }
+
+    fn payload(&self, topic: String, kind: &str, data: Value) {
+        let msg = json!({"type":"update","topic":topic,"kind":kind,"data":data});
+        self.publish(topic, Some(Arc::new(msg)));
+    }
+
+    pub(super) fn document(&self, mut change: Value) {
+        let kind = change["kind"].as_str().unwrap().to_owned();
+        self.payload(
+            format!("document:{}", change["objectId"].as_str().unwrap()),
+            &kind,
+            change.clone(),
+        );
+        change["before"] = Value::Null;
+        change["after"] = Value::Null;
+        self.payload("documents".into(), &kind, change);
     }
 
     /// The caller supplies the authenticated recipient. The single statement
@@ -215,19 +232,20 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                 }
             } => {
                 // On lag, reconnect and reload all topics instead of guessing which changed.
-                let Ok(Update(seq, topic, inbox_id)) = event else { break };
+                let Ok(Update(seq, topic, payload)) = event else { break };
                 if subscribed.get(&topic).is_none_or(|&since| seq <= since) { continue }
                 if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) { break }
                 match crate::visibility::topic(&*inbox.db.read().await, &actor, &topic).await {
                     Ok(true) => {}
                     Ok(false) => {
                         subscribed.remove(&topic);
+                        reply = json!({"type":"update","topic":topic});
                         continue;
                     }
                     Err(_) => break,
                 }
-                reply = match inbox_id {
-                    Some(id) => json!({"type":"update","topic":topic,"kind":"inbox","data":{"id":id}}),
+                reply = match payload {
+                    Some(data) => (*data).clone(),
                     None => json!({"type":"update","topic":topic}),
                 };
             }

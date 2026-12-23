@@ -224,7 +224,7 @@ impl State {
             return;
         }
         if let Icon(v) = &change
-            && v.trim().encode_utf16().count() > 16
+            && v.trim().chars().count() > 16
         {
             p.sharing.notice = Some("Icon must be 16 characters or fewer.");
             return tx.focus("document-icon-edit", false);
@@ -469,7 +469,7 @@ mod tests {
     fn rune_icon_loads_tree_detail_keyboard_ime_limits_clear_and_stale_reload() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let max_emoji = "🌱".repeat(8); // 16 UTF-16 code units — exact Zod max(16) boundary.
+        let max_emoji = "🌱".repeat(16); // 16 code points — exact Zod max(16) boundary.
         let max_emoji_srv = max_emoji.clone();
         let doc_with_icon = |v: u64, icon: Option<&str>| {
             let encoded = json(&doc("Child", v, "factory", "null", 0))
@@ -496,7 +496,7 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             assert!(read_http_request(&mut stream).starts_with("POST /api/actions/search_users "));
             write_http(&mut stream, "200 OK", r#"{"ok":true,"data":[]}"#);
-            // 3-6. edit_document: change to "📚" (v1->v2), clear to null (v2->v3), set 16 UTF-16 units (v3->v4), stale (v4->422)
+            // 3-6. edit_document: change to "📚" (v1->v2), clear to null (v2->v3), set 16 code points (v3->v4), stale (v4->422)
             for (version, icon) in [
                 (1u64, Some("📚")),
                 (2, None),
@@ -541,7 +541,10 @@ mod tests {
         );
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         let step = |rt: &mut Runtime<State>| {
-            let Command::Screen(_, job) = jobs.recv().unwrap() else {
+            let Command::Screen(_, job) = jobs
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+            else {
                 panic!()
             };
             job(&client, &session, &|| true);
@@ -635,9 +638,9 @@ mod tests {
         assert_eq!(rt.state.navigation.knowledge.sharing.icon.text, "");
         assert!(!has(&rt, "document-clear-icon"));
 
-        // Overlong icons (>16 UTF-16 code units, including 9 emojis = 18 UTF-16 units) are refused locally
+        // Overlong icons (>16 code points) are refused locally
         // without dispatching an invalid edit_document request, keeping focus on document-icon-edit.
-        for overlong in ["🌱".repeat(9), "a".repeat(17)] {
+        for overlong in ["🌱".repeat(17), "a".repeat(17)] {
             rt.update(|st, tx| {
                 st.navigation.knowledge.sharing.icon.text = overlong;
                 tx.focus("document-icon-edit", false);
@@ -649,7 +652,7 @@ mod tests {
             assert_eq!(focused_key(&rt).as_deref(), Some("document-icon-edit"));
         }
 
-        // Exact 16 UTF-16 code unit boundary ("🌱".repeat(8)) is accepted and saved.
+        // Exact 16 code point boundary ("🌱".repeat(16)) is accepted and saved.
         rt.update(|st, tx| {
             st.navigation.knowledge.sharing.icon.text = max_emoji.clone();
             tx.focus("document-icon-edit", false);
@@ -749,7 +752,10 @@ mod tests {
         });
         for icon in ["🌱", "📚", "", "x"] {
             rt.update(|st, tx| st.share_document(Change::Icon(icon.into()), tx));
-            let Command::Screen(_, job) = jobs.recv().unwrap() else {
+            let Command::Screen(_, job) = jobs
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+            else {
                 panic!()
             };
             job(&client, &session, &|| true);
@@ -869,7 +875,10 @@ mod tests {
         let st = state_with(PathBuf::new(), Ok(s.clone()), tx_cmd, Default::default());
         let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
         let step = |rt: &mut Runtime<State>| {
-            let Command::Screen(_, job) = jobs.recv().unwrap() else {
+            let Command::Screen(_, job) = jobs
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+            else {
                 panic!()
             };
             job(&c, &s, &|| true);
