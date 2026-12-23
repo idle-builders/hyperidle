@@ -88,3 +88,24 @@ jobs:
       - run: cargo +1.100.1 fmt --all --check
       - run: cargo +1.100.1 test --workspace --locked
       - run: cargo +1.100.1 build --workspace --release --locked
+
+  storage:
+    name: Rust PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: local-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 test --locked -p hyperidle-storage -- --include-ignored
+        env:
+          HYPERIDLE_TEST_PG: host=127.0.0.1 port=${{ job.services.postgres.ports['5432'] }} user=postgres password=local-ci dbname=postgres

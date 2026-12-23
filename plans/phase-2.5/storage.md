@@ -2,13 +2,21 @@
 
 [Migration plan](migration.md) · T-myy8a6 · tested on the Rust branch at `4cabab288`
 
-## Recommendation to confirm
+## Approved direction · M-9bxtct
 
 Use native PostgreSQL for the workspace and runner. Keep two separate databases on a single private cluster for a local Mac. A joined Mac needs only the runner database. Keep the shared server on PostgreSQL. The Rust host would own cluster startup, clean shutdown and upgrades. No global PostgreSQL installation should be required. Package and sign only the needed PostgreSQL components and libraries. Test offline launch and restore from a signed bundle before committing to distribution.
 
-The trade-off is a background database process and engine upgrades on every Mac, including joined Macs. SQLite embeds in the process. Choosing it locally requires porting PostgreSQL behavior and testing against two engines. A third option is SQLite only for the runner, keeping a single dialect for workspace operations and avoiding local PostgreSQL on joined Macs. That still requires a runner schema conversion and a second recovery path.
+The trade-off is a background database service and engine upgrades on every Mac, including joined Macs. Packaging and resource checks remain release conditions. SQLite embeds in the process. Choosing it locally requires porting PostgreSQL behavior and testing against two engines. A third option is SQLite only for the runner, keeping a single dialect for workspace operations and avoiding local PostgreSQL on joined Macs. That still requires a runner schema conversion and a second recovery path.
 
-## What was exercised
+## Rust migration runner · T-zy83cn
+
+The [storage crate](../../crates/storage/src/lib.rs) accepts a dedicated PostgreSQL connection. The caller sets the shared tenant search path. Local databases retain the drizzle schema. The migrator serializes startup in one transaction per database, compares existing timestamps and SHA-256 hashes and rolls back on failure. Migration 0119 has three explicit public references. Shared installs bind those references to the tenant while hashing the original SQL.
+
+Use a disposable PostgreSQL 18 service with database creation rights. Set `HYPERIDLE_TEST_PG` to its connection string and run `cargo test --locked -p hyperidle-storage -- --include-ignored`. The [CI job](../../.github/workflows/ci.yml) supplies an isolated service. No agents run in this test.
+
+Local upgrade check on PostgreSQL 18.6 used the existing Drizzle journal reader to seed the first 129 workspace, 7 runner and 118 shared entries. Rust applied 1, 1 and 12 remaining entries respectively. All 268 hashes and timestamps matched Drizzle and a second run applied zero changes. This tests migration history. The installed application still uses its existing storage until its callers move.
+
+## Initial feasibility experiment
 
 Disposable Apple Silicon development checkout, Node 24, PGlite database major 18, Homebrew PostgreSQL 18.6, SQLite 3.43.2. No installed profile, live agent or external server. These are feasibility results. No Rust database driver, shipping importer or bundled server was tested.
 
@@ -21,10 +29,20 @@ Disposable Apple Silicon development checkout, Node 24, PGlite database major 18
 ## Remaining work before replacing storage
 
 - Prove a self-contained install with no Homebrew libraries, private sockets, single ownership, host death, stale locks, low disk space and major-version upgrade recovery. Measure installed size, idle memory and start time on both Mac architectures.
-- Choose a Rust driver and implement migrations with the correct journal location, ordered transactions and downgrade checks. The shared tenant journal lives on the search path. PGlite keeps its own journal in the drizzle schema.
+- Wire the migration runner into the Rust host and shared server when those callers move. The shared tenant journal lives on the search path. PGlite keeps its own journal in the drizzle schema.
 - Use a bounded logical export on copies. Preserve sequence high-water marks even after deletions. Verify relationships, search results, settings, credentials, pending work and backup restore before switching writers. The probe buffered each whole store in memory as one batch per table (relying on single-statement inserts for self-referencing foreign keys) and reset the test sequence from the maximum existing row.
 - Decide how existing installations export PGlite before removing the old runtime. A final old-app export may be needed. Never open a PGlite data directory as a native PostgreSQL cluster.
 
 ## Local process cost
 
 Two warm pg_ctl starts on this Mac reached readiness in 129 ms with defaults and 133 ms with 16 MiB shared buffers, 20 connections and four worker slots. Each started nine processes. After disconnecting the query client, summed resident memory was about 50 MiB and 40 MiB respectively. The sum counts shared pages more than once. These samples describe the development installation immediately after startup. They do not establish steady-state usage, a performance target or a shipping configuration.
+
+## Relocated server and restore on Apple Silicon
+
+Copying Homebrew binaries gave a false pass. A live backend still loaded PL/pgSQL and the Snowball dictionary from Homebrew. Check the paths of loaded libraries as well as the output of pg_config.
+
+A second probe built PostgreSQL 18.6 from the upstream source archive (SHA-256 `555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f`) with a private prefix and `--without-icu --without-readline --without-zlib`. After moving the installation, initdb failed until the client tools used `@executable_path/../lib/libpq.5.dylib` and were signed again locally. The server linked only to libSystem. With Homebrew off PATH, initdb, pg_ctl, psql, pg_dump and pg_restore worked from the moved directory. A live backend loaded both modules from that directory. English search split “2–5” as expected.
+
+The installation occupied 32 MiB. Nine processes summed to 59,152 KiB resident after a search with default settings, including shared pages counted repeatedly. The server listened only on a private Unix socket. The three partial upgrades above passed again on this build. After a restart, uncompressed custom dumps restored all 130 workspace and eight runner history entries into separate databases. A pending report kept its UUID, sequence and matching key. The next sequence was 2.
+
+This proves local relocation for the tested tools. Distribution still needs a reproducible bundle, license notices, signing and notarization, Intel verification and sustained resource measurements. Test the installed app offline on a Mac without development tools.

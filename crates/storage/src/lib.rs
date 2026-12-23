@@ -1,0 +1,182 @@
+//! PostgreSQL migrations for a single workspace or runner database.
+use postgres::{Client, IsolationLevel};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, error::Error, fs, path::Path};
+
+const MIGRATION_LOCK_NAMESPACE: i32 = 104_729;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    LocalWorkspace,
+    SharedWorkspace,
+    Runner,
+}
+
+impl Store {
+    fn expected_first_tag(self) -> &'static str {
+        match self {
+            Store::LocalWorkspace | Store::SharedWorkspace => "0000_easy_ted_forrester",
+            Store::Runner => "0000_runner_init",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Journal {
+    dialect: String,
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    when: i64,
+    tag: String,
+}
+
+struct LoadedMigration {
+    when: i64,
+    tag: String,
+    sql: String,
+    hash: String,
+}
+
+fn load_migrations(store: Store, folder: &Path) -> Result<Vec<LoadedMigration>, Box<dyn Error>> {
+    let journal: Journal = serde_json::from_slice(&fs::read(folder.join("meta/_journal.json"))?)?;
+    if journal.dialect != "postgresql" {
+        return Err(format!(
+            "expected postgresql migration journal, got {}",
+            journal.dialect
+        )
+        .into());
+    }
+    if journal.entries.is_empty() || journal.entries.windows(2).any(|w| w[0].when >= w[1].when) {
+        return Err("expected a nonempty, strictly ordered migration journal".into());
+    }
+    let expected_first = store.expected_first_tag();
+    if journal.entries[0].tag != expected_first {
+        return Err(format!(
+            "migration journal starts with {}, expected {expected_first} for {store:?}",
+            journal.entries[0].tag
+        )
+        .into());
+    }
+
+    let mut seen_tags = HashSet::with_capacity(journal.entries.len());
+    let mut migrations = Vec::with_capacity(journal.entries.len());
+    for entry in journal.entries {
+        if entry.tag.is_empty()
+            || !entry
+                .tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(format!("invalid migration tag: {}", entry.tag).into());
+        }
+        if !seen_tags.insert(entry.tag.clone()) {
+            return Err(format!("duplicate migration tag: {}", entry.tag).into());
+        }
+        let sql = fs::read_to_string(folder.join(format!("{}.sql", entry.tag)))?;
+        let hash = format!("{:x}", Sha256::digest(sql.as_bytes()));
+        migrations.push(LoadedMigration {
+            when: entry.when,
+            tag: entry.tag,
+            sql,
+            hash,
+        });
+    }
+    Ok(migrations)
+}
+
+/// Apply the ordered journal atomically. The caller supplies a dedicated connection
+/// with the tenant search path already set for a shared workspace.
+pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize, Box<dyn Error>> {
+    let migrations = load_migrations(store, folder)?;
+    let mut tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .start()?;
+    let schema_row = tx.query_one(
+        "SELECT current_schema(), quote_ident(current_schema())",
+        &[],
+    )?;
+    let raw_schema: Option<String> = schema_row.try_get(0)?;
+    let quoted_schema: Option<String> = schema_row.try_get(1)?;
+    let (raw_schema, quoted_schema) = match (raw_schema, quoted_schema) {
+        (Some(raw), Some(quoted)) => (raw, quoted),
+        _ => return Err("no active schema on search_path".into()),
+    };
+    let lock_scope = match store {
+        Store::SharedWorkspace => {
+            if raw_schema == "drizzle"
+                || raw_schema == "information_schema"
+                || raw_schema.starts_with("pg_")
+            {
+                return Err(format!("invalid shared workspace schema: {raw_schema}").into());
+            }
+            raw_schema.as_str()
+        }
+        Store::LocalWorkspace | Store::Runner => {
+            if raw_schema != "public" {
+                return Err(format!(
+                    "{store:?} requires current_schema() = public, got {raw_schema}"
+                )
+                .into());
+            }
+            "public"
+        }
+    };
+    // Serialize even the first CREATE SCHEMA / CREATE TABLE per database + target schema.
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock($1, hashtext($2))",
+        &[&MIGRATION_LOCK_NAMESPACE, &lock_scope],
+    )?;
+    let history_schema = match store {
+        Store::SharedWorkspace => quoted_schema,
+        Store::LocalWorkspace | Store::Runner => {
+            tx.batch_execute("CREATE SCHEMA IF NOT EXISTS drizzle")?;
+            "drizzle".into()
+        }
+    };
+    let history = format!("{history_schema}.__drizzle_migrations");
+    tx.batch_execute(&format!(
+        "CREATE TABLE IF NOT EXISTS {history} (id serial PRIMARY KEY, hash text NOT NULL, created_at bigint)"
+    ))?;
+    let applied = tx.query(
+        &format!("SELECT created_at, hash FROM {history} ORDER BY id"),
+        &[],
+    )?;
+    for (entry, row) in migrations.iter().zip(applied.iter()) {
+        if row.try_get::<_, Option<i64>>(0)? != Some(entry.when)
+            || row.try_get::<_, &str>(1)? != entry.hash
+        {
+            return Err(format!("migration history differs at {}", entry.tag).into());
+        }
+    }
+    if applied.len() > migrations.len() {
+        return Err("database is newer than this application".into());
+    }
+    for entry in &migrations[applied.len()..] {
+        // 0119 alone hardcodes public. Preserve the shipped file hash, but bind
+        // its three foreign keys to the same tenant as agent_sessions.
+        let sql = if matches!(store, Store::SharedWorkspace) && entry.tag == "0119_server_sessions"
+        {
+            entry.sql.replace(
+                r#"REFERENCES "public"."#,
+                &format!("REFERENCES {history_schema}."),
+            )
+        } else {
+            entry.sql.clone()
+        };
+        for statement in sql.split("--> statement-breakpoint") {
+            tx.batch_execute(statement)
+                .map_err(|e| format!("migration {} failed: {e:?}", entry.tag))?;
+        }
+        tx.execute(
+            &format!("INSERT INTO {history} (hash, created_at) VALUES ($1, $2)"),
+            &[&entry.hash, &entry.when],
+        )?;
+    }
+    tx.commit()?;
+    Ok(migrations.len() - applied.len())
+}
