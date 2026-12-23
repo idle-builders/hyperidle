@@ -73,10 +73,131 @@ pub(super) fn mention_query(edit: &TextEdit) -> Option<(usize, &str)> {
 }
 
 pub(super) fn insert_mention(edit: &mut TextEdit, at: usize, handle: &str) {
-    let (_, focus) = edit.range();
-    let end = focus + usize::from(edit.text[focus..].starts_with(' '));
-    edit.set_selection(at, end);
-    edit.insert(&format!("@{handle} "));
+    edit.undo_group(|edit| {
+        let (_, focus) = edit.range();
+        let end = focus + usize::from(edit.text[focus..].starts_with(' '));
+        edit.set_selection(at, end);
+        edit.insert(&format!("@{handle} "));
+    });
+}
+
+pub(super) fn format_text(edit: &mut TextEdit, kind: &str) -> bool {
+    if edit.is_composing()
+        || !matches!(
+            kind,
+            "bold" | "italic" | "link" | "code" | "list" | "quote" | "mention"
+        )
+    {
+        return false;
+    }
+    edit.undo_group(|edit| {
+        let (start, end) = edit.range();
+        match kind {
+            "bold" | "italic" => {
+                let delim = if kind == "bold" { "**" } else { "*" };
+                let selected = &edit.text[start..end];
+                let value = format!("{delim}{selected}{delim}");
+                edit.insert(&value);
+                edit.set_selection(start + delim.len(), end + delim.len());
+            }
+            "link" => {
+                let selected = &edit.text[start..end];
+                let value = format!("[{selected}](https://)");
+                let caret = if start == end {
+                    start + 1
+                } else {
+                    start + value.len() - 1
+                };
+                edit.insert(&value);
+                edit.set_selection(caret, caret);
+            }
+            "code" => {
+                let selected = &edit.text[start..end];
+                if selected.contains('\n') {
+                    let lead = if start > 0 && !edit.text[..start].ends_with('\n') {
+                        "\n"
+                    } else {
+                        ""
+                    };
+                    let trail = if end < edit.text.len() && !edit.text[end..].starts_with('\n') {
+                        "\n"
+                    } else {
+                        ""
+                    };
+                    let value = format!("{lead}```\n{selected}\n```{trail}");
+                    let inner = start + lead.len() + 4;
+                    edit.insert(&value);
+                    edit.set_selection(inner, inner + (end - start));
+                } else {
+                    let value = format!("`{selected}`");
+                    edit.insert(&value);
+                    edit.set_selection(start + 1, end + 1);
+                }
+            }
+            "list" | "quote" => {
+                let prefix = if kind == "list" { "- " } else { "> " };
+                let line_start = edit.text[..start].rfind('\n').map_or(0, |i| i + 1);
+                let span_end = if start < end && edit.text[..end].ends_with('\n') {
+                    end - 1
+                } else {
+                    end
+                };
+                let block = &edit.text[line_start..span_end];
+                let mut lines = 0usize;
+                let value = block
+                    .split('\n')
+                    .map(|line| {
+                        lines += 1;
+                        format!("{prefix}{line}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let added = lines * prefix.len();
+                edit.set_selection(line_start, span_end);
+                edit.insert(&value);
+                edit.set_selection(start + prefix.len(), end + added);
+            }
+            "mention" => {
+                let gap = if start > 0
+                    && !edit.text[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace)
+                {
+                    " "
+                } else {
+                    ""
+                };
+                let selected = &edit.text[start..end];
+                let value = format!("{gap}@{selected}");
+                edit.insert(&value);
+            }
+            _ => unreachable!(),
+        }
+    });
+    true
+}
+
+fn format_shortcut(event: &KeyEvent) -> Option<&'static str> {
+    let no_extra = !event.mods.alt
+        && !event.mods.shift
+        && if cfg!(any(target_os = "macos", target_os = "ios")) {
+            !event.mods.ctrl
+        } else {
+            !event.mods.logo
+        };
+    if !no_extra {
+        return None;
+    }
+    match &event.key {
+        Key::Command('b') if event.mods.cmd || event.mods.is_empty() => Some("bold"),
+        Key::Command('i') if event.mods.cmd || event.mods.is_empty() => Some("italic"),
+        Key::Command('k') if event.mods.cmd || event.mods.is_empty() => Some("link"),
+        Key::Text(k) if event.mods.cmd && k.eq_ignore_ascii_case("b") => Some("bold"),
+        Key::Text(k) if event.mods.cmd && k.eq_ignore_ascii_case("i") => Some("italic"),
+        Key::Text(k) if event.mods.cmd && k.eq_ignore_ascii_case("k") => Some("link"),
+        _ => None,
+    }
 }
 
 impl Composer {
@@ -143,7 +264,7 @@ impl State {
                 if commands
                     .send(Command::Conversation(
                         session.clone(),
-                        Request::SearchAgents(query),
+                        Request::SearchMentions(query),
                         reply,
                     ))
                     .is_ok()
@@ -164,7 +285,12 @@ impl State {
         let Some((at, query)) = composer.active_mention() else {
             return false;
         };
-        if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
+        if event.mods.cmd
+            || event.mods.ctrl
+            || event.mods.alt
+            || event.mods.shift
+            || event.mods.logo
+        {
             return false;
         }
         if event.key == Key::Escape {
@@ -485,6 +611,32 @@ pub fn view(state: &State) -> El {
     let mut panel = col().w_full().gap(5.);
     if composer.scope.is_some() && composer.pending.is_none() {
         let enabled = state.can_send();
+        let mut formats = row().gap(5.);
+        for (kind, label) in [
+            ("mention", "Mention"),
+            ("link", "Link"),
+            ("bold", "Bold"),
+            ("italic", "Italic"),
+            ("list", "List"),
+            ("quote", "Quote"),
+            ("code", "Code"),
+        ] {
+            formats = formats.child(button(format!("format-{kind}"), label).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    if s.composer.scope.is_none() || s.composer.pending.is_some() {
+                        return;
+                    }
+                    if format_text(&mut s.composer.edit, kind) {
+                        if kind == "mention" {
+                            s.composer.mentions.dismissed = None;
+                        }
+                        s.save_edit();
+                    }
+                    tx.focus("message-draft", false);
+                },
+            ));
+        }
+        panel = panel.child(formats);
         panel = panel
             .child(
                 auto_grow(
@@ -498,7 +650,23 @@ pub fn view(state: &State) -> El {
                             (s.composer.scope.is_some() && s.composer.pending.is_none())
                                 .then_some(&mut s.composer.edit)
                         })
-                        .on_key_preview(|s: &mut State, event, _| s.mention_key(event))
+                        .on_key_preview(|s: &mut State, event, tx| {
+                            if s.composer.scope.is_none() || s.composer.pending.is_some() {
+                                return false;
+                            }
+                            if s.mention_key(event) {
+                                return true;
+                            }
+                            if !s.composer.edit.is_composing()
+                                && let Some(kind) = format_shortcut(event)
+                            {
+                                if !tx.key_repeat() && format_text(&mut s.composer.edit, kind) {
+                                    s.save_edit();
+                                }
+                                return true;
+                            }
+                            false
+                        })
                         .on_input_change(|s: &mut State, _| s.save_edit())
                         .on_submit(|s: &mut State, _| s.submit_message())
                         .color(Color::srgb(0x282622))
@@ -535,12 +703,12 @@ pub fn view(state: &State) -> El {
                 panel = panel.child(list);
             } else {
                 let label = if query.trim().is_empty() {
-                    "Type an agent name."
+                    "Type a name or program."
                 } else {
                     match mentions.result(query.trim()) {
-                        Some(Ok(_)) => "No matching agents.",
-                        Some(Err(_)) => "Agent search unavailable.",
-                        None => "Searching for agents…",
+                        Some(Ok(_)) => "No matching people, agents, or programs.",
+                        Some(Err(_)) => "Mention search unavailable.",
+                        None => "Searching mentions…",
                     }
                 };
                 panel = panel.child(text(label).color(muted).key("agent-mention-status"));

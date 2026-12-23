@@ -67,13 +67,14 @@ fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 
 fn valid_mention_refs(value: &Value) -> bool {
     value.as_array().is_some_and(|refs| {
-        refs.iter().all(|item| {
-            item.as_object().is_some_and(|fields| fields.len() == 4)
-                && string(item, "kind") == Some("mention")
-                && string(item, "identityId").is_some_and(|s| !s.is_empty())
-                && string(item, "displayName").is_some_and(|s| !s.is_empty())
-                && string(item, "sourceText").is_some_and(|s| !s.is_empty())
-        })
+        !refs.is_empty()
+            && refs.iter().all(|item| {
+                item.as_object().is_some_and(|fields| fields.len() == 4)
+                    && string(item, "kind") == Some("mention")
+                    && string(item, "identityId").is_some_and(|s| !s.trim().is_empty())
+                    && string(item, "displayName").is_some_and(|s| !s.trim().is_empty())
+                    && string(item, "sourceText").is_some_and(|s| !s.trim().is_empty())
+            })
     })
 }
 
@@ -272,7 +273,7 @@ mod tests {
         assert_eq!(exchange(false, 200, &ok), Receipt::Sent);
         let with_mentions = MESSAGE.replace(
             r#""text":"hello\nworld""#,
-            r#""text":"hello\nworld","format":"markdown","huddle":"h1","refs":[{"kind":"mention","identityId":"u2","displayName":"Ada","sourceText":"@Ada"}]"#,
+            r#""text":"hello\nworld","format":"markdown","huddle":"h1","refs":[{"kind":"mention","identityId":"u2","displayName":"Ada","sourceText":"@Ada"},{"kind":"mention","identityId":"run-123","displayName":"Claude","sourceText":"@claude/sol"}]"#,
         );
         assert_eq!(
             exchange(false, 200, &ack(false, &with_mentions)),
@@ -292,6 +293,15 @@ mod tests {
             (
                 r#""text":"#,
                 r#""refs":[{"kind":"document","id":"d1"}],"text":"#,
+            ),
+            (r#""text":"#, r#""refs":[],"text":"#),
+            (
+                r#""text":"#,
+                r#""refs":[{"kind":"mention","identityId":" ","displayName":"Claude","sourceText":"@claude"}],"text":"#,
+            ),
+            (
+                r#""text":"#,
+                r#""refs":[{"kind":"mention","identityId":"run-1","displayName":"Claude","sourceText":"@claude","extra":"x"}],"text":"#,
             ),
             (r#""ok":true"#, r#""ok":false,"ok":true"#),
         ] {

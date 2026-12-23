@@ -195,7 +195,7 @@ mod tests {
             ]}"#,
         );
         let Ok(Output::Members(members)) =
-            Request::SearchAgents("a".into()).run(&client, &link(port), "self")
+            Request::SearchMentions("a".into()).run(&client, &link(port), "self")
         else {
             panic!("expected agent mention results");
         };
@@ -223,12 +223,43 @@ mod tests {
             ("agent-old", "Old (@agent-old)"),
             ("agent-ada-1", "Ada (@agent-ada-1)"),
             ("agent-ada-2", "ada (@agent-ada-2)"),
-            ("agent-nova", "Nova (@agent-nova)"),
-            ("agent-padded", "Padded (@agent-padded)"),
+            ("human-pat", "Pat (@human-pat)"),
         ] {
             assert_eq!(by_id(id).mention_handle(), id);
             assert_eq!(by_id(id).mention_label(), expected_label);
         }
+
+        assert_eq!(by_id("nova").mention_handle(), "Nova Prime");
+        assert_eq!(by_id("nova").mention_label(), "@Nova Prime");
+
+        // Verify id-collision and padded-name fallback explicitly without hitting the 8-item cap.
+        let (port, server) = serve_once(
+            "200 OK",
+            "",
+            r#"{"ok":true,"data":[
+                {"id":"nova","name":"Nova Prime","kind":"human","status":"active"},
+                {"id":"agent-nova","name":"Nova","kind":"ai","status":"active"},
+                {"id":"human-padded","name":" Padded ","kind":"human","status":"active"}
+            ]}"#,
+        );
+        let Ok(Output::Members(edge)) =
+            Request::SearchMentions("a".into()).run(&client, &link(port), "self")
+        else {
+            panic!("expected edge mention results");
+        };
+        server.join().unwrap();
+        let edge_by_id = |id: &str| edge.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(edge_by_id("nova").mention_handle(), "Nova Prime");
+        assert_eq!(edge_by_id("agent-nova").mention_handle(), "agent-nova");
+        assert_eq!(
+            edge_by_id("agent-nova").mention_label(),
+            "Nova (@agent-nova)"
+        );
+        assert_eq!(edge_by_id("human-padded").mention_handle(), "human-padded");
+        assert_eq!(
+            edge_by_id("human-padded").mention_label(),
+            "Padded (@human-padded)"
+        );
 
         // Capped search (rows.len() == MENTION_SEARCH_LIMIT) falls back to @id for every agent
         // and ranks exact -> prefix -> contains before capping displayed options to 8.
@@ -245,7 +276,7 @@ mod tests {
         let body = format!(r#"{{"ok":true,"data":[{}]}}"#, capped_rows.join(","));
         let (port, server) = serve_once("200 OK", "", &body);
         let Ok(Output::Members(capped)) =
-            Request::SearchAgents("mira".into()).run(&client, &link(port), "self")
+            Request::SearchMentions("mira".into()).run(&client, &link(port), "self")
         else {
             panic!("expected capped agent mention results");
         };
@@ -255,6 +286,147 @@ mod tests {
         assert_eq!(capped[1].id, "u-prefix");
         assert_eq!(capped[2].id, "u-contains");
         assert!(capped.iter().all(|m| m.mention_handle() == m.id));
+    }
+
+    #[test]
+    fn program_mentions_offer_supported_aliases_and_respect_name_collisions() {
+        use crate::conversation::{MENTION_SEARCH_LIMIT, Output, Request};
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        for (query, rows, expected_handles, expected_labels, expected_search) in [
+            ("cod", "[]", vec!["codex"], vec!["@codex (Program)"], "cod"),
+            (
+                "claude/sol",
+                "[]",
+                vec!["claude/sol"],
+                vec!["@claude/sol (Program)"],
+                "claude",
+            ),
+            ("codex/", "[]", vec![], vec![], "codex"),
+            ("other", "[]", vec![], vec![], "other"),
+            (
+                "codex",
+                r#"[{"id":"person","name":"Codex","kind":"human"}]"#,
+                vec!["Codex"],
+                vec!["@Codex"],
+                "codex",
+            ),
+            (
+                "claude/sol",
+                r#"[{"id":"person","name":"Claude","kind":"human"}]"#,
+                vec!["Claude"],
+                vec!["@Claude"],
+                "claude",
+            ),
+            (
+                "claude/sol",
+                r#"[{"id":"person","name":"Jean-Claude","kind":"human"}]"#,
+                vec!["claude/sol"],
+                vec!["@claude/sol (Program)"],
+                "claude",
+            ),
+            (
+                "claude/sol",
+                r#"[{"id":"person","name":"Claude/Sol","kind":"human"}]"#,
+                vec!["Claude/Sol"],
+                vec!["@Claude/Sol"],
+                "claude",
+            ),
+            (
+                "claude/sol",
+                r#"[{"id":"self","name":"Claude","kind":"human"}]"#,
+                vec![],
+                vec![],
+                "claude",
+            ),
+            (
+                "claude/sol",
+                r#"[{"id":"ret","name":"Claude","kind":"ai","status":"retired"}]"#,
+                vec![],
+                vec![],
+                "claude",
+            ),
+            (
+                "claude",
+                r#"[{"id":"sys","name":"Claude","kind":"ai","role":"system"},{"id":"run-1","name":"Claude","kind":"ai","run":true}]"#,
+                vec!["claude"],
+                vec!["@claude (Program)"],
+                "claude",
+            ),
+            (
+                "claude",
+                r#"[{"id":"claude","name":"Claude Run","kind":"ai","run":true}]"#,
+                vec![],
+                vec![],
+                "claude",
+            ),
+            ("/foo", "[]", vec![], vec![], "/foo"),
+            (
+                "dev/ops",
+                r#"[{"id":"u1","name":"Dev/Ops","kind":"human"}]"#,
+                vec!["Dev/Ops"],
+                vec!["@Dev/Ops"],
+                "dev/ops",
+            ),
+        ] {
+            let body = format!(r#"{{"ok":true,"data":{rows}}}"#);
+            let (port, server) = serve_once("200 OK", "", &body);
+            let Ok(Output::Members(members)) =
+                Request::SearchMentions(query.into()).run(&client, &link(port), "self")
+            else {
+                panic!("expected mentions")
+            };
+            assert_eq!(
+                members
+                    .iter()
+                    .map(|m| m.mention_handle())
+                    .collect::<Vec<_>>(),
+                expected_handles,
+                "handles for query {query:?}"
+            );
+            assert_eq!(
+                members
+                    .iter()
+                    .map(|m| m.mention_label())
+                    .collect::<Vec<_>>(),
+                expected_labels,
+                "labels for query {query:?}"
+            );
+            let raw = server.join().unwrap();
+            assert!(
+                raw.ends_with(&format!(r#"{{"name":"{expected_search}","limit":50}}"#)),
+                "unexpected request for {query:?}: {raw}"
+            );
+        }
+
+        // Exact @codex outranks 8 prefix-only users and is never truncated away.
+        let prefix_rows: Vec<String> = (0..8)
+            .map(|i| format!(r#"{{"id":"u-{i}","name":"Codex Helper {i}","kind":"human"}}"#))
+            .collect();
+        let body = format!(r#"{{"ok":true,"data":[{}]}}"#, prefix_rows.join(","));
+        let (port, server) = serve_once("200 OK", "", &body);
+        let Ok(Output::Members(ranked)) =
+            Request::SearchMentions("codex".into()).run(&client, &link(port), "self")
+        else {
+            panic!("expected ranked mentions");
+        };
+        server.join().unwrap();
+        assert_eq!(ranked.len(), 8);
+        assert_eq!(ranked[0].mention_handle(), "codex");
+        assert_eq!(ranked[0].mention_label(), "@codex (Program)");
+
+        // Capped search suppresses programs to avoid shadowing an unseen user.
+        let capped_rows: Vec<String> = (0..MENTION_SEARCH_LIMIT)
+            .map(|i| format!(r#"{{"id":"u-{i}","name":"Codex Helper {i}","kind":"human"}}"#))
+            .collect();
+        let body = format!(r#"{{"ok":true,"data":[{}]}}"#, capped_rows.join(","));
+        let (port, server) = serve_once("200 OK", "", &body);
+        let Ok(Output::Members(capped)) =
+            Request::SearchMentions("codex".into()).run(&client, &link(port), "self")
+        else {
+            panic!("expected capped mentions");
+        };
+        server.join().unwrap();
+        assert!(capped.iter().all(|m| !m.id.starts_with("program:")));
     }
 
     #[test]

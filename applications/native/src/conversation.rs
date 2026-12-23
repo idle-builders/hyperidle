@@ -22,6 +22,7 @@ pub struct Member {
     pub(crate) name: String,
     handle: String,
     agent: bool,
+    program: bool,
 }
 
 impl Member {
@@ -32,6 +33,7 @@ impl Member {
             name: name.into(),
             handle: handle.into(),
             agent: true,
+            program: false,
         }
     }
 
@@ -40,7 +42,9 @@ impl Member {
     }
 
     pub(crate) fn mention_label(&self) -> String {
-        if self.handle == self.name {
+        if self.program {
+            format!("@{} (Program)", self.handle)
+        } else if self.handle == self.name {
             format!("@{}", self.handle)
         } else {
             format!("{} (@{})", self.name, self.handle)
@@ -56,6 +60,24 @@ impl Member {
     }
 }
 
+const PROGRAMS: [&str; 2] = ["claude", "codex"];
+
+fn program_alias(query_lower: &str) -> Option<(&'static str, &str)> {
+    for program in PROGRAMS {
+        if let Some(rest) = query_lower.strip_prefix(&format!("{program}/")) {
+            return Some((program, rest));
+        }
+    }
+    None
+}
+
+fn valid_program_discipline(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
 fn safe_mention_name(raw: &str) -> bool {
     let trimmed = raw.trim();
     !trimmed.is_empty()
@@ -67,7 +89,7 @@ fn safe_mention_name(raw: &str) -> bool {
 
 pub enum Request {
     Search(String),
-    SearchAgents(String),
+    SearchMentions(String),
     Create(Vec<String>, String),
 }
 
@@ -86,16 +108,19 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 impl Request {
     pub fn run(self, client: &Client, link: &Connection, user: &str) -> Result<Output, Failure> {
-        let agents_only = matches!(&self, Self::SearchAgents(_));
+        let mentions_only = matches!(&self, Self::SearchMentions(_));
         match self {
-            Self::Search(name) | Self::SearchAgents(name) => {
+            Self::Search(name) | Self::SearchMentions(name) => {
                 let name = name.trim();
-                let body = if agents_only {
+                let query = name.to_lowercase();
+                let program_query = mentions_only.then(|| program_alias(&query)).flatten();
+                let search_name = program_query.map_or(name, |(program, _)| program);
+                let body = if mentions_only {
                     if name.is_empty() {
                         return Ok(Output::Members(Vec::new()));
                     }
                     object([
-                        ("name", name.into()),
+                        ("name", search_name.into()),
                         ("limit", (MENTION_SEARCH_LIMIT as u64).into()),
                     ])
                 } else if name.is_empty() {
@@ -106,10 +131,10 @@ impl Request {
                 let data = post(client, link, "/api/actions/search_users", body)
                     .map_err(|_| Failure::Unavailable)?;
                 let rows = data.as_array().ok_or(Failure::Unavailable)?;
-                let capped = agents_only && rows.len() >= MENTION_SEARCH_LIMIT;
+                let capped = mentions_only && rows.len() >= MENTION_SEARCH_LIMIT;
                 let mut name_counts: HashMap<String, usize> = HashMap::new();
                 let mut id_owners: HashMap<String, Option<&str>> = HashMap::new();
-                if agents_only {
+                if mentions_only {
                     let mut seen_ids = HashSet::new();
                     for row in rows {
                         if string(row, "role") == Some("system") {
@@ -155,8 +180,7 @@ impl Request {
                         Some("ai") => true,
                         _ => continue,
                     };
-                    if (agents_only && !agent)
-                        || id == user
+                    if id == user
                         || string(row, "status") == Some("retired")
                         || string(row, "role") == Some("system")
                         || row.get("run").and_then(Value::as_bool) == Some(true)
@@ -164,7 +188,7 @@ impl Request {
                     {
                         continue;
                     }
-                    let handle = if agents_only {
+                    let handle = if mentions_only {
                         let lower = trimmed.to_lowercase();
                         let unique = !capped
                             && safe_mention_name(raw_name)
@@ -181,19 +205,51 @@ impl Request {
                         name: trimmed.into(),
                         handle: handle.into(),
                         agent,
+                        program: false,
                     });
                 }
-                if agents_only {
-                    let query = name.to_lowercase();
+                if mentions_only {
+                    if let Some((program, _)) = program_query {
+                        members.retain(|member| {
+                            let lower = member.name.to_lowercase();
+                            lower.contains(&query) || lower == program
+                        });
+                    }
+                    for program in PROGRAMS {
+                        let valid_alias = program_query.is_some_and(|(p, part)| {
+                            p == program && valid_program_discipline(part)
+                        });
+                        if !capped
+                            && (program.starts_with(&query) || valid_alias)
+                            && !name_counts.contains_key(program)
+                            && !id_owners.contains_key(program)
+                            && !name_counts.contains_key(&query)
+                            && !id_owners.contains_key(&query)
+                        {
+                            let handle = if valid_alias {
+                                query.clone()
+                            } else {
+                                program.into()
+                            };
+                            members.push(Member {
+                                id: format!("program:{handle}"),
+                                name: handle.clone(),
+                                handle,
+                                agent: true,
+                                program: true,
+                            });
+                        }
+                    }
                     members.sort_by_key(|member| {
                         let lower = member.name.to_lowercase();
-                        if lower == query {
+                        let rank = if lower == query {
                             0_u8
                         } else if lower.starts_with(&query) {
                             1_u8
                         } else {
                             2_u8
-                        }
+                        };
+                        (rank, member.program)
                     });
                     members.truncate(MENTION_RESULT_LIMIT);
                 }
@@ -324,7 +380,7 @@ impl State {
         let creating = matches!(request, Request::Create(..));
         let searching = match &request {
             Request::Search(query) => Some(query.clone()),
-            Request::Create(..) | Request::SearchAgents(_) => None,
+            Request::Create(..) | Request::SearchMentions(_) => None,
         };
         let (reply, response) = mpsc::channel();
         if commands
@@ -702,6 +758,7 @@ mod tests {
             name: name.into(),
             handle: id.into(),
             agent,
+            program: false,
         }
     }
 
