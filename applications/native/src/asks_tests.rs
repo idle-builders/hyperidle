@@ -97,7 +97,7 @@ fn reads_exact_review_and_checks_current_round() {
     assert_eq!(review.changed, ["Added day 10"]);
     assert_eq!(review.previous_review_id.as_deref(), Some("old"));
     assert_eq!(review.reviewer.as_deref(), Some("u"));
-    let ReviewMaterial::Text(parts) = &review.material else {
+    let ReviewMaterial::Parts(parts) = &review.material else {
         panic!("expected text material");
     };
     assert_eq!(parts[0].body, "Billing starts on day 10.");
@@ -300,20 +300,20 @@ fn serve(listener: &TcpListener, path: &str, status: u16, body: &str) {
 }
 
 #[test]
-fn structured_material_is_read_only() {
+fn structured_material_is_complete() {
     let payload = json(r#"{"parts":[{"kind":"items","id":"p","label":"Batch","title":"Replies","items":[{"id":"i","title":"First","body":"Hello"}]}]}"#).unwrap();
     let material = review_material(&payload).unwrap();
-    assert!(matches!(material, ReviewMaterial::ReadOnly(_)));
+    assert!(matches!(material, ReviewMaterial::Parts(_)));
 
-    // Mixed text + structured parts stay read-only and preserve every part.
+    // Mixed text + structured parts preserve every part.
     let mixed = json(r#"{"parts":[
         {"kind":"text","id":"t1","label":"Email","title":"Notice","to":"ada@example.com","subject":"Day 10","body":"Billing starts on day 10."},
         {"kind":"code","id":"c1","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"same","n":1,"text":""},{"op":"add","n":2,"text":"new"}]}]}]},
         {"kind":"numbers","id":"n1","label":"KPI","title":"Q1","figures":[{"label":"Revenue","value":"$12k"}]},
         {"kind":"items","id":"i1","label":"Batch","title":"Replies","items":[{"id":"x","title":"One","body":""}]}
     ]}"#).unwrap();
-    let ReviewMaterial::ReadOnly(parts) = review_material(&mixed).unwrap() else {
-        panic!("expected read-only mixed parts");
+    let ReviewMaterial::Parts(parts) = review_material(&mixed).unwrap() else {
+        panic!("expected complete mixed parts");
     };
     assert_eq!(parts.len(), 4);
     assert_eq!(parts[0].to.as_deref(), Some("ada@example.com"));
@@ -328,19 +328,19 @@ fn structured_material_is_read_only() {
 fn schema_violations_flags_and_unknown_fields_never_silently_approve() {
     let text_part =
         r#"{"kind":"text","id":"p","label":"Email","title":"Reminder","body":"Day 10"}"#;
-    // Flags on a text-only review are displayed read-only rather than silently approved.
+    // Flags on a text-only review remain visible.
     let flagged = json(&format!(
         r#"{{"parts":[{text_part}],"flags":[{{"id":"f1","part":"p","label":"Day 10","spot":{{"kind":"range","start":0,"end":6}},"says":"Guessed without asking"}}]}}"#
     ))
     .unwrap();
     assert!(matches!(
         review_material(&flagged),
-        Some(ReviewMaterial::ReadOnly(_))
+        Some(ReviewMaterial::Parts(_))
     ));
     let empty_flags = json(&format!(r#"{{"parts":[{text_part}],"flags":[]}}"#)).unwrap();
     assert!(matches!(
         review_material(&empty_flags),
-        Some(ReviewMaterial::Text(_))
+        Some(ReviewMaterial::Parts(_))
     ));
 
     // >12 parts, unknown top-level field, duplicate part IDs, malformed flags, or invalid structured fields are Unsupported.
@@ -522,9 +522,9 @@ fn asks_uses_tls_connector_and_refuses_redirects_under_path_prefix() {
 }
 
 #[test]
-fn embedded_material_is_read_only_and_never_displays_raw_html() {
+fn embedded_material_checks_identity_and_never_displays_raw_html() {
     let raw = r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Demo","url":"data:text/html,%3Ch1%3EHello%3C/h1%3E"},{"kind":"image","id":"i","label":"Image","title":"Quick look","alt":"Sizes","url":"data:image/png;base64,iVBORw0KGgo="}]}"#;
-    let Some(ReviewMaterial::ReadOnly(parts)) = review_material(&json(raw).unwrap()) else {
+    let Some(ReviewMaterial::Parts(parts)) = review_material(&json(raw).unwrap()) else {
         panic!("expected embedded preview")
     };
     assert_eq!(parts[0].page.as_deref(), Some("<h1>Hello</h1>"));
@@ -532,7 +532,7 @@ fn embedded_material_is_read_only_and_never_displays_raw_html() {
     assert!(parts[1].page.as_deref().unwrap().contains("<img"));
     assert_eq!(parts[1].body, "Sizes");
 
-    // Mixed text + embedded parts remain read-only, preserve valid flags, and cannot be approved.
+    // Mixed text + embedded parts preserve flags and exact targets.
     let mixed = json(
         r##"{"message":{"id":"m","threadId":"t","senderId":"a","authorName":"Ada","createdAt":"now",
         "redactedAt":null,"resolvedAt":null,"truncated":false,"type":"review",
@@ -547,13 +547,15 @@ fn embedded_material_is_read_only_and_never_displays_raw_html() {
     )
     .unwrap();
     let parsed = detail(&mixed, "t", "m").unwrap();
-    assert!(!parsed.has_current_review_material());
+    assert!(parsed.has_current_review_material());
+    let moved = json(&mixed.to_string().replace("#cta", "#different")).unwrap();
+    assert_ne!(parsed, detail(&moved, "t", "m").unwrap());
     let Content::Review(review) = parsed.content else {
         panic!("expected review");
     };
     assert_eq!(review.flags.len(), 2);
-    let ReviewMaterial::ReadOnly(parts) = review.material else {
-        panic!("expected read-only review material");
+    let ReviewMaterial::Parts(parts) = review.material else {
+        panic!("expected complete review material");
     };
     assert_eq!(parts[0].page, None);
     assert_eq!(parts[0].body, "Plain copy");
@@ -575,6 +577,112 @@ fn embedded_material_is_read_only_and_never_displays_raw_html() {
         r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Hero","alt":"no","url":"data:text/html,hi"}]}"#.into(),
         r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Hero","url":"data:text/html;charset=latin1,hi"}]}"#.into(),
         r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Hero","url":"data:text/html,hi"},{"kind":"image","id":"i","label":"Shot","title":"Remote","url":"https://example.com/a.png"}]}"#.into(),
+    ] {
+        assert_eq!(
+            review_material(&json(&bad).unwrap()),
+            Some(ReviewMaterial::Unsupported),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn flag_targets_must_exist_in_their_parts_and_evidence_is_key_order_independent() {
+    let valid_payload = r##"{
+        "title":"Release",
+        "reasoning":["Check every part"],
+        "parts":[
+            {"kind":"preview","id":"p1","label":"Page","title":"Hero","url":"data:text/html,%3Ch1%3Ev1%3C/h1%3E"},
+            {"kind":"image","id":"i1","label":"Shot","title":"Mobile","alt":"Hero","url":"data:image/png;base64,iVBORw0KGgo="},
+            {"kind":"code","id":"c1","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"del","n":2,"text":"old"},{"op":"add","n":2,"text":"new"},{"op":"same","n":3,"text":"keep"}]}]}]},
+            {"kind":"numbers","id":"n1","label":"KPI","title":"Q1","figures":[{"label":"Revenue","value":"$12k"},{"label":"Margin","value":"40%"}]},
+            {"kind":"text","id":"t1","label":"Copy","title":"Note","body":"Hi 🦀"},
+            {"kind":"items","id":"it1","label":"Batch","title":"Replies","items":[{"id":"x1","title":"One","body":"A"},{"id":"x2","title":"Two","body":"B"}]}
+        ],
+        "flags":[
+            {"id":"f1","part":"p1","label":"CTA","spot":{"kind":"element","selector":"#cta"},"says":"Contrast"},
+            {"id":"f2","part":"i1","label":"Logo","spot":{"kind":"region","x":0.1,"y":0.2,"w":0.3,"h":0.4},"says":"Crop"},
+            {"id":"f3","part":"c1","label":"Old line","spot":{"kind":"line","file":"a.rs","line":2,"removed":true},"says":"Removed"},
+            {"id":"f4","part":"c1","label":"New line","spot":{"kind":"line","file":"a.rs","line":2,"removed":false},"says":"Added"},
+            {"id":"f5","part":"n1","label":"Rev","spot":{"kind":"figure","label":"Revenue"},"says":"Verify"},
+            {"id":"f6","part":"t1","label":"Emoji","spot":{"kind":"range","start":0,"end":5},"says":"Tone"},
+            {"id":"f7","part":"it1","label":"Item","spot":{"kind":"item","item":"x1"},"says":"Check"}
+        ]
+    }"##;
+    let wrap = |payload: &str| {
+        json(&format!(
+            r#"{{"message":{{"id":"m","threadId":"t","senderId":"a","authorName":"Ada","createdAt":"now","redactedAt":null,"resolvedAt":null,"truncated":false,"type":"review","payload":{payload}}}}}"#
+        ))
+        .unwrap()
+    };
+
+    let parsed = detail(&wrap(valid_payload), "t", "m").unwrap();
+    assert!(parsed.has_current_review_material());
+
+    // Reordered keys and explicit null optional fields represent the exact same evidence.
+    let reordered_payload = r##"{
+        "stage":null,
+        "flags":[
+            {"says":"Contrast","spot":{"selector":"#cta","kind":"element"},"label":"CTA","part":"p1","id":"f1"},
+            {"says":"Crop","spot":{"h":0.4,"w":0.3,"y":0.2,"x":0.1,"kind":"region"},"label":"Logo","part":"i1","id":"f2"},
+            {"says":"Removed","spot":{"removed":true,"line":2,"file":"a.rs","kind":"line"},"label":"Old line","part":"c1","id":"f3"},
+            {"says":"Added","spot":{"removed":false,"line":2,"file":"a.rs","kind":"line"},"label":"New line","part":"c1","id":"f4"},
+            {"says":"Verify","spot":{"label":"Revenue","kind":"figure"},"label":"Rev","part":"n1","id":"f5"},
+            {"says":"Tone","spot":{"end":5,"start":0,"kind":"range"},"label":"Emoji","part":"t1","id":"f6"},
+            {"says":"Check","spot":{"item":"x1","kind":"item"},"label":"Item","part":"it1","id":"f7"}
+        ],
+        "reasoning":["Check every part"],
+        "parts":[
+            {"url":"data:text/html,%3Ch1%3Ev1%3C/h1%3E","title":"Hero","label":"Page","id":"p1","kind":"preview"},
+            {"url":"data:image/png;base64,iVBORw0KGgo=","alt":"Hero","title":"Mobile","label":"Shot","id":"i1","kind":"image"},
+            {"files":[{"hunks":[{"lines":[{"text":"old","n":2,"op":"del"},{"text":"new","n":2,"op":"add"},{"text":"keep","n":3,"op":"same"}]}],"path":"a.rs"}],"title":"Fix","label":"Diff","id":"c1","kind":"code"},
+            {"figures":[{"value":"$12k","label":"Revenue"},{"value":"40%","label":"Margin"}],"title":"Q1","label":"KPI","id":"n1","kind":"numbers"},
+            {"body":"Hi 🦀","title":"Note","label":"Copy","id":"t1","kind":"text"},
+            {"items":[{"body":"A","title":"One","id":"x1"},{"body":"B","title":"Two","id":"x2"}],"title":"Replies","label":"Batch","id":"it1","kind":"items"}
+        ],
+        "title":"Release"
+    }"##;
+    assert_eq!(parsed, detail(&wrap(reordered_payload), "t", "m").unwrap());
+
+    // Any real target change changes evidence identity even when display lines stay identical.
+    for changed in [
+        valid_payload.replace(r#""line":2,"removed":false"#, r#""line":3,"removed":false"#),
+        valid_payload.replace(r#""line":2,"removed":false"#, r#""line":2,"removed":true"#),
+        valid_payload.replace(
+            r#"{"kind":"figure","label":"Revenue"}"#,
+            r#"{"kind":"figure","label":"Margin"}"#,
+        ),
+        valid_payload.replace(r#""start":0,"end":5"#, r#""start":1,"end":5"#),
+        valid_payload.replace(r#""item":"x1""#, r#""item":"x2""#),
+        valid_payload.replace(r#""x":0.1"#, r#""x":0.2"#),
+        valid_payload.replace(r##""selector":"#cta""##, r##""selector":"#hero""##),
+    ] {
+        let other = detail(&wrap(&changed), "t", "m").unwrap();
+        assert!(other.has_current_review_material(), "{changed}");
+        assert_ne!(parsed, other, "{changed}");
+    }
+
+    // Invalid flag targets must be refused as Unsupported.
+    let long_selector = "a".repeat(513);
+    for bad in [
+        // Missing code file
+        r#"{"parts":[{"kind":"code","id":"c","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"add","n":1,"text":"x"}]}]}]}],"flags":[{"id":"f","part":"c","label":"L","spot":{"kind":"line","file":"missing.rs","line":1},"says":"S"}]}"#.into(),
+        // Missing code line number
+        r#"{"parts":[{"kind":"code","id":"c","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"add","n":1,"text":"x"}]}]}]}],"flags":[{"id":"f","part":"c","label":"L","spot":{"kind":"line","file":"a.rs","line":99},"says":"S"}]}"#.into(),
+        // removed:true on an added line
+        r#"{"parts":[{"kind":"code","id":"c","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"add","n":1,"text":"x"}]}]}]}],"flags":[{"id":"f","part":"c","label":"L","spot":{"kind":"line","file":"a.rs","line":1,"removed":true},"says":"S"}]}"#.into(),
+        // removed omitted/false on a deleted-only line
+        r#"{"parts":[{"kind":"code","id":"c","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"del","n":1,"text":"x"}]}]}]}],"flags":[{"id":"f","part":"c","label":"L","spot":{"kind":"line","file":"a.rs","line":1},"says":"S"}]}"#.into(),
+        // Missing figure label
+        r#"{"parts":[{"kind":"numbers","id":"n","label":"KPI","title":"Q1","figures":[{"label":"Revenue","value":"$12k"}]}],"flags":[{"id":"f","part":"n","label":"L","spot":{"kind":"figure","label":"Missing"},"says":"S"}]}"#.into(),
+        // Text range past UTF-16 length ("Hi 🦀" is 5 UTF-16 code units)
+        r#"{"parts":[{"kind":"text","id":"t","label":"Copy","title":"Note","body":"Hi 🦀"}],"flags":[{"id":"f","part":"t","label":"L","spot":{"kind":"range","start":0,"end":6},"says":"S"}]}"#.into(),
+        // Missing item id
+        r#"{"parts":[{"kind":"items","id":"i","label":"Batch","title":"Replies","items":[{"id":"x1","title":"One","body":"A"}]}],"flags":[{"id":"f","part":"i","label":"L","spot":{"kind":"item","item":"missing"},"says":"S"}]}"#.into(),
+        // Selector over 512 UTF-16 code units
+        format!(
+            r#"{{"parts":[{{"kind":"preview","id":"p","label":"Page","title":"Hero","url":"data:text/html,hi"}}],"flags":[{{"id":"f","part":"p","label":"L","spot":{{"kind":"element","selector":"{long_selector}"}},"says":"S"}}]}}"#
+        ),
     ] {
         assert_eq!(
             review_material(&json(&bad).unwrap()),

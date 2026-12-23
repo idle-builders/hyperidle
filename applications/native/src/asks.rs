@@ -62,6 +62,8 @@ pub enum Content {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Review {
+    // Two parts can render identically while pointing at different lines, items or regions.
+    pub evidence: String,
     pub title: String,
     pub stage: Option<String>,
     pub reasoning: Vec<String>,
@@ -91,8 +93,7 @@ pub enum TaskRound {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReviewMaterial {
-    Text(Vec<TextPart>),
-    ReadOnly(Vec<TextPart>),
+    Parts(Vec<TextPart>),
     Unsupported,
 }
 
@@ -122,7 +123,7 @@ impl Detail {
             return false;
         };
         self.resolved_at.is_none()
-            && matches!(&review.material, ReviewMaterial::Text(parts) if !parts.is_empty())
+            && matches!(&review.material, ReviewMaterial::Parts(parts) if !parts.is_empty())
             && match (&review.task_round, &review.context) {
                 (TaskRound::Standalone, TaskContext::None) => review.task_id.is_none(),
                 (TaskRound::Linked { review_message_id }, TaskContext::Loaded(_)) => {
@@ -213,7 +214,28 @@ fn page(data: &Value, limit: u64) -> Option<Page> {
     Some(Page { items, next })
 }
 
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        Value::Object(fields) => {
+            let mut sorted: Vec<(String, Value)> = fields
+                .iter()
+                .filter(|(_, v)| !matches!(v, Value::Null))
+                .map(|(k, v)| (k.clone(), canonical(v)))
+                .collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(sorted)
+        }
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
 fn review_material(payload: &Value) -> Option<ReviewMaterial> {
+    Some(review_content(payload)?.0)
+}
+
+fn review_content(payload: &Value) -> Option<(ReviewMaterial, Vec<String>)> {
     if !only_keys(
         payload,
         &[
@@ -229,37 +251,40 @@ fn review_material(payload: &Value) -> Option<ReviewMaterial> {
             "taskId",
         ],
     ) {
-        return Some(ReviewMaterial::Unsupported);
+        return Some((ReviewMaterial::Unsupported, Vec::new()));
     }
     if payload
         .get("producedItemId")
         .is_some_and(|value| !matches!(value, Value::Null))
     {
-        return Some(ReviewMaterial::Unsupported);
+        return Some((ReviewMaterial::Unsupported, Vec::new()));
     }
     if let Some(stage) = payload
         .get("stage")
         .filter(|value| !matches!(value, Value::Null))
         && stage.as_str().is_none_or(str::is_empty)
     {
-        return Some(ReviewMaterial::Unsupported);
+        return Some((ReviewMaterial::Unsupported, Vec::new()));
     }
     let Some(parts) = payload
         .get("parts")
         .filter(|value| !matches!(value, Value::Null))
     else {
-        return Some(ReviewMaterial::Unsupported);
+        return Some((ReviewMaterial::Unsupported, Vec::new()));
     };
     let parts = parts.as_array()?;
     if parts.is_empty() || parts.len() > 12 {
-        return Some(ReviewMaterial::Unsupported);
+        return Some((ReviewMaterial::Unsupported, Vec::new()));
     }
-    let mut part_kinds = Vec::with_capacity(parts.len());
     let mut part_ids = HashSet::with_capacity(parts.len());
+    let mut all_text = true;
     for part in parts {
         let Some(kind) = field(part, "kind") else {
-            return Some(ReviewMaterial::Unsupported);
+            return Some((ReviewMaterial::Unsupported, Vec::new()));
         };
+        if kind != "text" {
+            all_text = false;
+        }
         let Some(id) = non_empty(part, "id") else {
             return if parts
                 .iter()
@@ -267,80 +292,76 @@ fn review_material(payload: &Value) -> Option<ReviewMaterial> {
             {
                 None
             } else {
-                Some(ReviewMaterial::Unsupported)
+                Some((ReviewMaterial::Unsupported, Vec::new()))
             };
         };
-        if !part_ids.insert(id.clone()) {
-            return Some(ReviewMaterial::Unsupported);
+        if !part_ids.insert(id) {
+            return Some((ReviewMaterial::Unsupported, Vec::new()));
         }
-        part_kinds.push((id, kind));
     }
-    let Some(flags) = parse_flags(payload, &part_kinds) else {
-        return Some(ReviewMaterial::Unsupported);
+    if all_text && parts.iter().any(|p| non_empty(p, "body").is_none()) {
+        return None;
+    }
+    let Some(display_parts) = parts.iter().map(display_part).collect::<Option<Vec<_>>>() else {
+        return Some((ReviewMaterial::Unsupported, Vec::new()));
     };
-    if parts
-        .iter()
-        .any(|p| field(p, "kind").as_deref() != Some("text"))
-    {
-        return Some(
-            match parts.iter().map(display_part).collect::<Option<Vec<_>>>() {
-                Some(parts) => ReviewMaterial::ReadOnly(parts),
-                None => ReviewMaterial::Unsupported,
-            },
-        );
-    }
-    for part in parts {
-        if !only_keys(
-            part,
-            &["kind", "id", "label", "title", "subject", "to", "body"],
-        ) {
-            return Some(ReviewMaterial::Unsupported);
-        }
-    }
-    let parts = parts
-        .iter()
-        .map(|part| {
-            let id = non_empty(part, "id")?;
-            let label = non_empty(part, "label")?;
-            let title = non_empty(part, "title")?;
-            let body = non_empty(part, "body")?;
-            Some(TextPart {
-                interactive: false,
-                page: None,
-                id,
-                label,
-                title,
-                subject: optional(part, "subject")?,
-                to: optional(part, "to")?,
-                body,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if !flags.is_empty() {
-        return Some(ReviewMaterial::ReadOnly(parts));
-    }
-    Some(ReviewMaterial::Text(parts))
+    let Some(flags) = parse_flags(payload, parts) else {
+        return Some((ReviewMaterial::Unsupported, Vec::new()));
+    };
+    Some((ReviewMaterial::Parts(display_parts), flags))
 }
 
-fn valid_spot(spot: &Value, part_kind: &str) -> bool {
+fn valid_spot(spot: &Value, part: &Value) -> bool {
+    let Some(part_kind) = field(part, "kind") else {
+        return false;
+    };
     let Some(kind) = field(spot, "kind") else {
         return false;
     };
-    match (part_kind, kind.as_str()) {
+    match (part_kind.as_str(), kind.as_str()) {
         ("preview", "element") => {
-            only_keys(spot, &["kind", "selector"]) && non_empty(spot, "selector").is_some()
+            only_keys(spot, &["kind", "selector"])
+                && non_empty(spot, "selector")
+                    .is_some_and(|selector| selector.encode_utf16().count() <= 512)
         }
         ("code", "line") => {
-            only_keys(spot, &["kind", "file", "line", "removed"])
-                && non_empty(spot, "file").is_some()
-                && spot
-                    .get("line")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|n| n > 0)
-                && matches!(
-                    spot.get("removed"),
-                    None | Some(Value::Null) | Some(Value::Bool(_))
-                )
+            if !only_keys(spot, &["kind", "file", "line", "removed"]) {
+                return false;
+            }
+            let Some(file) = non_empty(spot, "file") else {
+                return false;
+            };
+            let Some(line) = spot.get("line").and_then(Value::as_u64).filter(|n| *n > 0) else {
+                return false;
+            };
+            let removed = match spot.get("removed") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(removed)) => *removed,
+                _ => return false,
+            };
+            part.get("files")
+                .and_then(Value::as_array)
+                .is_some_and(|files| {
+                    files.iter().any(|f| {
+                        field(f, "path").as_deref() == Some(file.as_str())
+                            && f.get("hunks")
+                                .and_then(Value::as_array)
+                                .is_some_and(|hunks| {
+                                    hunks.iter().any(|h| {
+                                        h.get("lines").and_then(Value::as_array).is_some_and(
+                                            |lines| {
+                                                lines.iter().any(|l| {
+                                                    l.get("n").and_then(Value::as_u64) == Some(line)
+                                                        && (field(l, "op").as_deref()
+                                                            == Some("del"))
+                                                            == removed
+                                                })
+                                            },
+                                        )
+                                    })
+                                })
+                    })
+                })
         }
         ("image", "region") => {
             let unit = |key| {
@@ -357,26 +378,47 @@ fn valid_spot(spot: &Value, part_kind: &str) -> bool {
                 }
         }
         ("numbers", "figure") => {
-            only_keys(spot, &["kind", "label"]) && non_empty(spot, "label").is_some()
+            only_keys(spot, &["kind", "label"])
+                && non_empty(spot, "label").is_some_and(|label| {
+                    part.get("figures")
+                        .and_then(Value::as_array)
+                        .is_some_and(|figures| {
+                            figures
+                                .iter()
+                                .any(|f| field(f, "label").as_deref() == Some(label.as_str()))
+                        })
+                })
         }
         ("text", "range") => {
             only_keys(spot, &["kind", "start", "end"])
-                && match (
-                    spot.get("start").and_then(Value::as_u64),
-                    spot.get("end").and_then(Value::as_u64),
-                ) {
-                    (Some(start), Some(end)) => start < end,
-                    _ => false,
-                }
+                && non_empty(part, "body").is_some_and(|body| {
+                    let len = body.encode_utf16().count() as u64;
+                    match (
+                        spot.get("start").and_then(Value::as_u64),
+                        spot.get("end").and_then(Value::as_u64),
+                    ) {
+                        (Some(start), Some(end)) => start < end && end <= len,
+                        _ => false,
+                    }
+                })
         }
         ("items", "item") => {
-            only_keys(spot, &["kind", "item"]) && non_empty(spot, "item").is_some()
+            only_keys(spot, &["kind", "item"])
+                && non_empty(spot, "item").is_some_and(|item| {
+                    part.get("items")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|i| field(i, "id").as_deref() == Some(item.as_str()))
+                        })
+                })
         }
         _ => false,
     }
 }
 
-fn parse_flags(payload: &Value, part_kinds: &[(String, String)]) -> Option<Vec<String>> {
+fn parse_flags(payload: &Value, parts: &[Value]) -> Option<Vec<String>> {
     let Some(raw) = payload.get("flags").filter(|v| !matches!(v, Value::Null)) else {
         return Some(Vec::new());
     };
@@ -395,11 +437,13 @@ fn parse_flags(payload: &Value, part_kinds: &[(String, String)]) -> Option<Vec<S
             return None;
         }
         let part_id = non_empty(flag, "part")?;
-        let (_, part_kind) = part_kinds.iter().find(|(id, _)| id == &part_id)?;
+        let part = parts
+            .iter()
+            .find(|p| field(p, "id").as_deref() == Some(part_id.as_str()))?;
         let label = non_empty(flag, "label")?;
         let says = non_empty(flag, "says")?;
         if let Some(spot) = flag.get("spot").filter(|v| !matches!(v, Value::Null))
-            && !valid_spot(spot, part_kind)
+            && !valid_spot(spot, part)
         {
             return None;
         }
@@ -589,25 +633,14 @@ fn detail(data: &Value, thread_id: &str, message_id: &str) -> Option<Detail> {
                     Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
                     _ => None,
                 };
-                let material = review_material(payload)?;
-                let flags = if matches!(material, ReviewMaterial::Unsupported) {
-                    Vec::new()
-                } else {
-                    let part_kinds: Vec<(String, String)> = payload
-                        .get("parts")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|p| Some((non_empty(p, "id")?, field(p, "kind")?)))
-                        .collect();
-                    parse_flags(payload, &part_kinds).unwrap_or_default()
-                };
+                let (material, flags) = review_content(payload)?;
                 let (task_round, context) = if task_id.is_some() {
                     (TaskRound::Unavailable, TaskContext::Unavailable)
                 } else {
                     (TaskRound::Standalone, TaskContext::None)
                 };
                 Content::Review(Review {
+                    evidence: canonical(payload).to_string(),
                     title: non_empty(payload, "title")?,
                     stage,
                     reasoning: strings(payload.get("reasoning")?)?,

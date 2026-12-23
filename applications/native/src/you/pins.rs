@@ -39,7 +39,7 @@ pub(super) fn allowed(card: &Detail, part: &str) -> bool {
     };
     current
         && card.resolved_at.is_none()
-        && matches!(&review.material,ReviewMaterial::ReadOnly(parts) if parts.iter().any(|p| p.id==part && p.interactive && p.page.is_some()))
+        && matches!(&review.material,ReviewMaterial::Parts(parts) if parts.iter().any(|p| p.id==part && p.interactive && p.page.is_some()))
 }
 
 impl State {
@@ -427,7 +427,7 @@ impl State {
                 let Content::Review(review) = &card.content else {
                     return None;
                 };
-                let ReviewMaterial::ReadOnly(parts) = &review.material else {
+                let ReviewMaterial::Parts(parts) = &review.material else {
                     return None;
                 };
                 parts

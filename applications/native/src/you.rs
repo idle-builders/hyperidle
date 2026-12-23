@@ -434,6 +434,12 @@ pub struct Panel {
 }
 
 impl Panel {
+    fn card_matches_session(&self, status: &Status) -> bool {
+        self.card_owner
+            .as_ref()
+            .is_none_or(|(ws, user)| same_identity(status, ws, user))
+    }
+
     fn replace_card(&mut self, card: Option<Detail>, owner: Option<(String, String)>) {
         if self.card.as_deref() != card.as_ref() || self.card_owner != owner {
             #[cfg(target_os = "macos")]
@@ -740,6 +746,7 @@ impl State {
         if !self.you.blocked
             && self.you.pending.is_none()
             && self.you.edit.preedit().is_none()
+            && self.you.card_matches_session(&self.status)
             && let (Some(card), Ok(session)) = (&self.you.card, &self.status)
             && eligible_for(card, &session.user, &choice, historical)
         {
@@ -750,6 +757,7 @@ impl State {
     fn retry_you(&mut self) {
         let historical = self.is_historical();
         if !self.you.blocked
+            && self.you.card_matches_session(&self.status)
             && let (Some(card), Some(pending), Ok(session)) =
                 (&self.you.card, &self.you.pending, &self.status)
             && let Some(choice) = &pending.decision
@@ -919,7 +927,7 @@ impl State {
         let Content::Review(review) = &current.content else {
             return None;
         };
-        let ReviewMaterial::ReadOnly(parts) = &review.material else {
+        let ReviewMaterial::Parts(parts) = &review.material else {
             return None;
         };
         parts
@@ -1309,6 +1317,7 @@ pub fn view(state: &State, mut base: El) -> El {
     }
     if let (Some(card), Ok(session)) = (&panel.card, &state.status) {
         let historical = !panel.newer_rounds.is_empty();
+        let matches_session = panel.card_matches_session(&state.status);
         content = content.child(text(card.author_name.clone()).wrap());
         match &card.content {
             Content::Questionnaire {
@@ -1319,7 +1328,8 @@ pub fn view(state: &State, mut base: El) -> El {
                 content = content
                     .child(text(title.clone()).font(rune::TextStyle::new(19., 600.)))
                     .child(text(question.clone()).wrap());
-                if card.resolved_at.is_none()
+                if matches_session
+                    && card.resolved_at.is_none()
                     && card.sender_id != session.user
                     && panel.pending.is_none()
                 {
@@ -1375,9 +1385,7 @@ pub fn view(state: &State, mut base: El) -> El {
                         content = content.child(text(line.clone()).wrap());
                     }
                 }
-                if let ReviewMaterial::Text(parts) | ReviewMaterial::ReadOnly(parts) =
-                    &review.material
-                {
+                if let ReviewMaterial::Parts(parts) = &review.material {
                     for part in parts {
                         content = content
                             .child(text(part.label.clone()).wrap())
@@ -1390,14 +1398,7 @@ pub fn view(state: &State, mut base: El) -> El {
                             content = content.child(text(line.clone()).wrap());
                         }
                         #[cfg(target_os = "macos")]
-                        if matches!(review.material, ReviewMaterial::ReadOnly(_))
-                            && part.page.is_some()
-                            && !session.user.is_empty()
-                            && panel
-                                .card_owner
-                                .as_ref()
-                                .is_none_or(|(ws, u)| same_identity(&state.status, ws, u))
-                        {
+                        if part.page.is_some() && !session.user.is_empty() && matches_session {
                             let source = Arc::downgrade(card);
                             let workspace = session.link.workspace.clone();
                             let user = session.user.clone();
@@ -1425,12 +1426,8 @@ pub fn view(state: &State, mut base: El) -> El {
                     }
                 } else {
                     content = content.child(text(
-                        "Unsupported review material. Open the web app to review it.",
+                        "This review has material that can’t be shown. Ask the author for an embedded copy.",
                     ));
-                }
-                if matches!(review.material, ReviewMaterial::ReadOnly(_)) {
-                    content =
-                        content.child(text("Read-only material. Verdicts require the web app."));
                 }
                 if let Some(previous) = &review.previous_review_id {
                     let address = (card.thread_id.clone(), previous.clone());
@@ -1497,10 +1494,11 @@ pub fn view(state: &State, mut base: El) -> El {
         }
         if let Some(pending) = &panel.pending {
             let enabled = !busy && !panel.blocked;
-            let retry_allowed = pending
-                .decision
-                .as_ref()
-                .is_some_and(|choice| eligible_for(card, &session.user, choice, historical));
+            let retry_allowed = matches_session
+                && pending
+                    .decision
+                    .as_ref()
+                    .is_some_and(|choice| eligible_for(card, &session.user, choice, historical));
             content = content
                 .child(text("Delivery unknown"))
                 .child(text(pending.label.clone()).wrap());
@@ -1532,7 +1530,7 @@ pub fn view(state: &State, mut base: El) -> El {
                         .on_press(|s: &mut State| s.act_you(Action::Discard)),
                 )
                 .child(text("A discarded reply may already have arrived.").wrap());
-        } else if editor_allowed(card, &session.user, historical) {
+        } else if matches_session && editor_allowed(card, &session.user, historical) {
             let review = matches!(card.content, Content::Review(_));
             let label = if review { "Explain why" } else { "Your answer" };
             let enabled = !busy && !panel.blocked && panel.edit.preedit().is_none();

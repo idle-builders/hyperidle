@@ -174,6 +174,7 @@ fn verdict_requires_current_readable_material_and_a_rejection_reason() {
         resolution: None,
         resolved_at: None,
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             stage: None,
             flags: Vec::new(),
             context: TaskContext::Loaded(vec!["Trial".into()]),
@@ -186,7 +187,7 @@ fn verdict_requires_current_readable_material_and_a_rejection_reason() {
             task_round: TaskRound::Linked {
                 review_message_id: Some("current".into()),
             },
-            material: ReviewMaterial::Text(vec![asks::TextPart {
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
                 interactive: false,
                 page: None,
                 id: "part".into(),
@@ -510,6 +511,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
         resolution: None,
         resolved_at: None,
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             stage: None,
             flags: Vec::new(),
             context: TaskContext::Loaded(vec!["Trial".into()]),
@@ -522,7 +524,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
             task_round: TaskRound::Linked {
                 review_message_id: Some("r1".into()),
             },
-            material: ReviewMaterial::Text(vec![asks::TextPart {
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
                 interactive: false,
                 page: None,
                 id: "p".into(),
@@ -567,6 +569,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
         resolution: None,
         resolved_at: None,
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             stage: None,
             flags: Vec::new(),
             context: TaskContext::Loaded(vec!["Trial".into()]),
@@ -579,7 +582,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
             task_round: TaskRound::Linked {
                 review_message_id: Some("r2".into()),
             },
-            material: ReviewMaterial::Text(vec![asks::TextPart {
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
                 interactive: false,
                 page: None,
                 id: "p".into(),
@@ -646,6 +649,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
         resolution: None,
         resolved_at: Some("later".into()),
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             stage: None,
             flags: Vec::new(),
             context: TaskContext::Loaded(vec!["Trial".into()]),
@@ -658,7 +662,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
             task_round: TaskRound::Linked {
                 review_message_id: Some("r3".into()),
             },
-            material: ReviewMaterial::Text(vec![asks::TextPart {
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
                 interactive: false,
                 page: None,
                 id: "p".into(),
@@ -692,7 +696,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
 }
 
 #[test]
-fn native_review_displays_read_only_parts_and_earlier_round_link() {
+fn native_review_displays_complete_parts_and_earlier_round_link() {
     let (tx, _rx) = mpsc::channel();
     let mut state = state_for(std::env::temp_dir(), test_session(1), tx);
     state.you.card = Some(Arc::new(Detail {
@@ -704,6 +708,7 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
         resolved_at: None,
         resolution: None,
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             title: "Batch".into(),
             stage: Some("Final".into()),
             reasoning: vec!["Keep context".into()],
@@ -712,9 +717,11 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
             context: TaskContext::Loaded(vec!["Works · check · met · Test passed".into()]),
             previous_review_id: Some("old".into()),
             reviewer: None,
-            task_id: None,
-            task_round: TaskRound::Standalone,
-            material: ReviewMaterial::ReadOnly(vec![asks::TextPart {
+            task_id: Some("task".into()),
+            task_round: TaskRound::Linked {
+                review_message_id: Some("m".into()),
+            },
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
                 interactive: true,
                 page: Some("<b>private markup</b>".into()),
                 id: "p".into(),
@@ -747,20 +754,20 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
         "Works · check · met · Test passed",
         "Flagged on Replies: Check tone",
         "Previous version",
-        "Read-only material. Verdicts require the web app.",
+        "Approve this version",
     ] {
         assert!(
             words.iter().any(|text| text == expected),
             "missing {expected}: {words:?}"
         );
     }
-    assert!(!words.iter().any(|text| text == "Approve this version"));
+
     assert!(
         !words
             .iter()
             .any(|text| text.contains("private markup") || text.contains("<b>"))
     );
-    assert!(!eligible(
+    assert!(eligible(
         rt.state.you.card.as_ref().unwrap(),
         "person",
         &Decision::Approve
@@ -785,6 +792,7 @@ fn preview_callback_blocks_stale_account_navigation_and_revision_changes() {
         resolved_at: None,
         resolution: None,
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             title: "Embedded".into(),
             stage: None,
             reasoning: vec!["Inspect".into()],
@@ -795,7 +803,7 @@ fn preview_callback_blocks_stale_account_navigation_and_revision_changes() {
             reviewer: Some("person".into()),
             task_id: None,
             task_round: TaskRound::Standalone,
-            material: ReviewMaterial::ReadOnly(vec![asks::TextPart {
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
                 interactive: true,
                 page: Some(html.into()),
                 id: "p".into(),
@@ -952,7 +960,7 @@ fn preview_callback_blocks_stale_account_navigation_and_revision_changes() {
 }
 
 #[test]
-fn embedded_preview_and_image_reviews_stay_read_only_on_send() {
+fn embedded_preview_and_image_reviews_check_historical_before_send() {
     let profile = std::env::temp_dir().join(new_key().unwrap());
     DirBuilder::new().mode(0o700).create(&profile).unwrap();
     let send_count = Arc::new(Mutex::new(0usize));
@@ -981,15 +989,15 @@ fn embedded_preview_and_image_reviews_stay_read_only_on_send() {
     else {
         panic!("expected embedded review card");
     };
-    assert!(!eligible(&card, "person", &Decision::Approve));
-    assert!(!eligible(
+    assert!(eligible(&card, "person", &Decision::Approve));
+    assert!(eligible(
         &card,
         "person",
         &Decision::Reject("No thanks".into())
     ));
     let Output::Card { outcome, .. } = Request::Card(
         ("t".into(), "r1".into()),
-        Action::Send(Arc::new(card), Decision::Approve, false),
+        Action::Send(Arc::new(card), Decision::Approve, true),
     )
     .run(&profile, &session, &client, || true)
     .unwrap() else {
@@ -1340,6 +1348,7 @@ fn historical_navigation_blocks_standalone_earlier_round_and_returns_to_newer() 
         resolution: None,
         resolved_at: None,
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             title: format!("Review {id}"),
             stage: None,
             reasoning: vec!["Check".into()],
@@ -1350,7 +1359,7 @@ fn historical_navigation_blocks_standalone_earlier_round_and_returns_to_newer() 
             task_id: None,
             task_round: TaskRound::Standalone,
             context: TaskContext::None,
-            material: ReviewMaterial::Text(vec![asks::TextPart {
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
                 interactive: false,
                 page: None,
                 id: "p".into(),
@@ -1607,6 +1616,7 @@ fn pin_view_and_reload_preserve_uncertain_notice_and_block_stale_callbacks() {
             summary: "Approved".into(),
         }),
         content: Content::Review(asks::Review {
+            evidence: String::new(),
             title: "Embedded".into(),
             stage: None,
             reasoning: vec![],
@@ -1617,7 +1627,7 @@ fn pin_view_and_reload_preserve_uncertain_notice_and_block_stale_callbacks() {
             reviewer: None,
             task_id: None,
             task_round: TaskRound::Standalone,
-            material: ReviewMaterial::ReadOnly(vec![
+            material: ReviewMaterial::Parts(vec![
                 asks::TextPart {
                     interactive: true,
                     page: Some("<button>First</button>".into()),
@@ -1860,4 +1870,230 @@ fn pin_view_and_reload_preserve_uncertain_notice_and_block_stale_callbacks() {
     });
 
     fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn supported_multipart_reviews_send_verdicts_without_preview_click_and_refuse_changed_or_bad_targets()
+ {
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let scenario = Arc::new(Mutex::new("current"));
+    let sent_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (sc_srv, sent_srv) = (scenario.clone(), sent_bodies.clone());
+    let (port, handle) = serve(move |path, body| match path {
+        "/api/reads/read_message" => {
+            let sc = *sc_srv.lock().unwrap();
+            let payload = match sc {
+                "reordered" => {
+                    r##"{"flags":[{"says":"Contrast","spot":{"selector":"#cta","kind":"element"},"label":"CTA","part":"p1","id":"f1"}],"reasoning":["Inspect"],"reviewer":"person","parts":[{"url":"data:text/html,%3Ch1%3Ev1%3C/h1%3E","title":"Hero","label":"Page","id":"p1","kind":"preview"},{"url":"data:image/png;base64,iVBORw0KGgo=","alt":"Hero","title":"Mobile","label":"Shot","id":"i1","kind":"image"},{"files":[{"hunks":[{"lines":[{"text":"new","n":1,"op":"add"}]}],"path":"a.rs"}],"title":"Fix","label":"Diff","id":"c1","kind":"code"}],"title":"Landing"}"##
+                }
+                "changed_flag" => {
+                    r##"{"title":"Landing","reasoning":["Inspect"],"reviewer":"person","parts":[{"kind":"preview","id":"p1","label":"Page","title":"Hero","url":"data:text/html,%3Ch1%3Ev1%3C/h1%3E"},{"kind":"image","id":"i1","label":"Shot","title":"Mobile","alt":"Hero","url":"data:image/png;base64,iVBORw0KGgo="},{"kind":"code","id":"c1","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"add","n":1,"text":"new"}]}]}]}],"flags":[{"id":"f1","part":"p1","label":"CTA","spot":{"kind":"element","selector":"#other"},"says":"Contrast"}]}"##
+                }
+                "bad_target" => {
+                    r##"{"title":"Landing","reasoning":["Inspect"],"reviewer":"person","parts":[{"kind":"code","id":"c1","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"add","n":1,"text":"new"}]}]}]}],"flags":[{"id":"f1","part":"c1","label":"Line","spot":{"kind":"line","file":"a.rs","line":99},"says":"Missing"}]}"##
+                }
+                _ => {
+                    r##"{"title":"Landing","reasoning":["Inspect"],"reviewer":"person","parts":[{"kind":"preview","id":"p1","label":"Page","title":"Hero","url":"data:text/html,%3Ch1%3Ev1%3C/h1%3E"},{"kind":"image","id":"i1","label":"Shot","title":"Mobile","alt":"Hero","url":"data:image/png;base64,iVBORw0KGgo="},{"kind":"code","id":"c1","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"add","n":1,"text":"new"}]}]}]}],"flags":[{"id":"f1","part":"p1","label":"CTA","spot":{"kind":"element","selector":"#cta"},"says":"Contrast"}]}"##
+                }
+            };
+            Some((
+                200,
+                format!(
+                    r#"{{"ok":true,"data":{{"message":{{"id":"r1","threadId":"t","senderId":"author","authorName":"Ada","createdAt":"2026-01-01T00:00:00Z","resolvedAt":null,"redactedAt":null,"truncated":false,"type":"review","payload":{payload}}}}}}}"#
+                ),
+            ))
+        }
+        "/api/actions/send_message" => {
+            sent_srv.lock().unwrap().push(body.to_owned());
+            let parsed = json(body).unwrap();
+            let key = parsed.get("clientKey").unwrap().as_str().unwrap();
+            let mut verdict = parsed.get("verdict").unwrap().as_object().unwrap().to_vec();
+            verdict.push(("verdictEffect".into(), "standalone".into()));
+            Some((
+                200,
+                format!(
+                    r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","clientKey":"{key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{}}},"verdictEffect":"standalone","thread":{{"id":"t","deletedAt":null}}}}}}"#,
+                    Value::Object(verdict)
+                ),
+            ))
+        }
+        _ => None,
+    });
+
+    let session = test_session(port);
+    let client = test_client();
+    let Output::Card {
+        card: Some(shown), ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Open)
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected multipart review");
+    };
+    let shown = Arc::new(shown);
+
+    // 1. Changed flag target between Open and Send refuses without calling send_message.
+    *scenario.lock().unwrap() = "changed_flag";
+    let Output::Card { outcome, .. } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(Arc::clone(&shown), Decision::Approve, false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap() else {
+        panic!("expected stale on changed flag");
+    };
+    assert_eq!(outcome, Some(Outcome::Stale));
+    assert!(sent_bodies.lock().unwrap().is_empty());
+
+    // 2. Same logical evidence with reordered JSON keys allows Approve without opening preview.
+    *scenario.lock().unwrap() = "reordered";
+    let Output::Card { outcome, .. } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(Arc::clone(&shown), Decision::Approve, false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap() else {
+        panic!("expected approve sent");
+    };
+    assert!(matches!(
+        outcome,
+        Some(Outcome::Sent {
+            effect: Some(Effect::Standalone),
+            ..
+        })
+    ));
+    assert_eq!(sent_bodies.lock().unwrap().len(), 1);
+
+    // 3. Explicit Reject with reason also succeeds without opening preview.
+    let Output::Card { outcome, .. } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(
+            Arc::clone(&shown),
+            Decision::Reject("Tighten spacing".into()),
+            false,
+        ),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap() else {
+        panic!("expected reject sent");
+    };
+    assert!(matches!(outcome, Some(Outcome::Sent { .. })));
+    assert_eq!(sent_bodies.lock().unwrap().len(), 2);
+
+    // 4. Broken flag target renders Unsupported notice, hides verdict buttons, and blocks Send.
+    *scenario.lock().unwrap() = "bad_target";
+    let Output::Card {
+        card: Some(bad_card),
+        ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Open)
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected unsupported card");
+    };
+    assert!(!bad_card.has_current_review_material());
+    let (tx, _rx) = mpsc::channel();
+    let mut state = state_for(profile.clone(), test_session(port), tx);
+    state.set_you_card(Some(bad_card));
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    let words: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.text)
+        .collect();
+    assert!(words.iter().any(|w| w
+        == "This review has material that can’t be shown. Ask the author for an embedded copy."));
+    assert!(!words.iter().any(|w| w == "Approve this version"));
+    assert!(!words.iter().any(|w| w == "Reject this version"));
+
+    stop_server(port, handle);
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn workspace_mismatch_hides_and_blocks_verdict_controls() {
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let mut state = state_for(std::env::temp_dir(), test_session(1), cmd_tx);
+    state.you.open = true;
+    state.you.address = Some(("t".into(), "r1".into()));
+    state.set_you_card(Some(Detail {
+        thread_id: "t".into(),
+        message_id: "r1".into(),
+        sender_id: "author".into(),
+        author_name: "Ada".into(),
+        created_at: "now".into(),
+        resolution: None,
+        resolved_at: None,
+        content: Content::Review(asks::Review {
+            evidence: String::new(),
+            title: "Check".into(),
+            stage: None,
+            reasoning: vec!["Verify".into()],
+            changed: vec![],
+            flags: vec![],
+            previous_review_id: None,
+            reviewer: Some("person".into()),
+            task_id: None,
+            task_round: TaskRound::Standalone,
+            context: TaskContext::None,
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
+                interactive: false,
+                page: None,
+                id: "p".into(),
+                label: "Copy".into(),
+                title: "Draft".into(),
+                subject: None,
+                to: None,
+                body: "Body".into(),
+            }]),
+        }),
+    }));
+
+    // Switch workspace while keeping the same user ID -> verdict controls must hide & send must block.
+    let mut other_ws = test_session(1);
+    other_ws.link.workspace = "other-ws".into();
+    state.status = Ok(other_ws);
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    let words: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.text)
+        .collect();
+    assert!(!words.iter().any(|w| w == "Approve this version"));
+    assert!(!words.iter().any(|w| w == "Reject this version"));
+    rt.update(|s, _| s.send_you(Decision::Approve));
+    assert!(cmd_rx.try_recv().is_err());
+
+    // Pending retry is also hidden and blocked under workspace mismatch.
+    rt.update(|s, _| {
+        s.you.pending = Some(Pending {
+            label: "Approve".into(),
+            decision: Some(Decision::Approve),
+        });
+    });
+    rt.frame(1. / 60.);
+    let retry_words: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.text)
+        .collect();
+    assert!(!retry_words.iter().any(|w| w == "Retry same reply"));
+    rt.update(|s, _| s.retry_you());
+    assert!(cmd_rx.try_recv().is_err());
 }
