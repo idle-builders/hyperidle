@@ -1,0 +1,1036 @@
+#[path = "support/sockets.rs"]
+mod sockets;
+mod support;
+use serde_json::{Value, json};
+use sockets::*;
+use tokio::net::TcpListener;
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn task_edit() {
+    support::migrated(exercise);
+}
+async fn exercise(url: &str, schema: &str) {
+    let (db, conn) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    db.batch_execute(
+        "SET search_path=public;
+         INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
+           ('me','Me','human','member','active','2025',encode(sha256('secret'),'hex')),
+           ('other','Other','human','member','active','2025',encode(sha256('other-secret'),'hex')),
+           ('outsider','Outsider','human','member','active','2025',encode(sha256('outsider-secret'),'hex')),
+           ('sys','System','ai','system','active','2025',NULL),
+           ('system:propagation','HyperIdle','ai','system','active','2025',NULL);
+         INSERT INTO teams(id,name,created_at,is_global) VALUES
+           ('t','Team','2025',false),
+           ('t_out','OutTeam','2025',false);
+         INSERT INTO user_teams(user_id,team_id) VALUES
+           ('me','t'),
+           ('other','t'),
+           ('outsider','t_out');
+         INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES ('agent','Writer','ai','agent','active','2025',encode(sha256('runner-secret'),'hex'));",
+    )
+    .await
+    .unwrap();
+    let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
+    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let edit = async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+    let root = edit(json!({"title":"Draft","teamId":"t"})).await;
+    assert_eq!(root.0, 200, "{root:?}");
+    let task = &root.1["data"]["task"];
+    assert_eq!(task["state"], "proposed");
+    assert!(task["threadId"].is_string());
+    let id = &task["id"];
+    let part = edit(json!({"parentTaskId":id,"title":"Chapter","dependencies":[id]})).await;
+    assert_eq!(part.1["data"]["task"]["state"], "hold", "{part:?}");
+    let child = &part.1["data"]["task"]["id"];
+    for (input, code) in [
+        (json!({"id":id,"parentTaskId":child}), "cycle"),
+        (json!({"id":id,"dependencies":[child]}), "cycle"),
+        (json!({"id":child,"state":"accepted"}), "dependency_blocked"),
+        (
+            json!({"id":id,"state":"review"}),
+            "state_review_requires_card",
+        ),
+        (json!({"id":id,"ownerAgentId":"other"}), "owner_not_agent"),
+        (json!({"id":id,"version":"old","title":"Stale"}), "stale"),
+    ] {
+        let r = edit(input).await;
+        assert_eq!(r.1["problems"][0]["code"], code, "{r:?}")
+    }
+    let hold = edit(json!({"id":id,"paused":"hold","appendNote":"Wait"})).await;
+    assert_eq!(hold.1["data"]["children"][0]["paused"], "hold", "{hold:?}");
+    let killed = edit(json!({"id":id,"state":"killed"})).await;
+    assert_eq!(
+        killed.1["data"]["children"][0]["state"], "killed",
+        "{killed:?}"
+    );
+    let run = edit(
+        json!({"title":"Launch","teamId":"t","startRun":true,"state":"accepted","program":"codex"}),
+    )
+    .await;
+    assert_eq!(run.0, 200, "{run:?}");
+    assert!(run.1["data"]["task"]["ownerAgentId"].is_string());
+    assert_eq!(
+        db.read()
+            .await
+            .query_one("SELECT count(*) FROM inbox WHERE reason='task_run'", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        1
+    );
+    let mut socket = ws_connect(addr, "runner-secret", &["user:agent"]).await;
+    let make = json!({"title":"Write","teamId":"t","ownerAgentId":"agent","state":"accepted"});
+    let counts = async || {
+        db.read().await.query_one("SELECT (SELECT count(*) FROM tasks),(SELECT count(*) FROM threads),(SELECT count(*) FROM changes),(SELECT count(*) FROM task_dispatch_attempts),(SELECT count(*) FROM inbox)",&[]).await.unwrap()
+    };
+    let old = counts().await;
+    db.read()
+        .await
+        .batch_execute("ALTER TABLE inbox ADD CONSTRAINT reject CHECK(false) NOT VALID")
+        .await
+        .unwrap();
+    assert_eq!(edit(make.clone()).await.0, 503);
+    let new = counts().await;
+    for i in 0..5 {
+        assert_eq!(old.get::<_, i64>(i), new.get::<_, i64>(i))
+    }
+    expect_no_ws(&mut socket).await;
+    db.read()
+        .await
+        .batch_execute("ALTER TABLE inbox DROP CONSTRAINT reject")
+        .await
+        .unwrap();
+    let created = edit(make).await;
+    assert_eq!(created.0, 200, "{created:?}");
+    let event = next_ws(&mut socket).await;
+    let wake = event["data"]["id"].as_str().unwrap();
+    assert_eq!(
+        db.read()
+            .await
+            .query_one("SELECT object_id FROM inbox WHERE id=$1", &[&wake])
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        created.1["data"]["task"]["id"]
+    );
+    let task = &created.1["data"]["task"];
+    let stop = edit(json!({"id":task["id"],"paused":"stopped"})).await;
+    assert_eq!(stop.0, 200, "{stop:?}");
+    assert_eq!(next_ws(&mut socket).await["topic"], "user:agent");
+    let resume = edit(json!({"id":task["id"],"paused":null})).await;
+    assert_eq!(resume.0, 200, "{resume:?}");
+    assert_eq!(next_ws(&mut socket).await["topic"], "user:agent");
+    server.abort();
+}
+
+async fn connect_seeded(
+    url: &str,
+    schema: &str,
+) -> (
+    std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+) {
+    let (db, conn) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    db.batch_execute(
+        "SET search_path=public;
+         INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
+           ('me','Ada Lovelace','human','member','active','2025',encode(sha256('secret'),'hex')),
+           ('other','Other','human','member','active','2025',encode(sha256('other-secret'),'hex')),
+           ('outsider','Outsider','human','member','active','2025',encode(sha256('outsider-secret'),'hex')),
+           ('sys','System','ai','system','active','2025',NULL),
+           ('system:propagation','HyperIdle','ai','system','active','2025',NULL),
+           ('agent','Writer','ai','agent','active','2025',encode(sha256('runner-secret'),'hex')),
+           ('agent2','Reviewer','ai','agent','active','2025',encode(sha256('runner2-secret'),'hex')),
+           ('retired-ai','OldBot','ai','agent','retired','2025',NULL);
+         INSERT INTO teams(id,name,created_at,is_global) VALUES
+           ('t','Team','2025',false),
+           ('t_out','OutTeam','2025',false);
+         INSERT INTO user_teams(user_id,team_id) VALUES
+           ('me','t'),
+           ('other','t'),
+           ('outsider','t_out'),
+           ('agent','t'),
+           ('agent2','t');",
+    )
+    .await
+    .unwrap();
+    let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
+    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (db, addr, server)
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn killed_dependency_cleanup() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-root','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-child','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-child-2','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-done-child','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-other','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-done-solo','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-dep-hold-multi','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-dep-hold-only','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-dep-both','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-dep-done-child','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-dep-prefix','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-dep-proposed','team','t','me','[\"me\"]','2025','2025');
+                 INSERT INTO tasks(id,parent_task_id,team_id,title,state,dependencies,thread_id,created_at,updated_at) VALUES
+                   ('k-root',NULL,'t','Root','in_progress',NULL,'thr-root','2025','2025'),
+                   ('k-child','k-root','t','Child','in_progress',NULL,'thr-child','2025','2025'),
+                   ('k-child-2',NULL,'t','PrefixSibling','in_progress',NULL,'thr-child-2','2025','2025'),
+                   ('k-done-child','k-root','t','DoneChild','done',NULL,'thr-done-child','2025','2025'),
+                   ('k-other',NULL,'t','OtherUnfinished','in_progress',NULL,'thr-other','2025','2025'),
+                   ('k-done-solo',NULL,'t','DoneSolo','done',NULL,'thr-done-solo','2025','2025'),
+                   ('dep-hold-multi',NULL,'t','HoldMulti','hold','[\"k-child\",\"k-other\"]','thr-dep-hold-multi','2025','2025'),
+                   ('dep-hold-only',NULL,'t','HoldOnly','hold','[\"k-child\"]','thr-dep-hold-only','2025','2025'),
+                   ('dep-both',NULL,'t','HoldBoth','hold','[\"k-root\",\"k-child\"]','thr-dep-both','2025','2025'),
+                   ('dep-done-child',NULL,'t','OnDoneChild','hold','[\"k-done-child\"]','thr-dep-done-child','2025','2025'),
+                   ('dep-prefix',NULL,'t','OnPrefix','hold','[\"k-child-2\"]','thr-dep-prefix','2025','2025'),
+                   ('dep-proposed',NULL,'t','ProposedOnDone','proposed','[\"k-done-solo\"]','thr-dep-proposed','2025','2025');",
+            )
+            .await
+            .unwrap();
+
+        let killed = edit(json!({"id":"k-root","state":"killed"})).await;
+        assert_eq!(killed.0, 200, "{killed:?}");
+
+        let task_row = async |id: &str| {
+            let r = db
+                .read()
+                .await
+                .query_one(
+                    "SELECT state, dependencies FROM tasks WHERE id = $1",
+                    &[&id],
+                )
+                .await
+                .unwrap();
+            (r.get::<_, String>(0), r.get::<_, Option<String>>(1))
+        };
+
+        assert_eq!(task_row("k-root").await.0, "killed");
+        assert_eq!(task_row("k-child").await.0, "killed");
+        assert_eq!(task_row("k-done-child").await.0, "done");
+
+        // Hold dependent with another unfinished dep resets to proposed (not re-parked) and drops killed id.
+        assert_eq!(
+            task_row("dep-hold-multi").await,
+            ("proposed".into(), Some(r#"["k-other"]"#.into()))
+        );
+        // Hold dependent with only the killed dep resets to proposed and clears dependencies to NULL.
+        assert_eq!(task_row("dep-hold-only").await, ("proposed".into(), None));
+        // Hold dependent on both killed root and killed child drops both and resets to proposed.
+        assert_eq!(task_row("dep-both").await, ("proposed".into(), None));
+        // Dependent on an already-done child (not killed by cascade) and prefix-similar id stay untouched.
+        assert_eq!(
+            task_row("dep-done-child").await,
+            ("hold".into(), Some(r#"["k-done-child"]"#.into()))
+        );
+        assert_eq!(
+            task_row("dep-prefix").await,
+            ("hold".into(), Some(r#"["k-child-2"]"#.into()))
+        );
+
+        // Changes rows for root/child carry actor 'me'; freed dependents carry 'system:propagation'.
+        let actor_of = async |id: &str| {
+            db.read()
+                .await
+                .query_one(
+                    "SELECT actor FROM changes WHERE object='task' AND object_id=$1 ORDER BY at DESC LIMIT 1",
+                    &[&id],
+                )
+                .await
+                .unwrap()
+                .get::<_, String>(0)
+        };
+        assert_eq!(actor_of("k-root").await, "me");
+        assert_eq!(actor_of("k-child").await, "me");
+        assert_eq!(actor_of("dep-hold-multi").await, "system:propagation");
+        assert_eq!(actor_of("dep-hold-only").await, "system:propagation");
+        assert_eq!(actor_of("dep-both").await, "system:propagation");
+
+        // Killing a done task strips it from a non-hold (proposed) dependent so it can be accepted afterward.
+        let kill_done = edit(json!({"id":"k-done-solo","state":"killed"})).await;
+        assert_eq!(kill_done.0, 200, "{kill_done:?}");
+        assert_eq!(task_row("dep-proposed").await, ("proposed".into(), None));
+        assert_eq!(actor_of("dep-proposed").await, "system:propagation");
+        let accept = edit(json!({"id":"dep-proposed","state":"accepted"})).await;
+        assert_eq!(accept.0, 200, "{accept:?}");
+
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn dependency_guards_and_empty_parent() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        // Empty parentTaskId on create must return 422 parent_not_found, not 503 FK error.
+        let too_far = edit(json!({"teamId":"t","title":"Too far","position":2147483648_i64})).await;
+        assert_eq!(too_far.0, 400);
+        let last = edit(json!({"teamId":"t","title":"Last","position":i32::MAX})).await;
+        assert_eq!(last.0, 200);
+        let append = edit(json!({"teamId":"t","title":"Append"})).await;
+        assert_eq!(append.0, 200);
+        assert_eq!(append.1["data"]["task"]["position"], i32::MAX);
+        let empty_parent = edit(json!({"parentTaskId":"","teamId":"t","title":"BadParent"})).await;
+        assert_eq!(empty_parent.0, 422, "{empty_parent:?}");
+        assert_eq!(empty_parent.1["problems"][0]["code"], "parent_not_found");
+
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-unfinished','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-done','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-killed','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-proposed','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-accepted','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-inprog','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-blocked','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-review','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-a','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-b','team','t','me','[\"me\"]','2025','2025'),
+                   ('thr-c','team','t','me','[\"me\"]','2025','2025');
+                 INSERT INTO tasks(id,parent_task_id,team_id,title,state,dependencies,thread_id,created_at,updated_at) VALUES
+                   ('d-unfinished',NULL,'t','Unfinished','proposed',NULL,'thr-unfinished','2025','2025'),
+                   ('d-done',NULL,'t','Done','done',NULL,'thr-done','2025','2025'),
+                   ('d-killed',NULL,'t','Killed','killed',NULL,'thr-killed','2025','2025'),
+                   ('d-proposed',NULL,'t','Proposed','proposed',NULL,'thr-proposed','2025','2025'),
+                   ('d-accepted',NULL,'t','Accepted','accepted','[\"d-unfinished\"]','thr-accepted','2025','2025'),
+                   ('d-inprog',NULL,'t','Running','in_progress',NULL,'thr-inprog','2025','2025'),
+                   ('d-blocked',NULL,'t','Blocked','blocked','[\"d-unfinished\"]','thr-blocked','2025','2025'),
+                   ('d-review',NULL,'t','InReview','review','[\"d-unfinished\"]','thr-review','2025','2025'),
+                   ('cyc-a',NULL,'t','A','proposed',NULL,'thr-a','2025','2025'),
+                   ('cyc-b',NULL,'t','B','proposed','[\"cyc-a\"]','thr-b','2025','2025'),
+                   ('cyc-c',NULL,'t','C','proposed','[\"cyc-b\"]','thr-c','2025','2025');",
+            )
+            .await
+            .unwrap();
+
+        // Explicit unchanged state + unfinished dependency still auto-parks to hold.
+        let same_state = edit(json!({
+            "id":"d-proposed",
+            "state":"proposed",
+            "dependencies":["d-unfinished"]
+        }))
+        .await;
+        assert_eq!(same_state.0, 200, "{same_state:?}");
+        assert_eq!(same_state.1["data"]["task"]["state"], "hold");
+
+        // Adding unfinished dependency to an already in_progress task does NOT rewind it to hold.
+        let running = edit(json!({"id":"d-inprog","dependencies":["d-unfinished"]})).await;
+        assert_eq!(running.0, 200, "{running:?}");
+        assert_eq!(running.1["data"]["task"]["state"], "in_progress");
+
+        // Pickup guards: accepted->in_progress and review->in_progress refused; blocked->in_progress allowed.
+        for (id, to) in [("d-accepted", "in_progress"), ("d-review", "in_progress")] {
+            let r = edit(json!({"id":id,"state":to})).await;
+            assert_eq!(r.0, 422, "{id}->{to}: {r:?}");
+            assert_eq!(r.1["problems"][0]["code"], "dependency_blocked");
+        }
+        let resumed = edit(json!({"id":"d-blocked","state":"in_progress"})).await;
+        assert_eq!(resumed.0, 200, "{resumed:?}");
+        assert_eq!(resumed.1["data"]["task"]["state"], "in_progress");
+
+        // Clearing dependencies and accepting in the same call succeeds.
+        let cleared = edit(json!({"id":"d-proposed","dependencies":null,"state":"accepted"})).await;
+        assert_eq!(cleared.0, 200, "{cleared:?}");
+        assert_eq!(cleared.1["data"]["task"]["state"], "accepted");
+
+        // Killed / missing / self / transitive 3-node cycle refused; done dependency stays proposed.
+        for (input, code) in [
+            (
+                json!({"teamId":"t","title":"DeadDep","dependencies":["d-killed"]}),
+                "dependency_killed",
+            ),
+            (
+                json!({"teamId":"t","title":"MissingDep","dependencies":["nope"]}),
+                "dependency_not_found",
+            ),
+            (json!({"id":"cyc-a","dependencies":["cyc-a"]}), "cycle"),
+            (json!({"id":"cyc-a","dependencies":["cyc-c"]}), "cycle"),
+        ] {
+            let r = edit(input).await;
+            assert_eq!(r.0, 422, "{r:?}");
+            assert_eq!(r.1["problems"][0]["code"], code, "{r:?}");
+        }
+        let done_dep =
+            edit(json!({"teamId":"t","title":"DoneDep","dependencies":["d-done"]})).await;
+        assert_eq!(done_dep.0, 200, "{done_dep:?}");
+        assert_eq!(done_dep.1["data"]["task"]["state"], "proposed");
+
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn dispatch_handoff_order_and_run_lifecycle() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        // Create proposed task with owner 'agent', then accept -> ordinal 1, occasion='accepted', task_run with change_id.
+        let created = edit(json!({"teamId":"t","title":"Work","ownerAgentId":"agent"})).await;
+        assert_eq!(created.0, 200, "{created:?}");
+        let task_id = created.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        let accepted = edit(json!({"id":task_id,"state":"accepted"})).await;
+        assert_eq!(accepted.0, 200, "{accepted:?}");
+
+        let first_attempt = db
+            .read()
+            .await
+            .query_one(
+                "SELECT id, occasion, agent_id, ordinal FROM task_dispatch_attempts WHERE task_id=$1",
+                &[&task_id],
+            )
+            .await
+            .unwrap();
+        let first_attempt_id: String = first_attempt.get(0);
+        assert_eq!(first_attempt.get::<_, &str>(1), "accepted");
+        assert_eq!(first_attempt.get::<_, &str>(2), "agent");
+        assert_eq!(first_attempt.get::<_, i32>(3), 1);
+
+        let first_inbox = db
+            .read()
+            .await
+            .query_one(
+                "SELECT key, change_id FROM inbox WHERE user_id='agent' AND reason='task_run' AND object_id=$1",
+                &[&task_id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            first_inbox.get::<_, &str>(0),
+            format!("task-run:{first_attempt_id}")
+        );
+        assert!(first_inbox.get::<_, Option<String>>(1).is_some());
+
+        // Move to in_progress, then hand off to agent2.
+        // Assert via Postgres trigger that task_stop for old owner is inserted BEFORE task_run for new owner.
+        assert_eq!(
+            edit(json!({"id":task_id,"state":"in_progress"})).await.0,
+            200
+        );
+        db.read()
+            .await
+            .batch_execute(
+                "CREATE FUNCTION check_handoff_order() RETURNS trigger AS $$
+                 BEGIN
+                   IF NEW.user_id = 'agent2' AND NEW.reason = 'task_run' THEN
+                     IF NOT EXISTS (
+                       SELECT 1 FROM inbox
+                       WHERE user_id = 'agent' AND reason = 'task_stop' AND object_id = NEW.object_id
+                     ) THEN
+                       RAISE EXCEPTION 'task_run inserted before task_stop';
+                     END IF;
+                   END IF;
+                   RETURN NEW;
+                 END;
+                 $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER trg_handoff_order BEFORE INSERT ON inbox
+                 FOR EACH ROW EXECUTE FUNCTION check_handoff_order();",
+            )
+            .await
+            .unwrap();
+
+        let mut ws_old = ws_connect(addr, "runner-secret", &["user:agent"]).await;
+        let mut ws_new = ws_connect(addr, "runner2-secret", &["user:agent2"]).await;
+
+        let handoff = edit(json!({"id":task_id,"ownerAgentId":"agent2"})).await;
+        assert_eq!(
+            handoff.0, 200,
+            "handoff must stage task_stop before task_run: {handoff:?}"
+        );
+
+        let second_attempt = db
+            .read()
+            .await
+            .query_one(
+                "SELECT id, occasion, agent_id, ordinal FROM task_dispatch_attempts WHERE task_id=$1 AND ordinal=2",
+                &[&task_id],
+            )
+            .await
+            .unwrap();
+        let handoff_attempt_id: String = second_attempt.get(0);
+        assert_eq!(second_attempt.get::<_, &str>(1), "owner_handoff");
+        assert_eq!(second_attempt.get::<_, &str>(2), "agent2");
+
+        let stop_key: String = db
+            .read()
+            .await
+            .query_one(
+                "SELECT key FROM inbox WHERE user_id='agent' AND reason='task_stop' AND object_id=$1",
+                &[&task_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            stop_key,
+            format!("task-stop:{task_id}:{handoff_attempt_id}")
+        );
+        assert_eq!(next_ws(&mut ws_old).await["topic"], "user:agent");
+        assert_eq!(next_ws(&mut ws_new).await["topic"], "user:agent2");
+
+        // Drop trigger for remaining checks.
+        db.read()
+            .await
+            .batch_execute(
+                "DROP TRIGGER trg_handoff_order ON inbox; DROP FUNCTION check_handoff_order();",
+            )
+            .await
+            .unwrap();
+
+        // startRun handoff on a private thread unions the new run without removing existing members,
+        // refuses a second active startRun, and retires the run on done / handover.
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-priv','user','me','me','[\"me\",\"agent\"]','2025','2025');",
+            )
+            .await
+            .unwrap();
+        let priv_task = edit(json!({
+            "teamId":"t",
+            "threadId":"thr-priv",
+            "title":"PrivateRun",
+            "state":"accepted",
+            "ownerAgentId":"agent"
+        }))
+        .await;
+        assert_eq!(priv_task.0, 200, "{priv_task:?}");
+        let pt_id = priv_task.1["data"]["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let to_run = edit(json!({"id":pt_id,"startRun":true})).await;
+        assert_eq!(to_run.0, 200, "{to_run:?}");
+        let run1 = to_run.1["data"]["task"]["ownerAgentId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let participants: String = db
+            .read()
+            .await
+            .query_one("SELECT participants FROM threads WHERE id='thr-priv'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&participants).unwrap(),
+            json!(["me", "agent", run1])
+        );
+        // Named predecessor stays active.
+        let agent_status: String = db
+            .read()
+            .await
+            .query_one("SELECT status FROM users WHERE id='agent'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(agent_status, "active");
+
+        // Second startRun while run1 is active is refused.
+        let dup_run = edit(json!({"id":pt_id,"startRun":true})).await;
+        assert_eq!(dup_run.0, 422, "{dup_run:?}");
+        assert_eq!(dup_run.1["problems"][0]["code"], "run_already_owns");
+
+        // Exclusive / missing team refusals.
+        let excl =
+            edit(json!({"teamId":"t","title":"X","startRun":true,"ownerAgentId":"agent"})).await;
+        assert_eq!(excl.0, 422);
+        assert_eq!(excl.1["problems"][0]["code"], "start_run_exclusive");
+        let no_team = edit(json!({"title":"X","startRun":true})).await;
+        assert_eq!(no_team.0, 422);
+        assert_eq!(no_team.1["problems"][0]["code"], "team_id_required");
+
+        // Moving to done retires run1 and sends task_stop.
+        let done_pt = edit(json!({"id":pt_id,"state":"done"})).await;
+        assert_eq!(done_pt.0, 200, "{done_pt:?}");
+        let run1_status: String = db
+            .read()
+            .await
+            .query_one("SELECT status FROM users WHERE id=$1", &[&run1])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(run1_status, "retired");
+        let run1_stops: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM inbox WHERE user_id=$1 AND reason='task_stop' AND object_id=$2",
+                &[&run1, &pt_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(run1_stops, 1);
+
+        // Even if a run was already retired externally before moving to done, retireRun still sends task_stop.
+        let r2_task =
+            edit(json!({"teamId":"t","title":"PreRetired","startRun":true,"state":"proposed"}))
+                .await;
+        assert_eq!(r2_task.0, 200, "{r2_task:?}");
+        let r2_id = r2_task.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        let run2 = r2_task.1["data"]["task"]["ownerAgentId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        db.read()
+            .await
+            .execute("UPDATE users SET status='retired' WHERE id=$1", &[&run2])
+            .await
+            .unwrap();
+        assert_eq!(edit(json!({"id":r2_id,"state":"done"})).await.0, 200);
+        let run2_stops: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM inbox WHERE user_id=$1 AND reason='task_stop' AND object_id=$2",
+                &[&run2, &r2_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(run2_stops, 1);
+
+        // Non-runnable agents (system or retired) never get task_run, but still get task_stop on kill.
+        for bad_owner in ["sys", "retired-ai"] {
+            let t = edit(json!({
+                "teamId":"t",
+                "title":"NonRunnable",
+                "ownerAgentId":bad_owner,
+                "state":"accepted"
+            }))
+            .await;
+            assert_eq!(t.0, 200, "{t:?}");
+            let tid = t.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+            let runs: i64 = db
+                .read()
+                .await
+                .query_one(
+                    "SELECT count(*) FROM inbox WHERE user_id=$1 AND reason='task_run' AND object_id=$2",
+                    &[&bad_owner, &tid],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(runs, 0, "{bad_owner} must not receive task_run");
+            assert_eq!(edit(json!({"id":tid,"state":"killed"})).await.0, 200);
+            let stops: i64 = db
+                .read()
+                .await
+                .query_one(
+                    "SELECT count(*) FROM inbox WHERE user_id=$1 AND reason='task_stop' AND object_id=$2",
+                    &[&bad_owner, &tid],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(stops, 1, "{bad_owner} must receive task_stop");
+        }
+
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn pause_stop_resume_and_transaction_rollback() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-p-root','team','t','agent','[\"agent\"]','2025','2025'),
+                   ('thr-p-done','team','t','agent','[\"agent\"]','2025','2025'),
+                   ('thr-p-work','team','t','agent','[\"agent\"]','2025','2025'),
+                   ('thr-p-ready','team','t','agent','[\"agent\"]','2025','2025'),
+                   ('thr-p-wait','team','t','agent','[\"agent\"]','2025','2025'),
+                   ('thr-p-ask','agent','agent','agent','[\"agent\"]','2025','2025');
+                 INSERT INTO tasks(id,parent_task_id,team_id,owner_agent_id,title,state,dependencies,thread_id,position,created_at,updated_at) VALUES
+                   ('p-root',NULL,'t','agent','Root','in_progress',NULL,'thr-p-root',0,'2025','2025'),
+                   ('p-done','p-root','t','agent','Done','done',NULL,'thr-p-done',1,'2025','2025'),
+                   ('p-work','p-root','t','agent','Work','in_progress',NULL,'thr-p-work',2,'2025','2025'),
+                   ('p-ready','p-root','t','agent','Ready','in_progress',NULL,'thr-p-ready',3,'2025','2025'),
+                   ('p-wait','p-root','t','agent','Wait','hold','[\"p-ready\"]','thr-p-wait',4,'2025','2025'),
+                   ('p-ask','p-root','t','agent','Ask','in_progress',NULL,'thr-p-ask',5,'2025','2025');
+                 INSERT INTO messages(id,thread_id,sender_id,type,payload,client_key,created_at) VALUES
+                   ('p-q','thr-p-ask','agent','questionnaire','{\"title\":\"Which?\"}','p-q','2025');",
+            )
+            .await
+            .unwrap();
+
+        // Pausing a finished task is refused.
+        let bad_pause = edit(json!({"id":"p-done","paused":"hold"})).await;
+        assert_eq!(bad_pause.0, 422);
+        assert_eq!(bad_pause.1["problems"][0]["code"], "paused_closed");
+
+        // Stop subtree; finish p-ready; p-wait cannot accept while paused.
+        assert_eq!(edit(json!({"id":"p-root","paused":"stopped"})).await.0, 200);
+        let done_paused: Option<String> = db
+            .read()
+            .await
+            .query_one("SELECT paused FROM tasks WHERE id='p-done'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(done_paused, None);
+        assert_eq!(edit(json!({"id":"p-ready","state":"done"})).await.0, 200);
+        let blocked = edit(json!({"id":"p-wait","state":"accepted"})).await;
+        assert_eq!(blocked.0, 422);
+        assert_eq!(blocked.1["problems"][0]["code"], "paused");
+
+        // Fault on task_run rolls back the entire unpause + restart + retry release atomically.
+        let mut ws = ws_connect(addr, "runner-secret", &["user:agent"]).await;
+        db.read()
+            .await
+            .batch_execute(
+                "ALTER TABLE inbox ADD CONSTRAINT reject_run CHECK (reason <> 'task_run') NOT VALID",
+            )
+            .await
+            .unwrap();
+        assert_eq!(edit(json!({"id":"p-root","paused":null})).await.0, 503);
+        let still_stopped: String = db
+            .read()
+            .await
+            .query_one("SELECT paused FROM tasks WHERE id='p-work'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(still_stopped, "stopped");
+        let wait_state: String = db
+            .read()
+            .await
+            .query_one("SELECT state FROM tasks WHERE id='p-wait'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(wait_state, "hold");
+        let attempts_count: i64 = db
+            .read()
+            .await
+            .query_one("SELECT count(*) FROM task_dispatch_attempts", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(attempts_count, 0);
+        expect_no_ws(&mut ws).await;
+
+        // Lift fault -> resume succeeds: p-work restarts, p-wait retries to accepted, p-ask skipped despite unreadable private thread.
+        db.read()
+            .await
+            .batch_execute("ALTER TABLE inbox DROP CONSTRAINT reject_run")
+            .await
+            .unwrap();
+        assert_eq!(edit(json!({"id":"p-root","paused":null})).await.0, 200);
+        assert_eq!(edit(json!({"id":"p-root","paused":null})).await.0, 200); // idempotent replay
+
+        let mut attempts: Vec<(String, String)> = db
+            .read()
+            .await
+            .query(
+                "SELECT task_id, occasion FROM task_dispatch_attempts ORDER BY task_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        attempts.sort();
+        assert_eq!(
+            attempts,
+            vec![
+                ("p-wait".to_owned(), "retry".to_owned()),
+                ("p-work".to_owned(), "restart".to_owned()),
+            ]
+        );
+        let run_wakes: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM inbox WHERE user_id='agent' AND reason='task_run'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(run_wakes, 2);
+        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
+        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
+        expect_no_ws(&mut ws).await;
+
+        // Lifting paused:"hold" releases hold parts with done deps (retry) without restarting in_progress leaves.
+        assert_eq!(edit(json!({"id":"p-root","paused":"hold"})).await.0, 200);
+        let held = edit(json!({
+            "parentTaskId":"p-root",
+            "title":"HeldOnDone",
+            "ownerAgentId":"agent",
+            "state":"hold",
+            "dependencies":["p-ready"]
+        }))
+        .await;
+        assert_eq!(held.0, 200, "{held:?}");
+        let held_id = held.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(held.1["data"]["task"]["paused"], "hold");
+        assert_eq!(edit(json!({"id":"p-root","paused":null})).await.0, 200);
+        let mut held_attempts: Vec<(String, String)> = db
+            .read()
+            .await
+            .query(
+                "SELECT task_id, occasion FROM task_dispatch_attempts WHERE task_id IN ($1,'p-work')",
+                &[&held_id],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        held_attempts.sort();
+        let mut expected_held = vec![
+            (held_id.clone(), "retry".to_owned()),
+            ("p-work".to_owned(), "restart".to_owned()),
+        ];
+        expected_held.sort();
+        assert_eq!(held_attempts, expected_held);
+        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
+        expect_no_ws(&mut ws).await;
+
+        // Fault on startRun handoff rolls back run creation, thread membership, task_stop, and attempts.
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-rb','user','me','me','[\"me\",\"agent\"]','2025','2025');
+                 INSERT INTO tasks(id,team_id,owner_agent_id,title,state,thread_id,created_at,updated_at) VALUES
+                   ('rb-task','t','agent','Rollback','in_progress','thr-rb','2025','2025');
+                 ALTER TABLE inbox ADD CONSTRAINT reject_run CHECK (reason <> 'task_run') NOT VALID;",
+            )
+            .await
+            .unwrap();
+        assert_eq!(edit(json!({"id":"rb-task","startRun":true})).await.0, 503);
+        let run_users: i64 = db
+            .read()
+            .await
+            .query_one("SELECT count(*) FROM users WHERE run", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(run_users, 0);
+        let rb_parts: String = db
+            .read()
+            .await
+            .query_one("SELECT participants FROM threads WHERE id='thr-rb'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rb_parts, r#"["me","agent"]"#);
+        let rb_stops: i64 = db
+            .read()
+            .await
+            .query_one("SELECT count(*) FROM inbox WHERE object_id='rb-task'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rb_stops, 0);
+        expect_no_ws(&mut ws).await;
+
+        db.read()
+            .await
+            .batch_execute("ALTER TABLE inbox DROP CONSTRAINT reject_run")
+            .await
+            .unwrap();
+        let rb_ok = edit(json!({"id":"rb-task","startRun":true})).await;
+        assert_eq!(rb_ok.0, 200, "{rb_ok:?}");
+        let rb_run = rb_ok.1["data"]["task"]["ownerAgentId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
+
+        // Fault when handing off from active run to agent2 rolls back run retirement too.
+        db.read()
+            .await
+            .batch_execute(
+                "ALTER TABLE inbox ADD CONSTRAINT reject_run CHECK (reason <> 'task_run') NOT VALID",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            edit(json!({"id":"rb-task","ownerAgentId":"agent2"}))
+                .await
+                .0,
+            503
+        );
+        let run_status: String = db
+            .read()
+            .await
+            .query_one("SELECT status FROM users WHERE id=$1", &[&rb_run])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(run_status, "active");
+
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn threads_documents_archive_notes_and_forbidden_fields() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-dm','user','me','me','[\"me\",\"agent\"]','2025','2025');
+                 INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,slot,updated_by,created_at,updated_at) VALUES
+                   ('doc-team','team','t','Shared','body','markdown','active','ordinary','me','2025','2025'),
+                   ('doc-priv','user','outsider','Secret','body','markdown','active','ordinary','outsider','2025','2025');",
+            )
+            .await
+            .unwrap();
+
+        // Existing thread with owner already a member -> no thread.changed row.
+        let t1 = edit(json!({
+            "teamId":"t",
+            "title":"AlreadyMember",
+            "threadId":"thr-dm",
+            "ownerAgentId":"agent"
+        }))
+        .await;
+        assert_eq!(t1.0, 200, "{t1:?}");
+        let thr_changes: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM changes WHERE object='thread' AND object_id='thr-dm'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(thr_changes, 0);
+
+        // Existing thread with new owner -> unions without dropping existing members.
+        let t2 = edit(json!({
+            "teamId":"t",
+            "title":"UnionMember",
+            "threadId":"thr-dm",
+            "ownerAgentId":"agent2"
+        }))
+        .await;
+        assert_eq!(t2.0, 200, "{t2:?}");
+        let participants: String = db
+            .read()
+            .await
+            .query_one("SELECT participants FROM threads WHERE id='thr-dm'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&participants).unwrap(),
+            json!(["me", "agent", "agent2"])
+        );
+
+        // sourceDocumentId visibility.
+        let priv_doc = edit(json!({"teamId":"t","title":"No","sourceDocumentId":"doc-priv"})).await;
+        assert_eq!(priv_doc.0, 422);
+        assert_eq!(
+            priv_doc.1["problems"][0]["code"],
+            "source_document_not_found"
+        );
+        let ok_doc = edit(json!({"teamId":"t","title":"Yes","sourceDocumentId":"doc-team"})).await;
+        assert_eq!(ok_doc.0, 200, "{ok_doc:?}");
+        let tid = ok_doc.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+
+        // Forbidden internal fields.
+        for key in ["workflowId", "workflowStepId", "reviewMessageId"] {
+            let r = edit(json!({"id":tid, key:"x"})).await;
+            assert_eq!(r.0, 422, "{key}: {r:?}");
+            assert_eq!(r.1["problems"][0]["code"], "forbidden");
+        }
+
+        // Archive guard + toggle.
+        let arch_fail = edit(json!({"id":tid,"archived":true})).await;
+        assert_eq!(arch_fail.0, 422);
+        assert_eq!(arch_fail.1["problems"][0]["code"], "archive_needs_done");
+        assert_eq!(
+            edit(json!({"id":tid,"state":"done","archived":true}))
+                .await
+                .0,
+            200
+        );
+        let arch_ok = edit(json!({"id":tid,"archived":false})).await;
+        assert_eq!(arch_ok.0, 200);
+        assert!(arch_ok.1["data"]["task"]["archivedAt"].is_null());
+
+        // appendNote separator & outcome fields.
+        assert_eq!(edit(json!({"id":tid,"appendNote":"first"})).await.0, 200);
+        let noted = edit(json!({
+            "id":tid,
+            "appendNote":"second",
+            "outcome":{"verdict":"met","summary":"shipped"}
+        }))
+        .await;
+        assert_eq!(noted.0, 200, "{noted:?}");
+        let notes = noted.1["data"]["task"]["notes"].as_str().unwrap();
+        assert!(
+            notes.contains("first") && notes.contains("\n\n---\n\n") && notes.contains("second")
+        );
+        assert_eq!(noted.1["data"]["task"]["outcomeVerdict"], "met");
+        assert_eq!(noted.1["data"]["task"]["outcomeSummary"], "shipped");
+
+        server.abort();
+    });
+}

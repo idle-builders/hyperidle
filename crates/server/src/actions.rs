@@ -1150,3 +1150,41 @@ async fn conversations(
     };
     Ok(Json(json!({"ok":true,"data":data})))
 }
+
+pub(super) async fn edit_task(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        crate::task_input::parse(v).map_err(validation)
+    })?;
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let saved = match crate::task_edit::write(&tx, &actor, &input, &now()).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Err(match e {
+                crate::changes::Error::Problems(p) => refused(p),
+                crate::changes::Error::Unavailable => unavailable(),
+            });
+        }
+    };
+    tx.commit().await.map_err(|_| unavailable())?;
+    drop(db);
+    for event in saved.saved.events {
+        if event["object"] == "thread" {
+            ws.inbox.thread(event)
+        } else {
+            ws.inbox.changed("tasks".into());
+            ws.inbox
+                .changed(format!("task:{}", event["objectId"].as_str().unwrap()))
+        }
+    }
+    for (agent, id) in saved.nudges {
+        ws.inbox.inserted(agent, id)
+    }
+    Ok(Json(json!({"ok":true,"data":saved.saved.view})))
+}

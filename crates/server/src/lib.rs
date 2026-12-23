@@ -34,7 +34,10 @@ mod send_rules;
 mod send_target;
 mod sessions;
 mod stop;
+mod task_edit;
+mod task_input;
 mod task_rows;
+mod task_rules;
 mod task_search;
 mod task_view;
 mod thread_titles;
@@ -220,6 +223,10 @@ fn router_with_log(
         .route(
             "/actions/open_document",
             axum::routing::post(actions::open_document),
+        )
+        .route(
+            "/actions/edit_task",
+            axum::routing::post(actions::edit_task),
         )
         .route(
             "/actions/open_task",
