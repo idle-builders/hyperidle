@@ -601,18 +601,48 @@ impl Worker {
         let Some(id) = request["agentId"].as_str().filter(|id| !id.is_empty()) else {
             return error;
         };
-        let state = || json!({"type":"state","reqId":req});
-        if !matches!(request["type"].as_str(), Some("state" | "take")) {
+        let Some(kind) = request["type"].as_str() else {
+            return error;
+        };
+        let is_folder = matches!(kind, "folder_list" | "folder_add" | "folder_remove");
+        if !is_folder && !matches!(kind, "state" | "take") {
             return error;
         }
         if self.owner.check().is_err() {
             let _ = self.sync_live();
             return error;
         }
-        if request["type"] == "take"
-            && self.owner.cancellation(id).is_none()
-            && self.owner.take(id).is_err()
-        {
+        if is_folder {
+            let _ = self.sync_live();
+            if self.owner.cancellation(id).is_none() {
+                return error;
+            }
+            let Ok(view) = ownership::post(
+                &ownership::client(),
+                self.addr,
+                &self.person,
+                "actions/open_user",
+                json!({"id":id}),
+            ) else {
+                return error;
+            };
+            if view["user"]["id"] != id {
+                return error;
+            }
+            let Ok(existing) = crate::spaces::existing_agent_root(&mut self.db, &view["user"])
+            else {
+                return error;
+            };
+            return match crate::folders::execute_with(existing.as_deref(), &request, || {
+                crate::spaces::agent_root(&mut self.db, &self.root, &view["user"])
+                    .map_err(|_| io::Error::other("space"))
+            }) {
+                Ok(data) => json!({"type":"folders","reqId":req,"data":data}),
+                Err(_) => error,
+            };
+        }
+        let state = || json!({"type":"state","reqId":req});
+        if kind == "take" && self.owner.cancellation(id).is_none() && self.owner.take(id).is_err() {
             let _ = self.sync_live();
             return error;
         }

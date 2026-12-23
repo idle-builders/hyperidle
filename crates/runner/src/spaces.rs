@@ -121,15 +121,9 @@ fn reserve(root: &Path, name: &str, id: &str) -> Result<PathBuf> {
 
 pub fn resolve(db: &mut Client, root: &Path, lease: &Lease) -> Result<Space> {
     let id = component(&lease.agent)?;
-    if root
-        .to_str()
-        .is_none_or(|s| s.is_empty() || s.contains('\0'))
-    {
-        return Err(Error::Invalid);
-    }
     let cfg = &lease.payload["agentConfig"];
     let run = cfg["run"] == true;
-    let name = cfg["name"].as_str().unwrap_or("agent");
+
     let resume = resume_path(&lease.payload)?;
     let mut relative = PathBuf::new();
     if resume.is_none() {
@@ -148,6 +142,55 @@ pub fn resolve(db: &mut Client, root: &Path, lease: &Lease) -> Result<Space> {
             }
         }
     }
+    prepare(db, root, id, cfg, relative, resume)
+}
+
+fn validate_agent<'a>(agent: &'a Value) -> Result<&'a str> {
+    let id = component(agent["id"].as_str().ok_or(Error::Invalid)?)?;
+    if agent["kind"] != "ai" || agent["run"] == true {
+        return Err(Error::Invalid);
+    }
+    Ok(id)
+}
+
+pub(crate) fn existing_agent_root(db: &mut Client, agent: &Value) -> Result<Option<PathBuf>> {
+    let id = validate_agent(agent)?;
+    let Some(row) = db.query_opt(
+        "SELECT space_path FROM agent_run_config WHERE agent_user_id=$1",
+        &[&id],
+    )?
+    else {
+        return Ok(None);
+    };
+    let raw_space: Option<String> = row.try_get(0)?;
+    match raw_space.as_deref().filter(|p| !p.is_empty()) {
+        None => Ok(None),
+        Some(path) if path.contains('\0') => Err(Error::Invalid),
+        Some(path) => Ok(Some(PathBuf::from(path))),
+    }
+}
+
+pub(crate) fn agent_root(db: &mut Client, root: &Path, agent: &Value) -> Result<PathBuf> {
+    let id = validate_agent(agent)?;
+    Ok(prepare(db, root, id, agent, PathBuf::new(), None)?.path)
+}
+
+fn prepare(
+    db: &mut Client,
+    root: &Path,
+    id: &str,
+    cfg: &Value,
+    relative: PathBuf,
+    resume: Option<&str>,
+) -> Result<Space> {
+    if root
+        .to_str()
+        .is_none_or(|s| s.is_empty() || s.contains('\0'))
+    {
+        return Err(Error::Invalid);
+    }
+    let run = cfg["run"] == true;
+    let name = cfg["name"].as_str().unwrap_or("agent");
     let mut tx = db.transaction()?;
     tx.execute(
         "INSERT INTO agent_run_config(agent_user_id) VALUES($1) ON CONFLICT DO NOTHING",

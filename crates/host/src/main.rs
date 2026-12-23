@@ -534,10 +534,12 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
         else {
             return Ok(false);
         };
-        let Some(kind) = request["type"]
-            .as_str()
-            .filter(|v| matches!(*v, "state" | "take"))
-        else {
+        let Some(kind) = request["type"].as_str().filter(|v| {
+            matches!(
+                *v,
+                "state" | "take" | "folder_list" | "folder_add" | "folder_remove"
+            )
+        }) else {
             let err = serde_json::json!({"type": "error", "reqId": id});
             client.write_all(err.to_string().as_bytes())?;
             return Ok(false);
@@ -551,12 +553,21 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
             return Ok(false);
         };
         let wire_id = Uuid::new_v4().to_string();
-        let payload = serde_json::to_vec(&serde_json::json!({
+        let mut forward = serde_json::json!({
             "type": kind,
             "agentId": agent_id,
             "reqId": wire_id,
-        }))?;
-        if payload.len() > 1536 {
+        });
+        if kind == "folder_add" {
+            forward["path"] = request["path"].clone();
+        }
+        if matches!(kind, "folder_add" | "folder_remove") {
+            if let Some(name) = request.get("name") {
+                forward["name"] = name.clone();
+            }
+        }
+        let payload = serde_json::to_vec(&forward)?;
+        if payload.len() > 8192 {
             let err = serde_json::json!({"type": "error", "reqId": id});
             client.write_all(err.to_string().as_bytes())?;
             return Ok(false);
@@ -568,7 +579,7 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
         drain_control(channel)?;
         channel.send(&payload)?;
         let until = Instant::now() + Duration::from_secs(12);
-        let mut buf = [0; 8192];
+        let mut buf = vec![0; CONTROL_REPLY];
         while let Some(left) = until
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
@@ -597,15 +608,45 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
                 continue;
             }
             let out = match reply["type"].as_str() {
-                Some("state") => match (reply["held"].as_bool(), reply["movedAway"].as_bool()) {
-                    (Some(held), Some(moved_away)) => serde_json::json!({
-                        "type": "state",
-                        "reqId": id,
-                        "held": held,
-                        "movedAway": moved_away,
-                    }),
-                    _ => serde_json::json!({"type": "error", "reqId": id}),
-                },
+                Some("folders") if kind.starts_with("folder_") => {
+                    let data = &reply["data"];
+                    let fields: &[&str] = &["name", "path", "isGit", "isMissing"];
+                    let safe = if kind == "folder_list" {
+                        data.as_array().map(|rows| {
+                            serde_json::Value::Array(
+                                rows.iter()
+                                    .map(|row| {
+                                        let mut item = serde_json::Map::new();
+                                        for &key in fields {
+                                            item.insert(key.to_owned(), row[key].clone());
+                                        }
+                                        item.into()
+                                    })
+                                    .collect(),
+                            )
+                        })
+                    } else {
+                        data["ok"].as_bool().map(|ok| {
+                            let mut result = serde_json::json!({"ok":ok});
+                            if let Some(code) = data["code"].as_str() {
+                                result["code"] = code.into();
+                            }
+                            result
+                        })
+                    };
+                    serde_json::json!({"type":"folders","reqId":id,"data":safe})
+                }
+                Some("state") if matches!(kind, "state" | "take") => {
+                    match (reply["held"].as_bool(), reply["movedAway"].as_bool()) {
+                        (Some(held), Some(moved_away)) => serde_json::json!({
+                            "type": "state",
+                            "reqId": id,
+                            "held": held,
+                            "movedAway": moved_away,
+                        }),
+                        _ => serde_json::json!({"type": "error", "reqId": id}),
+                    }
+                }
                 _ => serde_json::json!({"type": "error", "reqId": id}),
             };
             client.write_all(out.to_string().as_bytes())?;
@@ -622,6 +663,7 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
     Ok(false)
 }
 
+const CONTROL_REPLY: usize = 128 * 1024;
 fn main() -> Result<()> {
     unsafe {
         libc::signal(libc::SIGTERM, stop as *const () as _);
@@ -705,6 +747,11 @@ fn main() -> Result<()> {
         cmd.env("HYPERIDLE_SERVER_URL", format!("http://{addr}"))
             .env("HYPERIDLE_SPACES_DIR", profile.path.join("spaces"));
         let (host, runner) = UnixDatagram::pair()?;
+        // macOS defaults to 2 KiB per datagram. A folder listing can carry many paths.
+        socket2::SockRef::from(&runner).set_send_buffer_size(CONTROL_REPLY)?;
+        socket2::SockRef::from(&host).set_recv_buffer_size(CONTROL_REPLY + 4096)?;
+        socket2::SockRef::from(&host).set_send_buffer_size(8192)?;
+        socket2::SockRef::from(&runner).set_recv_buffer_size(16384)?;
         host.set_write_timeout(Some(Duration::from_millis(250)))?;
         cmd.stdin(Stdio::from(OwnedFd::from(runner)))
             .env("HYPERIDLE_CONTROL", "stdin");

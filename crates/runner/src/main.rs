@@ -170,7 +170,11 @@ fn main() -> Result<(), &'static str> {
                 if let Some(channel) = &control {
                     let reply =
                         worker.control(serde_json::from_slice(&buf[..n]).unwrap_or_default());
-                    let _ = channel.try_send(reply.to_string().as_bytes());
+                    let bytes = reply.to_string();
+                    if bytes.len() > 128 * 1024 || channel.try_send(bytes.as_bytes()).is_err() {
+                        let error = serde_json::json!({"type":"error","reqId":reply["reqId"]});
+                        let _ = channel.try_send(error.to_string().as_bytes());
+                    }
                 }
                 continue;
             }

@@ -284,6 +284,72 @@ fn live_presence_wake_and_clean_stop() {
             v["movedAway"].as_bool().unwrap(),
         )
     };
+    let send_control = |payload: serde_json::Value| {
+        control.send(payload.to_string().as_bytes()).unwrap();
+        let mut buf = [0; 8192];
+        let n = control.recv(&mut buf).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&buf[..n]).unwrap()
+    };
+    let source = tempfile::tempdir().unwrap();
+    let folder = |kind: &str| {
+        let v = send_control(
+            serde_json::json!({"type":kind,"reqId":"link","agentId":"bot","path":source.path(),"name":"Project"}),
+        );
+        assert_eq!(v["reqId"], "link");
+        v
+    };
+    // Read-only and rejected folder requests must not persist space_path or create directories.
+    assert_eq!(folder("folder_list")["data"], serde_json::json!([]));
+    assert_eq!(
+        folder("folder_remove")["data"],
+        serde_json::json!({"ok": false, "code": "NOT_FOUND"})
+    );
+    assert_eq!(
+        send_control(
+            serde_json::json!({"type":"folder_add","reqId":"bad-name","agentId":"bot","path":source.path(),"name":"TASKS"})
+        )["data"],
+        serde_json::json!({"ok": false, "code": "RESERVED_NAME"})
+    );
+    assert_eq!(
+        local_db
+            .query_one(
+                "SELECT count(*) FROM agent_run_config WHERE agent_user_id='bot'",
+                &[],
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(
+        send_control(serde_json::json!({"type":"folder_list","reqId":"run","agentId":"owned-run"}))
+            ["type"],
+        "error"
+    );
+
+    assert_eq!(folder("folder_add")["data"]["ok"], true);
+    assert_eq!(folder("folder_list")["data"][0]["name"], "Project");
+    let base: String = local_db
+        .query_one(
+            "SELECT space_path FROM agent_run_config WHERE agent_user_id='bot'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let link = std::path::Path::new(&base).join("Project");
+    assert_eq!(std::fs::read_link(&link).unwrap(), source.path());
+    // A reply beyond the host's receive limit must fail promptly without truncating JSON.
+    for i in 0..160 {
+        std::os::unix::fs::symlink(
+            "/missing".repeat(105),
+            std::path::Path::new(&base).join(format!("broken-{i}")),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        send_control(serde_json::json!({"type":"folder_list","reqId":"oversized","agentId":"bot"})),
+        serde_json::json!({"type":"error","reqId":"oversized"})
+    );
     assert_eq!(request("state", "first"), (true, false));
     Client::connect(&remote, NoTls)
         .unwrap()
@@ -292,6 +358,23 @@ fn live_presence_wake_and_clean_stop() {
             &[],
         )
         .unwrap();
+    // Unknown control types must fail before owner.check() runs.
+    let unknown = send_control(serde_json::json!({"type":"unknown","reqId":"bad","agentId":"bot"}));
+    assert_eq!(unknown, serde_json::json!({"type":"error","reqId":"bad"}));
+    assert_eq!(
+        local_db
+            .query_one(
+                "SELECT moved_away FROM agent_runner_keys WHERE agent_id='bot'",
+                &[],
+            )
+            .unwrap()
+            .get::<_, i32>(0),
+        0
+    );
+    // Folder request after key rotation revokes ownership, drops live presence, and leaves link intact.
+    assert_eq!(folder("folder_remove")["type"], "error");
+    wait_until(Duration::from_secs(3), Box::new(|| !online("bot")));
+    assert!(link.is_symlink());
     assert_eq!(request("state", "lost"), (false, true));
     assert_eq!(request("take", "move"), (true, false));
     let key_hash = || -> String {
@@ -313,6 +396,9 @@ fn live_presence_wake_and_clean_stop() {
     let err_val: serde_json::Value = serde_json::from_slice(&err_buf[..err_n]).unwrap();
     assert_eq!(err_val, serde_json::json!({"type":"error"}));
     assert_eq!(request("state", "after-empty"), (true, false));
+    assert_eq!(folder("folder_remove")["data"]["ok"], true);
+    assert!(!link.is_symlink());
+    assert!(source.path().is_dir());
     // Parent EOF cleanly stops the binary and releases both presence sockets.
     drop(parent);
     let stop_start = Instant::now();

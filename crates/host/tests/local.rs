@@ -373,6 +373,41 @@ fn private_hosts() {
     }
     call("take", "lost", false);
     call("state", "confirm", true);
+    let folders = |mut data: serde_json::Value| {
+        use std::io::{Read, Write};
+        let mut sock = UnixStream::connect(p.join("host.sock")).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        data["agentId"] = json!(bot);
+        data["reqId"] = json!("folders");
+        writeln!(sock, "call{}{}", a["bootId"].as_str().unwrap(), data).unwrap();
+        let mut reply = String::new();
+        sock.read_to_string(&mut reply).unwrap();
+        let result: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(result["type"], "folders");
+        assert_eq!(result["reqId"], "folders");
+        result["data"].clone()
+    };
+    let project = temp.path().join("long project name ".repeat(8));
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("source"), "intact").unwrap();
+    for i in 0..15 {
+        assert_eq!(
+            folders(json!({"type":"folder_add","path":project,"name":format!("project-{i}")})),
+            json!({"ok":true})
+        );
+    }
+    let list = folders(json!({"type":"folder_list"}));
+    assert!(list.to_string().len() > 2048);
+    assert_eq!(list.as_array().unwrap().len(), 15);
+    assert_eq!(
+        folders(json!({"type":"folder_remove","name":"project-0"})),
+        json!({"ok":true})
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("source")).unwrap(),
+        "intact"
+    );
     let key = fs::read(p.join("key")).unwrap();
     // Duplicate host fails and leaves live host & discovery intact
     assert!(!command(&p).status().unwrap().success());
