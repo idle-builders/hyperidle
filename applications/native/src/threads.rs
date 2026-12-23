@@ -3,6 +3,7 @@ use crate::{
     app::{Command, Session},
     conversation,
     local::{Connection, json},
+    navigation,
     reader::{Failure, button, object, string},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
@@ -568,6 +569,8 @@ struct MemberSearch {
 
 #[derive(Default)]
 pub struct Panel {
+    seen: Option<((Session, String), navigation::Pending<()>)>,
+    seen_notice: Option<&'static str>,
     pub open: bool,
     pending: Option<Pending>,
     detail: Option<Detail>,
@@ -603,6 +606,28 @@ impl Panel {
 }
 
 impl State {
+    pub fn mark_thread_seen(&mut self) {
+        if !self.reader.controls.open {
+            return;
+        }
+        let Some(id) = self.reader.thread_id().map(str::to_owned) else {
+            return;
+        };
+        let p = &mut self.reader.controls;
+        if p.detail.is_none() || p.seen.is_some() {
+            return;
+        }
+        p.seen_notice = None;
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+            p.seen =
+                navigation::dispatch(commands, session, crate::seen::Mark("thread", id.clone()))
+                    .map(|pending| ((session.clone(), id), pending));
+        }
+        if p.seen.is_none() {
+            p.seen_notice = Some(crate::seen::ERROR);
+        }
+    }
+
     pub fn open_thread_controls(&mut self, tx: &mut Tx) {
         if self.tasks.is_open()
             || self.reader.thread_id().is_none()
@@ -612,6 +637,8 @@ impl State {
         }
         self.save_edit();
         tx.clear_text_selection();
+        self.reader.controls.seen = None;
+        self.reader.controls.seen_notice = None;
         self.reader.controls.open = true;
         self.reader.controls.last_focus = None;
         self.reader.controls.reset_member_search();
@@ -620,6 +647,8 @@ impl State {
     }
 
     pub fn close_thread_controls(&mut self, tx: &mut Tx) {
+        self.reader.controls.seen = None;
+        self.reader.controls.seen_notice = None;
         self.reader.controls.open = false;
         self.reader.controls.last_focus = None;
         self.reader.controls.reset_member_search();
@@ -824,6 +853,8 @@ impl State {
                 }
                 Err(_) => {
                     let panel = &mut self.reader.controls;
+                    panel.seen = None;
+                    panel.seen_notice = None;
                     panel.detail = None;
                     panel.last_focus = None;
                     panel.member_searching = None;
@@ -896,6 +927,17 @@ impl State {
                 }
             }
         }
+        let (status, cur, open, ok) = (
+            &self.status,
+            self.reader.thread_id().map(str::to_owned),
+            self.reader.controls.open,
+            self.reader.controls.detail.is_some(),
+        );
+        changed |= crate::seen::poll(
+            &mut self.reader.controls.seen,
+            |(s, id)| status.as_ref() == Ok(s) && cur.as_deref() == Some(id.as_str()) && open && ok,
+            &mut self.reader.controls.seen_notice,
+        );
         changed
     }
 }
@@ -917,7 +959,25 @@ pub fn view(state: &State, base: El) -> El {
                 }),
         );
 
+    let seen_ready = panel.detail.is_some();
+    let controls = controls.child(
+        button("thread-mark-seen", "Mark seen")
+            .focusable(seen_ready)
+            .disabled(!seen_ready)
+            .aria_disabled(panel.seen.is_some())
+            .press_on_return()
+            .on_press(|s: &mut State| s.mark_thread_seen()),
+    );
     let mut body = col().gap(8.).w_full();
+    if let Some(notice) = panel.seen_notice {
+        body = body.child(
+            text(notice)
+                .key("seen-notice")
+                .color(Color::srgb(MUTED))
+                .wrap(),
+        );
+    }
+
     if let Some(notice) = panel.notice {
         body = body.child(
             text(notice)
@@ -2485,5 +2545,84 @@ mod behavior {
         assert_eq!(scope.load(&profile).unwrap(), Some(draft));
 
         fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn mark_thread_seen_keyboard_no_repeats_and_stale_guards() {
+        let press = |rt: &mut Runtime<State>, key| {
+            let ev = KeyEvent {
+                key,
+                mods: Mods::default(),
+            };
+            rt.key(ev.clone());
+            rt.key_up(ev);
+            rt.frame(1. / 60.);
+        };
+        let (commands, rx) = mpsc::channel();
+        let link = Connection {
+            workspace: "w".into(),
+            boot: "b".into(),
+            port: 1,
+            key: "k".into(),
+        };
+        let s1 = Session {
+            link,
+            user: "u".into(),
+        };
+        let st = test_state(std::path::PathBuf::new(), s1.clone(), commands);
+        let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_thread_controls(tx));
+        rt.frame(1. / 60.);
+        let btn = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("thread-mark-seen"));
+        assert!(btn.is_some_and(|e| e.disabled && !e.focusable));
+        let Command::Threads(_, _, Request::Load, r) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let out = Output {
+            detail: Detail::parse(&detail(), "thread", "u").unwrap(),
+            follows: Follows::default(),
+        };
+        r.send(Ok(out)).unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        rt.frame(1. / 60.);
+
+        rt.update(|_, tx| tx.focus("thread-mark-seen", false));
+        rt.frame(1. / 60.);
+        press(&mut rt, Key::Enter);
+        let Command::Screen(_, job) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        for k in [Key::Text(" ".into()), Key::Enter] {
+            press(&mut rt, k);
+        }
+        assert!(rx.try_recv().is_err() && focused_key(&rt).as_deref() == Some("thread-mark-seen"));
+
+        let cfg = rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None);
+        job(&Client::with_config(cfg), &s1, &|| false);
+        let mut s2 = s1.clone();
+        s2.user = "other".into();
+        rt.state.status = Ok(s2);
+        rt.update(|s, tx| {
+            s.poll_thread_controls(tx);
+        });
+        assert!(rt.state.reader.controls.seen_notice.is_none());
+
+        rt.state.status = Ok(s1);
+        rt.state.reader.controls.seen_notice = Some("Marked seen");
+        rt.update(|s, _| s.thread_request(Request::Load, None));
+        let Command::Threads(_, _, Request::Load, r) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        r.send(Err(Failure::Other)).unwrap();
+        rt.update(|s, tx| assert!(s.poll_thread_controls(tx)));
+        assert!(rt.state.reader.controls.seen_notice.is_none());
+
+        rt.state.reader.controls.detail = Some(Detail::parse(&detail(), "thread", "u").unwrap());
+        drop(rx);
+        rt.update(|s, _| s.mark_thread_seen());
+        assert!(rt.state.reader.controls.seen_notice.is_some());
     }
 }

@@ -21,6 +21,7 @@ mod plugins;
 mod reader;
 mod references;
 mod routines;
+mod seen;
 mod send;
 mod settings;
 mod sharing;
