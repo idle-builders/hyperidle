@@ -16,6 +16,8 @@ mod preview;
 mod profile;
 mod reads;
 mod report;
+mod request_rows;
+mod requests;
 mod sessions;
 mod stop;
 mod task_rows;
@@ -141,6 +143,10 @@ fn router_with_log(
         )
         .route("/health/auth", get(auth_health))
         .route("/auth/ws-token", axum::routing::post(live::issue))
+        .route(
+            "/reads/list_requests",
+            axum::routing::post(actions::list_requests),
+        )
         .route(
             "/actions/search_workflows",
             axum::routing::post(actions::search_workflows),

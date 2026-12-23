@@ -8,6 +8,17 @@ pub async fn threads(
     actor: &str,
     ids: &[String],
 ) -> Result<HashSet<String>, Error> {
+    visible_threads(db, actor, ids, false).await
+}
+
+// HTTP reads use an empty membership list on corrupt rows. Socket subscriptions
+// require a well-formed list even on shared hosts.
+async fn visible_threads(
+    db: &impl GenericClient,
+    actor: &str,
+    ids: &[String],
+    subscribing: bool,
+) -> Result<HashSet<String>, Error> {
     if ids.is_empty() || actor.is_empty() {
         return Ok(HashSet::new());
     }
@@ -28,10 +39,11 @@ pub async fn threads(
         let members: Vec<String> = if host == "document" {
             vec![]
         } else {
-            let Ok(parts) = serde_json::from_str(row.try_get("participants")?) else {
-                continue;
-            };
-            parts
+            match serde_json::from_str(row.try_get("participants")?) {
+                Ok(parts) => parts,
+                Err(_) if subscribing => continue,
+                Err(_) => vec![],
+            }
         };
         let members = if members.iter().any(String::is_empty) {
             vec![]
@@ -70,7 +82,9 @@ pub async fn topic(db: &tokio_postgres::Client, actor: &str, topic: &str) -> Res
         _ => match topic.split_once(':').filter(|(_, id)| !id.is_empty()) {
             Some(("task", _)) => Ok(true),
             Some(("user", id)) => Ok(actor == id),
-            Some(("thread", id)) => Ok(threads(db, actor, &[id.to_owned()]).await?.contains(id)),
+            Some(("thread", id)) => Ok(visible_threads(db, actor, &[id.to_owned()], true)
+                .await?
+                .contains(id)),
             Some(("document", id)) => {
                 let sql = "SELECT parent_kind,scope_kind,scope_id,slot,CASE WHEN scope_id=$2 OR EXISTS(SELECT 1 FROM users WHERE id=d.scope_id AND owner_user_id=$2) THEN scope_id END FROM documents d WHERE d.id=$1";
                 let Some(r) = db.query_opt(sql, &[&id, &actor]).await? else {

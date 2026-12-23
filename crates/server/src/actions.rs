@@ -50,6 +50,88 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
                 .is_some_and(|(p, s)| !p.is_empty() && s.eq_ignore_ascii_case("json")))
 }
 
+pub(super) async fn list_requests(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    if actor.is_empty() {
+        return Err(no_person());
+    }
+    let input = action_body(headers, body)?;
+    request_input(&input)?;
+    let mut db = ws.inbox.db.write().await;
+    let tx = db
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await
+        .map_err(|_| unavailable())?;
+    let result = crate::requests::list(&tx, &actor, &input).await;
+    tx.rollback().await.map_err(|_| unavailable())?;
+    drop(db);
+    let data = result.map_err(|_| unavailable())?;
+    Ok(Json(json!({"ok":true,"data":data})))
+}
+
+fn is_iso_datetime(s: &str) -> bool {
+    s.as_bytes().get(10) == Some(&b'T')
+        && !s.ends_with('z')
+        && s.as_bytes().get(17..19) != Some(b"60")
+        && time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).is_ok()
+}
+
+fn request_input(input: &Value) -> Result<(), Failure> {
+    let Some(m) = input.as_object() else {
+        return Err(validation(vec![invalid_type("object", json!([]), input)]));
+    };
+    let mut issues = vec![];
+    if let Some(v) = m.get("limit") {
+        match v.as_f64() {
+            None => issues.push(invalid_type("number", json!(["limit"]), v)),
+            Some(n) if n.fract() != 0. => issues.push(json!({"code":"invalid_type","expected":"int","format":"safeint","path":["limit"],"message":"Invalid input: expected int, received number"})),
+            Some(n) if n < 1. => issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
+            Some(n) if n > 50. => issues.push(json!({"origin":"number","code":"too_big","maximum":50,"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=50"})),
+            _ => {}
+        }
+    }
+    if let Some(c) = m.get("before") {
+        if let Some(obj) = c.as_object() {
+            for key in ["createdAt", "messageId"] {
+                let path = json!(["before", key]);
+                match obj.get(key) {
+                    None => issues.push(json!({"code":"invalid_type","expected":"string","path":path,"message":"Invalid input: expected string, received undefined"})),
+                    Some(Value::String(s)) if key == "createdAt" => {
+                        if !is_iso_datetime(s) {
+                            issues.push(json!({"code":"invalid_format","origin":"string","format":"datetime","message":"Invalid ISO datetime","path":path}));
+                        }
+                    }
+                    Some(Value::String(s)) => {
+                        if s.is_empty() {
+                            issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":path,"message":"Too small: expected string to have >=1 characters"}));
+                        }
+                    }
+                    Some(v) => issues.push(invalid_type("string", path, v)),
+                }
+            }
+            let n = issues.len();
+            check_keys(obj, &["createdAt", "messageId"], &mut issues);
+            if n < issues.len() {
+                issues[n]["path"] = json!(["before"])
+            }
+        } else {
+            issues.push(invalid_type("object", json!(["before"]), c))
+        }
+    }
+    check_keys(m, &["limit", "before"], &mut issues);
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(validation(issues))
+    }
+}
 fn parse_search(input: Value) -> Result<Search, Failure> {
     let Some(map) = input.as_object() else {
         return Err(validation(vec![invalid_type("object", json!([]), &input)]));
