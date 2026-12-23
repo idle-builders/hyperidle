@@ -29,7 +29,10 @@ fn normalize_timestamp(tx: &mut Transaction<'_>, ts: &str) -> Result<String, Err
     Ok(row.try_get(0)?)
 }
 
-fn lock_server_session(tx: &mut Transaction<'_>, server_session: &str) -> Result<(), Error> {
+pub(crate) fn lock_server_session(
+    tx: &mut Transaction<'_>,
+    server_session: &str,
+) -> Result<(), Error> {
     tx.query_one(
         "SELECT pg_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '') || ':' || $2))",
         &[&SESSION_LOCK_NAMESPACE, &server_session],
@@ -173,7 +176,18 @@ pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Res
     let at = normalize_timestamp(&mut tx, at)?;
     lock_server_session(&mut tx, server_session)?;
 
-    let cancelled = cancel_queued_for_server_session(&mut tx, agent, server_session, &at)?;
+    let result = stop_locked(&mut tx, agent, server_session, &at)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn stop_locked(
+    tx: &mut Transaction<'_>,
+    agent: &str,
+    server_session: &str,
+    at: &str,
+) -> Result<Stop, Error> {
+    let cancelled = cancel_queued_for_server_session(tx, agent, server_session, &at)?;
 
     if let Some(row) = tx.query_opt(
         "UPDATE agent_session_requests
@@ -191,7 +205,7 @@ pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Res
             request: row.try_get(0)?,
             session: row.try_get(1)?,
         };
-        tx.commit()?;
+
         return Ok(result);
     }
 
@@ -209,7 +223,7 @@ pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Res
             request: row.try_get(0)?,
             session: row.try_get(1)?,
         };
-        tx.commit()?;
+
         return Ok(result);
     }
 
@@ -219,17 +233,16 @@ pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Res
         .or_else(|| cancelled.first());
     if let Some((request_id, _)) = cancelled_row {
         persist_report(
-            &mut tx,
+            tx,
             request_id,
             json!({"state": "ended", "outcome": "stopped"}),
             &at,
             false,
         )?;
-        tx.commit()?;
+
         return Ok(Stop::Cancelled);
     }
 
-    tx.commit()?;
     Ok(Stop::AlreadyEnded)
 }
 

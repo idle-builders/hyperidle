@@ -13,6 +13,7 @@ pub enum Error {
     Storage(postgres::Error),
     Unavailable,
     Refused,
+    Missing,
 }
 impl From<postgres::Error> for Error {
     fn from(e: postgres::Error) -> Self {
@@ -65,13 +66,7 @@ impl Owner {
         {
             return Err(Error::Refused);
         }
-        let http = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .new_agent();
+        let http = client();
         let active = load_held_agent_runner_keys(&mut db)?
             .into_iter()
             .map(|r| (r.agent_id, CancellationToken::new()))
@@ -90,29 +85,7 @@ impl Owner {
         self.active.get(id).map(CancellationToken::child_token)
     }
     fn post(&self, path: &str, body: Value) -> Result<Value> {
-        let mut res = self
-            .http
-            .post(format!("http://{}/api/{path}", self.addr))
-            .header("X-API-Key", &self.person)
-            .header("Content-Type", "application/json")
-            .send(body.to_string().as_str())
-            .map_err(|_| Error::Unavailable)?;
-        match res.status().as_u16() {
-            200 => {}
-            400 | 401 | 403 | 422 => return Err(Error::Refused),
-            _ => return Err(Error::Unavailable),
-        }
-        let bytes = res
-            .body_mut()
-            .with_config()
-            .limit(16 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|_| Error::Unavailable)?;
-        let mut reply: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-        if reply["ok"] != true {
-            return Err(Error::Unavailable);
-        }
-        Ok(reply["data"].take())
+        post(&self.http, self.addr, &self.person, path, body)
     }
     fn install(&mut self, id: &str, key: &str) -> Result<()> {
         if id.is_empty() || key.is_empty() {
@@ -220,5 +193,76 @@ impl Owner {
             token.cancel()
         }
         Ok(true)
+    }
+}
+
+pub(crate) fn client() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .new_agent()
+}
+pub(crate) fn post(
+    http: &ureq::Agent,
+    addr: SocketAddr,
+    key: &str,
+    path: &str,
+    body: Value,
+) -> Result<Value> {
+    let mut res = http
+        .post(format!("http://{}/api/{path}", addr))
+        .header("X-API-Key", key)
+        .header("Content-Type", "application/json")
+        .send(body.to_string().as_str())
+        .map_err(|_| Error::Unavailable)?;
+    let status = res.status().as_u16();
+    match status {
+        200 | 422 => {}
+        400 | 401 | 403 => return Err(Error::Refused),
+        _ => return Err(Error::Unavailable),
+    }
+    let bytes = res
+        .body_mut()
+        .with_config()
+        .limit(16 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|_| Error::Unavailable)?;
+    decode(
+        status,
+        serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?,
+    )
+}
+fn decode(status: u16, mut reply: Value) -> Result<Value> {
+    if status == 422 && reply["ok"] == false {
+        return Err(if reply["problems"][0]["code"] == "not_found" {
+            Error::Missing
+        } else {
+            Error::Refused
+        });
+    }
+    if status != 200 || reply["ok"] != true || reply.get("data").is_none() {
+        return Err(Error::Unavailable);
+    }
+    Ok(reply["data"].take())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinguish_missing_work_from_denied_requests() {
+        let reply = json!({"ok":false,"problems":[{"code":"not_found","message":"Task gone"}]});
+        assert!(matches!(decode(422, reply.clone()), Err(Error::Missing)));
+        assert!(matches!(decode(200, reply), Err(Error::Unavailable)));
+        assert!(matches!(
+            decode(422, json!({"ok":false,"problems":[{"code":"forbidden"}]})),
+            Err(Error::Refused)
+        ));
+        assert!(matches!(
+            decode(200, json!({"ok":true})),
+            Err(Error::Unavailable)
+        ));
     }
 }
