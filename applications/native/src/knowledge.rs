@@ -372,6 +372,7 @@ fn ordered_tree(rows: &[Document]) -> Vec<(&Document, usize)> {
 #[derive(Default)]
 pub struct Panel {
     editor: documents::Editor,
+    drafts: std::collections::HashMap<Option<String>, documents::Editor>,
     seen: Option<(String, navigation::Pending<()>)>,
     seen_notice: Option<&'static str>,
     pub(crate) discussion: crate::discussion::Panel,
@@ -448,6 +449,7 @@ impl State {
             return;
         }
         let p = &mut self.navigation.knowledge;
+        p.park_draft();
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
@@ -481,6 +483,7 @@ impl State {
         }
         let p = &mut self.navigation.knowledge;
         let return_id = p.selected.take();
+        p.park_draft();
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
@@ -515,6 +518,7 @@ impl State {
         self.find.clear_return();
         self.navigation.inbox_return = None;
         let p = &mut self.navigation.knowledge;
+        p.park_draft();
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
@@ -551,7 +555,8 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let mut changed = self.poll_discussion(tx) | documents::poll(self) | self.poll_sharing(tx);
+        let mut changed =
+            self.poll_discussion(tx) | documents::poll(self, tx) | self.poll_sharing(tx);
         let p = &mut self.navigation.knowledge;
         changed |= crate::seen::poll(
             &mut p.seen,
@@ -1742,6 +1747,7 @@ impl Panel {
         (self.sharing, self.opening, self.opened, self.selected) = Default::default();
         self.rows.retain(|row| row.id != id);
         self.doc_notice = Some(DENIED);
+        self.editor.deny(id);
         tx.clear_text_selection();
         tx.focus("knowledge-query", false);
     }
