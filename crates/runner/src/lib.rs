@@ -589,7 +589,10 @@ pub mod sessions;
 pub mod transcript;
 
 mod bake;
+mod context;
+mod context_text;
 pub mod inbox;
 mod relay_input;
 pub mod spaces;
+mod task_prompt;
 pub mod worker;

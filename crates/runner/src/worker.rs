@@ -67,19 +67,6 @@ fn map_owner_error(err: ownership::Error) -> Error {
     }
 }
 
-fn build_prompt(lease: &Lease) -> String {
-    let mut out = String::from(
-        "You are the assigned HyperIdle agent. Carry out the task in contextBundle.task. Use the hyperidle MCP tools for workspace actions. Return concise handover notes.\n",
-    );
-    if let Some(task_id) = lease.task.as_deref().filter(|id| !id.is_empty())
-        && lease.payload["contextBundle"]["task"]["id"].as_str() != Some(task_id)
-    {
-        out.push_str(&format!("Task ID: {task_id}\n"));
-    }
-    out.push_str(&lease.payload.to_string());
-    out
-}
-
 struct Active {
     lease: Lease,
     session: String,
@@ -238,19 +225,27 @@ impl Worker {
         else {
             return Ok(());
         };
-        if let Some(reason) = failure {
-            let done = timestamp(&mut self.db, 0)?;
-            if !sessions::settle(
-                &mut self.db,
-                &lease.id,
-                &session,
-                ResultOfTurn::Failed(&reason),
-                &done,
-            )? {
-                return Err(Error::Database);
+        let prompt = match failure {
+            Some(reason) => Err(reason),
+            None => crate::context::prepare(&space, &session, &at, &lease)
+                .map_err(|e| format!("Cannot prepare context: {e}")),
+        };
+        let prompt = match prompt {
+            Ok(prompt) => prompt,
+            Err(reason) => {
+                let done = timestamp(&mut self.db, 0)?;
+                if !sessions::settle(
+                    &mut self.db,
+                    &lease.id,
+                    &session,
+                    ResultOfTurn::Failed(&reason),
+                    &done,
+                )? {
+                    return Err(Error::Database);
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
+        };
         let program = program.expect("program present when failure is none");
         let local = self.local.clone();
         let addr = self.addr;
@@ -258,7 +253,6 @@ impl Worker {
         let id = session.clone();
         let task = lease.task.clone();
         let payload = lease.payload.clone();
-        let prompt = build_prompt(&lease);
         let resume = payload["resume"]["harnessSessionId"]
             .as_str()
             .map(str::to_owned);

@@ -408,6 +408,28 @@ fn prompt_contains_task_context() {
     });
 
     let full_prompt = prompts.lock().unwrap()[0].clone();
+    let space = std::path::PathBuf::from(
+        h.local()
+            .query_one(
+                "SELECT sandbox_snapshot FROM sessions WHERE harness_session_id='prog-sess-1'",
+                &[],
+            )
+            .unwrap()
+            .get::<_, String>(0),
+    );
+    assert!(space.join("AGENTS.md").is_file());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(space.join(".fabric/manifest.json")).unwrap())
+            .unwrap();
+    let path = manifest["items"]["doc-guide"]["source_path"]
+        .as_str()
+        .unwrap();
+    assert!(path.contains("Billing_Format_Guide"));
+    assert_eq!(
+        std::fs::read_to_string(space.join(path)).unwrap(),
+        "Always format money in integer cents."
+    );
+    assert!(!full_prompt.contains("Always format money in integer cents."));
     for expected in [
         "task-1",
         "Ship billing export",
@@ -415,8 +437,6 @@ fn prompt_contains_task_context() {
         "csv passes schema",
         "Parent Objective",
         "Keep header column names stable.",
-        "Billing Format Guide",
-        "Always format money in integer cents.",
         "Schema verified; implement CSV writer next.",
         "Remember to include zero-amount invoices.",
         "dep-task-9",
