@@ -888,6 +888,9 @@ pub(super) async fn edit_user(
     };
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
+    for (person, id) in saved.notices {
+        ws.inbox.inserted(person, id)
+    }
     for topic in saved.topics {
         ws.inbox.changed(topic)
     }
@@ -1011,7 +1014,7 @@ pub(super) async fn adjust_thread(
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.events {
-        ws.inbox.thread(event)
+        event.publish(&ws.inbox)
     }
     Ok(Json(json!({"ok":true,"data":saved.view})))
 }
@@ -1056,13 +1059,7 @@ pub(super) async fn send_message(
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.changes {
-        if event["object"] == "task" {
-            ws.inbox.changed("tasks".into());
-            ws.inbox
-                .changed(format!("task:{}", event["objectId"].as_str().unwrap()))
-        } else {
-            ws.inbox.thread(event)
-        }
+        event.publish(&ws.inbox)
     }
     for (user, id) in saved.nudges {
         ws.inbox.inserted(user, id)
@@ -1095,7 +1092,7 @@ pub(super) async fn edit_document(
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.events {
-        ws.inbox.document(event)
+        event.publish(&ws.inbox)
     }
     Ok(Json(json!({"ok":true,"data":saved.view})))
 }
@@ -1175,13 +1172,7 @@ pub(super) async fn edit_task(
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.saved.events {
-        if event["object"] == "thread" {
-            ws.inbox.thread(event)
-        } else {
-            ws.inbox.changed("tasks".into());
-            ws.inbox
-                .changed(format!("task:{}", event["objectId"].as_str().unwrap()))
-        }
+        event.publish(&ws.inbox)
     }
     for (agent, id) in saved.nudges {
         ws.inbox.inserted(agent, id)

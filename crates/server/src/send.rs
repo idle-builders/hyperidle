@@ -8,7 +8,7 @@ use tokio_postgres::Transaction;
 
 pub struct Saved {
     pub data: Value,
-    pub changes: Vec<Value>,
+    pub changes: Vec<crate::changes::Event>,
     pub nudges: Vec<(String, String)>,
 }
 fn fail(code: &str, message: impl AsRef<str>) -> Error {
@@ -26,7 +26,7 @@ async fn destination(
     target: Target,
     actor: &str,
     now: &str,
-    changes: &mut Vec<Value>,
+    changes: &mut Vec<crate::changes::Event>,
 ) -> Result<String, Error> {
     match target {
         Target::Refused(p) => Err(problem(p)),
@@ -356,7 +356,7 @@ impl ReviewTask {
         review: &str,
         action: &str,
         resumes: bool,
-        events: &mut Vec<Value>,
+        events: &mut Vec<crate::changes::Event>,
         nudges: &mut Vec<(String, String)>,
     ) -> Result<(), Error> {
         if action != "submit" && self.current.as_deref() != Some(review) {
@@ -750,7 +750,7 @@ pub async fn write(
         c.deliver(
             tx,
             id,
-            change["id"].as_str().ok_or(Error::Unavailable)?,
+            change.data["id"].as_str().ok_or(Error::Unavailable)?,
             &mentioned,
             asker.as_deref().zip(reply.as_deref()),
             &mut nudges,

@@ -45,7 +45,10 @@ pub async fn visible(
              FROM inbox
            ) AS page
            LEFT JOIN changes c ON c.id = page.change_id
-           {page} LIMIT {PAGE_SIZE}"#
+             AND (c.object <> 'document' OR EXISTS (
+                SELECT FROM documents d WHERE d.id=c.object_id AND {visible}))
+           {page} LIMIT {PAGE_SIZE}"#,
+        visible = crate::document_rows::VISIBLE
     );
 
     let mut accepted = Vec::with_capacity(PAGE_SIZE);
@@ -141,6 +144,7 @@ mod tests {
                 ('deleted', 'thread', 'gone', 'message', 'bob', NULL, 'invalid JSON', '000'),
                 ('doc-priv', 'thread', 't-doc-priv', 'message', 'bob', NULL, 'invalid JSON', '000'),
                 ('doc-own', 'thread', 't-doc-own', 'message', 'bob', NULL, '{"doc":1}', '045'),
+                ('private-document','document','doc-bob','changed','bob',NULL,'invalid JSON','049'),
                 ('task-ch', 'task', 'task-1', 'changed', 'bob', NULL, '{"state":"done"}', '046'),
                 ('shown', 'thread', 'team', 'message', 'bob', '{"old":true}', '{"new":true}', '010');
             INSERT INTO inbox
@@ -159,6 +163,7 @@ mod tests {
                 ('del', 'alice', 'message', 'deleted', NULL, 'gone', '050', NULL, NULL),
                 ('dpriv', 'alice', 'message', 'doc-priv', NULL, 't-doc-priv', '051', NULL, NULL),
                 ('down', 'alice', 'message', 'doc-own', NULL, 't-doc-own', '045', NULL, NULL),
+                ('narrowed','alice','follow','private-document',NULL,'doc-bob','049',NULL,NULL),
                 ('tchg', 'alice', 'follow', 'task-ch', NULL, 'task-1', '046', NULL, NULL),
                 ('foreign', 'bob', 'task_stop', NULL, NULL, 'task', '000', NULL, NULL);
             "#,

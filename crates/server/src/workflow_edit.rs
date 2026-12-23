@@ -20,21 +20,13 @@ async fn allow(tx: &Transaction<'_>, actor: &str, team: &str, path: &str) -> Res
 }
 #[derive(Default)]
 pub struct Effects {
-    pub events: Vec<Value>,
+    pub events: Vec<crate::changes::Event>,
     pub nudges: Vec<(String, String)>,
 }
 impl Effects {
     pub fn publish(self, inbox: &crate::Inbox) {
         for event in self.events {
-            match event["object"].as_str() {
-                Some("document") => inbox.document(event),
-                Some("thread") => inbox.thread(event),
-                Some("task") => {
-                    inbox.changed("tasks".into());
-                    inbox.changed(format!("task:{}", event["objectId"].as_str().unwrap()))
-                }
-                _ => {}
-            }
+            event.publish(inbox)
         }
         for (agent, id) in self.nudges {
             inbox.inserted(agent, id)

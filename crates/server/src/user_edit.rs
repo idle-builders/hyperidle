@@ -5,6 +5,7 @@ use tokio_postgres::Transaction;
 
 pub struct Saved {
     pub data: Value,
+    pub notices: Vec<(String, String)>,
     pub topics: Vec<String>,
 }
 
@@ -140,6 +141,7 @@ struct Edit<'a> {
     tx: &'a Transaction<'a>,
     actor: &'a str,
     now: &'a str,
+    notices: Vec<(String, String)>,
     topics: Vec<String>,
 }
 
@@ -162,11 +164,12 @@ impl Edit<'_> {
         } else {
             "changed"
         };
-        crate::changes::record_at(
+        let event = crate::changes::record_at(
             object, id, self.tx, self.actor, self.now, kind, before, after,
         )
         .await
         .map_err(|_| Error::Unavailable)?;
+        self.notices.extend(event.notices);
         self.push_topic(format!("{object}:{id}"));
         self.push_topic(format!("{object}s"));
         Ok(())
@@ -392,6 +395,7 @@ pub async fn write(
         tx,
         actor,
         now,
+        notices: vec![],
         topics: vec![],
     };
     if creating {
@@ -464,6 +468,7 @@ pub async fn write(
     }
     Ok(Saved {
         data,
+        notices: edit.notices,
         topics: edit.topics,
     })
 }

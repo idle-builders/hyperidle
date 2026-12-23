@@ -80,7 +80,7 @@ async fn audit(
     now: &str,
     prev: Option<&Value>,
     mut patch: Value,
-) -> Result<Value, Error> {
+) -> Result<crate::changes::Event, Error> {
     let kind = if prev.is_none() { "created" } else { "changed" };
     let before = prev.map(|old| {
         let mut before = json!({});

@@ -14,7 +14,7 @@ struct Graph<'a> {
     tx: &'a Transaction<'a>,
     actor: &'a str,
     now: &'a str,
-    events: Vec<Value>,
+    events: Vec<crate::changes::Event>,
     nudges: Vec<(String, String)>,
 }
 pub async fn lock_graph(tx: &Transaction<'_>) -> Result<(), Error> {
@@ -31,7 +31,7 @@ pub async fn completed(
     tx: &Transaction<'_>,
     id: &str,
     now: &str,
-    events: &mut Vec<Value>,
+    events: &mut Vec<crate::changes::Event>,
     nudges: &mut Vec<(String, String)>,
 ) -> Result<(), Error> {
     let mut graph = Graph {
@@ -344,7 +344,7 @@ impl Graph<'_> {
                     )
                     .await?;
                     if let Some(agent) = owner {
-                        self.dispatch(part, agent, "retry", event["id"].as_str())
+                        self.dispatch(part, agent, "retry", event.data["id"].as_str())
                             .await?;
                     }
                     self.events.push(event);
@@ -410,7 +410,7 @@ impl Graph<'_> {
         input: &Value,
         prev: &Value,
         next: &mut Value,
-    ) -> Result<Value, Error> {
+    ) -> Result<crate::changes::Event, Error> {
         let create = prev.is_null();
         let id = next["id"].as_str().ok_or(Error::Unavailable)?.to_owned();
         let team = next["teamId"]
@@ -663,7 +663,7 @@ impl Graph<'_> {
         }
         next["threadId"] = json!(self.thread(&prev, &input, &next).await?);
         let event = self.persist(&input, &prev, &mut next).await?;
-        let change = event["id"].clone();
+        let change = event.data["id"].clone();
         self.events.push(event);
         self.cascade(&prev, &next).await?;
         let active = matches!(old, Some("accepted" | "in_progress"));
