@@ -17,8 +17,23 @@ use tokio_postgres::{
     config::{Host, SslMode},
 };
 
+fn main() -> Result<(), &'static str> {
+    // The host transfers fd 3 at exec. Take it before runtime initialization.
+    let parent = unsafe { hyperidle_storage::parent_pipe()? };
+    serve(parent)
+}
+
 #[tokio::main]
-async fn main() -> Result<(), &'static str> {
+async fn serve(parent: Option<std::fs::File>) -> Result<(), &'static str> {
+    let supervised = parent.is_some();
+    let (lost, mut closed) = oneshot::channel();
+    if let Some(mut file) = parent {
+        std::thread::spawn(move || {
+            let _ = io::copy(&mut file, &mut io::sink());
+            let _ = lost.send(());
+        });
+    }
+
     let port = match env::var("PORT") {
         Ok(raw) => raw.parse::<u16>().map_err(|_| "Invalid PORT")?,
         Err(env::VarError::NotPresent) => 3001,
@@ -98,6 +113,7 @@ async fn main() -> Result<(), &'static str> {
     }
     tokio::select! {
         _ = term.recv() => {},
+        _ = &mut closed, if supervised => {},
         _ = interrupt.recv() => {},
         _ = driver => return Err("Workspace disconnected"),
         _ = &mut clock => return Err("Workflow clock stopped"),

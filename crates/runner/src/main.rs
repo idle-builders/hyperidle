@@ -4,7 +4,6 @@ use std::{
     env,
     io::{self, Write},
     net::{IpAddr, SocketAddr},
-    os::fd::FromRawFd,
     path::PathBuf,
     time::Duration,
 };
@@ -17,28 +16,9 @@ fn required(name: &'static str) -> Result<String, &'static str> {
         .filter(|s| !s.trim().is_empty())
         .ok_or(name)
 }
-fn parent() -> Result<Option<std::fs::File>, &'static str> {
-    let Some(fd) = env::var_os("HYPERIDLE_PARENT_FD") else {
-        return Ok(None);
-    };
-    let error = "Expected an open HYPERIDLE_PARENT_FD=3 pipe";
-    if fd != "3" {
-        return Err(error);
-    }
-    // Check before creating any other descriptors, then keep the pipe out of program children.
-    unsafe {
-        let mut stat: libc::stat = std::mem::zeroed();
-        if libc::fstat(3, &mut stat) != 0
-            || !matches!(stat.st_mode & libc::S_IFMT, libc::S_IFSOCK | libc::S_IFIFO)
-            || libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) < 0
-        {
-            return Err(error);
-        }
-        Ok(Some(std::fs::File::from_raw_fd(3)))
-    }
-}
 fn main() -> Result<(), &'static str> {
-    let parent = parent()?;
+    // The host transfers fd 3 at exec. Take it before runtime initialization.
+    let parent = unsafe { hyperidle_storage::parent_pipe()? };
     let key = required("HYPERIDLE_API_KEY")?;
     let root = PathBuf::from(
         env::var_os("HYPERIDLE_SPACES_DIR")

@@ -209,6 +209,10 @@ impl Cluster {
         self.config.clone().dbname(name).connect(NoTls)
     }
 
+    pub fn socket_dir(&self) -> &Path {
+        self._socket.path()
+    }
+
     pub fn runner(&self) -> Result<Client> {
         Ok(self.connect("runner")?)
     }

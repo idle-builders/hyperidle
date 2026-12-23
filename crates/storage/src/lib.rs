@@ -209,3 +209,31 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
 
 #[cfg(unix)]
 pub mod cluster;
+
+/// Take ownership of the optional host lifetime pipe before starting the runtime.
+/// Standalone services use signals instead.
+///
+/// # Safety
+/// Call once at process entry before opening any other descriptors. When the
+/// host sets HYPERIDLE_PARENT_FD it transfers sole ownership of descriptor 3.
+pub unsafe fn parent_pipe() -> Result<Option<std::fs::File>, &'static str> {
+    use std::os::fd::FromRawFd;
+    let Some(fd) = std::env::var_os("HYPERIDLE_PARENT_FD") else {
+        return Ok(None);
+    };
+    let error = "Expected an open HYPERIDLE_PARENT_FD=3 pipe";
+    if fd != "3" {
+        return Err(error);
+    }
+    // Check before creating any other descriptors, then keep the pipe out of program children.
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        if libc::fstat(3, &mut stat) != 0
+            || !matches!(stat.st_mode & libc::S_IFMT, libc::S_IFSOCK | libc::S_IFIFO)
+            || libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) < 0
+        {
+            return Err(error);
+        }
+        Ok(Some(std::fs::File::from_raw_fd(3)))
+    }
+}

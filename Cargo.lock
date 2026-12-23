@@ -564,6 +564,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-host"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "hyperidle-storage",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "hyperidle-native"
 version = "0.1.0"
 dependencies = [
