@@ -46,6 +46,9 @@ fn display(row: &Row, actor: &str, preview: bool) -> Result<Value, Error> {
             .unwrap_or(raw.len());
         msg["payload"] = json!({"text":&raw[..end]});
         msg["truncated"] = json!(end < raw.len());
+        if row.try_get::<_, bool>("has_change")? {
+            msg["hasChange"] = json!(true);
+        }
         if row.try_get::<_, bool>("is_app")? {
             msg["payload"]["format"] = json!("html");
         }

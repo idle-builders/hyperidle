@@ -55,6 +55,17 @@ pub const COLUMNS: &str = concat!(
         concat!(
             "coalesce(",
             visible!(),
+            " and m.type='plain' and coalesce(p->>'format','markdown')='markdown'
+            and jsonb_typeof(p->'change'->'from')='string'
+            and jsonb_typeof(p->'change'->'to')='string', false)"
+        ),
+        "has_change"
+    ),
+    ", ",
+    project!(
+        concat!(
+            "coalesce(",
+            visible!(),
             " and m.type='plain' and p->>'format'='html',false)"
         ),
         "is_app"

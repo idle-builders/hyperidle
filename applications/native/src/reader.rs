@@ -236,7 +236,37 @@ pub(crate) fn details(row: &Value) -> String {
     };
     let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
     match string(row, "type") {
-        Some("plain") => display(row).into(),
+        Some("plain") => {
+            let message = display(row);
+            let Some(change) = payload.get("change") else {
+                return message.into();
+            };
+            if !matches!(string(payload, "format"), None | Some("markdown")) {
+                return message.into();
+            }
+            let (Some(from), Some(to)) = (string(change, "from"), string(change, "to")) else {
+                return message.into();
+            };
+            let status = match change.get("settled") {
+                None | Some(Value::Null) => "Proposed change",
+                Some(value) => match string(value, "state") {
+                    Some("applied") => "Applied",
+                    Some("dismissed") => "Dismissed",
+                    _ => "Decision unavailable",
+                },
+            };
+            let original = if from.is_empty() {
+                "Insert new text".into()
+            } else {
+                format!("Original\n{from}")
+            };
+            let replacement = if to.is_empty() {
+                "Delete this text".into()
+            } else {
+                format!("Replacement\n{to}")
+            };
+            format!("{message}\n\n{status}\n\n{original}\n\n{replacement}")
+        }
         Some("huddle") => huddle_label(payload),
         Some("questionnaire") => {
             let mut text = match (non_empty("title"), non_empty("question")) {
@@ -502,10 +532,16 @@ fn app_message(row: &Value) -> bool {
         && row.get("payload").and_then(|p| string(p, "format")) == Some("html")
 }
 
+fn proposal(row: &Value) -> bool {
+    string(row, "type") == Some("plain") && row.get("hasChange") == Some(&Value::Bool(true))
+}
+
 fn expandable(row: &Value) -> bool {
     !redacted(row)
         && string(row, "deletedAt").is_none()
-        && (app_message(row) || row.get("truncated").and_then(Value::as_bool) == Some(true))
+        && (proposal(row)
+            || app_message(row)
+            || row.get("truncated").and_then(Value::as_bool) == Some(true))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -783,6 +819,7 @@ pub struct Reader {
     pub(crate) ordering: crate::ordering::List,
     page: Option<Page>,
     detail: Option<(String, String)>,
+    detail_session: Option<app::Session>,
     #[cfg(target_os = "macos")]
     app: Option<MessageApp>,
     pub(crate) pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
@@ -829,6 +866,17 @@ impl State {
 }
 
 impl Reader {
+    fn begin_detail(&mut self, session: &app::Session) {
+        self.detail_session = Some(session.clone());
+        self.detail = None;
+        if matches!(self.pending, Some((Query::Detail(..), _))) {
+            self.pending = None;
+        }
+        if matches!(self.queued, Some(Query::Detail(..))) {
+            self.queued = None;
+        }
+    }
+
     pub fn thread_id(&self) -> Option<&str> {
         self.thread.as_deref()
     }
@@ -1014,6 +1062,20 @@ impl State {
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
+        if self
+            .reader
+            .detail_session
+            .as_ref()
+            .is_some_and(|s| self.status.as_ref().ok() != Some(s))
+        {
+            self.reader = Reader {
+                #[cfg(target_os = "macos")]
+                wake: self.reader.wake.take(),
+                ..Reader::default()
+            };
+            tx.clear_text_selection();
+            return true;
+        }
         let changed = self.poll_comment_resolution(tx);
         let result =
             self.reader
@@ -1501,13 +1563,7 @@ pub fn view(state: &State, base: El) -> El {
             return item.child(button(format!("detail-{id}"), "Open app").on_press(
                 move |s: &mut State| {
                     if s.can_view_app(&session, &thread, &id) {
-                        s.reader.detail = None;
-                        if matches!(s.reader.pending, Some((Query::Detail(..), _))) {
-                            s.reader.pending = None;
-                        }
-                        if matches!(s.reader.queued, Some(Query::Detail(..))) {
-                            s.reader.queued = None;
-                        }
+                        s.reader.begin_detail(&session);
                         s.reader.app = Some(MessageApp {
                             session: session.clone(),
                             thread: thread.clone(),
@@ -1519,12 +1575,29 @@ pub fn view(state: &State, base: El) -> El {
                 },
             ));
         }
-        if expandable(message) && !app_message(message) {
+        if expandable(message)
+            && !app_message(message)
+            && let Ok(session) = &state.status
+            && !session.user.is_empty()
+        {
             let query = Query::Detail(string(message, "threadId").unwrap().into(), id.into());
-            item = item.child(
-                button(format!("detail-{id}"), "Read full message")
-                    .on_press(move |s: &mut State| s.read(query.clone())),
-            );
+            let label = if proposal(message) {
+                "Read proposed change"
+            } else {
+                "Read full message"
+            };
+            let session = session.clone();
+            item = item.child(button(format!("detail-{id}"), label).on_press(
+                move |s: &mut State| {
+                    if s.status.as_ref().ok() == Some(&session)
+                        && let Query::Detail(thread, id) = &query
+                        && s.reader.message_row(thread, id).is_some_and(expandable)
+                    {
+                        s.reader.begin_detail(&session);
+                        s.read(query.clone())
+                    }
+                },
+            ));
         }
         crate::discussion::comment(
             state,
@@ -2261,10 +2334,15 @@ fn app_cards_need_a_visible_html_message() {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn app_click_reads_fresh_and_cannot_cross_sessions() {
-    use crate::app::{Command, Session};
+#[cfg(test)]
+fn detail_fixture(
+    row: &str,
+) -> (
+    rune::Runtime<State>,
+    Receiver<app::Command>,
+    impl Fn(&str, &str) -> app::Session,
+) {
+    use crate::app::Session;
     use crate::local::{Connection, Endpoint};
     use rune::{Env, Runtime};
 
@@ -2279,7 +2357,10 @@ fn app_click_reads_fresh_and_cannot_cross_sessions() {
         user: user.into(),
     };
     let page = Page::parse(
-        json(r##"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"HTML message","format":"html"}}]}"##).unwrap(),
+        json(&format!(
+            r#"{{"thread":{{"id":"t","computedTitle":"Thread"}},"rows":[{row}]}}"#
+        ))
+        .unwrap(),
         "t",
     )
     .unwrap();
@@ -2313,6 +2394,60 @@ fn app_click_reads_fresh_and_cannot_cross_sessions() {
         Env::new(false, 2.),
     );
     rt.frame(1. / 60.);
+    (rt, cmd_rx, session)
+}
+
+#[test]
+fn proposal_click_requires_fresh_visible_read() {
+    use crate::app::Command;
+    let (mut rt, cmd_rx, session) = detail_fixture(
+        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
+    );
+    assert!(rt.find("detail-m1").is_none());
+    rt.update(|s, _| s.status = Ok(session("ws", "person")));
+    rt.frame(1. / 60.);
+    let click = |rt: &mut rune::Runtime<State>| {
+        let (x, y) = rt.find("detail-m1").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        let Command::Read(_, Query::Detail(t, id), reply) = cmd_rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!((t, id), ("t".into(), "m1".into()));
+        reply
+    };
+    let stale = click(&mut rt);
+    let current = click(&mut rt);
+    assert!(stale.send(Ok(Output::Detail("old".into()))).is_err());
+    current.send(Ok(Output::Detail("new".into()))).unwrap();
+    rt.update(|s, tx| {
+        s.poll_reader(tx);
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.reader.detail.as_ref().unwrap().1, "new");
+    let delayed = click(&mut rt);
+    delayed.send(Ok(Output::Detail("secret".into()))).unwrap();
+    rt.update(|s, tx| {
+        #[cfg(target_os = "macos")]
+        {
+            s.reader.wake = Some(std::sync::Arc::new(|| {}));
+        }
+        s.status = Ok(session("other", "person"));
+        s.poll_reader(tx);
+        #[cfg(target_os = "macos")]
+        assert!(s.reader.wake.is_some());
+    });
+    assert!(rt.state.reader.detail.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn app_click_reads_fresh_and_cannot_cross_sessions() {
+    use crate::app::Command;
+    let (mut rt, cmd_rx, session) = detail_fixture(
+        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"HTML message","format":"html"}}"#,
+    );
     assert!(rt.find("detail-m1").is_none());
     rt.update(|s, _| s.status = Ok(session("ws", "person")));
     rt.frame(1. / 60.);
@@ -2345,4 +2480,25 @@ fn app_click_reads_fresh_and_cannot_cross_sessions() {
         s.poll_reader(tx);
     });
     assert!(rt.state.reader.detail.is_none());
+}
+
+#[test]
+fn proposal_reads_preserve_text_and_decisions() {
+    let card = json(r#"{"type":"plain","hasChange":true,"payload":{"text":"Shorter"}} "#).unwrap();
+    assert!(expandable(&card));
+    let full=json(r#"{"type":"plain","payload":{"text":"Shorter","change":{"from":"Old 😀\ntext","to":"New"}}}"#).unwrap();
+    assert_eq!(
+        details(&full),
+        "Shorter\n\nProposed change\n\nOriginal\nOld 😀\ntext\n\nReplacement\nNew"
+    );
+    for (state, label) in [("applied", "Applied"), ("dismissed", "Dismissed")] {
+        let row=json(&format!(r#"{{"type":"plain","payload":{{"text":"Remove","change":{{"from":"Old","to":"","settled":{{"state":"{state}","by":"a","at":"now"}}}}}}}}"#)).unwrap();
+        assert_eq!(
+            details(&row),
+            format!("Remove\n\n{label}\n\nOriginal\nOld\n\nDelete this text")
+        );
+    }
+    let hidden=json(r#"{"type":"plain","hasChange":true,"redactedAt":"now","payload":{"text":"hidden","change":{"from":"x","to":"y"}}}"#).unwrap();
+    assert!(!expandable(&hidden));
+    assert_eq!(details(&hidden), "Message removed");
 }

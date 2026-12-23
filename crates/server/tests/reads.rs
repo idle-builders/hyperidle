@@ -79,6 +79,7 @@ async fn exercise(url: &str, schema: &str) {
         &[],
     ).await.unwrap();
     let msg = async |input: Value| call("read_message", input).await;
+    db.read().await.execute(r#"UPDATE messages SET payload=(payload::jsonb || '{"change":{"from":"Old","to":"New"}}'::jsonb)::text WHERE id IN ('a','b')"#, &[]).await.unwrap();
     let (st, v) = page(json!({"id":"t","around":"c","limit":3})).await;
     assert_eq!(st, 200, "{v}");
     let data = &v["data"];
@@ -99,6 +100,14 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(older["data"]["rows"][0]["payload"]["anchor"], anchor);
     assert_eq!(older["data"]["rows"][0]["payload"]["huddle"], "h");
     assert_eq!(older["data"]["rows"][0]["truncated"], true);
+    assert_eq!(older["data"]["rows"][0]["hasChange"], true);
+    assert!(older["data"]["rows"][0]["payload"].get("change").is_none());
+    assert!(data["rows"][2].get("hasChange").is_none());
+    let (_, proposal) = msg(json!({"threadId":"t","messageId":"a"})).await;
+    assert_eq!(
+        proposal["data"]["message"]["payload"]["change"],
+        json!({"from":"Old","to":"New"})
+    );
     let newer = page(json!({"id":"t","after":data["newer"]})).await.1;
     assert_eq!(
         newer["data"]["rows"][0]["payload"],
