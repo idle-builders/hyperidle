@@ -88,6 +88,12 @@ jobs:
       - run: cargo +1.100.1 fmt --all --check
       - run: cargo +1.100.1 test --workspace --locked
       - run: cargo +1.100.1 build --workspace --release --locked
+      - name: Build and relocate PostgreSQL
+        run: tools/postgres-mac/build.sh "$RUNNER_TEMP/PostgreSQL runtime"
+      - name: Check private database startup and recovery
+        run: |
+          export HI_POSTGRES_BIN="$RUNNER_TEMP/PostgreSQL runtime/bin"
+          cargo +1.100.1 test --locked -p hyperidle-storage --test cluster --test restart -- --ignored
 
   storage:
     name: Rust PostgreSQL
