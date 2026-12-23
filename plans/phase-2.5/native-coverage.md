@@ -1,11 +1,11 @@
 # Native coverage and cutover ledger
 
-Planning and coverage ledger for the native Mac migration on `origin/rust` under `T-dgpbwj`. Planning evidence, not a claim of shipped parity.
+Planning and coverage ledger for the native Mac migration on `origin/rust` under `T-dgpbwj`. Use the integration record below to distinguish tested paths from planned work.
 
 ## Baseline and proof rule
 
 - **Branch model:** `origin/rust` is the parallel integration branch while `origin/main` stays shippable until cutover.
-- **Main drift (verified against `origin`):** `origin/main` is `d96ac3c11` and `origin/rust` is `25828adb4` (51 commits ahead). `git rev-list --count origin/rust..origin/main` is `0` — zero `main`-only commits at these refs. Re-fetch `origin` and repeat before each milestone, comparing changed React, API, runner and desktop files rather than route names alone.
+- **Main drift at planning time:** `origin/main` is `d96ac3c11` and `origin/rust` is `25828adb4` (51 commits ahead). `git rev-list --count origin/rust..origin/main` is `0` — zero `main`-only commits at these refs. Re-fetch `origin` and repeat before each milestone, comparing changed React, API, runner and desktop files rather than route names alone.
 - **Validation before implementation:** Every bundle captures a real authenticated action response, checks refusal and conflict behavior, proves decoding and stale-response handling in Rust tests, and exercises the actual Rune window against scratch data. Run repository check, lint, affected tests and native crate tests (`cargo fmt --check`, `cargo test --locked`, `cargo build --release --locked`). Headless render proves layout structure only; painted output, keyboard focus, clipboard and restart recovery require window evidence. Record commit, profile, steps, results and open gaps. No row below is marked complete from source inspection.
 
 ## Already landed on `origin/rust`
@@ -14,6 +14,23 @@ Rune baseline: [main.rs](../../applications/native/src/main.rs), [app.rs](../../
 
 - **Local developer stack (1A–1C):** `npm run dev:native` ([native-dev.ts](../../tools/setup/src/native-dev.ts), `T-rvkxj9`), reopen/stop ownership (`T-a5nfws`), and runner-free staged demo `--demo` / `--advance` ([native-demo.ts](../../tools/setup/src/native-demo.ts), `T-g2twsj`) landed at `13b84162d`. Live Codex/Claude handoff verification (`1D`, `T-nrsbse`) stays a local gate.
 - **First journey & Milestone A slices:** Local bootstrap (`/api/start`), recent conversations (`search_threads`), bounded thread window reading (`read_thread_window`, `read_message`), durable plain-text send/retry (`send_message` with `clientKey`), **new conversation creation** with people and agents (`5ed4c412c`, `T-za57qy`), **targeted `@` agent mention picker** with duplicate-name `@id` fallback and one-wake retry (`25828adb4`, `T-5fkmat`), single-task handoff creation (`edit_task`), **You** open asks (`list_requests` for questionnaires and `text`-only reviews with approve/reject/answer), and **Find** over conversations (`/api/search` + anchored jump). These are narrow slices, not full parity with React.
+
+## Integration record
+
+The local checks used a private demo profile with the runner disabled. No external messages or live model calls were needed. A passing native test count covers the combined checkout at that commit. It does not establish that every screen has been inspected on a Mac.
+
+| Area | Changes on `rust` | Observed behavior and scope |
+| --- | --- | --- |
+| Home and conversations | 6cc693060, f0739f617, 4d46cc4e0, afa865256 | Opened People and returned to the trial conversation in the Mac app. Verified title, pin, resolution, follows and membership changes on scratch data. Edited a message and refused an edit after its source changed. A concurrent write after preflight can still win. |
+| Conversation content | b67d00320, 178be50c2, 5cc07f24d, 6978d7f8a | Read thread Markdown, checked mention replay and inspected a mixed review without enabling approval. Service tests cover redacted huddle metadata. HTML execution and interactive review remain separate. |
+| Directory | 85f87ee9d, 24c57d9a5, 8fee92280 | Created an agent with a workspace team and read back its AI identity. Added and removed a team membership. Team renaming has no action. |
+| Work and sessions | 088c7fc91, 078b86ae6 | Read real tasks. Task and thread session lists correctly returned empty on the runner-free profile. Start and stop controls have wire tests. 124 combined native tests passed. |
+| Knowledge, workflows, Inbox and Ask | 95b3ad3b4, 2d8aaeda2, df82a35aa, e92ba4029 | Read a Markdown document, paused and resumed a workflow, loaded notifications and follows, and created Ask conversations for agent and program targets. |
+| Plugins | 2d12a9dec, ffffa5a35 | Installed a bundled plugin, disabled it and enabled it again. |
+| Authoring and task changes | a2bbc28d5, bd51200ed, f2449eef0 | Created and revised Markdown and refused a stale save. Paused, resumed and cancelled a task. Added a review requirement, check, assumption, decision and note. |
+| Conversation ordering | 354d64a96 | Loaded 12 recent conversations from the demo. Verified paging and position requests in automated tests. |
+
+At f2449eef0 the Mac window showed Harbor Studio tasks, trial task controls and the published Checklist under Welcome with revision 2 and its Markdown body. Escape returned from task detail to results and Home. Owner, author and scope labels included raw IDs. The combined native suite passed 133 tests. At 078b86ae6 repository verification, 861 affected tests and 1,117 service tests passed.
 
 ## Actual surface inventory
 
@@ -49,7 +66,7 @@ Mapped ready bundles in `T-dgpbwj` (29 implementation tasks; `T-sfexfp` is this 
 
 ### Follow-on bundles (existing APIs, no novel contracts or Mac host bridges)
 
-These workflows exist in `layers/core-ui/src` on existing authenticated actions and are not yet covered by the 29 implementation tasks above:
+These workflows use existing authenticated actions in `layers/core-ui/src`.
 
 1. `T-a2p2ms` **Sidebar views, ordering and quick archive** (`Sidebar.tsx`, `sidebar-lists.ts`): Conversations & Work `Inbox` vs `My order` toggle, `Archived` fold with pagination, Work team filter, pinned-thread & task `position` reorder (`adjust_thread`, `edit_task`), task archive/unarchive (`edit_task { archived }`), mark document seen (`edit_user { inbox }`), and conversation-list hold while editing a document.
 2. `T-6axefb` `T-w5762f` `T-rpfdmg` **Full composer mentions, thread timeline cards and session stop** (`Thread.tsx`, `Composer.tsx`, `FormatBar.tsx`, `mentionables.ts`, `thread-timeline.ts`, `Apps.tsx`): Extend `@` mention picker from agents-only to humans and `@program` (`@claude`, `@codex`); team-scoped new conversations (`/conversations/new?team=`) and direct conversation launch from person/agent pages; `stop_session` button in threads; Markdown formatting shortcuts; and thread timeline rendering for `WorkItem` cards, `MadeCard`/`AppCard` metadata cards (with explicit refusal for HTML app execution), system `Event` lines, redacted placeholders, and read-only `huddle` transcript folds.

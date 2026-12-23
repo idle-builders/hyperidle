@@ -77,6 +77,7 @@ fn valid_text(value: &str) -> bool {
     !value.trim().is_empty() && value.encode_utf16().count() <= 2048
 }
 
+#[cfg(test)]
 fn eligible(card: &Detail, user: &str, choice: &Decision) -> bool {
     eligible_for(card, user, choice, false)
 }
