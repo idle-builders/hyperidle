@@ -24,6 +24,10 @@ fn trim(text: &str) -> &str {
 
 pub fn config(me: &Value, persona: Option<&str>) -> Value {
     let mut config = pick(me, &["kind", "status", "role"]);
+    if me["run"] == true {
+        config.insert("run".into(), json!(true));
+        config.insert("program".into(), me["program"].clone());
+    }
     config.insert("teamId".into(), me["teams"][0]["id"].clone());
     if let Some(name) = me["name"].as_str().filter(|name| !name.is_empty()) {
         config.insert("name".into(), json!(name));
@@ -162,6 +166,10 @@ mod tests {
 
     #[test]
     fn projects_runnable_config_and_document_binding() {
+        assert_eq!(
+            config(&json!({"run":true,"program":"codex"}), None)["program"],
+            "codex"
+        );
         let me = json!({
             "kind": "agent", "status": "active", "role": "builder",
             "name": "", "teams": [{"id": "home"}, {"id": "other"}], "private": true

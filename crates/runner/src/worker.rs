@@ -201,21 +201,20 @@ impl Worker {
             self.cancel_claimed(&lease)?;
             return Ok(());
         }
-        let config = self.db.query_opt(
-            "SELECT harness_type,space_path,login FROM agent_run_config WHERE agent_user_id=$1",
-            &[&lease.agent],
-        )?;
-        let mut harness = None;
-        let mut path = None;
-        let mut failure: Option<String> = None;
-        if let Some(row) = config {
-            if row.try_get::<_, &str>(2)? != "owner" {
-                failure = Some("Agent login mode is not supported by this runner".into());
+        let mut failure = None;
+        let (space, harness) = match crate::spaces::resolve(&mut self.db, &self.root, &lease) {
+            Ok(config) => {
+                if config.login != "owner" {
+                    failure = Some("Agent login mode is not supported by this runner".into());
+                }
+                (config.path, config.harness)
             }
-            harness = row.try_get::<_, Option<String>>(0)?;
-            path = row.try_get::<_, Option<String>>(1)?;
-        }
-        let harness = harness.unwrap_or_else(|| "claude-code".into());
+            Err(crate::spaces::Error::Storage(e)) => return Err(e.into()),
+            Err(err) => {
+                failure = Some(format!("Cannot prepare agent space: {err:?}"));
+                (PathBuf::from(&lease.stream), String::new())
+            }
+        };
         let program = match harness.as_str() {
             "claude-code" => Some(Program::Claude),
             "codex" => Some(Program::Codex),
@@ -224,28 +223,19 @@ impl Worker {
                 None
             }
         };
-        let space = match path.filter(|p| !p.is_empty()) {
-            Some(p) => PathBuf::from(p),
-            None => self.root.join(
-                lease
-                    .agent
-                    .as_bytes()
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>(),
-            ),
-        };
-        if failure.is_none()
-            && let Err(err) = std::fs::create_dir_all(&space)
-        {
-            failure = Some(format!("Cannot prepare agent space: {err}"));
-        }
         if cancel.is_cancelled() {
             self.cancel_claimed(&lease)?;
             return Ok(());
         }
         let at = timestamp(&mut self.db, 0)?;
-        let Some(session) = sessions::admit(&mut self.db, &lease, "default", &at)? else {
+        let Some(session) = sessions::admit(
+            &mut self.db,
+            &lease,
+            "default",
+            &space.to_string_lossy(),
+            &at,
+        )?
+        else {
             return Ok(());
         };
         if let Some(reason) = failure {

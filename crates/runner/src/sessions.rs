@@ -103,9 +103,15 @@ pub fn admit(
     db: &mut Client,
     lease: &Lease,
     tier: &str,
+    folder: &str,
     at: &str,
 ) -> Result<Option<String>, Error> {
-    if lease.id.is_empty() || lease.token.is_empty() || tier.is_empty() || at.is_empty() {
+    if lease.id.is_empty()
+        || lease.token.is_empty()
+        || tier.is_empty()
+        || folder.is_empty()
+        || at.is_empty()
+    {
         return Err(Error::Invalid);
     }
     let mut tx = db.transaction()?;
@@ -128,15 +134,23 @@ pub fn admit(
         tx.rollback()?;
         return Ok(None);
     }
+    // start() holds the queue lock until commit. A resume and a fresh request can
+    // name different streams while sharing the same working folder.
+    if tx.query_opt("SELECT FROM sessions WHERE agent_id=$1 AND sandbox_snapshot=$2 AND state='active' LIMIT 1",&[&lease.agent,&folder])?.is_some(){
+        tx.execute("UPDATE agent_session_requests SET status='pending',session_id=NULL,
+          retry_after=to_char(($2::text::timestamptz+interval '1 second') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') WHERE id=$1",&[&lease.id,&at])?;
+        tx.commit()?;
+        return Ok(None);
+    }
     let inserted = tx.execute(
         "INSERT INTO sessions(
              id, request_id, agent_id, task_id, source_kind, source_id,
-             source_correlation_json, model_tier, started_at, state
+             source_correlation_json, model_tier, started_at, state, sandbox_snapshot
          )
          SELECT session_id, id, agent_id, task_id, source_kind, source_id,
-                source_correlation_json, $2, $3, 'active'
+                source_correlation_json, $2, $3, 'active', $4
          FROM agent_session_requests WHERE id = $1",
-        &[&lease.id, &tier, &at],
+        &[&lease.id, &tier, &at, &folder],
     )?;
     if inserted != 1 {
         tx.rollback()?;

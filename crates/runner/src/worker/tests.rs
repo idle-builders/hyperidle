@@ -573,8 +573,8 @@ fn genuine_errors_do_not_strand_turns() {
 
     // Restore valid config for bot.
     db.execute(
-        "UPDATE agent_run_config SET harness_type='claude-code', space_path=NULL, login='owner' WHERE agent_user_id='bot'",
-        &[],
+        "UPDATE agent_run_config SET harness_type='claude-code', space_path=$1, login='owner' WHERE agent_user_id='bot'",
+        &[&h.spaces.path().join("retry-test").to_str().unwrap()],
     )
     .unwrap();
 

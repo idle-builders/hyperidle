@@ -1,0 +1,218 @@
+//! Local runner preferences and stable working directories.
+use crate::queue::Lease;
+use postgres::Client;
+use serde_json::Value;
+use sha1::{Digest, Sha1};
+use std::{
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Debug)]
+pub enum Error {
+    Invalid,
+    Storage(postgres::Error),
+    Io(io::Error),
+}
+impl From<postgres::Error> for Error {
+    fn from(e: postgres::Error) -> Self {
+        Self::Storage(e)
+    }
+}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+type Result<T> = std::result::Result<T, Error>;
+pub struct Space {
+    pub path: PathBuf,
+    pub harness: String,
+    pub login: String,
+}
+
+fn component(id: &str) -> Result<&str> {
+    if matches!(id, "" | "." | "..") || id.contains(['/', '\\', '\0']) {
+        return Err(Error::Invalid);
+    }
+    Ok(id)
+}
+
+fn resume_path(payload: &Value) -> Result<Option<&str>> {
+    let resume = match payload.get("resume") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(map)) => map,
+        Some(_) => return Err(Error::Invalid),
+    };
+    let path = match resume.get("sandboxPath") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) if s.is_empty() => return Ok(None),
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err(Error::Invalid),
+    };
+    if path.contains('\0') {
+        return Err(Error::Invalid);
+    }
+    let parsed = Path::new(path);
+    if !parsed.is_absolute()
+        || parsed
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(Some(path))
+}
+
+fn slug(name: &str, run: bool) -> String {
+    let name = if run
+        && let Some((program, owner)) = name.split_once(" for ")
+        && !program.is_empty()
+        && !program.contains(' ')
+    {
+        format!("Claude for {owner}")
+    } else {
+        name.to_string()
+    };
+    let ws = |c: char| c == '\u{feff}' || c.is_whitespace() && c != '\u{85}';
+    let clean: String = name
+        .trim_matches(ws)
+        .chars()
+        .filter(|c| !c.is_control() && !"/\\<>:\"|?*".contains(*c))
+        .collect();
+    let joined = clean
+        .split(ws)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let mut left = 64usize;
+    let value: String = joined
+        .trim_matches('-')
+        .chars()
+        .take_while(|c| match left.checked_sub(c.len_utf16()) {
+            Some(n) => {
+                left = n;
+                true
+            }
+            None => false,
+        })
+        .collect();
+    if component(&value).is_ok() {
+        value
+    } else {
+        "agent".into()
+    }
+}
+
+fn reserve(root: &Path, name: &str, id: &str) -> Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    let folder = root.join(name);
+    match fs::create_dir(&folder) {
+        Ok(()) => Ok(folder),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let suffix = format!("{:x}", Sha1::digest(id.as_bytes()));
+            let path = root.join(format!("{name}-{}", &suffix[..6]));
+            fs::create_dir(&path)?;
+            Ok(path)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn resolve(db: &mut Client, root: &Path, lease: &Lease) -> Result<Space> {
+    let id = component(&lease.agent)?;
+    if root
+        .to_str()
+        .is_none_or(|s| s.is_empty() || s.contains('\0'))
+    {
+        return Err(Error::Invalid);
+    }
+    let cfg = &lease.payload["agentConfig"];
+    let run = cfg["run"] == true;
+    let name = cfg["name"].as_str().unwrap_or("agent");
+    let resume = resume_path(&lease.payload)?;
+    let mut relative = PathBuf::new();
+    if resume.is_none() {
+        if let Some(task) = &lease.task {
+            relative.push("tasks");
+            relative.push(component(task)?)
+        } else {
+            relative.push("conversations");
+            relative.push(component(
+                lease.payload["callingThreadId"]
+                    .as_str()
+                    .ok_or(Error::Invalid)?,
+            )?);
+            if run || lease.payload["contextBundle"]["kind"] == "thread" {
+                relative.push(id)
+            }
+        }
+    }
+    let mut tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO agent_run_config(agent_user_id) VALUES($1) ON CONFLICT DO NOTHING",
+        &[&id],
+    )?;
+    let row = tx.query_one(
+        "SELECT harness_type,space_path,login FROM agent_run_config WHERE agent_user_id=$1 FOR UPDATE",
+        &[&id],
+    )?;
+    let raw_harness: Option<String> = row.try_get(0)?;
+    let raw_space: Option<String> = row.try_get(1)?;
+    let login: String = row.try_get(2)?;
+    let stored_harness = raw_harness.as_deref().filter(|h| !h.is_empty());
+    let stored_space = raw_space.as_deref().filter(|p| !p.is_empty());
+    let (harness, next_harness) = match stored_harness {
+        Some(h) => (h.to_owned(), Some(h)),
+        None => {
+            let selected = if run && cfg["program"] == "codex" {
+                "codex"
+            } else {
+                "claude-code"
+            };
+            (selected.to_owned(), run.then_some(selected))
+        }
+    };
+    let (base, reserved) = match stored_space {
+        Some(path) => {
+            if path.contains('\0') {
+                return Err(Error::Invalid);
+            }
+            (PathBuf::from(path), None)
+        }
+        None if run => (root.join(slug(name, true)), None),
+        None => {
+            let dir = reserve(root, &slug(name, false), id)?;
+            (dir.clone(), Some(dir))
+        }
+    };
+    let path = resume
+        .map(PathBuf::from)
+        .unwrap_or_else(|| base.join(relative));
+    let finish = (|| -> Result<()> {
+        let base_str = base.to_str().ok_or(Error::Invalid)?;
+        fs::create_dir_all(&base)?;
+        if path != base {
+            fs::create_dir_all(&path)?;
+        }
+        if raw_harness.as_deref() != next_harness || raw_space.as_deref() != Some(base_str) {
+            tx.execute(
+                "UPDATE agent_run_config SET harness_type=$2,space_path=$3 WHERE agent_user_id=$1",
+                &[&id, &next_harness, &base_str],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(err) = finish {
+        if let Some(dir) = reserved {
+            let _ = fs::remove_dir_all(dir);
+        }
+        return Err(err);
+    }
+    Ok(Space {
+        path,
+        harness,
+        login,
+    })
+}

@@ -119,7 +119,9 @@ fn conversation_receipts() {
     let lease = queue::claim(&mut h.db, "worker", NOW, 15000)
         .unwrap()
         .unwrap();
-    let local_id = admit(&mut h.db, &lease, "default", NOW).unwrap().unwrap();
+    let local_id = admit(&mut h.db, &lease, "default", "folder", NOW)
+        .unwrap()
+        .unwrap();
     let q = h.send(
         "secret",
         "th",
@@ -620,7 +622,9 @@ fn ack_replay_and_retry_idempotency() {
     let lease = queue::claim(&mut h.db, "worker", NOW, 15000)
         .unwrap()
         .unwrap();
-    let local_id = admit(&mut h.db, &lease, "default", NOW).unwrap().unwrap();
+    let local_id = admit(&mut h.db, &lease, "default", "folder", NOW)
+        .unwrap()
+        .unwrap();
     // Simulate failed edit_user ack by resetting read_at = NULL.
     h.ws.execute("UPDATE inbox SET read_at=NULL WHERE id=$1", &[&inbox_id])
         .unwrap();
@@ -686,7 +690,9 @@ fn ack_replay_and_retry_idempotency() {
     let lease2 = queue::claim(&mut h.db, "worker", NOW, 15000)
         .unwrap()
         .unwrap();
-    let _local2 = admit(&mut h.db, &lease2, "default", NOW).unwrap().unwrap();
+    let _local2 = admit(&mut h.db, &lease2, "default", "folder", NOW)
+        .unwrap()
+        .unwrap();
     // Remove review_sessions link and reset inbox read_at to simulate failed ack + changed prior lookup.
     h.db.execute("DELETE FROM review_sessions WHERE id='rs-rep'", &[])
         .unwrap();

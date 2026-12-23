@@ -584,6 +584,7 @@ dependencies = [
  "postgres",
  "rmcp",
  "serde_json",
+ "sha1",
  "tempfile",
  "tokio",
  "tokio-postgres",

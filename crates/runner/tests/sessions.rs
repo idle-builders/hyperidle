@@ -21,12 +21,18 @@ fn interrupted_turn() {
     let first = queue::claim(&mut db, "worker", at, 10000).unwrap().unwrap();
     db.batch_execute("ALTER TABLE pending_session_reports ADD CONSTRAINT fault CHECK(false)")
         .unwrap();
-    assert!(admit(&mut db, &first, "model", at).is_err());
+    assert!(admit(&mut db, &first, "model", &first.stream, at).is_err());
     assert!(db.query("SELECT id FROM sessions", &[]).unwrap().is_empty());
     db.batch_execute("ALTER TABLE pending_session_reports DROP CONSTRAINT fault")
         .unwrap();
-    let id = admit(&mut db, &first, "model", at).unwrap().unwrap();
-    assert!(admit(&mut db, &first, "model", at).unwrap().is_none());
+    let id = admit(&mut db, &first, "model", &first.stream, at)
+        .unwrap()
+        .unwrap();
+    assert!(
+        admit(&mut db, &first, "model", &first.stream, at)
+            .unwrap()
+            .is_none()
+    );
     assert!(
         settle(
             &mut db,
@@ -51,7 +57,9 @@ fn interrupted_turn() {
         .unwrap();
     assert_eq!(second.previous_error.as_deref(), Some("timeout"));
     assert_eq!(second.server_session.as_ref(), Some(&id));
-    let second_id = admit(&mut db, &second, "model", later).unwrap().unwrap();
+    let second_id = admit(&mut db, &second, "model", &second.stream, later)
+        .unwrap()
+        .unwrap();
     assert_ne!(second_id, id);
     drop(db);
     let mut db = Client::connect(&local, NoTls).unwrap();
@@ -116,7 +124,9 @@ fn stopped_session_state_and_no_retry_after_termination_request() {
     let l1 = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let s1 = admit(&mut db, &l1, "workhorse", at).unwrap().unwrap();
+    let s1 = admit(&mut db, &l1, "workhorse", &l1.stream, at)
+        .unwrap()
+        .unwrap();
     assert!(settle(&mut db, &l1.id, &s1, ResultOfTurn::Stopped, later).unwrap());
     let row = db
         .query_one(
@@ -135,7 +145,9 @@ fn stopped_session_state_and_no_retry_after_termination_request() {
     let l2 = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let s2 = admit(&mut db, &l2, "workhorse", at).unwrap().unwrap();
+    let s2 = admit(&mut db, &l2, "workhorse", &l2.stream, at)
+        .unwrap()
+        .unwrap();
     db.execute(
         "UPDATE agent_session_requests SET termination_reason = 'user_done', termination_requested_at = $2 WHERE id = $1",
         &[&l2.id, &at],
@@ -202,7 +214,9 @@ fn settle_atomicity_and_completed_preserves_existing_notes() {
     let lease = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let sid = admit(&mut db, &lease, "workhorse", at).unwrap().unwrap();
+    let sid = admit(&mut db, &lease, "workhorse", &lease.stream, at)
+        .unwrap()
+        .unwrap();
     db.execute(
         "UPDATE sessions SET notes = 'saved earlier' WHERE id = $1",
         &[&sid],
@@ -286,7 +300,9 @@ fn recover_handles_termination_reason_stopped_session_and_stale_claims() {
     let l1 = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let s1 = admit(&mut db, &l1, "workhorse", at).unwrap().unwrap();
+    let s1 = admit(&mut db, &l1, "workhorse", &l1.stream, at)
+        .unwrap()
+        .unwrap();
     db.execute(
         "UPDATE agent_session_requests SET termination_reason = 'user_done', termination_requested_at = $2 WHERE id = $1",
         &[&l1.id, &at],
@@ -299,7 +315,9 @@ fn recover_handles_termination_reason_stopped_session_and_stale_claims() {
     let l2 = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let s2 = admit(&mut db, &l2, "workhorse", at).unwrap().unwrap();
+    let s2 = admit(&mut db, &l2, "workhorse", &l2.stream, at)
+        .unwrap()
+        .unwrap();
     db.execute(
         "UPDATE sessions SET state = 'stopped', outcome = 'stopped', ended_at = $2 WHERE id = $1",
         &[&s2, &at],
@@ -447,7 +465,9 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     let l1 = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let s1 = admit(&mut db, &l1, "workhorse", at).unwrap().unwrap();
+    let s1 = admit(&mut db, &l1, "workhorse", &l1.stream, at)
+        .unwrap()
+        .unwrap();
     assert!(
         settle(
             &mut db,
@@ -509,7 +529,9 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     let l2 = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let s2 = admit(&mut db, &l2, "workhorse", at).unwrap().unwrap();
+    let s2 = admit(&mut db, &l2, "workhorse", &l2.stream, at)
+        .unwrap()
+        .unwrap();
     assert!(
         settle(
             &mut db,
@@ -528,7 +550,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
         .unwrap();
     assert_eq!(stop(&mut db, "bot", &s2, later).unwrap(), Stop::Cancelled);
     assert!(
-        admit(&mut db, &l2_retry, "workhorse", later)
+        admit(&mut db, &l2_retry, "workhorse", &l2_retry.stream, later)
             .unwrap()
             .is_none()
     );
@@ -547,7 +569,9 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     let l3 = queue::claim(&mut db, "worker", at, 10_000)
         .unwrap()
         .unwrap();
-    let s3 = admit(&mut db, &l3, "workhorse", at).unwrap().unwrap();
+    let s3 = admit(&mut db, &l3, "workhorse", &l3.stream, at)
+        .unwrap()
+        .unwrap();
     assert!(
         settle(
             &mut db,
@@ -564,7 +588,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     let l3_retry = queue::claim(&mut db, "worker", later, 10_000)
         .unwrap()
         .unwrap();
-    let s3_local = admit(&mut db, &l3_retry, "workhorse", later)
+    let s3_local = admit(&mut db, &l3_retry, "workhorse", &l3_retry.stream, later)
         .unwrap()
         .unwrap();
     assert_ne!(s3_local, s3);
@@ -636,7 +660,9 @@ fn concurrent_stop_races_with_retry_and_admit() {
         let lease = queue::claim(&mut db, "worker", at, 10_000)
             .unwrap()
             .unwrap();
-        let sid = admit(&mut db, &lease, "workhorse", at).unwrap().unwrap();
+        let sid = admit(&mut db, &lease, "workhorse", &lease.stream, at)
+            .unwrap()
+            .unwrap();
 
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
         let (b1, b2) = (barrier.clone(), barrier.clone());
@@ -692,7 +718,9 @@ fn concurrent_stop_races_with_retry_and_admit() {
         let l1 = queue::claim(&mut db, "worker", at, 10_000)
             .unwrap()
             .unwrap();
-        let s1 = admit(&mut db, &l1, "workhorse", at).unwrap().unwrap();
+        let s1 = admit(&mut db, &l1, "workhorse", &l1.stream, at)
+            .unwrap()
+            .unwrap();
         assert!(
             settle(
                 &mut db,
@@ -719,7 +747,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
         let t1 = std::thread::spawn(move || {
             let mut c = Client::connect(&u1, NoTls).unwrap();
             b1.wait();
-            admit(&mut c, &l2, "workhorse", later).unwrap()
+            admit(&mut c, &l2, "workhorse", &l2.stream, later).unwrap()
         });
         let t2 = std::thread::spawn(move || {
             let mut c = Client::connect(&u2, NoTls).unwrap();
@@ -779,11 +807,11 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
 
     // Reject empty inputs cleanly.
     assert!(matches!(
-        admit(&mut db, &l1, "", t1),
+        admit(&mut db, &l1, "", &l1.stream, t1),
         Err(queue::Error::Invalid)
     ));
     assert!(matches!(
-        admit(&mut db, &l1, "workhorse", ""),
+        admit(&mut db, &l1, "workhorse", &l1.stream, ""),
         Err(queue::Error::Invalid)
     ));
     assert!(matches!(recover(&mut db, ""), Err(queue::Error::Invalid)));
@@ -792,7 +820,9 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
         Err(queue::Error::Invalid)
     ));
 
-    let s1 = admit(&mut db, &l1, "workhorse", t1).unwrap().unwrap();
+    let s1 = admit(&mut db, &l1, "workhorse", &l1.stream, t1)
+        .unwrap()
+        .unwrap();
     assert!(matches!(
         settle(
             &mut db,
@@ -861,7 +891,9 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
         .unwrap();
     assert_eq!(l2.server_session.as_deref(), Some(s1.as_str()));
     assert_eq!(l2.attempt, 1);
-    let s2 = admit(&mut db, &l2, "workhorse", t2).unwrap().unwrap();
+    let s2 = admit(&mut db, &l2, "workhorse", &l2.stream, t2)
+        .unwrap()
+        .unwrap();
     assert_ne!(s2, s1);
     assert!(
         settle(
@@ -882,7 +914,9 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     assert_eq!(l3.server_session.as_deref(), Some(s1.as_str()));
     assert_eq!(l3.attempt, 2);
     assert_eq!(l3.previous_error.as_deref(), Some("err2"));
-    let s3 = admit(&mut db, &l3, "workhorse", t3).unwrap().unwrap();
+    let s3 = admit(&mut db, &l3, "workhorse", &l3.stream, t3)
+        .unwrap()
+        .unwrap();
     assert_ne!(s3, s1);
     assert_ne!(s3, s2);
     assert!(settle(&mut db, &l3.id, &s3, ResultOfTurn::Failed("gave up"), t3).unwrap());
