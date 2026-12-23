@@ -25,6 +25,9 @@ mod inbox_rows;
 mod input;
 mod live;
 mod mentions;
+mod plugin_manifest;
+mod plugins;
+pub use plugins::BundledPlugins;
 mod notices;
 mod preview;
 mod profile;
@@ -160,6 +163,10 @@ fn router_with_log(
         log,
     };
     let protected = Router::new()
+        .route(
+            "/actions/search_plugins",
+            axum::routing::post(actions::search_plugins),
+        )
         .route("/start", axum::routing::post(start::create))
         .route("/search", axum::routing::get(find::get))
         .route(

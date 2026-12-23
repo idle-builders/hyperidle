@@ -1210,3 +1210,34 @@ pub(super) async fn edit_workflow(
     effects.publish(&ws.inbox);
     Ok(Json(json!({"ok":true,"data":views})))
 }
+
+pub(super) async fn search_plugins(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    bundles: Option<Extension<BundledPlugins>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        plugins::parse(v).map_err(validation)
+    })?;
+    let db = ws.inbox.db.read().await;
+    let rows = plugins::installed(&*db, &actor)
+        .await
+        .map_err(|_| unavailable())?;
+    let teams = db
+        .query("SELECT team_id FROM user_teams WHERE user_id=$1", &[&actor])
+        .await
+        .map_err(|_| unavailable())?
+        .into_iter()
+        .map(|row| row.try_get::<_, String>(0))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| unavailable())?;
+    drop(db);
+    let data = tokio::task::spawn_blocking(move || {
+        plugins::list(rows, &input, &teams, bundles.map(|Extension(b)| b))
+    })
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(Json(json!({"ok":true,"data":data})))
+}
