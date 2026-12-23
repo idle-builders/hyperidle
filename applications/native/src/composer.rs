@@ -80,6 +80,11 @@ pub(super) fn insert_mention(edit: &mut TextEdit, at: usize, handle: &str) {
 }
 
 impl Composer {
+    #[cfg(test)]
+    pub(crate) fn draft_text(&self) -> &str {
+        &self.edit.text
+    }
+
     fn active_mention(&self) -> Option<(usize, &str)> {
         let (at, query) = mention_query(&self.edit)?;
         (self.pending.is_none() && self.mentions.dismissed != Some(at)).then_some((at, query))
@@ -94,7 +99,8 @@ impl State {
         {
             composer.mentions.dismissed = None;
         }
-        let focused = tx.focus_within("message-draft-scroll")
+        let focused = self.navigation.is_home()
+            && tx.focus_within("message-draft-scroll")
             && self.reader.can_compose()
             && !self.conversation.open
             && !self.find.active
@@ -453,7 +459,7 @@ impl State {
                     self.composer.delivered = false;
                     self.composer.edit = TextEdit::default();
                 }
-                if self.reader.can_compose() {
+                if self.navigation.is_home() && self.reader.can_compose() {
                     tx.focus("message-draft", false);
                 }
             } else if !lookup {

@@ -669,6 +669,7 @@ mod tests {
 
     fn state_with(profile: std::path::PathBuf, status: Status, commands: Sender<Command>) -> State {
         State {
+            navigation: Default::default(),
             profile,
             status,
             notice: None,

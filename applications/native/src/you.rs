@@ -741,6 +741,7 @@ impl State {
             Ok(Output::Authentication) => {
                 self.suspend_you(&Err("Reconnecting…"));
                 self.suspend_reader();
+                self.suspend_screens();
                 self.suspend_composer(&Err("Reconnecting…"));
                 self.status = Err("Reconnecting…");
                 tx.clear_text_selection();

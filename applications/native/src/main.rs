@@ -8,6 +8,8 @@ mod decision;
 mod draft;
 mod find;
 mod local;
+mod navigation;
+mod people;
 mod reader;
 mod send;
 mod task;
@@ -25,6 +27,7 @@ use std::{
 type Update = (Status, Option<&'static str>, bool);
 
 struct State {
+    navigation: navigation::Navigation,
     profile: PathBuf,
     status: Status,
     notice: Option<&'static str>,
@@ -44,7 +47,7 @@ struct State {
 
 impl State {
     fn visibility(&mut self, visible: bool) {
-        if visible {
+        if visible && self.navigation.is_home() {
             self.you.refresh_now();
             if !self.you.open {
                 self.reader.refresh_now();
@@ -116,6 +119,10 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             state.suspend_conversation(&status);
             state.suspend_you(&status);
             state.suspend_reader();
+            if !state.navigation.is_home() {
+                tx.clear_text_selection();
+            }
+            state.suspend_screens();
             state.suspend_composer(&status);
         }
         let switched = state.status != status;
@@ -133,9 +140,13 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         .as_ref()
         .is_ok_and(|session| !session.user.is_empty())
     {
-        changed |= state.poll_you(tx);
-        changed |= state.poll_conversation(tx);
-        changed |= state.poll_reader(tx);
+        if state.navigation.is_home() {
+            changed |= state.poll_you(tx);
+            changed |= state.poll_conversation(tx);
+            changed |= state.poll_reader(tx);
+        } else {
+            changed |= state.poll_screen(tx);
+        }
     }
     changed |= state.poll_delivery(tx);
     changed |= state.poll_mentions(tx);
@@ -170,6 +181,9 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink));
     match &state.status {
         Err(message) => base.child(text(*message).color(muted).wrap()),
+        Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
+            navigation::view(state, base)
+        }
         Ok(session) if !session.user.is_empty() && state.you.open => you::view(state, base),
         Ok(session) if !session.user.is_empty() => reader::view(
             state,
@@ -249,6 +263,7 @@ fn launch() -> Result<(), &'static str> {
         ..AppSpec::without_init("HyperIdle", (720., 580.), view)
     }
     .with_state(State {
+        navigation: Default::default(),
         profile,
         status: Err("Connecting to workspace…"),
         notice: None,
@@ -274,6 +289,7 @@ fn launch() -> Result<(), &'static str> {
                 s.suspend_conversation(&Err("Reconnecting…"));
                 s.suspend_you(&Err("Reconnecting…"));
                 s.suspend_reader();
+                s.suspend_screens();
                 s.suspend_composer(&Err("Reconnecting…"));
                 tx.clear_text_selection();
                 s.status = Err("Reconnecting…");

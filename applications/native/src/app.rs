@@ -35,6 +35,7 @@ pub const IDENTITY_CHANGED: &str =
 pub type Status = Result<Session, &'static str>;
 pub enum Command {
     Visible(bool),
+    Screen(Session, crate::navigation::Job),
     You(Session, crate::you::Request, crate::you::Reply),
     Bind((Session, String, String)),
     Read(Session, Query, Reply),
@@ -125,6 +126,15 @@ pub fn run(
                         }
                     },
                 );
+            }
+            Ok(Command::Screen(session, job)) => {
+                let verified = || {
+                    !session.user.is_empty()
+                        && status.as_ref() == Ok(&session)
+                        && health(&client, &profile).as_ref() == Ok(&session)
+                };
+                job(&client, &session, &verified);
+                wake();
             }
             Ok(Command::You(session, request, reply)) => {
                 use crate::you::Output;
