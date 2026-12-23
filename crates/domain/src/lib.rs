@@ -1,5 +1,8 @@
 //! Pure business rules shared by HyperIdle applications.
 
+pub mod needs;
+pub mod transitions;
+
 /// Unknown versions are allowed so development builds can connect.
 pub fn version_fits(client: &str, server: &str) -> bool {
     fn major(version: &str) -> Option<&str> {
