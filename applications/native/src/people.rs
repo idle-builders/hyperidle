@@ -1,3 +1,5 @@
+#[path = "device.rs"]
+mod device;
 #[path = "profiles.rs"]
 mod profiles;
 use crate::{
@@ -312,6 +314,7 @@ impl Request for Inspect {
 
 #[derive(Default)]
 pub struct Panel {
+    device: device::Panel,
     pub(crate) settings: crate::settings::Panel,
     pub(crate) query: TextEdit,
     team_name: TextEdit,
@@ -411,6 +414,7 @@ impl State {
         self.navigation.people.runner = None;
         self.navigation.people.runner_notice = None;
         self.navigation.people.clear_routines();
+        self.navigation.people.device.reset();
         self.navigation.people.browse = None;
         self.navigation.people.saving_team = None;
         self.navigation.people.team_name = TextEdit::default();
@@ -454,6 +458,7 @@ impl State {
         self.navigation.people.can_start_identity = false;
         self.navigation.people.inspecting = None;
         self.navigation.people.clear_routines();
+        self.navigation.people.device.reset();
         self.navigation.people.selected = Some(id.clone());
         self.navigation.people.detail = None;
         self.navigation.people.documents.clear();
@@ -566,6 +571,7 @@ impl State {
         self.navigation.people.can_start_identity = false;
         self.navigation.people.inspecting = None;
         self.navigation.people.clear_routines();
+        self.navigation.people.device.reset();
         self.navigation.people.detail = None;
         self.navigation.people.documents.clear();
         self.navigation.people.detail_notice = None;
@@ -611,6 +617,7 @@ impl State {
                     self.navigation.people.detail = None;
                     self.navigation.people.documents.clear();
                     self.navigation.people.can_start_identity = false;
+                    self.navigation.people.device.reset();
                     self.navigation.people.detail_notice = Some(e);
                 }
             }
@@ -623,6 +630,7 @@ impl State {
             match result {
                 Ok(crate::teams::Outcome::Confirmed) => {
                     panel.cancel_identity();
+                    panel.device.reset();
                     panel.detail = None;
                     panel.documents.clear();
                     panel.can_start_identity = false;
@@ -638,6 +646,7 @@ impl State {
                 }
                 Ok(crate::teams::Outcome::Unknown(msg)) | Err(msg) => {
                     panel.cancel_identity();
+                    panel.device.reset();
                     panel.detail = None;
                     panel.documents.clear();
                     panel.can_start_identity = false;
@@ -706,10 +715,18 @@ impl State {
                     self.navigation.people.detail = None;
                     self.navigation.people.documents.clear();
                     self.navigation.people.can_start_identity = false;
+                    self.navigation.people.device.reset();
                     self.navigation.people.detail_notice = Some(e);
                 }
             }
         }
+        let selected = self.navigation.people.selected.clone();
+        let has_detail = self.navigation.people.detail.is_some();
+        changed |= self
+            .navigation
+            .people
+            .device
+            .poll(selected.as_deref(), has_detail);
         changed
     }
 }
@@ -756,6 +773,7 @@ pub fn view(state: &State, base: El) -> El {
             {
                 let id = person.id.clone();
                 let busy = panel.routines.is_some();
+                detail_box = detail_box.child(device::view(&panel.device));
                 detail_box = detail_box.child(
                     button(
                         "people-agent-routines",
@@ -2170,7 +2188,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn state_with(
+    pub(super) fn state_with(
         profile: PathBuf,
         status: Status,
         commands: Sender<Command>,
@@ -2918,6 +2936,7 @@ pub(crate) mod tests {
                 && !has(&rt, "runner-t-h-mira")
                 && !has(&rt, "runner-t-o-bo")
                 && has(&rt, "people-agent-routines")
+                && has(&rt, "device-refresh")
         );
 
         rt.update(|s, _| s.set_default_runner("bo".into(), "t-h".into()));
