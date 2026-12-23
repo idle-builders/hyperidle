@@ -6,6 +6,7 @@ use axum::extract::{
     rejection::QueryRejection,
     ws::{Message, WebSocket, rejection::WebSocketUpgradeRejection},
 };
+pub(crate) use huddles::speaking;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::broadcast;

@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>
 body{font:15px system-ui;background:#fcfaf5;color:#292822;text-align:center;margin:25px}
 button{font:inherit;padding:8px 18px;border-radius:10px;background:white;border:1px solid #ccc;margin:6px}
@@ -39,9 +39,54 @@ function remove(id){
   if(p){p.stop?.();p.pc.close()}
   update();
 }
+let speech, requested=false;
+async function updateSpeech(){
+  const previous=speech;
+  speech=null;
+  if(previous)previous.close().catch(()=>undefined);
+  if(!(requested&&local)||muted||ended)return;
+  let context,url;
+  try{
+    speech=context=new AudioContext({sampleRate:16000});
+    const processor=`registerProcessor("speech",class extends AudioWorkletProcessor {
+      constructor(){super();this.chunk=new Float32Array(1600);this.index=0}
+      process(inputs){
+        const data=inputs[0]?.[0];
+        if(data)for(const sample of data){
+          this.chunk[this.index++]=sample;
+          if(this.index===1600){this.port.postMessage(this.chunk);this.index=0}
+        }
+        return true;
+      }
+    })`;
+    url=URL.createObjectURL(new Blob([processor],{type:"text/javascript"}));
+    await context.audioWorklet.addModule(url);
+    if(speech!==context)return;
+    const tap=new AudioWorkletNode(context,"speech",{numberOfOutputs:0});
+    tap.onprocessorerror=()=>{
+      if(speech===context){
+        requested=false;
+        report({type:"speech_failed"});
+        void updateSpeech();
+      }
+    };
+    tap.port.onmessage=({data})=>{
+      if(speech===context)report({type:"samples",pcm:btoa(String.fromCharCode(...new Uint8Array(data.buffer,data.byteOffset,data.byteLength)))});
+    };
+    context.createMediaStreamSource(local).connect(tap);
+    await context.resume();
+  }catch{
+    if(!context||speech===context){
+      requested=false;
+      report({type:"speech_failed"});
+      void updateSpeech();
+    }
+  }finally{if(url)URL.revokeObjectURL(url)}
+}
 function finish(){
   if(ended)return;
   ended=true;
+  void updateSpeech();
   const connections=[...peers.values()];
   for(const id of [...peers.keys()])remove(id);
   waiting.clear();
@@ -55,6 +100,7 @@ function setMute(value){
   if(ended)return;
   muted=Boolean(value);
   for(const t of local?.getAudioTracks()??[])t.enabled=!muted;
+  void updateSpeech();
   mute.textContent=muted?"Unmute":"Mute";
 }
 mute.onclick=()=>setMute(!muted);
@@ -154,6 +200,7 @@ async function signal(cmd){
 window.dispatchCall=function dispatchCall(cmd){
   if(!cmd||typeof cmd!=="object")return;
   if(cmd.op==="end")return finish();
+  if(cmd.op==="speech"){requested=Boolean(cmd.enabled);return updateSpeech()}
   if(cmd.op==="mute")return setMute(cmd.muted);
   sequence=sequence.then(()=>cmd.op==="remove"?remove(cmd.peer):signal(cmd)).catch(()=>undefined);
 };
@@ -161,6 +208,7 @@ sequence=Promise.resolve().then(media.capture).then(stream=>{
   if(ended){for(const t of stream.getTracks())t.stop();return}
   local=stream;
   if(muted)for(const t of local.getAudioTracks())t.enabled=false;
+  void updateSpeech();
   mute.disabled=false;
   update();
   report({type:"ready"});

@@ -10,6 +10,8 @@ use crate::{
 use rune::{
     Color, El, Key, KeyEvent, TextEdit, TextStyle, Tx, auto_grow, col, row, text, text_input,
 };
+#[cfg(target_os = "macos")]
+pub(crate) use speech::speech_path;
 use std::sync::mpsc::{self, Receiver};
 
 const SAVE_FAILED: &str = "Could not save this message locally.";

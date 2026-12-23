@@ -1,3 +1,4 @@
+mod speech;
 use super::*;
 use hyperidle_audio::Call;
 use hyperidle_connect::huddle::Channel;
@@ -34,6 +35,7 @@ fn register_worker(key: WorkerKey) -> (watch::Sender<()>, Option<watch::Receiver
 }
 
 trait AudioCall {
+    fn transcribe(&self, enabled: bool);
     fn closed(&self) -> bool;
     fn on_event(&self, wake: rune::Waker);
     fn drain(&self) -> Vec<Json>;
@@ -43,6 +45,9 @@ trait AudioCall {
 }
 
 impl AudioCall for Call {
+    fn transcribe(&self, enabled: bool) {
+        Call::transcribe(self, enabled)
+    }
     fn closed(&self) -> bool {
         Call::closed(self)
     }
@@ -85,11 +90,19 @@ struct Active {
     window: Option<Box<dyn AudioCall>>,
     open: fn() -> Option<Box<dyn AudioCall>>,
     events: Receiver<Event>,
-    signals: async_queue::Sender<(String, Json)>,
+    speech: Option<speech::Speech>,
+    speech_failed: bool,
+    signals: async_queue::Sender<Outgoing>,
     members: Vec<String>,
 }
 
+#[derive(Debug, PartialEq)]
+enum Outgoing {
+    Signal(String, Json),
+    Say(String),
+}
 enum Event {
+    SpeechFailed,
     Joined(Vec<String>),
     Signal(String, Json),
     Roster(Vec<String>),
@@ -132,6 +145,9 @@ pub(super) fn controls(state: &State, mut base: El) -> El {
         } else {
             "Cancel joining"
         };
+        if active.speech_failed {
+            base = base.child(text("Transcription unavailable. Audio is still on.").wrap());
+        }
         let active_id = active.id;
         let expected_session = session.clone();
         let expected_thread = id.clone();
@@ -166,7 +182,7 @@ async fn run(
     session: app::Session,
     thread: String,
     join: Option<String>,
-    mut signals: async_queue::Receiver<(String, Json)>,
+    mut signals: async_queue::Receiver<Outgoing>,
     prev: Option<watch::Receiver<()>>,
     publish: impl Fn(Event) -> bool,
 ) -> Result<(), hyperidle_connect::Error> {
@@ -192,38 +208,36 @@ async fn run(
     }
     let mut result = Ok(());
     let mut already_left = false;
+    let mut speech_failed = false;
     loop {
-        let mut closed = false;
-        loop {
-            match signals.try_recv() {
-                Ok((to, data)) => {
-                    if to != session.user
-                        && channel.members().contains(&to)
-                        && let Err(err) = channel.signal(&to, &data).await
-                    {
-                        result = Err(err);
-                        break;
-                    }
-                }
-                Err(async_queue::error::TryRecvError::Empty) => break,
-                Err(async_queue::error::TryRecvError::Disconnected) => {
-                    closed = true;
-                    break;
-                }
-            }
-        }
-        if closed || result.is_err() {
+        if signals.is_closed() {
             break;
         }
         tokio::select! {
+            biased;
             outgoing = signals.recv() => {
-                let Some((to, data)) = outgoing else { break };
-                if to != session.user
-                    && channel.members().contains(&to)
-                    && let Err(err) = channel.signal(&to, &data).await
-                {
-                    result = Err(err);
+                if signals.is_closed() {
                     break;
+                }
+                match outgoing {
+                    None => break,
+                    Some(Outgoing::Say(text)) => {
+                        if !speech_failed && channel.say(&text).await.is_err() {
+                            speech_failed = true;
+                            if !publish(Event::SpeechFailed) {
+                                break;
+                            }
+                        }
+                    }
+                    Some(Outgoing::Signal(to, data)) => {
+                        if to != session.user
+                            && channel.members().contains(&to)
+                            && let Err(err) = channel.signal(&to, &data).await
+                        {
+                            result = Err(err);
+                            break;
+                        }
+                    }
                 }
             }
             incoming = channel.next() => {
@@ -362,6 +376,8 @@ impl State {
             events,
             window: None,
             open: open_call,
+            speech: None,
+            speech_failed: false,
             members: vec![],
         });
     }
@@ -423,6 +439,7 @@ impl Active {
 
     fn poll(&mut self, wake: &rune::Waker) -> Result<bool, Option<&'static str>> {
         let mut changed = false;
+        let was_failed = self.speech_failed;
         let mut outgoing = Vec::new();
         if let Some(window) = &self.window {
             if window.closed() {
@@ -432,6 +449,33 @@ impl Active {
                 match e["type"].as_str() {
                     Some("ended") => return Err(None),
                     Some("microphone_failed") => return Err(Some(MIC)),
+                    Some("ready") => {
+                        if self.speech.is_none()
+                            && !self.speech_failed
+                            && let Some(path) = crate::composer::speech_path()
+                        {
+                            self.speech = speech::Speech::start(
+                                &mut std::process::Command::new(path),
+                                wake.clone(),
+                            )
+                            .ok();
+                            if self.speech.is_some() {
+                                window.transcribe(true);
+                            } else {
+                                self.speech_failed = true;
+                            }
+                            changed = true;
+                        }
+                    }
+                    Some("speech_failed") => self.speech_failed = true,
+                    Some("samples") => {
+                        if !self.speech_failed
+                            && let Some(s) = &self.speech
+                            && !e["pcm"].as_str().is_some_and(|block| s.feed(block))
+                        {
+                            self.speech_failed = true;
+                        }
+                    }
                     Some("signal") => {
                         if let Some(to) = e["to"].as_str() {
                             outgoing.push((to.to_owned(), e["data"].clone()));
@@ -443,6 +487,7 @@ impl Active {
         }
         loop {
             match self.events.try_recv() {
+                Ok(Event::SpeechFailed) => self.speech_failed = true,
                 Ok(Event::Joined(members)) => {
                     if self.window.is_some() {
                         continue;
@@ -490,11 +535,33 @@ impl Active {
                 Err(mpsc::TryRecvError::Disconnected) => return Err(Some(OFFLINE)),
             }
         }
+        if let Some(speech) = &self.speech {
+            while !self.speech_failed {
+                match speech.lines.try_recv() {
+                    Ok(Some(line)) => {
+                        self.speech_failed = self.signals.try_send(Outgoing::Say(line)).is_err()
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    _ => self.speech_failed = true,
+                }
+            }
+        }
+        if self.speech_failed {
+            if let Some(w) = &self.window
+                && (self.speech.is_some() || !was_failed)
+            {
+                w.transcribe(false);
+            }
+            self.speech = None;
+            if !was_failed {
+                changed = true;
+            }
+        }
         for (to, data) in outgoing {
             if to == self.session.user || !self.members.contains(&to) {
                 continue;
             }
-            if let Err(err) = self.signals.try_send((to, data)) {
+            if let Err(err) = self.signals.try_send(Outgoing::Signal(to, data)) {
                 if matches!(err, async_queue::error::TrySendError::Closed(_)) {
                     while let Ok(ev) = self.events.try_recv() {
                         if matches!(ev, Event::Left) {
@@ -578,6 +645,8 @@ mod tests {
                 open: || None,
                 events: rx,
                 signals,
+                speech: None,
+                speech_failed: false,
                 members: vec![],
             });
         });
@@ -690,6 +759,8 @@ mod tests {
                 open: || None,
                 events: rx1,
                 signals: sig1,
+                speech: None,
+                speech_failed: false,
                 members: vec![],
             });
         });
@@ -708,6 +779,8 @@ mod tests {
             open: || None,
             events: rx2,
             signals: sig2,
+            speech: None,
+            speech_failed: false,
             members: vec![],
         });
         rt.pointer_down(lx, ly);
@@ -779,6 +852,8 @@ mod tests {
                 open: || None,
                 events: rx3,
                 signals: sig3,
+                speech: None,
+                speech_failed: false,
                 members: vec![],
             });
         });
@@ -818,6 +893,8 @@ mod tests {
             open: || None,
             events: ev_rx,
             signals: sig_tx,
+            speech: None,
+            speech_failed: false,
             members: vec![],
         });
         ev_tx.try_send(Event::Left).unwrap();
@@ -1067,7 +1144,10 @@ mod tests {
             ));
             // Sending a signal addressed to self must be ignored, NOT kill the huddle!
             sig_tx
-                .blocking_send(("ada".into(), serde_json::json!({"type":"candidate"})))
+                .blocking_send(Outgoing::Signal(
+                    "ada".into(),
+                    serde_json::json!({"type":"candidate"}),
+                ))
                 .unwrap();
             assert!(
                 matches!(
@@ -1096,12 +1176,16 @@ mod tests {
         offers: Vec<String>,
         received: Vec<(String, Json)>,
         removed: Vec<String>,
+        transcribed: Vec<bool>,
         queued: Vec<Json>,
     }
 
     struct FakeCall(std::sync::Arc<Mutex<FakeCallState>>);
 
     impl AudioCall for FakeCall {
+        fn transcribe(&self, enabled: bool) {
+            self.0.lock().unwrap().transcribed.push(enabled);
+        }
         fn closed(&self) -> bool {
             self.0.lock().unwrap().closed
         }
@@ -1168,6 +1252,8 @@ mod tests {
             open: open_fake_call,
             events: ev_rx,
             signals: sig_tx,
+            speech: None,
+            speech_failed: false,
             members: vec![],
         });
 
@@ -1211,7 +1297,7 @@ mod tests {
         assert_eq!(fake.lock().unwrap().removed, vec!["ada"]);
         assert_eq!(
             sig_rx.try_recv().unwrap(),
-            ("cara".into(), serde_json::json!({"n": 3}))
+            Outgoing::Signal("cara".into(), serde_json::json!({"n": 3}))
         );
         assert!(sig_rx.try_recv().is_err());
 
@@ -1243,6 +1329,8 @@ mod tests {
             open: open_fake_call,
             events: ev_rx,
             signals: sig_tx,
+            speech: None,
+            speech_failed: false,
             members: vec![],
         });
         ev_tx.try_send(Event::Joined(vec!["ada".into()])).unwrap();
@@ -1269,6 +1357,8 @@ mod tests {
             open: open_fake_call,
             events: ev_rx,
             signals: sig_tx,
+            speech: None,
+            speech_failed: false,
             members: vec![],
         });
         ev_tx.try_send(Event::Joined(vec!["ben".into()])).unwrap();
@@ -1336,5 +1426,333 @@ mod tests {
         drop(done1);
         assert!(started_rx.recv_timeout(Duration::from_secs(2)).unwrap());
         worker2.join().unwrap();
+    }
+
+    #[test]
+    fn speech_failure_notifies_ui_stops_capture_and_leaves_call_usable() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        // 1. Event::SpeechFailed when speech is already None must still return changed=true
+        //    and call transcribe(false), keeping the huddle active and usable.
+        let session = test_session("studio", "ada", "b1", 1);
+        let page = Page::parse(
+            json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[]}"#).unwrap(),
+            "t",
+        )
+        .unwrap();
+        let fake = std::sync::Arc::new(Mutex::new(FakeCallState::default()));
+        NEXT_FAKE_CALL.with(|slot| *slot.borrow_mut() = Some(fake.clone()));
+        let (ev_tx, ev_rx) = mpsc::sync_channel(16);
+        let (sig_tx, mut sig_rx) = async_queue::channel(16);
+        let mut state = test_state(session.clone(), page);
+        state.reader.huddle.active = Some(Active {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            session: session.clone(),
+            thread: "t".into(),
+            window: None,
+            open: open_fake_call,
+            events: ev_rx,
+            signals: sig_tx,
+            speech: None,
+            speech_failed: false,
+            members: vec![],
+        });
+        ev_tx
+            .try_send(Event::Joined(vec!["ada".into(), "ben".into()]))
+            .unwrap();
+        assert!(state.poll_huddle());
+        ev_tx.try_send(Event::SpeechFailed).unwrap();
+        assert!(
+            state.poll_huddle(),
+            "Event::SpeechFailed must report changed=true so UI shows notice even when speech is None"
+        );
+        assert!(
+            state.reader.huddle.active.is_some(),
+            "call must remain active"
+        );
+        assert!(state.reader.huddle.active.as_ref().unwrap().speech_failed);
+        assert_eq!(
+            fake.lock().unwrap().transcribed,
+            vec![false],
+            "transcribe(false) must be called when speech fails"
+        );
+        // Call must still relay WebRTC signals after speech fails.
+        fake.lock().unwrap().queued.push(
+            serde_json::json!({"type": "signal", "to": "ben", "data": {"type": "candidate"}}),
+        );
+        assert!(
+            !state.poll_huddle(),
+            "already-failed speech must not keep returning changed=true"
+        );
+        assert_eq!(
+            sig_rx.try_recv().unwrap(),
+            Outgoing::Signal("ben".into(), serde_json::json!({"type": "candidate"}))
+        );
+
+        // 2. Active speech feeds PCM, forwards final utterances as Outgoing::Say, and on helper error
+        //    stops transcription while keeping the call usable.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"dd bs=6400 count=1 >/dev/null 2>&1 || exit 1
+echo '{"kind":"partial","text":"not yet"}'
+echo '{"kind":"final","text":"   "}'
+echo '{"kind":"final","text":"Spoken in huddle."}'
+echo '{"kind":"error","message":"Dictation off"}'"#,
+        ]);
+        let speech = speech::Speech::start(&mut cmd, std::sync::Arc::new(|| {})).unwrap();
+        let active = state.reader.huddle.active.as_mut().unwrap();
+        active.speech_failed = false;
+        active.speech = Some(speech);
+        fake.lock().unwrap().transcribed.clear();
+        fake.lock().unwrap().queued.push(serde_json::json!({
+            "type": "samples",
+            "pcm": STANDARD.encode([0u8; 6400])
+        }));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut got_say = None;
+        while !state.reader.huddle.active.as_ref().unwrap().speech_failed {
+            let _ = state.poll_huddle();
+            while let Ok(out) = sig_rx.try_recv() {
+                if let Outgoing::Say(text) = out {
+                    got_say = Some(text);
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for speech utterance + failure"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(got_say.as_deref(), Some("Spoken in huddle."));
+        assert!(
+            state
+                .reader
+                .huddle
+                .active
+                .as_ref()
+                .unwrap()
+                .speech
+                .is_none()
+        );
+        assert_eq!(fake.lock().unwrap().transcribed, vec![false]);
+    }
+
+    #[test]
+    fn run_speech_errors_leave_call_usable_and_leave_drops_queued_utterance() {
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        // Scenario 1: First Say fails with 422; worker publishes SpeechFailed once, drops any
+        // subsequent buffered Say without posting it, and keeps the huddle & signaling alive.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let says = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+            let ws_signals = Arc::new(Mutex::new(Vec::<String>::new()));
+            let (left_tx, left_rx) = mpsc::channel();
+            let says_srv = says.clone();
+            let ws_sig_srv = ws_signals.clone();
+            let srv = std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut stream = stream;
+                    let (line, head, body) = read_http_request(&mut stream);
+                    if line.starts_with("GET /api/health/auth ") {
+                        write_http_json(&mut stream, r#"{"status":"ok","userId":"ada"}"#);
+                    } else if line.starts_with("POST /api/auth/ws-token ") {
+                        write_http_json(&mut stream, r#"{"token":"tok"}"#);
+                    } else if line.starts_with("GET /api/ws?") {
+                        let mut ws = subscribe(stream, &head);
+                        let ws_sig_srv = ws_sig_srv.clone();
+                        std::thread::spawn(move || {
+                            while let Ok(msg) = ws.read() {
+                                if let Ok(txt) = msg.into_text() {
+                                    ws_sig_srv.lock().unwrap().push(txt.to_string());
+                                }
+                            }
+                        });
+                    } else if line.starts_with("POST /api/actions/send_message ") {
+                        if body.contains(r#""huddle""#) {
+                            write_http_json(
+                                &mut stream,
+                                r#"{"ok":true,"data":{"message":{"id":"h-say"}}}"#,
+                            );
+                        } else {
+                            let hdr = head.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("x-hyperidle-huddle")
+                                    .then(|| v.trim().to_owned())
+                            });
+                            says_srv.lock().unwrap().push((body.clone(), hdr));
+                            use std::io::Write;
+                            let err = r#"{"ok":false,"problems":[{"code":"huddle_ended"}]}"#;
+                            let resp = format!(
+                                "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                                err.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                    } else if line.starts_with("POST /api/reads/read_message ") {
+                        write_http_json(
+                            &mut stream,
+                            r#"{"ok":true,"data":{"message":{"id":"h-say","threadId":"t","type":"huddle","payload":{"startedAt":"now","endedAt":null,"people":[{"id":"ada","joinedAt":"now","leftAt":null},{"id":"ben","joinedAt":"now","leftAt":null}]}}}}"#,
+                        );
+                    } else if line.starts_with("POST /api/actions/adjust_thread ") {
+                        write_http_json(&mut stream, r#"{"ok":true,"data":{}}"#);
+                        let _ = left_tx.send(());
+                        break;
+                    }
+                }
+            });
+
+            let session = test_session("studio", "ada", "b1", port);
+            let (sig_tx, sig_rx) = async_queue::channel(16);
+            let (ev_tx, ev_rx) = mpsc::sync_channel(16);
+            let worker = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let res = rt.block_on(run(session, "t".into(), None, sig_rx, None, |e| {
+                    ev_tx.try_send(e).is_ok()
+                }));
+                drop(ev_tx);
+                res
+            });
+
+            assert!(matches!(
+                ev_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Event::Joined(_)
+            ));
+            // Enqueue two utterances plus a WebRTC signal.
+            sig_tx
+                .blocking_send(Outgoing::Say("First fails".into()))
+                .unwrap();
+            sig_tx
+                .blocking_send(Outgoing::Say("Second skipped".into()))
+                .unwrap();
+            sig_tx
+                .blocking_send(Outgoing::Signal(
+                    "ben".into(),
+                    serde_json::json!({"type": "offer"}),
+                ))
+                .unwrap();
+
+            assert!(matches!(
+                ev_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+                Event::SpeechFailed
+            ));
+            // Wait for WebRTC signal to be relayed on WS, proving call is still usable!
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !ws_signals
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains(r#""to":"ben""#))
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "WebRTC signal must still flow after say error"
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            // Only the first utterance should have been posted; the second must be skipped after failure.
+            let posted = says.lock().unwrap().clone();
+            assert_eq!(
+                posted.len(),
+                1,
+                "subsequent queued Say must not post after failure: {posted:?}"
+            );
+            assert_eq!(posted[0].1.as_deref(), Some("h-say"));
+
+            drop(sig_tx);
+            assert!(left_rx.recv_timeout(Duration::from_secs(3)).is_ok());
+            assert!(worker.join().unwrap().is_ok());
+            srv.join().unwrap();
+        }
+
+        // Scenario 2: Queued Outgoing::Say right before Leave (closing signals) must not post before leave.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let posted_say = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let posted_say_srv = posted_say.clone();
+            let (left_tx, left_rx) = mpsc::channel();
+            let srv = std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut stream = stream;
+                    let (line, head, body) = read_http_request(&mut stream);
+                    if line.starts_with("GET /api/health/auth ") {
+                        write_http_json(&mut stream, r#"{"status":"ok","userId":"ada"}"#);
+                    } else if line.starts_with("POST /api/auth/ws-token ") {
+                        write_http_json(&mut stream, r#"{"token":"tok"}"#);
+                    } else if line.starts_with("GET /api/ws?") {
+                        let mut ws = subscribe(stream, &head);
+                        std::thread::spawn(move || {
+                            let _ = ws.read();
+                        });
+                    } else if line.starts_with("POST /api/actions/send_message ") {
+                        if body.contains(r#""huddle""#) {
+                            write_http_json(
+                                &mut stream,
+                                r#"{"ok":true,"data":{"message":{"id":"h-leave"}}}"#,
+                            );
+                        } else {
+                            posted_say_srv.store(true, Ordering::SeqCst);
+                            write_http_json(
+                                &mut stream,
+                                r#"{"ok":true,"data":{"message":{"id":"m"}}}"#,
+                            );
+                        }
+                    } else if line.starts_with("POST /api/reads/read_message ") {
+                        write_http_json(
+                            &mut stream,
+                            r#"{"ok":true,"data":{"message":{"id":"h-leave","threadId":"t","type":"huddle","payload":{"startedAt":"now","endedAt":null,"people":[{"id":"ada","joinedAt":"now","leftAt":null}]}}}}"#,
+                        );
+                    } else if line.starts_with("POST /api/actions/adjust_thread ") {
+                        write_http_json(&mut stream, r#"{"ok":true,"data":{}}"#);
+                        let _ = left_tx.send(());
+                        break;
+                    }
+                }
+            });
+
+            let session = test_session("studio", "ada", "b1", port);
+            let (sig_tx, sig_rx) = async_queue::channel(16);
+            let (ev_tx, ev_rx) = mpsc::sync_channel(16);
+            let (resume, paused) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let res = rt.block_on(run(session, "t".into(), None, sig_rx, None, |e| {
+                    let joined = matches!(e, Event::Joined(_));
+                    ev_tx.try_send(e).is_ok()
+                        && (!joined || paused.recv_timeout(Duration::from_secs(3)).is_ok())
+                }));
+                drop(ev_tx);
+                res
+            });
+
+            assert!(matches!(
+                ev_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Event::Joined(_)
+            ));
+            // Hold the worker at Joined until Leave closes the queue. Otherwise the
+            // worker can legitimately post the utterance before we drop the sender.
+            sig_tx
+                .blocking_send(Outgoing::Say("Should not send after leave".into()))
+                .unwrap();
+            drop(sig_tx);
+            resume.send(()).unwrap();
+            assert!(left_rx.recv_timeout(Duration::from_secs(3)).is_ok());
+            assert!(worker.join().unwrap().is_ok());
+            assert!(
+                !posted_say.load(Ordering::SeqCst),
+                "queued Outgoing::Say must not be posted after signals closed (Leave)"
+            );
+            srv.join().unwrap();
+        }
     }
 }

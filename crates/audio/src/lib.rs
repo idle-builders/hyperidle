@@ -229,7 +229,9 @@ mod mac {
                     && event.is_object()
                 {
                     let mut queue = ivars.queue.borrow_mut();
-                    if queue.len() < MAX_QUEUED_EVENTS {
+                    if queue.len() < MAX_QUEUED_EVENTS
+                        && (event["type"] != "samples" || queue.len() < MAX_QUEUED_EVENTS / 2)
+                    {
                         queue.push(event);
                         drop(queue);
                         if let Some(wake) = ivars.wake.borrow().clone() {
@@ -404,6 +406,10 @@ mod mac {
 
         pub fn remove(&self, id: &str) {
             self.send(json!({"op": "remove", "peer": id}))
+        }
+
+        pub fn transcribe(&self, enabled: bool) {
+            self.send(json!({"op":"speech","enabled":enabled}))
         }
 
         pub fn mute(&self, muted: bool) {

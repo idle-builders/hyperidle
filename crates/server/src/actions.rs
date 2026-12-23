@@ -1080,6 +1080,14 @@ pub(super) async fn send_message(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let mut huddles = headers.get_all("x-hyperidle-huddle").iter();
+    let huddle = huddles.next().map(|first| {
+        first
+            .to_str()
+            .ok()
+            .filter(|id| !id.is_empty() && huddles.next().is_none())
+            .map(str::to_owned)
+    });
     let run = run_header(&headers);
     let input = action_input(headers, body, &actor, |v| {
         crate::send_input::parse(v).map_err(validation)
@@ -1096,6 +1104,23 @@ pub(super) async fn send_message(
             });
         }
     };
+    // A final utterance may arrive after Leave, or during a different call.
+    if let Some(expected) = huddle {
+        let allowed = match expected.as_deref() {
+            Some(id) if saved.data["message"]["payload"]["huddle"] == id => {
+                crate::live::speaking(&tx, id, &actor)
+                    .await
+                    .map_err(|_| unavailable())?
+            }
+            _ => false,
+        };
+        if !allowed {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Err(refused(vec![
+                json!({"code":"huddle_ended","message":"You are no longer in this huddle."}),
+            ]));
+        }
+    }
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.changes {

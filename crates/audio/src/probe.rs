@@ -590,6 +590,7 @@ pub fn verify() {
     let app = objc2_app_kit::NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
     app.finishLaunching();
 
+    verify_speech_samples();
     verify_constraints();
     verify_untrusted_isolation();
     verify_early_commands_and_two_way_audio();
@@ -666,4 +667,210 @@ fn verify_workspace(port: u16) {
         a.leave().await.unwrap();
         println!("Real workspace exchanged both synthetic tones and received leave requests");
     });
+}
+
+fn decode_base64(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => panic!("invalid base64 byte {b}"),
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    out
+}
+
+fn tone_energy(pcm_b64: &str, hz: f64) -> f64 {
+    let bytes = decode_base64(pcm_b64);
+    assert_eq!(bytes.len(), 6400);
+    let (mut re, mut im) = (0.0f64, 0.0f64);
+    let step = 2.0 * std::f64::consts::PI * hz / 16000.0;
+    for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        let s = f32::from_le_bytes(chunk.try_into().unwrap()) as f64;
+        let angle = step * i as f64;
+        re += s * angle.cos();
+        im += s * angle.sin();
+    }
+    (re * re + im * im).sqrt() / 1600.0
+}
+
+fn verify_speech_samples() {
+    // 1. Two-way call: A (440 Hz) and B (880 Hz). A's speech samples must contain local 440 Hz
+    //    and NOT remote 880 Hz; muting A stops samples while A still hears B; unmute resumes;
+    //    transcribe(false) stops samples while two-way audio continues.
+    let a = Call::synthetic(440).unwrap();
+    let b = Call::synthetic(880).unwrap();
+    assert_non_persistent_and_no_real_capture(&a);
+    assert_non_persistent_and_no_real_capture(&b);
+    a.offer("ben");
+    let mut heard = [false; 2];
+    let start = Instant::now();
+    while heard != [true, true] {
+        pump(0.02);
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "speech two-way setup timeout {heard:?}"
+        );
+        for (i, call) in [&a, &b].into_iter().enumerate() {
+            let (other, from) = if i == 0 { (&b, "ada") } else { (&a, "ben") };
+            for ev in call.drain() {
+                match ev["type"].as_str().unwrap() {
+                    "signal" => other.receive(from, &ev["data"]),
+                    "tone" => {
+                        let hz = ev["hz"].as_f64().unwrap();
+                        let target = if i == 0 { 880. } else { 440. };
+                        if (hz - target).abs() < 18. {
+                            heard[i] = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    a.transcribe(true);
+    let mut got_local_only = false;
+    let until = Instant::now() + Duration::from_secs(6);
+    while !got_local_only {
+        pump(0.2);
+        assert!(
+            Instant::now() < until,
+            "did not receive 440Hz-only 16kHz local speech samples"
+        );
+        for e in a.drain() {
+            assert_ne!(e["type"], "speech_failed");
+            if e["type"] == "samples" {
+                let pcm = e["pcm"].as_str().unwrap();
+                assert_eq!(pcm.len(), 8536);
+                let e440 = tone_energy(pcm, 440.0);
+                let e880 = tone_energy(pcm, 880.0);
+                if e440 > 0.1 && e880 < e440 * 0.1 {
+                    got_local_only = true;
+                }
+            }
+        }
+    }
+
+    let drain_samples = |call: &Call| {
+        pump(0.45);
+        call.drain()
+            .into_iter()
+            .filter(|e| {
+                assert_ne!(e["type"], "speech_failed");
+                if e["type"] != "samples" {
+                    return false;
+                }
+                assert_eq!(e["pcm"].as_str().unwrap().len(), 8536);
+                true
+            })
+            .count()
+    };
+    let wait_tone = |call: &Call, target: f64, expect_no_samples: bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            pump(0.05);
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for tone {target}Hz"
+            );
+            for e in call.drain() {
+                assert_ne!(e["type"], "speech_failed");
+                if expect_no_samples {
+                    assert_ne!(
+                        e["type"], "samples",
+                        "unexpected samples while speech off/muted"
+                    );
+                }
+                if e["type"] == "tone" && (e["hz"].as_f64().unwrap() - target).abs() < 18. {
+                    return;
+                }
+            }
+        }
+    };
+
+    a.mute(true);
+    let _ = drain_samples(&a);
+    assert_eq!(
+        drain_samples(&a),
+        0,
+        "muted call must stop emitting speech samples"
+    );
+    wait_tone(&a, 880., true);
+
+    a.mute(false);
+    assert!(drain_samples(&a) > 0, "unmuting must resume speech samples");
+
+    a.transcribe(false);
+    let _ = drain_samples(&a);
+    assert_eq!(
+        drain_samples(&a),
+        0,
+        "transcribe(false) must stop speech samples"
+    );
+    wait_tone(&a, 880., true);
+    wait_tone(&b, 440., true);
+    a.end();
+    b.end();
+
+    // 2. Speech worklet error must emit speech_failed and leave two-way call audio usable.
+    let broken_page = include_str!("call.html").replace(
+        "/*TEST*/",
+        &format!(
+            "{}\nconst origAdd=AudioWorklet.prototype.addModule;AudioWorklet.prototype.addModule=()=>Promise.reject(new Error('boom'));",
+            include_str!("tone.inc").replace("FREQ", "440")
+        ),
+    );
+    let a = Call::create(&broken_page).unwrap();
+    let b = Call::synthetic(880).unwrap();
+    a.transcribe(true);
+    a.offer("ben");
+    let mut speech_failed = false;
+    let mut heard = [false; 2];
+    let start = Instant::now();
+    while !(speech_failed && heard == [true, true]) {
+        pump(0.02);
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "speech failure usability timeout speech_failed={speech_failed} heard={heard:?}"
+        );
+        for (i, call) in [&a, &b].into_iter().enumerate() {
+            let (other, from) = if i == 0 { (&b, "ada") } else { (&a, "ben") };
+            for ev in call.drain() {
+                match ev["type"].as_str().unwrap() {
+                    "speech_failed" if i == 0 => speech_failed = true,
+                    "ended" | "microphone_failed" => {
+                        panic!("speech failure must not end the call: {ev}")
+                    }
+                    "signal" => other.receive(from, &ev["data"]),
+                    "tone" => {
+                        let hz = ev["hz"].as_f64().unwrap();
+                        let target = if i == 0 { 880. } else { 440. };
+                        if (hz - target).abs() < 18. {
+                            heard[i] = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    a.end();
+    b.end();
+    println!(
+        "16 kHz local-only speech capture, mute, resume, stop, and failure isolation verified"
+    );
 }

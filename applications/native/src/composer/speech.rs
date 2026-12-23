@@ -152,7 +152,7 @@ mod imp {
         .find(|p| is_executable_file(p))
     }
 
-    fn path() -> Option<&'static PathBuf> {
+    pub(crate) fn path() -> Option<&'static PathBuf> {
         static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
         PATH.get_or_init(|| {
             let exe = std::env::current_exe().ok()?;
@@ -1031,4 +1031,6 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use imp::path as speech_path;
 pub(super) use imp::{Capture, controls};

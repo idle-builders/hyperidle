@@ -189,9 +189,13 @@ impl Channel {
         &self.members
     }
     async fn post(&self, path: &str, input: Value) -> Result<Value, Error> {
-        let res = self
-            .http
-            .post(format!("{}/api/{path}", self.base))
+        let request = self.http.post(format!("{}/api/{path}", self.base));
+        let request = if path == "actions/send_message" && input["text"].is_string() {
+            request.header("X-HyperIdle-Huddle", &self.id)
+        } else {
+            request
+        };
+        let res = request
             .header("X-API-Key", &self.key)
             .json(&input)
             .send()
@@ -274,6 +278,17 @@ impl Channel {
             self.members.clear();
         }
         Ok(active)
+    }
+    pub async fn say(&self, text: &str) -> Result<(), Error> {
+        if !self.active || text.trim().is_empty() {
+            return Err(Error::Denied);
+        }
+        self.post(
+            "actions/send_message",
+            json!({"threadId":self.thread,"text":text}),
+        )
+        .await
+        .map(|_| ())
     }
     pub async fn signal(&mut self, to: &str, data: &Value) -> Result<(), Error> {
         if to == self.user || !self.members.iter().any(|m| m == to) {

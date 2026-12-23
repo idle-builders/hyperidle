@@ -23,6 +23,22 @@ fn joined(h: &Value, id: &str) -> bool {
             .any(|p| p["id"] == id && p["leftAt"].is_null())
     })
 }
+pub(crate) async fn speaking(
+    tx: &tokio_postgres::Transaction<'_>,
+    id: &str,
+    actor: &str,
+) -> Result<bool, Error> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT payload FROM messages WHERE id=$1 AND type='huddle' AND deleted_at IS NULL AND redacted_at IS NULL FOR SHARE",
+            &[&id],
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    Ok(live(row.try_get(0)?).is_some_and(|h| joined(&h, actor)))
+}
 pub(super) async fn allowed(db: &Client, id: &str, from: &str, to: &str) -> Result<bool, Error> {
     let Some(row)=db.query_opt("SELECT thread_id,payload FROM messages WHERE id=$1 AND type='huddle' AND deleted_at IS NULL AND redacted_at IS NULL",&[&id]).await? else{return Ok(false)};
     let Some(h) = live(row.try_get(1)?) else {

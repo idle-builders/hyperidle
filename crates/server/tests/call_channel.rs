@@ -453,7 +453,91 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
     assert_eq!(a.members(), ["ada", "ben"]);
+    b.say("Hello from Ben.").await.unwrap();
+    let row=db.read().await.query_one("SELECT sender_id,payload::jsonb->>'huddle' FROM messages WHERE thread_id='t' AND payload::jsonb->>'text'='Hello from Ben.'",&[]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), "ben");
+    assert_eq!(row.get::<_, String>(1), id);
+
+    // Blank utterances are rejected client-side without persisting anything.
+    assert_eq!(b.say("  \t\n").await, Err(Error::Denied));
+    assert!(
+        db.read()
+            .await
+            .query_opt(
+                "SELECT FROM messages WHERE thread_id='t' AND payload::jsonb->>'text'='  \t\n'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Duplicate X-HyperIdle-Huddle headers must be rejected even if the first matches.
+    let dup = reqwest::Client::new()
+        .post(format!("{addr}/api/actions/send_message"))
+        .header("X-API-Key", "ben")
+        .header("X-HyperIdle-Huddle", &id)
+        .header("X-HyperIdle-Huddle", "other-huddle")
+        .json(&json!({"threadId":"t","text":"Duplicate header"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup.status().as_u16(), 422);
+    assert!(
+        db.read()
+            .await
+            .query_opt(
+                "SELECT FROM messages WHERE payload::jsonb->>'text'='Duplicate header'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Huddle header from thread t must be rejected when posting into another thread t3.
+    let wrong_thread = reqwest::Client::new()
+        .post(format!("{addr}/api/actions/send_message"))
+        .header("X-API-Key", "ben")
+        .header("X-HyperIdle-Huddle", &id)
+        .json(&json!({"threadId":"t3","text":"Wrong thread speech"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_thread.status().as_u16(), 422);
+    assert!(
+        db.read()
+            .await
+            .query_opt(
+                "SELECT FROM messages WHERE payload::jsonb->>'text'='Wrong thread speech'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     b.leave().await.unwrap();
+    let late = reqwest::Client::new()
+        .post(format!("{addr}/api/actions/send_message"))
+        .header("X-API-Key", "ben")
+        .header("X-HyperIdle-Huddle", &id)
+        .json(&json!({"threadId":"t","text":"Late speech"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status().as_u16(), 422);
+    assert!(
+        db.read()
+            .await
+            .query_opt(
+                "SELECT FROM messages WHERE payload::jsonb->>'text'='Late speech'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     tokio::time::timeout(Duration::from_secs(3), async {
         while a.members().len() != 1 {
             assert!(a.next().await.unwrap().is_some())
@@ -492,6 +576,34 @@ async fn exercise(url: &str, schema: &str) {
             .err(),
         Some(Error::Denied)
     );
+
+    // Late utterance carrying old huddle id must be rejected even when speaker joins a NEW huddle in the same thread.
+    let a_new = Channel::open(&addr, "ada", "ada", "t", None).await.unwrap();
+    let b_new = Channel::open(&addr, "ben", "ben", "t", Some(a_new.id()))
+        .await
+        .unwrap();
+    let wrong_huddle = reqwest::Client::new()
+        .post(format!("{addr}/api/actions/send_message"))
+        .header("X-API-Key", "ben")
+        .header("X-HyperIdle-Huddle", &id)
+        .json(&json!({"threadId":"t","text":"Wrong huddle speech"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_huddle.status().as_u16(), 422);
+    assert!(
+        db.read()
+            .await
+            .query_opt(
+                "SELECT FROM messages WHERE payload::jsonb->>'text'='Wrong huddle speech'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    b_new.leave().await.unwrap();
+    a_new.leave().await.unwrap();
 
     // Simultaneous create on t3: exactly one wins, the other gets Denied (huddle_already_live).
     let (r_ada, r_ben) = tokio::join!(
@@ -640,6 +752,7 @@ async fn exercise(url: &str, schema: &str) {
     .unwrap();
     assert!(host.members().is_empty());
     assert_eq!(host.signal("dan", &packet).await, Err(Error::Denied));
+    assert_eq!(host.say("After remote leave").await, Err(Error::Denied));
     dan.leave().await.unwrap();
 
     // Key revocation while connected must not leak subsequent peer signals.
