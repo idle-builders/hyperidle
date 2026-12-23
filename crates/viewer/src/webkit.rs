@@ -213,6 +213,112 @@ pub(super) fn verify() {
         "WKWebView must detach immediately on window close"
     );
     drop(view);
+    let html = r#"<style>button{outline:none!important}</style><main id="items"><button>A</button><button>B</button></main>
+    <script>const b=document.querySelectorAll("button")[1];
+    addEventListener("load",()=>b.click());
+    new ResizeObserver(()=>{
+      const cs=getComputedStyle(b);
+      const r=b.getBoundingClientRect();
+      if(b.style.outline && cs.outlineStyle!=="none" && r.width>0 && r.height>0 && getComputedStyle(document.body).cursor!=="crosshair" && innerWidth!==880)
+        top.postMessage({width:innerWidth},"*");
+    }).observe(document.body)</script>"#;
+    let pick = super::Window::pick(html).unwrap();
+    let start = std::time::Instant::now();
+    let point = loop {
+        if let Some(point) = pick.point() {
+            break point;
+        }
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "missing point {:?}",
+            unsafe { pick.web.title() }
+        );
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
+    };
+    assert_eq!(point.selector, "#items > button:nth-of-type(2)");
+    assert_eq!(point.label, "B");
+    pick.window.close();
+    assert_eq!(pick.point().unwrap().selector, point.selector);
+    drop(pick);
+
+    // Untrusted JS in preview HTML must NOT be able to forge a point via direct postMessage.
+    let spoof_html = r##"<button id="real">Real</button>
+    <script>addEventListener("load",()=>top.postMessage({type:"point",selector:"#real",label:"Spoofed"},"*"));</script>"##;
+    let spoof = super::Window::pick(spoof_html).unwrap();
+    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.4));
+    assert!(
+        spoof.point().is_none(),
+        "untrusted postMessage forged a point!"
+    );
+    drop(spoof);
+
+    // Direct body child after nested same-tag element must build an anchored body > selector.
+    let direct_child_html = r#"<div><button>Nested</button></div><button>Direct</button>
+    <script>addEventListener("load",()=>document.querySelectorAll("button")[1].click());</script>"#;
+    let direct = super::Window::pick(direct_child_html).unwrap();
+    let start = std::time::Instant::now();
+    let direct_point = loop {
+        if let Some(p) = direct.point() {
+            break p;
+        }
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "direct body child failed to produce valid selector"
+        );
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
+    };
+    assert_eq!(direct_point.selector, "body > button");
+    assert_eq!(direct_point.label, "Direct");
+    drop(direct);
+
+    // Clicking a link in pick mode must select it without leaking any network request.
+    let (a_pick_link, h_pick_link) = make_trap("pick_link");
+    let link_html = format!(
+        r#"<nav id="nav"><a href="http://{a_pick_link}/pricing"><span>Pricing</span></a></nav>
+        <script>addEventListener("load",()=>document.querySelector("span").click());</script>"#
+    );
+    let link_pick = super::Window::pick(&link_html).unwrap();
+    let start = std::time::Instant::now();
+    let link_point = loop {
+        if let Some(p) = link_pick.point() {
+            break p;
+        }
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "clicking link child in pick mode was swallowed"
+        );
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
+    };
+    assert_eq!(link_point.selector, "#nav > a > span");
+    assert_eq!(link_point.label, "Pricing");
+    drop(link_pick);
+    assert!(
+        h_pick_link.lock().unwrap().is_empty(),
+        "pick click on link leaked network request"
+    );
+
+    let follow = super::Window::follow(html, &point.selector).unwrap();
+    for width in [760., 420.] {
+        follow
+            .window
+            .setContentSize(objc2_foundation::NSSize::new(width, 320.));
+        let start = std::time::Instant::now();
+        while unsafe { follow.web.title() }.and_then(|v| v.to_string().parse::<usize>().ok())
+            != Some(width as usize)
+        {
+            assert!(
+                start.elapsed().as_secs() < 5,
+                "missing highlight at {width}"
+            );
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
+        }
+        println!("Followed selected button at {width}px");
+    }
+    assert!(follow.point().is_none());
+    assert!(super::Window::follow(html, &"a".repeat(513)).is_none());
+    assert!(super::Window::follow(html, "   ").is_none());
+    assert!(super::Window::follow(html, "#ok\n").is_none());
+    drop(follow);
 
     let _ = std::fs::remove_dir_all(super::mac::test_rule_store_dir());
 

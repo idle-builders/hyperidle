@@ -46,6 +46,23 @@ fn display(row: &Row, actor: &str, preview: bool) -> Result<Value, Error> {
             .unwrap_or(raw.len());
         msg["payload"] = json!({"text":&raw[..end]});
         msg["truncated"] = json!(end < raw.len());
+        fn valid_anchor_field(s: Option<&str>, max: usize) -> Option<&str> {
+            s.filter(|s| {
+                !s.trim().is_empty()
+                    && !s.chars().any(char::is_control)
+                    && s.encode_utf16().count() <= max
+            })
+        }
+        if let Some(raw) = row.try_get::<_, Option<&str>>("element_anchor")?
+            && let Ok(anchor) = serde_json::from_str::<Value>(raw)
+            && let Some(id) = valid_anchor_field(anchor["id"].as_str(), 64)
+            && let Some(part) = valid_anchor_field(anchor["part"].as_str(), 64)
+            && let Some(review) = valid_anchor_field(anchor["review"].as_str(), 512)
+            && let Some(label) = valid_anchor_field(anchor["label"].as_str(), 128)
+            && let Some(selector) = valid_anchor_field(anchor["spot"]["selector"].as_str(), 512)
+        {
+            msg["payload"]["anchor"] = json!({"id":id,"part":part,"review":review,"label":label,"spot":{"kind":"element","selector":selector}});
+        }
         for (key, column) in [
             ("huddle", "huddle"),
             ("startedAt", "started_at"),

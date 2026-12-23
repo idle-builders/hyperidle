@@ -127,6 +127,18 @@ pub const COLUMNS: &str = concat!(
             and jsonb_typeof(p->'endedAt') = 'null', false)"
         ),
         "ended_at_null"
+    ),
+    ", ",
+    project!(
+        concat!(
+            "case when ",
+            visible!(),
+            " and m.type='plain'
+            and coalesce(p->>'format', 'markdown') = 'markdown'
+            and p#>>'{anchor,spot,kind}'='element'
+            and octet_length((p->'anchor')::text)<=8192 then (p->'anchor')::text end"
+        ),
+        "element_anchor"
     )
 );
 

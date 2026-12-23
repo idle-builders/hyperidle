@@ -97,15 +97,24 @@ fn frame(page: &str) -> String {
         r#"<iframe sandbox="allow-scripts" allow="microphone 'none'; camera 'none'; geolocation 'none'" srcdoc="{safe}" style="display:block;width:100%;height:100%;border:none"></iframe>"#
     )
 }
-fn page(html: &str) -> String {
+fn page(html: &str, target: Option<&str>, token: Option<&str>) -> String {
     let shell =
         format!("{HEAD}<style>html,body{{margin:0;height:100%;overflow:hidden}}</style><body>");
-    let inner = frame(&format!("{HEAD}{GUARD}{html}"));
+    let style = if target == Some("") {
+        crate::pointer::PICK_STYLE
+    } else {
+        ""
+    };
+    let inner = frame(&format!("{HEAD}{GUARD}{style}{html}"));
     let outer = frame(&format!("{shell}{inner}"));
-    let page = format!("{shell}{outer}");
+    let receiver = match (target, token) {
+        (Some(""), Some(token)) => crate::pointer::receive(token),
+        _ => String::new(),
+    };
+    let page = format!("{shell}{outer}{receiver}");
     #[cfg(test)]
     let page = format!(
-        r#"{page}<script>addEventListener("message",e=>{{if(e.origin==="null" && e.source===frames[0].frames[0])document.title=String(e.data.width)}})</script>"#
+        r#"{page}<script>addEventListener("message",e=>{{if(e.data?.width!==undefined && e.origin==="null" && e.source===frames[0].frames[0])document.title=String(e.data.width)}})</script>"#
     );
     page
 }
@@ -296,6 +305,7 @@ fn teardown_web(web: &WKWebView) {
 
 struct DelegateIvars {
     closed: Cell<bool>,
+    report: RefCell<Option<String>>,
     main_loads: Cell<u8>,
     srcdoc_loads: Cell<u8>,
 }
@@ -319,6 +329,8 @@ define_class!(
                 if let Some(view) = window.contentView()
                     && let Ok(web) = view.downcast::<WKWebView>()
                 {
+                    // SAFETY: windowWillClose runs on the main thread before WebKit teardown.
+                    self.ivars().report.replace(unsafe{web.title()}.map(|s|s.to_string()));
                     teardown_web(&web);
                 }
                 window.setContentView(None);
@@ -380,6 +392,7 @@ impl Delegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(DelegateIvars {
             closed: Cell::new(false),
+            report: RefCell::default(),
             main_loads: Cell::new(0),
             srcdoc_loads: Cell::new(0),
         });
@@ -392,9 +405,32 @@ pub struct Window {
     pub(super) window: Retained<NSWindow>,
     pub(super) web: Retained<WKWebView>,
     delegate: Retained<Delegate>,
+    picking: bool,
 }
 impl Window {
     pub fn open(html: &str) -> Option<Self> {
+        Self::show(html, None)
+    }
+    pub fn pick(html: &str) -> Option<Self> {
+        Self::show(html, Some(""))
+    }
+    pub fn follow(html: &str, selector: &str) -> Option<Self> {
+        if !crate::pointer::valid(selector, 512) {
+            return None;
+        }
+        Self::show(html, Some(selector))
+    }
+    pub fn point(&self) -> Option<crate::Point> {
+        if !self.picking {
+            return None;
+        }
+        if self.closed() {
+            return crate::pointer::parse(self.delegate.ivars().report.borrow().as_ref()?);
+        }
+        // SAFETY: the retained view is only accessed on the main thread.
+        crate::pointer::parse(&unsafe { self.web.title() }?.to_string())
+    }
+    fn show(html: &str, target: Option<&str>) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(880., 620.));
         // SAFETY: main-thread AppKit/WebKit objects with retained ownership throughout.
@@ -409,13 +445,27 @@ impl Window {
             let prefs = config.preferences();
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
             prefs.setFraudulentWebsiteWarningEnabled(false);
+            let token = if target == Some("") {
+                Some(crate::pointer::nonce()?)
+            } else {
+                None
+            };
+            let ucc = config.userContentController();
+            if let Some(target) = target {
+                let pointer_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(&crate::pointer::script(target, token.as_deref())),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    false,
+                );
+                ucc.addUserScript(&pointer_script);
+            }
             let guard_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm),
                 &NSString::from_str(GUARD_JS),
                 WKUserScriptInjectionTime::AtDocumentStart,
                 false,
             );
-            let ucc = config.userContentController();
             ucc.addUserScript(&guard_script);
             let rules = block_all_rule_list(mtm)?;
             ucc.addContentRuleList(&rules);
@@ -438,11 +488,18 @@ impl Window {
             );
             window.setReleasedWhenClosed(false);
             window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            window.setTitle(&NSString::from_str("HyperIdle · App preview"));
+            window.setTitle(&NSString::from_str(if target == Some("") {
+                "Click an element, then close to comment"
+            } else {
+                "HyperIdle · App preview"
+            }));
             window.setContentView(Some(&web));
             window.center();
             if web
-                .loadHTMLString_baseURL(&NSString::from_str(&page(html)), None)
+                .loadHTMLString_baseURL(
+                    &NSString::from_str(&page(html, target, token.as_deref())),
+                    None,
+                )
                 .is_none()
             {
                 window.setDelegate(None);
@@ -455,6 +512,7 @@ impl Window {
                 window,
                 web,
                 delegate,
+                picking: target == Some(""),
             })
         }
     }

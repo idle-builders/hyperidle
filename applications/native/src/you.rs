@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod pins;
 use crate::{
     State,
     app::{Command, Session, Status},
@@ -50,6 +52,8 @@ pub enum Action {
     Open,
     Refresh,
     Save(Decision),
+    #[cfg(target_os = "macos")]
+    Comment(Arc<Detail>, crate::send::Pin, bool, bool),
     Send(Arc<Detail>, Decision, bool),
     Retry(Arc<Detail>, bool),
     Discard,
@@ -67,6 +71,12 @@ pub enum Output {
         record: Option<Record>,
         resolution: Option<Resolution>,
         outcome: Option<Outcome>,
+    },
+    #[cfg(target_os = "macos")]
+    Comment {
+        receipt: Option<crate::send::Receipt>,
+        card: Option<Detail>,
+        resolution: Option<Resolution>,
     },
     Saved,
     Denied(Address),
@@ -239,6 +249,41 @@ impl Request {
             return Ok(Output::Authentication);
         }
         let outcome = match action {
+            #[cfg(target_os = "macos")]
+            Action::Comment(shown, pin, retry, historical) => {
+                let current = card.as_ref().unwrap();
+                if historical
+                    || current != shown.as_ref()
+                    || pin.review != *message
+                    || !pins::allowed(current, &pin.part)
+                    || !valid_text(&pin.text)
+                {
+                    let resolution = current.resolution.clone();
+                    if retry && pin.review == *message {
+                        let checked = pin.lookup(client, session, thread);
+                        if matches!(
+                            checked,
+                            crate::send::Receipt::Sent | crate::send::Receipt::Denied
+                        ) {
+                            return Ok(Output::Comment {
+                                receipt: Some(checked),
+                                card,
+                                resolution,
+                            });
+                        }
+                    }
+                    return Ok(Output::Comment {
+                        receipt: None,
+                        card,
+                        resolution,
+                    });
+                }
+                return Ok(Output::Comment {
+                    receipt: Some(pin.post(client, session, thread)),
+                    card: None,
+                    resolution: None,
+                });
+            }
             Action::Refresh => None,
             Action::Open => {
                 if target.load()?.is_some_and(|record| record.key.is_some()) {
@@ -371,6 +416,10 @@ pub struct Panel {
     card_owner: Option<(String, String)>,
     #[cfg(target_os = "macos")]
     preview: Option<hyperidle_viewer::Window>,
+    #[cfg(target_os = "macos")]
+    annotations: pins::Annotations,
+    #[cfg(target_os = "macos")]
+    follow_element: Option<pins::FollowTarget>,
     resolution: Option<Resolution>,
     edit: TextEdit,
     pending: Option<Pending>,
@@ -390,6 +439,7 @@ impl Panel {
             #[cfg(target_os = "macos")]
             {
                 self.preview = None;
+                self.annotations = Default::default();
             }
             self.card = card.map(Arc::new);
             self.card_owner = self.card.as_ref().and(owner);
@@ -508,7 +558,16 @@ impl State {
         self.you.sending = matches!(
             request,
             Request::Card(_, Action::Send(_, _, _) | Action::Retry(_, _))
-        );
+        ) || {
+            #[cfg(target_os = "macos")]
+            {
+                matches!(request, Request::Card(_, Action::Comment(..)))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                false
+            }
+        };
         self.you.reply = self.dispatch_you(request);
         if self.you.reply.is_none() {
             self.you.sending = false;
@@ -643,6 +702,10 @@ impl State {
                 })
                 .unwrap_or_default();
         }
+        #[cfg(target_os = "macos")]
+        {
+            self.you.follow_element = None;
+        }
         self.you.address = Some(address.clone());
         self.set_you_card(None);
         self.you.resolution = None;
@@ -733,9 +796,10 @@ impl State {
     }
 
     pub fn poll_you(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
         #[cfg(target_os = "macos")]
-        if self.you.preview.as_ref().is_some_and(|preview| {
-            !self.you.open
+        if self.you.preview.is_some() {
+            if !self.you.open
                 || !self.navigation.is_home()
                 || self.you.card.is_none()
                 || !self.status.as_ref().is_ok_and(|s| !s.user.is_empty())
@@ -744,14 +808,17 @@ impl State {
                     .card_owner
                     .as_ref()
                     .is_some_and(|(ws, user)| !same_identity(&self.status, ws, user))
-                || preview.closed()
-        }) {
-            self.you.preview = None;
+            {
+                self.you.preview = None;
+                self.you.annotations = Default::default();
+                changed = true;
+            } else {
+                changed |= self.collect_point();
+            }
         }
         if !self.you.open {
-            return false;
+            return changed;
         }
-        let mut changed = false;
         if let Some((generation, result)) = received(&mut self.you.save) {
             changed = true;
             if matches!(result, Ok(Output::Authentication)) {
@@ -875,6 +942,7 @@ impl State {
         else {
             return;
         };
+        self.you.annotations.picking = None;
         self.you.preview = None;
         self.you.preview = hyperidle_viewer::Window::open(&html);
         if self.you.preview.is_some() {
@@ -939,6 +1007,12 @@ impl State {
 
     fn accept_you(&mut self, result: Result<Output>, background: bool, tx: &mut Tx) {
         match result {
+            #[cfg(target_os = "macos")]
+            Ok(Output::Comment {
+                receipt,
+                card,
+                resolution,
+            }) => self.received_pin(receipt, card, resolution, tx),
             Ok(Output::List(page, recovery)) => {
                 self.restore_list_focus(&page, tx);
                 self.you.page = Some(page);
@@ -1004,7 +1078,25 @@ impl State {
                 ) {
                     self.you.newer_rounds.clear();
                 }
+                #[cfg(target_os = "macos")]
+                let had_pending_pin = self.you.annotations.has_pending();
                 self.set_you_card(card);
+                #[cfg(target_os = "macos")]
+                {
+                    if had_pending_pin && outcome.is_none() {
+                        if self.you.annotations.has_pending() {
+                            if self.you.notice.is_none() {
+                                self.you.notice = Some(pins::UNCERTAIN_NOTICE.into());
+                            }
+                        } else {
+                            self.you.notice = Some(
+                                "This request changed. Your earlier comment may already have arrived."
+                                    .into(),
+                            );
+                        }
+                    }
+                    self.reveal_element();
+                }
                 if !background {
                     self.you.blocked = false;
                 } else if self.you.card.is_some() && self.you.notice.is_none() {
@@ -1049,6 +1141,10 @@ impl State {
                 tx.clear_text_selection();
             }
             Err(problem) => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.you.follow_element = None;
+                }
                 self.you.blocked = true;
                 self.you.notice = Some(
                     match problem {
@@ -1313,6 +1409,10 @@ pub fn view(state: &State, mut base: El) -> El {
                                     },
                                 ),
                             );
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            content = pins::view(panel, session, card, part, content);
                         }
                         if part.body.is_empty() {
                             continue;

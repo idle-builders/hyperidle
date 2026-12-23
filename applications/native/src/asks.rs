@@ -98,6 +98,7 @@ pub enum ReviewMaterial {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TextPart {
+    pub interactive: bool,
     pub page: Option<String>,
     pub id: String,
     pub label: String,
@@ -304,6 +305,7 @@ fn review_material(payload: &Value) -> Option<ReviewMaterial> {
             let title = non_empty(part, "title")?;
             let body = non_empty(part, "body")?;
             Some(TextPart {
+                interactive: false,
                 page: None,
                 id,
                 label,
@@ -535,6 +537,7 @@ fn display_part(part: &Value) -> Option<TextPart> {
         (None, None)
     };
     Some(TextPart {
+        interactive: kind == "preview",
         page,
         id,
         label,

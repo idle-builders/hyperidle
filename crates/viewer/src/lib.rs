@@ -8,5 +8,12 @@ pub use mac::Window;
 mod webkit;
 #[cfg(test)]
 fn main() {
-    webkit::verify()
+    #[cfg(target_os = "macos")]
+    pointer::verify();
+    webkit::verify();
 }
+
+#[cfg(target_os = "macos")]
+mod pointer;
+#[cfg(target_os = "macos")]
+pub use pointer::Point;

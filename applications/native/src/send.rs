@@ -11,6 +11,68 @@ pub enum Receipt {
     Unknown,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub key: String,
+    pub review: String,
+    pub part: String,
+    pub label: String,
+    pub selector: String,
+    pub text: String,
+}
+impl Pin {
+    fn anchor(&self) -> Value {
+        Value::Object(vec![
+            ("id".into(), self.key.as_str().into()),
+            ("review".into(), self.review.as_str().into()),
+            ("part".into(), self.part.as_str().into()),
+            ("label".into(), self.label.as_str().into()),
+            (
+                "spot".into(),
+                Value::Object(vec![
+                    ("kind".into(), "element".into()),
+                    ("selector".into(), self.selector.as_str().into()),
+                ]),
+            ),
+        ])
+    }
+    fn matches(&self, v: &Value) -> bool {
+        v.as_object().is_some_and(|o| o.len() == 5)
+            && string(v, "id") == Some(&self.key)
+            && string(v, "review") == Some(&self.review)
+            && string(v, "part") == Some(&self.part)
+            && string(v, "label") == Some(&self.label)
+            && v.get("spot").is_some_and(|s| {
+                s.as_object().is_some_and(|o| o.len() == 2)
+                    && string(s, "kind") == Some("element")
+                    && string(s, "selector") == Some(&self.selector)
+            })
+    }
+    pub fn post(&self, client: &Client, session: &crate::app::Session, thread: &str) -> Receipt {
+        exchange_message(
+            client,
+            &session.link,
+            &session.user,
+            thread,
+            &self.key,
+            &self.text,
+            false,
+            Some(self),
+        )
+    }
+    pub fn lookup(&self, client: &Client, session: &crate::app::Session, thread: &str) -> Receipt {
+        exchange_message(
+            client,
+            &session.link,
+            &session.user,
+            thread,
+            &self.key,
+            &self.text,
+            true,
+            Some(self),
+        )
+    }
+}
 pub fn deliver(
     client: &Client,
     link: &Connection,
@@ -20,6 +82,18 @@ pub fn deliver(
     text: &str,
     lookup: bool,
 ) -> Receipt {
+    exchange_message(client, link, user, thread, key, text, lookup, None)
+}
+fn exchange_message(
+    client: &Client,
+    link: &Connection,
+    user: &str,
+    thread: &str,
+    key: &str,
+    text: &str,
+    lookup: bool,
+    pin: Option<&Pin>,
+) -> Receipt {
     let mut fields = vec![
         ("threadId".into(), thread.into()),
         ("clientKey".into(), key.into()),
@@ -28,6 +102,9 @@ pub fn deliver(
         "reads/read_message"
     } else {
         fields.push(("text".into(), text.into()));
+        if let Some(pin) = pin {
+            fields.push(("anchor".into(), pin.anchor()));
+        }
         "actions/send_message"
     };
     let request = Request::post(format!("{}/api/{path}", link.endpoint))
@@ -51,7 +128,7 @@ pub fn deliver(
     };
     match (status, root.get("ok").and_then(Value::as_bool)) {
         (200, Some(true)) => {
-            acknowledgement(&root, user, thread, key, text, lookup).unwrap_or(Receipt::Unknown)
+            acknowledgement(&root, user, thread, key, text, lookup, pin).unwrap_or(Receipt::Unknown)
         }
         (422, Some(false)) => refusal(&root, lookup).unwrap_or(Receipt::Unknown),
         (400, None) if !lookup && string(&root, "code") == Some("VALIDATION_ERROR") => {
@@ -85,6 +162,7 @@ fn acknowledgement(
     key: &str,
     text: &str,
     lookup: bool,
+    pin: Option<&Pin>,
 ) -> Option<Receipt> {
     let data = root.get("data")?;
     let message = data.get("message")?;
@@ -128,8 +206,14 @@ fn acknowledgement(
         || (lookup && message.get("truncated").and_then(Value::as_bool) != Some(false))
         || string(message, "type")? != "plain"
         || string(payload, "text")? != text
+        || !match (pin, payload.get("anchor")) {
+            (Some(pin), Some(v)) => pin.matches(v),
+            (None, None) => true,
+            _ => false,
+        }
         || !payload.as_object()?.iter().all(|(field, value)| {
             field == "text"
+                || field == "anchor"
                 || (field == "format" && value.as_str() == Some("markdown"))
                 || (field == "huddle" && value.as_str().is_some_and(|s| !s.is_empty()))
                 || (field == "refs" && valid_mention_refs(value))
@@ -265,6 +349,42 @@ mod tests {
             );
             receipt
         })
+    }
+
+    #[test]
+    fn pinned_receipt_requires_the_same_review_part_and_selector() {
+        let pin = Pin {
+            key: "rune:123".into(),
+            review: "r".into(),
+            part: "p".into(),
+            label: "Save".into(),
+            selector: "#save".into(),
+            text: "hello\nworld".into(),
+        };
+        let anchor = r##""anchor":{"spot":{"selector":"#save","kind":"element"},"review":"r","part":"p","id":"rune:123","label":"Save"},"text""##;
+        let message = MESSAGE.replace(r#""text""#, anchor);
+        for lookup in [true, false] {
+            let check = |s: &str| {
+                acknowledgement(
+                    &json(&ack(lookup, s)).unwrap(),
+                    "u",
+                    "t",
+                    "rune:123",
+                    "hello\nworld",
+                    lookup,
+                    Some(&pin),
+                )
+            };
+            assert_eq!(check(&message), Some(Receipt::Sent));
+            for wrong in [
+                MESSAGE.to_string(),
+                message.replace("#save", "#other"),
+                message.replace(r#""p""#, r#""other""#),
+                message.replace(r#""r""#, r#""other""#),
+            ] {
+                assert_eq!(check(&wrong), None);
+            }
+        }
     }
 
     #[test]

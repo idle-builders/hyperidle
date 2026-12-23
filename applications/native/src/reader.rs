@@ -40,6 +40,37 @@ fn redacted(row: &Value) -> bool {
             == Some(true)
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn element_link(row: &Value) -> Option<(&str, &str, &str, &str)> {
+    if redacted(row)
+        || string(row, "type")? != "plain"
+        || row
+            .get("deletedAt")
+            .is_some_and(|v| !matches!(v, Value::Null))
+    {
+        return None;
+    }
+    let payload = row.get("payload")?;
+    if !matches!(payload.get("format"), None | Some(Value::Null))
+        && string(payload, "format") != Some("markdown")
+    {
+        return None;
+    }
+    let anchor = payload.get("anchor")?;
+    let spot = anchor.get("spot")?;
+    if string(spot, "kind")? != "element" {
+        return None;
+    }
+    let field = |s: &str, max: usize| {
+        !s.trim().is_empty() && s.encode_utf16().count() <= max && !s.chars().any(char::is_control)
+    };
+    Some((
+        string(anchor, "review").filter(|s| field(s, 512))?,
+        string(anchor, "part").filter(|s| field(s, 512))?,
+        string(anchor, "label").filter(|s| field(s, 128))?,
+        string(spot, "selector").filter(|s| field(s, 512))?,
+    ))
+}
 pub fn display(row: &Value) -> &str {
     if redacted(row) {
         return "Message removed";
@@ -1289,6 +1320,51 @@ pub fn view(state: &State, base: El) -> El {
         if reader.matched.as_deref() == Some(id) {
             item = item.fill(Color::srgb(0xffedb4));
         }
+        #[cfg(target_os = "macos")]
+        if let Some((review, part, label, selector)) = element_link(message)
+            && let Ok(session) = &state.status
+            && !session.user.is_empty()
+            && let Some(thread) = string(message, "threadId")
+        {
+            let fields = (
+                review.to_owned(),
+                part.to_owned(),
+                label.to_owned(),
+                selector.to_owned(),
+            );
+            let (thread, id) = (thread.to_owned(), id.to_owned());
+            let user = session.user.clone();
+            let workspace = session.link.workspace.clone();
+            item = item.child(
+                button(
+                    format!("jump-pin-{id}"),
+                    &format!("Show {label} in preview"),
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if s.navigation.is_home()
+                        && !s.you.open
+                        && !s.conversation.open
+                        && !s.find.active
+                        && !s.reader.controls.open
+                        && !s.tasks.is_open()
+                        && s.status.as_ref().is_ok_and(|now| {
+                            !now.user.is_empty()
+                                && now.user == user
+                                && now.link.workspace == workspace
+                        })
+                        && s.reader.message_row(&thread, &id).and_then(element_link)
+                            == Some((&fields.0, &fields.1, &fields.2, &fields.3))
+                    {
+                        s.follow_element(
+                            (thread.clone(), fields.0.clone()),
+                            fields.1.clone(),
+                            fields.3.clone(),
+                            tx,
+                        );
+                    }
+                }),
+            );
+        }
         if expandable(message) {
             let query = Query::Detail(string(message, "threadId").unwrap().into(), id.into());
             item = item.child(
@@ -1883,4 +1959,129 @@ fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
             .iter()
             .any(|el| el.key.as_deref() == Some("fold-h1") && !el.exiting)
     );
+}
+
+#[test]
+fn element_link_requires_visible_review_comment() {
+    let row = r##"{"type":"plain","payload":{"anchor":{"review":"r","part":"p","label":"Save","spot":{"kind":"element","selector":"#save"}}}}"##;
+    assert_eq!(
+        element_link(&json(row).unwrap()),
+        Some(("r", "p", "Save", "#save"))
+    );
+    let md = row.replace(r#""anchor""#, r#""format":"markdown","anchor""#);
+    assert_eq!(
+        element_link(&json(&md).unwrap()),
+        Some(("r", "p", "Save", "#save"))
+    );
+    for wrong in [
+        row.replace("\"anchor\"", "\"redacted\":true,\"anchor\""),
+        row.replace("\"anchor\"", "\"format\":\"html\",\"anchor\""),
+        row.replace(
+            "\"type\"",
+            "\"deletedAt\":\"2026-01-01T00:00:00Z\",\"type\"",
+        ),
+        row.replace("plain", "review"),
+        row.replace("#save", &"😀".repeat(257)),
+        row.replace("element", "line"),
+    ] {
+        assert!(
+            element_link(&json(&wrong).unwrap()).is_none(),
+            "expected reject for {wrong}"
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
+    use crate::app::{Command, Session};
+    use crate::local::{Connection, Endpoint};
+    use rune::{Env, Runtime};
+
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let session = |ws: &str, user: &str| Session {
+        link: Connection {
+            workspace: ws.into(),
+            boot: "boot".into(),
+            endpoint: Endpoint::Local(1),
+            key: "k".into(),
+        },
+        user: user.into(),
+    };
+    let page = Page::parse(
+        json(r##"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"Fix it","anchor":{"id":"a1","review":"r1","part":"p2","label":"Save","spot":{"kind":"element","selector":"#save"}}}}]}"##).unwrap(),
+        "t",
+    )
+    .unwrap();
+    let state = State {
+        navigation: Default::default(),
+        tasks: Default::default(),
+        you: Default::default(),
+        profile: Default::default(),
+        status: Ok(session("ws", "")),
+        notice: None,
+        pending: false,
+        name: Default::default(),
+        company: Default::default(),
+        commands: Some(cmd_tx),
+        reader: Reader {
+            thread: Some("t".into()),
+            page: Some(page),
+            ..Reader::default()
+        },
+        find: Default::default(),
+        conversation: Default::default(),
+        composer: Default::default(),
+        messages: Default::default(),
+        delivery: None,
+        updates: None,
+    };
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 600.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    // Unbound session must not render jump-pin button.
+    assert!(rt.find("jump-pin-m1").is_none());
+
+    // Bound session renders button in visible thread.
+    rt.update(|s, _| s.status = Ok(session("ws", "person")));
+    rt.frame(1. / 60.);
+    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
+
+    // Stale click after navigating away from Home must be ignored.
+    rt.state.navigation.destination = crate::navigation::Destination::Work;
+    rt.pointer_down(px, py);
+    rt.pointer_up(px, py);
+    rt.frame(1. / 60.);
+    assert!(!rt.state.you.open);
+    assert!(cmd_rx.try_recv().is_err());
+
+    // Restore visible thread and re-render button; stale click while Find is active must be ignored.
+    rt.update(|s, _| s.navigation.destination = crate::navigation::Destination::Home);
+    rt.frame(1. / 60.);
+    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
+    rt.state.find.active = true;
+    rt.pointer_down(px, py);
+    rt.pointer_up(px, py);
+    rt.frame(1. / 60.);
+    assert!(!rt.state.you.open);
+    assert!(cmd_rx.try_recv().is_err());
+
+    // Restore visible thread; real click opens the exact review card ("t", "r1").
+    rt.update(|s, _| s.find.active = false);
+    rt.frame(1. / 60.);
+    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
+    rt.pointer_down(px, py);
+    rt.pointer_up(px, py);
+    rt.frame(1. / 60.);
+    assert!(rt.state.you.open);
+    let Command::You(_, crate::you::Request::Card(addr, crate::you::Action::Open), _) =
+        cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected card open");
+    };
+    assert_eq!(addr, ("t".into(), "r1".into()));
 }

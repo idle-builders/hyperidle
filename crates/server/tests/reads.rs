@@ -69,6 +69,15 @@ async fn exercise(url: &str, schema: &str) {
         .await
     };
     let page = async |input: Value| call("read_thread_window", input).await;
+    let anchor = json!({"id":"pin","review":"r","part":"p","label":"Save","spot":{"kind":"element","selector":"#save"}});
+    db.read().await.execute("UPDATE messages SET payload=(payload::jsonb || jsonb_build_object('anchor',$1::text::jsonb))::text WHERE id IN ('a','b','e')",&[&anchor.to_string()]).await.unwrap();
+    db.read().await.execute(
+        r##"INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES
+          ('bad-anchor-blank','me','t','2024-12-31T00:00:01.000Z','plain','{"text":"blank","anchor":{"id":"p1","review":"r","part":"p","label":"Save","spot":{"kind":"element","selector":"   "}}}','client-bad-blank'),
+          ('bad-anchor-ctrl','me','t','2024-12-31T00:00:02.000Z','plain','{"text":"ctrl","anchor":{"id":"p2","review":"r","part":"p","label":"Save\nnow","spot":{"kind":"element","selector":"#ok"}}}','client-bad-ctrl'),
+          ('bad-anchor-line','me','t','2024-12-31T00:00:03.000Z','plain','{"text":"line","anchor":{"id":"p3","review":"r","part":"p","label":"L1","spot":{"kind":"line","file":"a.rs","line":1}}}','client-bad-line')"##,
+        &[],
+    ).await.unwrap();
     let msg = async |input: Value| call("read_message", input).await;
     let (st, v) = page(json!({"id":"t","around":"c","limit":3})).await;
     assert_eq!(st, 200, "{v}");
@@ -87,6 +96,7 @@ async fn exercise(url: &str, schema: &str) {
             .len(),
         2047
     );
+    assert_eq!(older["data"]["rows"][0]["payload"]["anchor"], anchor);
     assert_eq!(older["data"]["rows"][0]["payload"]["huddle"], "h");
     assert_eq!(older["data"]["rows"][0]["truncated"], true);
     let newer = page(json!({"id":"t","after":data["newer"]})).await.1;
@@ -186,13 +196,25 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(one["data"]["older"]["id"], "c");
     assert_eq!(one["data"]["newer"]["id"], "c");
     assert_eq!(one["data"]["headMessageId"], "e");
-    let (st, past_oldest) =
-        page(json!({"id":"t","before":{"createdAt":"2025-01-01T00:00:00.000Z","id":"a"}})).await;
+    let (st, past_oldest) = page(
+        json!({"id":"t","before":{"createdAt":"2024-12-31T00:00:01.000Z","id":"bad-anchor-blank"}}),
+    )
+    .await;
     assert_eq!(st, 200, "{past_oldest}");
     assert_eq!(
         past_oldest["data"],
         json!({"thread":{"id":"t","computedTitle":"Notes"},"rows":[],"older":null,"newer":null,"headMessageId":"e"})
     );
+    let (st, bad_anchors) =
+        page(json!({"id":"t","before":{"createdAt":"2025-01-01T00:00:00.000Z","id":"a"}})).await;
+    assert_eq!(st, 200, "{bad_anchors}");
+    assert_eq!(bad_anchors["data"]["rows"].as_array().unwrap().len(), 3);
+    for row in bad_anchors["data"]["rows"].as_array().unwrap() {
+        assert!(
+            row["payload"].get("anchor").is_none(),
+            "malformed/non-element anchor leaked: {row}"
+        );
+    }
 
     // Regression: malformed-JSON resolved questionnaire must NOT attach resolution; review verdicts + redacted/oversized checks.
     db.read().await.batch_execute(r#"

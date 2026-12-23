@@ -187,6 +187,7 @@ fn verdict_requires_current_readable_material_and_a_rejection_reason() {
                 review_message_id: Some("current".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                interactive: false,
                 page: None,
                 id: "part".into(),
                 label: "Draft".into(),
@@ -522,6 +523,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
                 review_message_id: Some("r1".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                interactive: false,
                 page: None,
                 id: "p".into(),
                 label: "Email".into(),
@@ -578,6 +580,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
                 review_message_id: Some("r2".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                interactive: false,
                 page: None,
                 id: "p".into(),
                 label: "Email".into(),
@@ -656,6 +659,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
                 review_message_id: Some("r3".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                interactive: false,
                 page: None,
                 id: "p".into(),
                 label: "Email".into(),
@@ -711,6 +715,7 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
             task_id: None,
             task_round: TaskRound::Standalone,
             material: ReviewMaterial::ReadOnly(vec![asks::TextPart {
+                interactive: true,
                 page: Some("<b>private markup</b>".into()),
                 id: "p".into(),
                 label: "Items".into(),
@@ -738,6 +743,7 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
         "Final",
         "First\nHello",
         "Open preview",
+        "Comment on element",
         "Works · check · met · Test passed",
         "Flagged on Replies: Check tone",
         "Previous version",
@@ -790,6 +796,7 @@ fn preview_callback_blocks_stale_account_navigation_and_revision_changes() {
             task_id: None,
             task_round: TaskRound::Standalone,
             material: ReviewMaterial::ReadOnly(vec![asks::TextPart {
+                interactive: true,
                 page: Some(html.into()),
                 id: "p".into(),
                 label: "Page".into(),
@@ -1344,6 +1351,7 @@ fn historical_navigation_blocks_standalone_earlier_round_and_returns_to_newer() 
             task_round: TaskRound::Standalone,
             context: TaskContext::None,
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                interactive: false,
                 page: None,
                 id: "p".into(),
                 label: "Email".into(),
@@ -1435,6 +1443,421 @@ fn historical_navigation_blocks_standalone_earlier_round_and_returns_to_newer() 
     rt.frame(1. / 60.);
     assert!(words(&rt).iter().any(|w| w == "Approve this version"));
     assert!(!words(&rt).iter().any(|w| w == "Next version"));
+
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn element_comment_replays_same_key_and_rechecks_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let mode = Arc::new(Mutex::new("drop_first"));
+    let (recorded, m_srv) = (writes.clone(), mode.clone());
+    let (port, handle) = serve(move |path, body| match path {
+        "/api/reads/read_message" => {
+            let input = json(body).unwrap();
+            if let Some(key) = input.get("clientKey").and_then(Value::as_str) {
+                if *m_srv.lock().unwrap() == "resolved_landed" {
+                    return Some((
+                        200,
+                        format!(
+                            r#"{{"ok":true,"data":{{"message":{{"id":"comment","type":"plain","threadId":"t","senderId":"person","clientKey":"{key}","redactedAt":null,"truncated":false,"payload":{{"anchor":{{"id":"{key}","review":"r","part":"p","label":"Save","spot":{{"kind":"element","selector":"button"}}}},"text":"Change button"}}}}}}}}"#
+                        ),
+                    ));
+                }
+                return Some((200, r#"{"ok":true,"data":{"message":null}}"#.into()));
+            }
+            let resolved = matches!(
+                *m_srv.lock().unwrap(),
+                "resolved_landed" | "resolved_unlanded"
+            )
+            .then_some(r#""2026-01-01T00:00:02Z""#)
+            .unwrap_or("null");
+            Some((
+                200,
+                format!(
+                    r#"{{"ok":true,"data":{{"resolution":{{"authorName":"Bob","summary":"Approved"}},"message":{{"id":"r","threadId":"t","senderId":"author","authorName":"Ada","createdAt":"now","resolvedAt":{resolved},"redactedAt":null,"truncated":false,"type":"review","payload":{{"title":"Check","reasoning":[],"parts":[{{"kind":"preview","label":"Page","title":"Demo","id":"p","url":"data:text/html,%3Cbutton%3ESave%3C/button%3E"}}]}}}}}}}}"#
+                ),
+            ))
+        }
+        "/api/actions/send_message" => {
+            let mut rows = recorded.lock().unwrap();
+            rows.push(body.to_string());
+            if rows.len() == 1 {
+                return None;
+            }
+            let input = json(body).unwrap();
+            let anchor = input.get("anchor").unwrap();
+            Some((
+                200,
+                format!(
+                    r#"{{"ok":true,"data":{{"thread":{{"id":"t","deletedAt":null}},"message":{{"id":"comment","type":"plain","threadId":"t","senderId":"person","clientKey":"key-12345","deletedAt":null,"redactedAt":null,"payload":{{"anchor":{anchor},"text":"Change button"}}}}}}}}"#
+                ),
+            ))
+        }
+        _ => panic!("unexpected path {path}"),
+    });
+    let session = test_session(port);
+    let card = Arc::new(asks::read_message(&session.link, "t", "r").unwrap());
+    let pin = crate::send::Pin {
+        key: "key-12345".into(),
+        review: "r".into(),
+        part: "p".into(),
+        label: "Save".into(),
+        selector: "button".into(),
+        text: "Change button".into(),
+    };
+    let send = |pin, retry, historical| {
+        Request::Card(
+            ("t".into(), "r".into()),
+            Action::Comment(card.clone(), pin, retry, historical),
+        )
+        .run(dir.path(), &session, &test_client(), || true)
+        .unwrap()
+    };
+    // 1. First attempt drops reply -> Unknown.
+    assert!(matches!(
+        send(pin.clone(), false, false),
+        Output::Comment {
+            receipt: Some(crate::send::Receipt::Unknown),
+            ..
+        }
+    ));
+    // 2. Retry on unchanged card sends exact same key & payload -> Sent.
+    assert!(matches!(
+        send(pin.clone(), true, false),
+        Output::Comment {
+            receipt: Some(crate::send::Receipt::Sent),
+            ..
+        }
+    ));
+    // 3. Historical send or missing part never calls send_message and reloads card as stale (receipt: None).
+    assert!(matches!(
+        send(pin.clone(), false, true),
+        Output::Comment {
+            receipt: None,
+            card: Some(_),
+            ..
+        }
+    ));
+    let mut bad_part = pin.clone();
+    bad_part.part = "missing".into();
+    assert!(matches!(
+        send(bad_part, false, false),
+        Output::Comment {
+            receipt: None,
+            card: Some(_),
+            ..
+        }
+    ));
+    // 4. Card resolved after attempt 1 landed -> retry recovers Sent via read-only lookup without resending!
+    *mode.lock().unwrap() = "resolved_landed";
+    assert!(matches!(
+        send(pin.clone(), true, false),
+        Output::Comment {
+            receipt: Some(crate::send::Receipt::Sent),
+            card: Some(updated),
+            ..
+        } if updated.resolved_at.is_some()
+    ));
+    // 5. Card resolved and attempt 1 did NOT land -> retry does NOT resend, returns stale with resolved card!
+    *mode.lock().unwrap() = "resolved_unlanded";
+    assert!(matches!(
+        send(pin.clone(), true, false),
+        Output::Comment {
+            receipt: None,
+            card: Some(updated),
+            resolution: Some(_),
+        } if updated.resolved_at.is_some()
+    ));
+    // 6. First send on resolved card -> never sends, returns stale with resolved card!
+    assert!(matches!(
+        send(pin, false, false),
+        Output::Comment {
+            receipt: None,
+            card: Some(updated),
+            ..
+        } if updated.resolved_at.is_some()
+    ));
+    stop_server(port, handle);
+    let rows = writes.lock().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pin_view_and_reload_preserve_uncertain_notice_and_block_stale_callbacks() {
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let mut state = state_for(profile.clone(), test_session(1), cmd_tx);
+    state.you.open = true;
+    state.you.address = Some(("t".into(), "r1".into()));
+    let make_card = |resolved: Option<&str>| Detail {
+        thread_id: "t".into(),
+        message_id: "r1".into(),
+        sender_id: "author".into(),
+        author_name: "Ada".into(),
+        created_at: "now".into(),
+        resolved_at: resolved.map(Into::into),
+        resolution: resolved.map(|_| Resolution {
+            author_name: "Bob".into(),
+            summary: "Approved".into(),
+        }),
+        content: Content::Review(asks::Review {
+            title: "Embedded".into(),
+            stage: None,
+            reasoning: vec![],
+            changed: vec![],
+            flags: vec![],
+            context: TaskContext::None,
+            previous_review_id: None,
+            reviewer: None,
+            task_id: None,
+            task_round: TaskRound::Standalone,
+            material: ReviewMaterial::ReadOnly(vec![
+                asks::TextPart {
+                    interactive: true,
+                    page: Some("<button>First</button>".into()),
+                    id: "p1".into(),
+                    label: "Page 1".into(),
+                    title: "Demo 1".into(),
+                    subject: None,
+                    to: None,
+                    body: String::new(),
+                },
+                asks::TextPart {
+                    interactive: false,
+                    page: Some("<img src=\"data:image/png;base64,AA==\">".into()),
+                    id: "img1".into(),
+                    label: "Shot".into(),
+                    title: "Image".into(),
+                    subject: None,
+                    to: None,
+                    body: String::new(),
+                },
+            ]),
+        }),
+    };
+    state.set_you_card(Some(make_card(None)));
+    // Unbound session must hide Comment on element.
+    state.status = Ok(Session {
+        user: String::new(),
+        ..test_session(1)
+    });
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    assert!(rt.find("pin-p1").is_none());
+    assert!(rt.find("pin-img1").is_none());
+
+    // Mismatched card_owner must hide Comment on element.
+    rt.update(|s, _| {
+        s.status = Ok(Session {
+            user: "other".into(),
+            ..test_session(1)
+        });
+    });
+    rt.frame(1. / 60.);
+    assert!(rt.find("pin-p1").is_none());
+
+    // Restore valid session, stage a selected element comment, test stale pin-send/pin-cancel guards.
+    rt.update(|s, _| {
+        s.status = Ok(test_session(1));
+        s.you
+            .annotations
+            .set_test_selection("p1", "button", "First", "Fix label");
+    });
+    rt.frame(1. / 60.);
+    let (sx, sy) = rt.find("pin-send").expect("send pin button");
+    let (cx, cy) = rt.find("pin-cancel").expect("cancel pin button");
+
+    // Stale pin-send and pin-cancel after account change must be ignored!
+    rt.state.status = Ok(Session {
+        user: "other".into(),
+        ..test_session(1)
+    });
+    rt.pointer_down(sx, sy);
+    rt.pointer_up(sx, sy);
+    rt.frame(1. / 60.);
+    assert!(cmd_rx.try_recv().is_err());
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1. / 60.);
+    assert!(rt.state.you.annotations.pending_key().is_none());
+
+    // Restore valid session and send cleanly -> sending=true!
+    rt.update(|s, _| s.status = Ok(test_session(1)));
+    rt.frame(1. / 60.);
+    let (sx, sy) = rt.find("pin-send").expect("send pin button");
+    rt.pointer_down(sx, sy);
+    rt.pointer_up(sx, sy);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.state.you.sending,
+        "Action::Comment must mark sending=true"
+    );
+    let Command::You(_, Request::Card(_, Action::Comment(_, pin1, retry1, hist1)), reply1) =
+        cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected first pin comment");
+    };
+    assert!(!retry1);
+    assert!(!hist1);
+    assert_eq!(
+        rt.state.you.annotations.pending_key(),
+        Some(pin1.key.as_str())
+    );
+
+    // Drop delivery -> Unknown.
+    reply1
+        .send(Ok(Output::Comment {
+            receipt: Some(crate::send::Receipt::Unknown),
+            card: None,
+            resolution: None,
+        }))
+        .unwrap();
+    rt.update(|s, tx| assert!(s.poll_you(tx)));
+    assert_eq!(
+        rt.state.you.notice.as_deref(),
+        Some("Delivery uncertain. Retry sends the same comment.")
+    );
+
+    // Duplicate-safe reload (manual Refresh / Action::Open) with unchanged card preserves pending key AND notice!
+    rt.update(|s, tx| {
+        s.accept_you(
+            Ok(Output::Card {
+                card: Some(make_card(None)),
+                record: None,
+                resolution: None,
+                outcome: None,
+            }),
+            false,
+            tx,
+        );
+    });
+    assert_eq!(
+        rt.state.you.annotations.pending_key(),
+        Some(pin1.key.as_str())
+    );
+    assert_eq!(
+        rt.state.you.notice.as_deref(),
+        Some("Delivery uncertain. Retry sends the same comment.")
+    );
+
+    // Retry sends EXACT SAME key with retry=true!
+    rt.frame(1. / 60.);
+    let (sx, sy) = rt.find("pin-send").expect("retry pin button");
+    rt.pointer_down(sx, sy);
+    rt.pointer_up(sx, sy);
+    rt.frame(1. / 60.);
+    let Command::You(_, Request::Card(_, Action::Comment(_, pin2, retry2, _)), reply2) =
+        cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected retry pin comment");
+    };
+    assert!(retry2);
+    assert_eq!(pin2.key, pin1.key);
+    reply2
+        .send(Ok(Output::Comment {
+            receipt: Some(crate::send::Receipt::Unknown),
+            card: None,
+            resolution: None,
+        }))
+        .unwrap();
+    rt.update(|s, tx| assert!(s.poll_you(tx)));
+
+    // Canceling an uncertain comment clears pending and replaces the stale uncertain notice.
+    rt.frame(1. / 60.);
+    let (cx, cy) = rt.find("pin-cancel").expect("cancel pin button");
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1. / 60.);
+    assert!(rt.state.you.annotations.pending_key().is_none());
+    assert_eq!(
+        rt.state.you.notice.as_deref(),
+        Some("Comment canceled. An earlier attempt may already have arrived.")
+    );
+
+    // Background refresh replacing card while a comment is pending updates notice instead of leaving stale retry notice.
+    rt.update(|s, _| {
+        s.you
+            .annotations
+            .set_test_selection("p1", "button", "First", "Fix label");
+    });
+    rt.frame(1. / 60.);
+    let (sx, sy) = rt.find("pin-send").expect("send pin button");
+    rt.pointer_down(sx, sy);
+    rt.pointer_up(sx, sy);
+    rt.frame(1. / 60.);
+    let Command::You(_, Request::Card(_, Action::Comment(..)), reply3) = cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected pin send");
+    };
+    reply3
+        .send(Ok(Output::Comment {
+            receipt: Some(crate::send::Receipt::Unknown),
+            card: None,
+            resolution: None,
+        }))
+        .unwrap();
+    rt.update(|s, tx| assert!(s.poll_you(tx)));
+    rt.update(|s, tx| {
+        s.accept_you(
+            Ok(Output::Card {
+                card: Some(make_card(Some("2026-01-01T00:00:02Z"))),
+                record: None,
+                resolution: Some(Resolution {
+                    author_name: "Bob".into(),
+                    summary: "Approved".into(),
+                }),
+                outcome: None,
+            }),
+            true,
+            tx,
+        );
+    });
+    assert!(rt.state.you.annotations.pending_key().is_none());
+    assert_eq!(
+        rt.state.you.notice.as_deref(),
+        Some("This request changed. Your earlier comment may already have arrived.")
+    );
+
+    // follow_element targeting a non-preview ("image") part reports unavailable, and Err(Problem::Read) clears follow_element.
+    rt.update(|s, tx| {
+        s.follow_element(("t".into(), "r1".into()), "img1".into(), "img".into(), tx);
+        assert!(s.you.follow_element.is_some());
+        s.accept_you(
+            Ok(Output::Card {
+                card: Some(make_card(None)),
+                record: None,
+                resolution: None,
+                outcome: None,
+            }),
+            false,
+            tx,
+        );
+        assert!(s.you.follow_element.is_none());
+        assert!(s.you.preview.is_none());
+        assert_eq!(
+            s.you.notice.as_deref(),
+            Some("This preview is unavailable.")
+        );
+
+        s.follow_element(("t".into(), "r1".into()), "p1".into(), "button".into(), tx);
+        assert!(s.you.follow_element.is_some());
+        s.accept_you(Err(Problem::Read), false, tx);
+        assert!(
+            s.you.follow_element.is_none(),
+            "failed open left stale follow_element armed"
+        );
+    });
 
     fs::remove_dir_all(profile).unwrap();
 }
