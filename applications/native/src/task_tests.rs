@@ -6,6 +6,7 @@ fn only_task_done_means_finished() {
         id: "task".into(),
         title: "Draft".into(),
         state: "accepted".into(),
+        paused: None,
         owner_id: Some("agent".into()),
         need: None,
         review_message_id: None,
@@ -127,6 +128,7 @@ fn document_failure_is_isolated_from_tasks_form_and_conversation_drafts() {
         title: "Keep task".into(),
         owner_id: None,
         state: "accepted".into(),
+        paused: None,
         need: None,
         review_message_id: None,
     };
@@ -166,6 +168,7 @@ fn document_failure_is_isolated_from_tasks_form_and_conversation_drafts() {
                     title: "Keep task".into(),
                     owner_id: None,
                     state: "accepted".into(),
+                    paused: None,
                     need: None,
                     review_message_id: None,
                 },
@@ -333,4 +336,234 @@ fn document_view_renders_plain_markdown_and_blocks_html_inspection() {
     assert!(keys.iter().any(|k| k == "document-body-md-1"));
     assert!(!keys.iter().any(|k| k == "document-html-1"));
     assert!(!keys.iter().any(|k| k == "document-body-html-1"));
+}
+
+fn test_state(tasks: Panel) -> State {
+    State {
+        navigation: Default::default(),
+        messages: Default::default(),
+        profile: Default::default(),
+        status: Err(""),
+        notice: None,
+        pending: false,
+        name: Default::default(),
+        company: Default::default(),
+        commands: None,
+        updates: None,
+        find: Default::default(),
+        conversation: Default::default(),
+        reader: crate::reader::Reader::test_thread(),
+        composer: Default::default(),
+        delivery: None,
+        you: Default::default(),
+        tasks,
+    }
+}
+
+fn sample_task(id: &str, state: &str, paused: Option<&str>, owner: Option<&str>) -> Task {
+    Task {
+        id: id.into(),
+        title: "Task".into(),
+        state: state.into(),
+        paused: paused.map(Into::into),
+        owner_id: owner.map(Into::into),
+        need: None,
+        review_message_id: None,
+    }
+}
+
+fn sample_entry(
+    id: &str,
+    state: &str,
+    outcome: Option<&str>,
+    task_id: Option<&str>,
+) -> crate::history::Entry {
+    crate::history::Entry {
+        id: id.into(),
+        state: state.into(),
+        outcome: outcome.map(Into::into),
+        failure_reason: None,
+        task_id: task_id.map(Into::into),
+    }
+}
+
+#[test]
+fn history_view_shows_stop_only_for_active_sessions_and_gates_start() {
+    use rune::{Env, Runtime};
+
+    let keys_for = |task_state, paused| {
+        let state = test_state(Panel {
+            thread: Some("thread".into()),
+            programs: vec![Program::Codex],
+            detail: Some(Status {
+                task: sample_task("t", task_state, paused, None),
+                latest_session: Ok(None),
+            }),
+            thread_history: vec![
+                sample_entry("t-live", "queued", None, None),
+                sample_entry("t-old", "ended", Some("completed"), None),
+            ],
+            history: vec![
+                sample_entry("live", "running", None, Some("t")),
+                sample_entry("old", "ended", Some("completed"), Some("t")),
+            ],
+            ..Panel::default()
+        });
+        let mut rt = Runtime::new(
+            state,
+            |s, _| view(s, col().w_full().h_full()),
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        rt.frame(1. / 60.);
+        rt.elements()
+            .iter()
+            .filter_map(|e| e.key.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let keys = keys_for("proposed", None);
+    for present in [
+        "thread-history",
+        "thread-stop-t-live",
+        "stop-live",
+        "task-steer",
+        "task-start",
+    ] {
+        assert!(keys.iter().any(|k| k == present), "missing {present}");
+    }
+    for absent in ["thread-stop-t-old", "stop-old"] {
+        assert!(!keys.iter().any(|k| k == absent), "unexpected {absent}");
+    }
+    for (state, paused) in [("done", None), ("killed", None), ("accepted", Some("hold"))] {
+        assert!(
+            !keys_for(state, paused).iter().any(|k| k == "task-start"),
+            "{state}/{paused:?}"
+        );
+    }
+}
+
+#[test]
+fn history_mutations_track_uncertainty_and_steer_focuses_draft() {
+    use crate::local::Connection;
+    use rune::{Env, Runtime};
+    use std::fs;
+
+    let profile = std::env::temp_dir().join(crate::draft::new_key().unwrap());
+    fs::create_dir(&profile).unwrap();
+    let session = Session {
+        link: Connection {
+            workspace: "w".into(),
+            boot: "b".into(),
+            port: 1,
+            key: "k".into(),
+        },
+        user: "user".into(),
+    };
+    session
+        .scope("thread")
+        .save(
+            &profile,
+            &Record {
+                text: "Keep this steer draft".into(),
+                key: None,
+            },
+        )
+        .unwrap();
+
+    let (commands, cmd_rx) = mpsc::channel();
+    let mut state = test_state(Panel {
+        thread: Some("thread".into()),
+        programs: vec![Program::Codex],
+        tasks: vec![sample_task("t1", "proposed", None, None)],
+        detail: Some(Status {
+            task: sample_task("t1", "proposed", None, None),
+            latest_session: Ok(None),
+        }),
+        history: vec![sample_entry("s1", "running", None, Some("t1"))],
+        ..Panel::default()
+    });
+    state.profile = profile.clone();
+    state.status = Ok(session);
+    state.commands = Some(commands);
+    state.open_composer("thread");
+
+    state.task_request(Request::Stop("s1".into()));
+    let Command::Task(_, _, Request::Stop(id), reply) = cmd_rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(id, "s1");
+    reply.send(Ok(Output::Stopped)).unwrap();
+    assert!(
+        state.poll_tasks() && !state.tasks.mutation_uncertain && state.tasks.history.is_empty()
+    );
+
+    state.task_request(Request::Start("t1".into(), true, Program::Codex));
+    let Command::Task(_, _, Request::Start(_, true, Program::Codex), reply) =
+        cmd_rx.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    reply
+        .send(Ok(Output::Started(sample_task(
+            "t1",
+            "accepted",
+            None,
+            Some("run-1"),
+        ))))
+        .unwrap();
+    assert!(state.poll_tasks() && !state.tasks.mutation_uncertain);
+    assert_eq!(state.tasks.tasks[0].owner_id.as_deref(), Some("run-1"));
+    assert_eq!(
+        state
+            .tasks
+            .detail
+            .as_ref()
+            .unwrap()
+            .task
+            .owner_id
+            .as_deref(),
+        Some("run-1")
+    );
+
+    state.task_request(Request::Stop("s2".into()));
+    let Command::Task(_, _, Request::Stop(_), reply) = cmd_rx.try_recv().unwrap() else {
+        panic!()
+    };
+    reply.send(Err(Failure::Unknown)).unwrap();
+    assert!(state.poll_tasks() && state.tasks.mutation_uncertain);
+
+    state.task_request(Request::List(None));
+    let Command::Task(_, _, Request::List(None), reply) = cmd_rx.try_recv().unwrap() else {
+        panic!()
+    };
+    reply
+        .send(Ok(Output::List {
+            teams: Ok(vec![]),
+            programs: (vec![Program::Codex], None),
+            tasks: Ok(vec![]),
+            uncertain: Ok(None),
+            detail: None,
+        }))
+        .unwrap();
+    assert!(state.poll_tasks() && !state.tasks.mutation_uncertain);
+
+    let mut rt = Runtime::new(
+        state,
+        |s, _| crate::reader::view(s, col().w_full().h_full()),
+        (720., 580.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    rt.update(|s, tx| s.steer_in_conversation(tx));
+    rt.frame(1. / 60.);
+    assert!(!rt.state.tasks.is_open());
+    assert_eq!(rt.state.composer.draft_text(), "Keep this steer draft");
+    let focused = rt
+        .elements()
+        .iter()
+        .find(|e| e.focused && !e.exiting)
+        .and_then(|e| e.key.clone());
+    assert_eq!(focused.as_deref(), Some("message-draft"));
+    fs::remove_dir_all(profile).unwrap();
 }

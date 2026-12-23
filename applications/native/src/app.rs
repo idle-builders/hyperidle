@@ -243,6 +243,7 @@ pub fn run(
                     && status.as_ref() == Ok(&session)
                     && health(&client, &profile).as_ref() == Ok(&session)
                 {
+                    let writing = request.is_mutation();
                     result = request.run(&profile, &session, &thread);
                     // A confirmed create has already cleared its on-disk guard. Losing
                     // the next health check must not make the form sendable again.
@@ -251,7 +252,11 @@ pub fn run(
                         Ok(crate::task::Output::Created(_) | crate::task::Output::Uncertain(_))
                     ) && health(&client, &profile).as_ref() != Ok(&session)
                     {
-                        result = Err(Failure::Unavailable);
+                        result = Err(if writing {
+                            Failure::Unknown
+                        } else {
+                            Failure::Unavailable
+                        });
                     }
                 }
                 let _ = reply.send(result);

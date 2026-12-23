@@ -308,3 +308,224 @@ fn document_search_is_authenticated_thread_scoped_and_bounded() {
         Err(Failure::InvalidResponse)
     );
 }
+
+fn serve_action<R>(
+    action: &'static str,
+    expected_body: &'static str,
+    reply: Option<(&'static str, &str)>,
+    run: impl FnOnce(&Connection) -> R,
+) -> R {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    let reply = reply.map(|(s, b)| (s, b.to_owned()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = Connection {
+        workspace: "w".into(),
+        boot: "b".into(),
+        port: listener.local_addr().unwrap().port(),
+        key: "test-key".into(),
+    };
+    let server = thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (mut hdr, mut byte) = (String::new(), [0]);
+        while !hdr.ends_with("\r\n\r\n") {
+            sock.read_exact(&mut byte).unwrap();
+            hdr.push(char::from(byte[0]));
+        }
+        assert!(hdr.starts_with(&format!("POST /api/actions/{action} ")));
+        assert!(hdr.contains("X-API-Key: test-key\r\n"));
+        let len: usize = hdr
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("Content-Length")
+                    .then(|| v.trim().parse().unwrap())
+            })
+            .unwrap();
+        let mut body = vec![0; len];
+        sock.read_exact(&mut body).unwrap();
+        assert_eq!(
+            json(std::str::from_utf8(&body).unwrap()),
+            json(expected_body)
+        );
+        if let Some((status, resp)) = reply {
+            let _ = write!(
+                sock,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                resp.len()
+            );
+        }
+        drop(sock);
+        listener.set_nonblocking(true).unwrap();
+        listener
+    });
+    let result = run(&link);
+    assert_eq!(
+        server.join().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    result
+}
+
+#[test]
+fn history_search_enforces_task_and_thread_scopes_bounds_and_auth() {
+    let unused = Connection {
+        workspace: "w".into(),
+        boot: "b".into(),
+        port: 1,
+        key: "k".into(),
+    };
+    assert_eq!(
+        crate::history::load(&unused, " "),
+        Err(Failure::InvalidInput)
+    );
+    assert_eq!(
+        crate::history::load_thread(&unused, ""),
+        Err(Failure::InvalidInput)
+    );
+
+    let rows = serve_action("search_sessions", r#"{"taskId":"task","limit":40}"#, Some(("200 OK", r#"{"ok":true,"data":[{"id":"s1","taskId":"task","threadId":"thread","state":"ended","outcome":"failed","failureReason":"Timed out"}]}"#)), |l| crate::history::load(l, "task")).unwrap();
+    assert_eq!(
+        (
+            rows.len(),
+            rows[0].outcome.as_deref(),
+            rows[0].failure_reason.as_deref()
+        ),
+        (1, Some("failed"), Some("Timed out"))
+    );
+
+    let t_rows = serve_action("search_sessions", r#"{"threadId":"thread","limit":40}"#, Some(("200 OK", r#"{"ok":true,"data":[{"id":"m1","taskId":null,"threadId":"thread","state":"running","outcome":null},{"id":"t1","taskId":"task","threadId":"thread","state":"queued","outcome":null}]}"#)), |l| crate::history::load_thread(l, "thread")).unwrap();
+    assert_eq!(
+        (
+            t_rows.len(),
+            t_rows[0].task_id.as_deref(),
+            t_rows[1].task_id.as_deref()
+        ),
+        (2, None, Some("task"))
+    );
+
+    let over = (0..=crate::history::LIMIT)
+        .map(|i| {
+            format!(r#"{{"id":"s{i}","taskId":"task","state":"ended","outcome":"completed"}}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    for bad in [
+        r#"{"ok":true,"data":[{"id":"s","taskId":"other","state":"running"}]}"#.into(),
+        r#"{"ok":true,"data":[{"id":" ","taskId":"task","state":"running"}]}"#.into(),
+        r#"{"ok":true,"data":[{"id":"s","taskId":"task","state":"ended","outcome":"bogus"}]}"#.into(),
+        r#"{"ok":true,"data":[{"id":"dup","taskId":"task","state":"running"},{"id":"dup","taskId":"task","state":"ended"}]}"#.into(),
+        format!(r#"{{"ok":true,"data":[{over}]}}"#),
+    ] {
+        assert_eq!(serve_action("search_sessions", r#"{"taskId":"task","limit":40}"#, Some(("200 OK", &bad)), |l| crate::history::load(l, "task")), Err(Failure::InvalidResponse), "{bad}");
+    }
+    assert_eq!(
+        serve_action(
+            "search_sessions",
+            r#"{"threadId":"thread","limit":40}"#,
+            Some((
+                "200 OK",
+                r#"{"ok":true,"data":[{"id":"s","taskId":null,"threadId":"other","state":"running"}]}"#
+            )),
+            |l| crate::history::load_thread(l, "thread")
+        ),
+        Err(Failure::InvalidResponse)
+    );
+    assert_eq!(
+        serve_action(
+            "search_sessions",
+            r#"{"threadId":"thread","limit":40}"#,
+            Some(("401 Unauthorized", "")),
+            |l| crate::history::load_thread(l, "thread")
+        ),
+        Err(Failure::Unavailable)
+    );
+}
+
+#[test]
+fn stop_and_start_mutations_use_authenticated_wire_contract_once() {
+    let unused = Connection {
+        workspace: "w".into(),
+        boot: "b".into(),
+        port: 1,
+        key: "k".into(),
+    };
+    assert_eq!(
+        crate::history::stop(&unused, " "),
+        Err(Failure::InvalidInput)
+    );
+    assert_eq!(
+        crate::history::start(&unused, "thread", "", false, Program::Codex),
+        Err(Failure::InvalidInput)
+    );
+
+    for (reply, want) in [
+        (Some(("200 OK", r#"{"ok":true,"data":null}"#)), Ok(())),
+        (
+            Some(("200 OK", r#"{"ok":true,"data":{}}"#)),
+            Err(Failure::Unknown),
+        ),
+        (None, Err(Failure::Unknown)),
+        (
+            Some((
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"forbidden","message":"No"}]}"#,
+            )),
+            Err(Failure::Rejected),
+        ),
+        (Some(("401 Unauthorized", "")), Err(Failure::Unavailable)),
+    ] {
+        assert_eq!(
+            serve_action("stop_session", r#"{"id":"sess-1"}"#, reply, |l| {
+                crate::history::stop(l, "sess-1")
+            }),
+            want
+        );
+    }
+
+    let ok_task = r#"{"ok":true,"data":{"task":{"id":"t1","threadId":"thread","title":"Task","ownerAgentId":"run-1","state":"accepted","paused":null,"need":null,"reviewMessageId":null}}}"#;
+    let started = serve_action(
+        "edit_task",
+        r#"{"id":"t1","program":"codex","startRun":true}"#,
+        Some(("200 OK", ok_task)),
+        |l| crate::history::start(l, "thread", "t1", false, Program::Codex),
+    )
+    .unwrap();
+    assert_eq!(started.owner_id.as_deref(), Some("run-1"));
+    let accepted = serve_action(
+        "edit_task",
+        r#"{"id":"t1","program":"claude","startRun":true,"state":"accepted"}"#,
+        Some(("200 OK", ok_task)),
+        |l| crate::history::start(l, "thread", "t1", true, Program::Claude),
+    )
+    .unwrap();
+    assert_eq!(accepted.state, "accepted");
+
+    let no_owner = r#"{"ok":true,"data":{"task":{"id":"t1","threadId":"thread","title":"Task","ownerAgentId":null,"state":"accepted","paused":null,"need":null,"reviewMessageId":null}}}"#;
+    for (reply, want) in [
+        (Some(("200 OK", no_owner)), Err(Failure::Unknown)),
+        (None, Err(Failure::Unknown)),
+        (
+            Some((
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"run_already_owns","message":"Busy"}]}"#,
+            )),
+            Err(Failure::Rejected),
+        ),
+        (Some(("401 Unauthorized", "")), Err(Failure::Unavailable)),
+    ] {
+        assert_eq!(
+            serve_action(
+                "edit_task",
+                r#"{"id":"t1","program":"codex","startRun":true}"#,
+                reply,
+                |l| crate::history::start(l, "thread", "t1", false, Program::Codex)
+            ),
+            want
+        );
+    }
+}

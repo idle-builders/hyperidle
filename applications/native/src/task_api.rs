@@ -83,6 +83,7 @@ pub struct Task {
     pub title: String,
     pub owner_id: Option<String>,
     pub state: String,
+    pub paused: Option<String>,
     pub need: Option<String>,
     pub review_message_id: Option<String>,
 }
@@ -104,7 +105,7 @@ pub struct Status {
     pub latest_session: Result<Option<Session>, Failure>,
 }
 
-fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+pub(crate) fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Object(
         fields
             .into_iter()
@@ -113,7 +114,7 @@ fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     )
 }
 
-fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
 }
 
@@ -124,7 +125,7 @@ fn nullable(value: &Value, key: &str) -> Option<Option<String>> {
     }
 }
 
-fn call(link: &Connection, action: &str, body: Value) -> Result<Value, Failure> {
+pub(crate) fn call(link: &Connection, action: &str, body: Value) -> Result<Value, Failure> {
     let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
     let request = Request::post(format!(
         "http://127.0.0.1:{}/api/actions/{action}",
@@ -134,7 +135,7 @@ fn call(link: &Connection, action: &str, body: Value) -> Result<Value, Failure> 
     .header("Content-Type", "application/json")
     .timeout(Duration::from_secs(5))
     .body(body.to_string().into_bytes());
-    let writing = action == "edit_task";
+    let writing = matches!(action, "edit_task" | "stop_session");
     let unavailable = || {
         if writing {
             Failure::Unknown
@@ -218,10 +219,11 @@ pub fn teams(link: &Connection) -> Result<Vec<Team>, Failure> {
     })
 }
 
-fn task(data: &Value, thread_id: &str) -> Option<Task> {
+pub(crate) fn task(data: &Value, thread_id: &str) -> Option<Task> {
     if field(data, "threadId")? != thread_id {
         return None;
     }
+    let id = field(data, "id").filter(|value| !value.trim().is_empty())?;
     let state = field(data, "state")?;
     if !matches!(
         state,
@@ -229,11 +231,19 @@ fn task(data: &Value, thread_id: &str) -> Option<Task> {
     ) {
         return None;
     }
+    let paused = match data.get("paused") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if matches!(value.as_str(), "hold" | "stopped") => {
+            Some(value.clone())
+        }
+        _ => return None,
+    };
     Some(Task {
-        id: field(data, "id")?.into(),
+        id: id.into(),
         title: field(data, "title")?.into(),
         owner_id: nullable(data, "ownerAgentId")?,
         state: state.into(),
+        paused,
         need: nullable(data, "need")?,
         review_message_id: nullable(data, "reviewMessageId")?,
     })

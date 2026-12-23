@@ -16,6 +16,10 @@ pub enum Request {
     Open(String),
     Create(Submission),
     Dismiss,
+    ThreadHistory,
+    History(String),
+    Stop(String),
+    Start(String, bool, Program),
     Documents(Option<String>),
 }
 
@@ -28,6 +32,10 @@ pub enum Output {
         detail: Option<Result<Status, Failure>>,
     },
     Open(Status),
+    ThreadHistory(Vec<crate::history::Entry>),
+    History(Vec<crate::history::Entry>),
+    Stopped,
+    Started(Task),
     Created(Task),
     Uncertain(String),
     Dismissed,
@@ -58,6 +66,10 @@ impl Submission {
 }
 
 impl Request {
+    pub(crate) fn is_mutation(&self) -> bool {
+        matches!(self, Self::Stop(_) | Self::Start(..))
+    }
+
     pub fn run(self, profile: &Path, session: &Session, thread: &str) -> Result<Output, Failure> {
         let scope = session.scope(&format!("task-creation:{thread}"));
         let link = &session.link;
@@ -68,6 +80,14 @@ impl Request {
                 .map_err(|_| Failure::Unavailable)
         };
         match self {
+            Self::ThreadHistory => {
+                crate::history::load_thread(link, thread).map(Output::ThreadHistory)
+            }
+            Self::History(id) => crate::history::load(link, &id).map(Output::History),
+            Self::Stop(id) => crate::history::stop(link, &id).map(|()| Output::Stopped),
+            Self::Start(id, accept, program) => {
+                crate::history::start(link, thread, &id, accept, program).map(Output::Started)
+            }
             Self::Documents(selected) => {
                 task_api::documents(link, thread, selected.as_deref()).map(Output::Documents)
             }
@@ -142,6 +162,11 @@ pub struct Panel {
     documents_notice: Option<&'static str>,
     selected: Option<String>,
     detail: Option<Status>,
+    thread_history: Vec<crate::history::Entry>,
+    thread_history_loaded: bool,
+    history: Vec<crate::history::Entry>,
+    history_loaded: bool,
+    mutation_uncertain: bool,
     notice: Option<&'static str>,
 }
 
@@ -186,6 +211,15 @@ impl State {
     pub fn close_tasks(&mut self, tx: &mut Tx) {
         self.tasks = Panel::default();
         tx.focus("thread-tasks", false);
+    }
+
+    pub fn steer_in_conversation(&mut self, tx: &mut Tx) {
+        self.tasks = Panel::default();
+        if self.reader.can_compose() && self.composer.can_focus_draft() {
+            tx.focus("message-draft", false);
+        } else {
+            tx.focus("thread-tasks", false);
+        }
     }
 
     fn task_request(&mut self, request: Request) {
@@ -307,6 +341,8 @@ impl State {
                 uncertain,
                 detail,
             }) => {
+                panel.mutation_uncertain = false;
+                clear_histories(panel);
                 panel.confirm_dismiss = false;
                 let team = panel.teams.get(panel.team).map(|team| team.id.clone());
                 let program = panel.programs.get(panel.program).copied();
@@ -345,16 +381,35 @@ impl State {
                     }
                 }
             }
+            Ok(Output::ThreadHistory(entries)) => {
+                panel.thread_history = entries;
+                panel.thread_history_loaded = true;
+            }
+            Ok(Output::History(entries)) => {
+                panel.history = entries;
+                panel.history_loaded = true;
+            }
+            Ok(Output::Stopped) => {
+                clear_histories(panel);
+                panel.notice =
+                    Some("Stop requested. Reload sessions or refresh to check when it ends.");
+            }
+            Ok(Output::Started(task)) => {
+                sync_task(panel, &task);
+                if panel.detail.as_ref().is_some_and(|d| d.task.id == task.id) {
+                    panel.detail = Some(Status {
+                        task,
+                        latest_session: Ok(None),
+                    });
+                }
+                clear_histories(panel);
+                panel.notice = Some("Run started. Reload sessions or refresh to check pickup.");
+            }
             Ok(Output::Documents(_)) => {}
             Ok(Output::Open(status)) => {
-                if let Some(row) = panel.tasks.iter_mut().find(|row| row.id == status.task.id) {
-                    row.state.clone_from(&status.task.state);
-                    row.title.clone_from(&status.task.title);
-                    row.owner_id.clone_from(&status.task.owner_id);
-                    row.need.clone_from(&status.task.need);
-                    row.review_message_id
-                        .clone_from(&status.task.review_message_id);
-                }
+                sync_task(panel, &status.task);
+                panel.history.clear();
+                panel.history_loaded = false;
                 panel.detail = Some(status);
             }
             Ok(Output::Created(task)) => {
@@ -381,7 +436,13 @@ impl State {
             Err(Failure::Rejected | Failure::InvalidInput) => {
                 panel.notice = Some("Workspace declined the request. Check the fields or refresh.");
             }
+            Err(Failure::Unknown) => {
+                panel.mutation_uncertain = true;
+                clear_histories(panel);
+                panel.notice = Some("Could not confirm the action. Refresh before trying again.");
+            }
             Err(_) => {
+                clear_histories(panel);
                 panel.storage_ready = false;
                 panel.detail = None;
                 panel.notice =
@@ -390,6 +451,73 @@ impl State {
         }
         true
     }
+}
+
+fn clear_histories(panel: &mut Panel) {
+    panel.history.clear();
+    panel.history_loaded = false;
+    panel.thread_history.clear();
+    panel.thread_history_loaded = false;
+}
+
+fn sync_task(panel: &mut Panel, task: &Task) {
+    if let Some(row) = panel.tasks.iter_mut().find(|row| row.id == task.id) {
+        row.state.clone_from(&task.state);
+        row.title.clone_from(&task.title);
+        row.owner_id.clone_from(&task.owner_id);
+        row.paused.clone_from(&task.paused);
+        row.need.clone_from(&task.need);
+        row.review_message_id.clone_from(&task.review_message_id);
+    }
+}
+
+fn can_start(task: &Task) -> bool {
+    task.paused.is_none()
+        && matches!(
+            task.state.as_str(),
+            "proposed" | "hold" | "accepted" | "in_progress"
+        )
+}
+
+fn session_rows(
+    mut body: El,
+    entries: &[crate::history::Entry],
+    loaded: bool,
+    empty: &'static str,
+    prefix: &'static str,
+    disabled: bool,
+) -> El {
+    if loaded && entries.is_empty() {
+        body = body.child(label(empty));
+    }
+    if entries.len() == crate::history::LIMIT {
+        body = body.child(label("Showing up to 40 sessions."));
+    }
+    for entry in entries {
+        let mut parts = vec![
+            entry.id.as_str(),
+            entry.state.as_str(),
+            entry.outcome.as_deref().unwrap_or("No outcome reported"),
+        ];
+        if let Some(reason) = entry.failure_reason.as_deref() {
+            parts.push(reason);
+        }
+        body = body.child(label(parts.join(" · ")));
+        if entry.state != "ended" {
+            let id = entry.id.clone();
+            body = body.child(
+                button(format!("{prefix}{id}"), "Stop session")
+                    .disabled(disabled)
+                    .focusable(!disabled)
+                    .on_press(move |s: &mut State| {
+                        if s.tasks.pending.is_none() && !s.tasks.mutation_uncertain {
+                            s.task_request(Request::Stop(id.clone()));
+                        }
+                    }),
+            );
+        }
+    }
+    body
 }
 
 fn task_label(task: &Task) -> &str {
@@ -529,6 +657,24 @@ pub fn view(state: &State, base: El) -> El {
             ));
         }
     }
+    let mutate_disabled = busy || panel.mutation_uncertain;
+    body = session_rows(
+        body.child(
+            button("thread-history", "Thread sessions (up to 40)")
+                .disabled(busy)
+                .focusable(!busy)
+                .on_press(|s: &mut State| {
+                    if s.tasks.pending.is_none() {
+                        s.task_request(Request::ThreadHistory);
+                    }
+                }),
+        ),
+        &panel.thread_history,
+        panel.thread_history_loaded,
+        "No thread sessions found.",
+        "thread-stop-",
+        mutate_disabled,
+    );
     for task in &panel.tasks {
         let id = task.id.clone();
         body = body.child(
@@ -539,6 +685,8 @@ pub fn view(state: &State, base: El) -> El {
             .on_press(move |s: &mut State| {
                 if s.tasks.pending.is_none() {
                     s.tasks.detail = None;
+                    s.tasks.history.clear();
+                    s.tasks.history_loaded = false;
                     s.tasks.selected = Some(id.clone());
                     s.task_request(Request::Open(id.clone()));
                 }
@@ -547,6 +695,45 @@ pub fn view(state: &State, base: El) -> El {
     }
     if let Some(status) = &panel.detail {
         body = body.child(facts(&status.task)).child(evidence(status));
+        let id = status.task.id.clone();
+        body = body.child(
+            button("task-history", "Session history (up to 40)")
+                .disabled(busy)
+                .focusable(!busy)
+                .on_press(move |s: &mut State| {
+                    if s.tasks.pending.is_none() {
+                        s.task_request(Request::History(id.clone()));
+                    }
+                }),
+        );
+        body = body.child(
+            button("task-steer", "Steer in conversation")
+                .on_press(|s: &mut State, tx: &mut Tx| s.steer_in_conversation(tx)),
+        );
+        if can_start(&status.task)
+            && let Some(program) = panel.programs.get(panel.program).copied()
+        {
+            let id = status.task.id.clone();
+            let accept = matches!(status.task.state.as_str(), "proposed" | "hold");
+            body = body.child(
+                button("task-start", &format!("Start run · {}", program.key()))
+                    .disabled(mutate_disabled)
+                    .focusable(!mutate_disabled)
+                    .on_press(move |s: &mut State| {
+                        if s.tasks.pending.is_none() && !s.tasks.mutation_uncertain {
+                            s.task_request(Request::Start(id.clone(), accept, program));
+                        }
+                    }),
+            );
+        }
+        body = session_rows(
+            body,
+            &panel.history,
+            panel.history_loaded,
+            "No sessions found for this task.",
+            "stop-",
+            mutate_disabled,
+        );
     }
     if let Some(record) = &panel.uncertain {
         body = body

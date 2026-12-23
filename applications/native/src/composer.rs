@@ -206,6 +206,10 @@ impl Composer {
         &self.edit.text
     }
 
+    pub(crate) fn can_focus_draft(&self) -> bool {
+        self.scope.is_some() && self.pending.is_none()
+    }
+
     fn active_mention(&self) -> Option<(usize, &str)> {
         let (at, query) = mention_query(&self.edit)?;
         (self.pending.is_none() && self.mentions.dismissed != Some(at)).then_some((at, query))
