@@ -78,7 +78,7 @@ fn usage_tokens(usage: Option<&serde_json::Value>) -> Option<String> {
     Some(serde_json::Value::Object(map.clone()).to_string())
 }
 
-fn is_blank(text: &str) -> bool {
+pub(crate) fn is_blank(text: &str) -> bool {
     text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
         .is_empty()
 }
@@ -162,6 +162,17 @@ fn choose_handover(prior: &NotesSnapshot, root: &Path, turn_text: &str) -> Optio
         return Some(note.body);
     }
     (!is_blank(turn_text)).then(|| turn_text.to_owned())
+}
+
+fn failure_outcome(error: &io::Error) -> Outcome {
+    if error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<crate::returns::NotReturned>())
+    {
+        Outcome::NotReturned
+    } else {
+        Outcome::Crashed
+    }
 }
 
 struct Active {
@@ -356,7 +367,11 @@ impl Worker {
         let addr = self.addr;
         let agent = lease.agent.clone();
         let id = session.clone();
-        let task = lease.task.clone();
+        let task = lease
+            .task
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let payload = lease.payload.clone();
         let resume = payload["resume"]["harnessSessionId"]
             .as_str()
@@ -367,6 +382,13 @@ impl Worker {
         let turn_space = space.clone();
         let ready = self.live.ready.clone();
         let turn = self.runtime.spawn(async move {
+            struct Wake(Arc<tokio::sync::Notify>);
+            impl Drop for Wake {
+                fn drop(&mut self) {
+                    self.0.notify_one();
+                }
+            }
+            let _wake = Wake(ready);
             let actions = Actions::new(
                 local,
                 addr,
@@ -376,15 +398,21 @@ impl Worker {
                 payload["callingThreadId"].as_str(),
             )
             .map_err(io::Error::other)?;
+            let gate = actions.gate.clone();
             let bridge = Bridge::start(actions).await?;
             let result = match executor {
                 Executor::Live => {
-                    Run {
-                        program,
-                        space: &turn_space,
-                        bridge: &bridge,
-                    }
-                    .turn(&prompt, resume.as_deref(), token)
+                    gate.run(
+                        Run {
+                            program,
+                            space: &turn_space,
+                            bridge: &bridge,
+                        },
+                        task.as_deref(),
+                        &prompt,
+                        resume.as_deref(),
+                        token,
+                    )
                     .await
                 }
                 #[cfg(test)]
@@ -398,7 +426,6 @@ impl Worker {
                 }
             };
             bridge.stop().await;
-            ready.notify_one();
             result
         });
         self.active.push(Active {
@@ -470,7 +497,7 @@ impl Worker {
                     };
                     match decide(RetryInput {
                         failure: FailureInput {
-                            outcome: Outcome::Crashed,
+                            outcome: failure_outcome(e),
                             error_name: None,
                             error_message: Some(&message),
                         },

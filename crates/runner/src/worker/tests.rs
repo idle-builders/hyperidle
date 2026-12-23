@@ -2584,3 +2584,59 @@ fn live_socket_bounded_backoff_hung_subscribe_and_ping_timeout() {
     });
     live_ws.stop(&rt);
 }
+
+#[test]
+fn only_typed_missing_returns_trigger_the_return_retry_policy() {
+    use crate::{retry::Outcome, returns::NotReturned, worker::failure_outcome};
+    use std::io::Error;
+    assert_eq!(
+        failure_outcome(&Error::other(NotReturned)),
+        Outcome::NotReturned
+    );
+    assert_eq!(
+        failure_outcome(&Error::other(NotReturned.to_string())),
+        Outcome::Crashed
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn return_requires_success_and_durable_ask_link() {
+    use axum::{Json, Router, routing::post};
+    use serde_json::json;
+    let (db, driver) = tokio_postgres::connect(
+        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(driver);
+    db.batch_execute("CREATE TEMP TABLE agent_runner_keys(agent_id text,agent_key text,moved_away integer); INSERT INTO agent_runner_keys VALUES('bot','key',0); CREATE TEMP TABLE review_sessions(id text,review_message_id text UNIQUE,session_id text,created_at text, CONSTRAINT reject CHECK(false));").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/api/actions/send_message",
+        post(|| async {
+            Json(json!({"ok":true,"data":{"messageId":"m","message":{"id":"m"},"id":"m"}}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let db = std::sync::Arc::new(db);
+    let actions =
+        crate::actions::Actions::new(db.clone(), addr, "bot", "s", Some("t"), None).unwrap();
+    assert!(
+        actions
+            .call("edit_task", json!({"id":"t","state":"done"}))
+            .await
+            .is_err()
+    );
+    let ask = json!({"questionnaire":{"question":"Which?"}});
+    assert!(actions.call("send_message", ask.clone()).await.is_err());
+    assert!(!actions.gate.satisfied());
+    db.batch_execute("ALTER TABLE review_sessions DROP CONSTRAINT reject")
+        .await
+        .unwrap();
+    actions.call("send_message", ask).await.unwrap();
+    assert!(actions.gate.satisfied());
+    server.abort();
+}

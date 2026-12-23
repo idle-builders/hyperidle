@@ -49,7 +49,7 @@ fn assigned_work() {
     for (n, program) in [(1, "claude-code"), (2, "codex")] {
         db.execute("INSERT INTO agent_run_config(agent_user_id,harness_type) VALUES('bot',$1) ON CONFLICT(agent_user_id) DO UPDATE SET harness_type=excluded.harness_type",&[&program]).unwrap();
         if n == 2 {
-            ws.batch_execute("UPDATE tasks SET notes=NULL,description=replace(description,'PROOF-1','PROOF-2');INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES('ii','bot','task_run','request2','a','2026');").unwrap();
+            ws.batch_execute("UPDATE tasks SET state='accepted',notes=NULL,description=replace(description,'PROOF-1','PROOF-2');INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES('ii','bot','task_run','request2','a','2026');").unwrap();
         }
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(115) {
@@ -94,7 +94,7 @@ fn assigned_work() {
     }
 
     ws.batch_execute("INSERT INTO user_teams(user_id,team_id) VALUES('person','t');
-        UPDATE tasks SET description='Do not call any tools. Write a detailed story about a forest, at least 1000 words.'").unwrap();
+        UPDATE tasks SET state='accepted',description='Do not call any tools. Write a detailed story about a forest, at least 1000 words.'").unwrap();
     for operation in ["stop", "move"] {
         ws.execute("INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES($1,'bot','task_run',$1,'a','2026')",&[&operation]).unwrap();
         worker.tick().unwrap();

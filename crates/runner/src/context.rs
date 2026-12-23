@@ -569,11 +569,6 @@ pub(crate) fn prepare(
         }
         if let Some(id) = thread_id {
             req_lines.push(format!("Conversation ID: {id}"));
-            if task_id.is_none() {
-                req_lines.push(
-                    "When you are done, call `send_message` to answer in this conversation.".into(),
-                );
-            }
         }
         if req_lines.len() == 1 {
             req_lines.push("Task-free session request".into());
@@ -587,6 +582,11 @@ pub(crate) fn prepare(
     };
     if !people.is_empty() {
         instructions = format!("{people}\n\n{instructions}");
+    }
+    if let Some(id) = task_id {
+        instructions.push_str(&format!("\n\n## Returning work\nUse `mcp__hyperidle__edit_task` on {id:?} to mark finished work done or hand it over to another owner. If you need a decision first, use `mcp__hyperidle__send_message` with a review or questionnaire and wait for the answer.\n"));
+    } else {
+        instructions.push_str("\n\n## Returning work\nUse `mcp__hyperidle__send_message` to answer in the calling conversation.\n");
     }
     for file in ["AGENTS.md", "CLAUDE.md"] {
         write(&root.join(file), &instructions)?;

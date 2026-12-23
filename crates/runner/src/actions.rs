@@ -5,6 +5,7 @@ use tokio_postgres::Client;
 
 #[derive(Clone)]
 pub struct Actions {
+    pub(crate) gate: crate::returns::Gate,
     local: Arc<Client>,
     addr: SocketAddr,
     agent: String,
@@ -107,6 +108,7 @@ impl Actions {
             .build()
             .new_agent();
         Ok(Self {
+            gate: Default::default(),
             local,
             addr,
             agent: agent.into(),
@@ -204,6 +206,8 @@ impl Actions {
                 .await
                 .map_err(|_| unavailable())?;
         }
+        self.gate
+            .observe(name, &args, self.context["taskId"].as_str(), &self.agent);
         Ok(data)
     }
 }

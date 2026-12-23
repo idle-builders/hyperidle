@@ -444,7 +444,7 @@ fn real_process_handoff() {
 
         let row = ws
             .query_one(
-                "SELECT notes, tokens_actual_json FROM tasks WHERE id=$1",
+                "SELECT notes, tokens_actual_json FROM tasks WHERE id=$1 AND state='done'",
                 &[&id],
             )
             .unwrap();
@@ -631,7 +631,7 @@ fn real_process_handoff() {
     for (id, marker, expected_counts) in completed {
         let row = ws
             .query_one(
-                "SELECT notes, tokens_actual_json FROM tasks WHERE id=$1",
+                "SELECT notes, tokens_actual_json FROM tasks WHERE id=$1 AND state='done'",
                 &[&id],
             )
             .unwrap();

@@ -116,7 +116,9 @@ fn prepares_bounded_turn_and_resumes() {
             && prompt.len() < 30000
     );
     let file = fs::read_to_string(temp.path().join("AGENTS.md")).unwrap();
-    assert!(file.contains("Helper") && file.contains("edit_task") && file.len() < 50000);
+    assert!(
+        file.contains("Helper") && file.contains("mcp__hyperidle__edit_task") && file.len() < 50000
+    );
     assert_eq!(
         file,
         fs::read_to_string(temp.path().join("CLAUDE.md")).unwrap()
@@ -199,6 +201,7 @@ fn non_task_turn_replaces_stale_generated_files_and_writes_session_toon() {
     let agents_md = fs::read_to_string(root.join("AGENTS.md")).unwrap();
     let claude_md = fs::read_to_string(root.join("CLAUDE.md")).unwrap();
     assert_eq!(agents_md, claude_md);
+    assert!(agents_md.contains("mcp__hyperidle__send_message"));
     assert!(
         !agents_md.contains("Stale Task Title"),
         "stale task leaked into AGENTS.md:\n{agents_md}"
