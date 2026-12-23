@@ -60,7 +60,7 @@ impl Inbox {
         self.payload(format!("user:{recipient}"), "inbox", json!({"id":inbox_id}));
     }
 
-    fn payload(&self, topic: String, kind: &str, data: Value) {
+    pub(super) fn payload(&self, topic: String, kind: &str, data: Value) {
         let msg = json!({"type":"update","topic":topic,"kind":kind,"data":data});
         self.publish(topic, Some(Arc::new(msg)));
     }

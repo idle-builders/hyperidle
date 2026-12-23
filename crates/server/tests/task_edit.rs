@@ -802,6 +802,16 @@ fn pause_stop_resume_and_transaction_rollback() {
             .unwrap()
             .get(0);
         assert_eq!(run_wakes, 2);
+        let mut resumed =
+            std::collections::HashSet::from(["p-root", "p-ask", "p-ready", "p-wait", "p-work"]);
+        for _ in 0..resumed.len() {
+            let msg = next_ws(&mut ws).await;
+            assert_eq!(msg["kind"], "task.changed", "{msg}");
+            assert!(
+                resumed.remove(msg["data"]["objectId"].as_str().unwrap()),
+                "{msg}"
+            );
+        }
         assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
         assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
         expect_no_ws(&mut ws).await;
@@ -839,6 +849,21 @@ fn pause_stop_resume_and_transaction_rollback() {
         ];
         expected_held.sort();
         assert_eq!(held_attempts, expected_held);
+        let mut resumed = std::collections::HashSet::from([
+            "p-root",
+            "p-ask",
+            "p-wait",
+            "p-work",
+            held_id.as_str(),
+        ]);
+        for _ in 0..resumed.len() {
+            let msg = next_ws(&mut ws).await;
+            assert_eq!(msg["kind"], "task.changed", "{msg}");
+            assert!(
+                resumed.remove(msg["data"]["objectId"].as_str().unwrap()),
+                "{msg}"
+            );
+        }
         assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
         expect_no_ws(&mut ws).await;
 

@@ -250,6 +250,9 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         )
         .await;
         assert_eq!(st, 200, "{r1}");
+        let message = next_ws(&mut ws_tasks).await;
+        assert_eq!(message["topic"], "task:task_run");
+        assert_eq!(message["kind"], "thread.message");
         assert_eq!(next_ws(&mut ws_tasks).await["topic"], "tasks");
         assert_eq!(next_ws(&mut ws_tasks).await["topic"], "task:task_run");
 
@@ -261,6 +264,9 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         )
         .await;
         assert_eq!(st, 200, "{r2}");
+        let message = next_ws(&mut ws_tasks).await;
+        assert_eq!(message["topic"], "task:task_run");
+        assert_eq!(message["kind"], "thread.message");
         assert_eq!(next_ws(&mut ws_tasks).await["topic"], "tasks");
         assert_eq!(next_ws(&mut ws_tasks).await["topic"], "task:task_run");
         let r2_id = r2["data"]["message"]["id"].as_str().unwrap();

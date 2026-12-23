@@ -58,22 +58,73 @@ pub async fn record_at(
     let mut data = json!({"id":change,"object":object,"objectId":id,"kind":kind,"actor":actor,"before":before,"after":after,"at":now});
     let notices = crate::notices::stage(tx, &data).await?;
     data["kind"] = json!(format!("{object}.{kind}"));
-    Ok(Event { data, notices })
+    let topics = task_topics(tx, object, id, kind, &data["after"]).await?;
+    Ok(Event {
+        data,
+        notices,
+        topics,
+    })
+}
+async fn task_topics(
+    tx: &Transaction<'_>,
+    object: &str,
+    id: &str,
+    kind: &str,
+    after: &Value,
+) -> Result<Vec<String>, Error> {
+    let mut topics = Vec::new();
+    match (object, kind) {
+        ("task", _) => topics.push("tasks".into()),
+        ("thread", "message" | "changed") => {}
+        _ => return Ok(topics),
+    }
+    // Walk from every task that shares this discussion. Overlapping paths
+    // yield one update per open task, even on damaged, cyclic trees.
+    let rows = tx
+        .query(
+            "WITH RECURSIVE chain(id,parent,depth) AS (
+       SELECT id,parent_task_id,0 FROM tasks WHERE
+          ($1='task' AND id=$2) OR ($1='thread' AND thread_id=$2)
+       UNION SELECT p.id,p.parent_task_id,c.depth+1 FROM chain c JOIN tasks p ON p.id=c.parent
+       WHERE c.depth<32)
+       SELECT id FROM chain GROUP BY id ORDER BY min(depth),id",
+            &[&object, &id],
+        )
+        .await?;
+    for row in rows {
+        topics.push(format!("task:{}", row.try_get::<_, &str>(0)?));
+    }
+    if object == "task"
+        && kind == "changed"
+        && after.get("paused") == Some(&Value::Null)
+        && let Some(row) = tx
+            .query_opt(
+                "SELECT owner_agent_id FROM tasks WHERE id=$1 AND owner_agent_id IS NOT NULL AND owner_agent_id <> ''",
+                &[&id],
+            )
+            .await?
+    {
+        topics.push(format!("user:{}", row.try_get::<_, &str>(0)?));
+    }
+    Ok(topics)
 }
 pub struct Event {
+    topics: Vec<String>,
     pub data: Value,
     pub notices: Vec<(String, String)>,
 }
 impl Event {
     pub fn publish(self, inbox: &crate::Inbox) {
         let event = self.data;
+        if !self.topics.is_empty() {
+            let data = json!({"id":event["id"],"object":event["object"],"objectId":event["objectId"],"actor":event["actor"],"at":event["at"]});
+            for topic in self.topics {
+                inbox.payload(topic, event["kind"].as_str().unwrap(), data.clone());
+            }
+        }
         match event["object"].as_str() {
             Some("document") => inbox.document(event),
             Some("thread") => inbox.thread(event),
-            Some("task") => {
-                inbox.changed("tasks".into());
-                inbox.changed(format!("task:{}", event["objectId"].as_str().unwrap()))
-            }
             _ => {}
         }
         for (person, id) in self.notices {
