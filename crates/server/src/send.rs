@@ -453,6 +453,9 @@ impl ReviewTask {
         }
         tx.execute("UPDATE tasks SET state=$2,review_message_id=$3,done_when=COALESCE($4,done_when),updated_at=$5 WHERE id=$1",&[&self.id,&state,&next_review,&new_done_when,&now]).await?;
         events.push(record_change("task", tx, actor, now, "changed", Some(before), after).await?);
+        if state == "done" && self.state != "done" {
+            crate::task_edit::completed(tx, &self.id, now, events, nudges).await?;
+        }
         Ok(())
     }
 }
@@ -524,7 +527,10 @@ pub async fn write(
         }
     }
     let task = match &task_id {
-        Some(id) => ReviewTask::lock(tx, id).await?,
+        Some(id) => {
+            crate::task_edit::lock_graph(tx).await?;
+            ReviewTask::lock(tx, id).await?
+        }
         None => None,
     };
     let mut changes = vec![];

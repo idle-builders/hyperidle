@@ -1034,3 +1034,217 @@ fn threads_documents_archive_notes_and_forbidden_fields() {
         server.abort();
     });
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn completion_releases_only_ready_dependents() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        db.read().await.batch_execute(r#"
+ INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at) VALUES ('ch','["me"]','2025','team','t','me','2025');
+ INSERT INTO tasks(id,team_id,title,state,thread_id,owner_agent_id,created_at,updated_at,dependencies,paused) VALUES
+ ('a','t','a','in_progress','ch',NULL,'2025','2025',null,null),
+ ('b','t','b','in_progress','ch',NULL,'2025','2025',null,null),
+ ('waiting','t','waiting','hold','ch','agent','2025','2025','["a","b"]',null),
+ ('paused','t','paused','hold','ch','agent','2025','2025','["a","b"]','hold'),
+ ('stopped','t','stopped','hold','ch','agent','2025','2025','["a","b"]','stopped'),
+ ('closed','t','closed','done','ch','agent','2025','2025','["b"]',null),
+ ('missing','t','missing','hold','ch','agent','2025','2025','["b","z"]',null),
+ ('other','t','other','hold','ch','agent','2025','2025','["bb"]',null);
+ "#).await.unwrap();
+        let mut ws = ws_connect(addr, "runner-secret", &["user:agent"]).await;
+        let finish = async |id: &str| {
+            support::action(
+                addr,
+                "edit_task",
+                Some("secret"),
+                json!({"id":id,"state":"done"}),
+            )
+            .await
+        };
+        let state = async |id: &str| {
+            db.read()
+                .await
+                .query_one("SELECT state FROM tasks WHERE id=$1", &[&id])
+                .await
+                .unwrap()
+                .get::<_, String>(0)
+        };
+        assert_eq!(finish("a").await.0, 200);
+        assert_eq!(state("waiting").await, "hold");
+        db.read()
+            .await
+            .batch_execute("ALTER TABLE inbox ADD CONSTRAINT fail_wake CHECK(reason<>'task_run')")
+            .await
+            .unwrap();
+        assert_eq!(finish("b").await.0, 503);
+        assert_eq!(state("b").await, "in_progress");
+        assert_eq!(state("waiting").await, "hold");
+        expect_no_ws(&mut ws).await;
+        db.read()
+            .await
+            .batch_execute("ALTER TABLE inbox DROP CONSTRAINT fail_wake")
+            .await
+            .unwrap();
+        assert_eq!(finish("b").await.0, 200);
+        assert_eq!(finish("b").await.0, 200); // repeat edit on done task does not re-dispatch
+        assert_eq!(state("waiting").await, "accepted");
+        for id in ["paused", "stopped", "missing", "other"] {
+            assert_eq!(state(id).await, "hold")
+        }
+        assert_eq!(state("closed").await, "done");
+        let row=db.read().await.query_one("SELECT count(*) FROM inbox i JOIN changes c ON c.id=i.change_id WHERE i.reason='task_run' AND c.object_id='waiting' AND c.actor='system:propagation'",&[]).await.unwrap();
+        assert_eq!(row.get::<_, i64>(0), 1);
+        let attempts: Vec<String> = db
+            .read()
+            .await
+            .query(
+                "SELECT occasion FROM task_dispatch_attempts WHERE task_id='waiting'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(attempts, vec!["retry".to_owned()]);
+        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
+        expect_no_ws(&mut ws).await;
+
+        // Run-owned task completing via edit_task retires the run and stages task_stop BEFORE releasing dependents.
+        db.read()
+            .await
+            .batch_execute(
+                r#"
+                INSERT INTO users(id,name,kind,role,status,created_at,owner_user_id,run,program) VALUES
+                  ('run_fin','Codex','ai','agent','active','2025','me',true,'codex');
+                INSERT INTO user_teams(user_id,team_id) VALUES ('run_fin','t');
+                INSERT INTO tasks(id,team_id,title,state,thread_id,owner_agent_id,created_at,updated_at,dependencies) VALUES
+                  ('src','t','Source','in_progress','ch','run_fin','2025','2025',NULL),
+                  ('same_run','t','SameRun','hold','ch','run_fin','2025','2025','["src"]'),
+                  ('next_agent','t','NextAgent','hold','ch','agent','2025','2025','["src"]');
+                CREATE FUNCTION check_retire_before_release() RETURNS trigger AS $$
+                BEGIN
+                  IF NEW.user_id = 'agent' AND NEW.reason = 'task_run' AND NEW.object_id = 'next_agent' THEN
+                    IF NOT EXISTS (
+                      SELECT 1 FROM inbox
+                      WHERE user_id = 'run_fin' AND reason = 'task_stop' AND object_id = 'src'
+                    ) THEN
+                      RAISE EXCEPTION 'dependent task_run inserted before retiring run task_stop';
+                    END IF;
+                  END IF;
+                  RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql;
+                CREATE TRIGGER trg_retire_before_release BEFORE INSERT ON inbox
+                FOR EACH ROW EXECUTE FUNCTION check_retire_before_release();
+                "#,
+            )
+            .await
+            .unwrap();
+        let done_src = finish("src").await;
+        assert_eq!(
+            done_src.0, 200,
+            "retiring run must stage task_stop before releasing dependents: {done_src:?}"
+        );
+        assert_eq!(state("same_run").await, "accepted");
+        assert_eq!(state("next_agent").await, "accepted");
+        let retired_wakes: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM inbox WHERE user_id='run_fin' AND reason='task_run'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            retired_wakes, 0,
+            "retiring run must not receive task_run for a dependent released by its own completion"
+        );
+        let agent_wakes: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM inbox WHERE user_id='agent' AND reason='task_run' AND object_id='next_agent'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(agent_wakes, 1);
+        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
+        expect_no_ws(&mut ws).await;
+        db.read()
+            .await
+            .batch_execute(
+                "DROP TRIGGER trg_retire_before_release ON inbox; DROP FUNCTION check_retire_before_release();",
+            )
+            .await
+            .unwrap();
+
+        // Competing connections finishing the last two dependencies concurrently release and dispatch once.
+        let (db2, conn2) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn2);
+        let app2 = hyperidle_server::router(
+            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db2))),
+            "deployment",
+            "1",
+        )
+        .unwrap();
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+        db.read()
+            .await
+            .batch_execute(
+                r#"
+                INSERT INTO tasks(id,team_id,title,state,thread_id,owner_agent_id,created_at,updated_at,dependencies) VALUES
+                  ('race_a','t','RaceA','in_progress','ch',NULL,'2025','2025',NULL),
+                  ('race_b','t','RaceB','in_progress','ch',NULL,'2025','2025',NULL),
+                  ('race_wait','t','RaceWait','hold','ch','agent','2025','2025','["race_a","race_b"]');
+                "#,
+            )
+            .await
+            .unwrap();
+        let (r1, r2) = tokio::join!(
+            support::action(
+                addr,
+                "edit_task",
+                Some("secret"),
+                json!({"id":"race_a","state":"done"}),
+            ),
+            support::action(
+                addr2,
+                "edit_task",
+                Some("secret"),
+                json!({"id":"race_b","state":"done"}),
+            ),
+        );
+        assert_eq!(r1.0, 200, "{r1:?}");
+        assert_eq!(r2.0, 200, "{r2:?}");
+        assert_eq!(state("race_wait").await, "accepted");
+        let race_counts = db
+            .read()
+            .await
+            .query_one(
+                "SELECT (SELECT count(*) FROM task_dispatch_attempts WHERE task_id='race_wait' AND occasion='retry'),
+                        (SELECT count(*) FROM inbox WHERE user_id='agent' AND reason='task_run' AND object_id='race_wait')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(race_counts.get::<_, i64>(0), 1);
+        assert_eq!(race_counts.get::<_, i64>(1), 1);
+
+        server2.abort();
+        server.abort();
+    });
+}

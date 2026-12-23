@@ -290,6 +290,8 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         );
 
         // 4. Approving review -> done retires the task's run owner and stages + nudges task_stop.
+        db.read().await.batch_execute(r#"INSERT INTO users(id,name,kind,role,status,created_at) VALUES ('system:propagation','System','ai','system','active','2025');
+        INSERT INTO tasks(id,team_id,title,state,thread_id,owner_agent_id,created_at,updated_at,dependencies) VALUES ('next','t','Next','hold','thr','bot','2025','2025','["task_run"]')"#).await.unwrap();
         let (st, approved) = support::action(
             addr,
             "send_message",
@@ -299,6 +301,15 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         .await;
         assert_eq!(st, 200, "{approved}");
         assert_eq!(approved["data"]["verdictEffect"], "current");
+        assert_eq!(
+            db.read()
+                .await
+                .query_one("SELECT state FROM tasks WHERE id='next'", &[])
+                .await
+                .unwrap()
+                .get::<_, String>(0),
+            "accepted"
+        );
         let run_status: String = db
             .read()
             .await
@@ -326,6 +337,9 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         let nudge = next_ws(&mut ws_run).await;
         assert_eq!(nudge["kind"], "inbox");
         assert_eq!(nudge["data"]["id"], stop_row.get::<_, &str>(0));
+
+        let wake:String=db.read().await.query_one("SELECT id FROM inbox WHERE user_id='bot' AND reason='task_run' AND object_id='next'",&[]).await.unwrap().get(0);
+        assert_eq!(next_ws(&mut ws_bot).await["data"]["id"], wake);
 
         // 5. Agent-submitted review approved by human: runnable agent resumes -> task moves to in_progress (not done) + review_answered nudge.
         let (st, bot_rev) = support::action(
@@ -610,5 +624,256 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
         assert!(!g_edit.to_string().contains("secret body"));
 
         server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn approved_review_releases_ready_dependents_with_rollback_and_races() {
+    support::migrated(async |url, schema| {
+        let (db, conn) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        db.batch_execute(
+            r#"SET search_path=public;
+               INSERT INTO users(id,name,kind,role,status,created_at,key_hash,owner_user_id,run,program) VALUES
+                 ('me','Me','human','member','active','2025',encode(sha256('secret'),'hex'),NULL,false,NULL),
+                 ('other','Other','human','member','active','2025',encode(sha256('other-secret'),'hex'),NULL,false,NULL),
+                 ('bot','Bot','ai','agent','active','2025',encode(sha256('bot-secret'),'hex'),'me',false,NULL),
+                 ('run_a','Codex','ai','agent','active','2025',encode(sha256('run-secret'),'hex'),'me',true,'codex'),
+                 ('system:propagation','HyperIdle','ai','system','active','2025',NULL,NULL,false,NULL);
+               INSERT INTO teams(id,name,created_at,is_global) VALUES ('t','Team','2025',false);
+               INSERT INTO user_teams(user_id,team_id) VALUES ('me','t'),('other','t'),('bot','t'),('run_a','t');
+               INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at) VALUES
+                 ('thr','["me","other","bot","run_a"]','2025','team','t','me','2025');
+               INSERT INTO tasks(id,team_id,title,state,thread_id,owner_agent_id,created_at,updated_at,done_when,dependencies,paused) VALUES
+                 ('a','t','A','in_progress','thr','run_a','2025','2025','[{"id":"c1","what":"ship","by":"review","how":null,"state":"open"}]',NULL,NULL),
+                 ('open_dep','t','Open','in_progress','thr',NULL,'2025','2025','[]',NULL,NULL),
+                 ('ready','t','Ready','hold','thr','bot','2025','2025','[]','["a"]',NULL),
+                 ('paused_hold','t','PausedHold','hold','thr','bot','2025','2025','[]','["a"]','hold'),
+                 ('paused_stop','t','PausedStop','hold','thr','bot','2025','2025','[]','["a"]','stopped'),
+                 ('unready','t','Unready','hold','thr','bot','2025','2025','[]','["a","open_dep"]',NULL),
+                 ('prefix','t','Prefix','hold','thr','bot','2025','2025','[]','["aa"]',NULL),
+                 ('proposed_dep','t','Proposed','proposed','thr','bot','2025','2025','[]','["a"]',NULL),
+                 ('ra','t','RA','in_progress','thr',NULL,'2025','2025','[{"id":"c1","what":"ship","by":"review","how":null,"state":"open"}]',NULL,NULL),
+                 ('rb','t','RB','in_progress','thr',NULL,'2025','2025','[]',NULL,NULL),
+                 ('join_wait','t','JoinWait','hold','thr','bot','2025','2025','[]','["ra","rb"]',NULL),
+                 ('rc','t','RC','in_progress','thr',NULL,'2025','2025','[{"id":"c1","what":"ship","by":"review","how":null,"state":"open"}]',NULL,NULL),
+                 ('solo_wait','t','SoloWait','hold','thr','bot','2025','2025','[]','["rc"]',NULL);"#,
+        )
+        .await
+        .unwrap();
+        let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
+        let app =
+            hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
+                .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = listener.local_addr().unwrap();
+        let server1 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (db2, conn2) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn2);
+        let app2 = hyperidle_server::router(
+            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db2))),
+            "deployment",
+            "1",
+        )
+        .unwrap();
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+
+        let mut ws_bot = ws_connect(addr1, "bot-secret", &["user:bot"]).await;
+
+        // Submit review on 'a', then inject inbox failure on task_run and verify full rollback.
+        let (st, rev_a) = support::action(
+            addr1,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","review":{"title":"Ship A","reasoning":[],"taskId":"a"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{rev_a}");
+        let rev_a_id = rev_a["data"]["message"]["id"].as_str().unwrap();
+
+        db.read()
+            .await
+            .batch_execute(
+                "ALTER TABLE inbox ADD CONSTRAINT fail_wake CHECK(reason<>'task_run') NOT VALID",
+            )
+            .await
+            .unwrap();
+        let (st, failed) = support::action(
+            addr1,
+            "send_message",
+            Some("other-secret"),
+            json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":rev_a_id}}),
+        )
+        .await;
+        assert_eq!(st, 503, "{failed}");
+        let rb = db
+            .read()
+            .await
+            .query_one(
+                "SELECT m.resolved_at IS NULL, a.state='review', u.status='active', r.state='hold',
+                        NOT EXISTS(SELECT 1 FROM task_dispatch_attempts WHERE task_id='ready'),
+                        NOT EXISTS(SELECT 1 FROM inbox WHERE object_id IN ('a','ready'))
+                 FROM messages m, tasks a, users u, tasks r
+                 WHERE m.id=$1 AND a.id='a' AND u.id='run_a' AND r.id='ready'",
+                &[&rev_a_id],
+            )
+            .await
+            .unwrap();
+        for i in 0..6 {
+            assert!(rb.get::<_, bool>(i), "rollback invariant {i} violated");
+        }
+        expect_no_ws(&mut ws_bot).await;
+
+        // Drop fault -> approve succeeds, releases ONLY ready unpaused hold dependent once.
+        db.read()
+            .await
+            .batch_execute("ALTER TABLE inbox DROP CONSTRAINT fail_wake")
+            .await
+            .unwrap();
+        let (st, ok) = support::action(
+            addr1,
+            "send_message",
+            Some("other-secret"),
+            json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":rev_a_id}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{ok}");
+        let state = async |id: &str| {
+            db.read()
+                .await
+                .query_one("SELECT state FROM tasks WHERE id=$1", &[&id])
+                .await
+                .unwrap()
+                .get::<_, String>(0)
+        };
+        assert_eq!(state("a").await, "done");
+        assert_eq!(state("ready").await, "accepted");
+        for id in ["paused_hold", "paused_stop", "unready", "prefix"] {
+            assert_eq!(state(id).await, "hold", "{id} must remain on hold");
+        }
+        assert_eq!(state("proposed_dep").await, "proposed");
+        let ready_attempts: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM task_dispatch_attempts WHERE task_id='ready' AND occasion='retry'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(ready_attempts, 1);
+        let ready_wake: String = db
+            .read()
+            .await
+            .query_one(
+                "SELECT i.id FROM inbox i JOIN changes c ON c.id=i.change_id
+                 WHERE i.user_id='bot' AND i.reason='task_run' AND i.object_id='ready' AND c.actor='system:propagation'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(next_ws(&mut ws_bot).await["data"]["id"], ready_wake);
+        expect_no_ws(&mut ws_bot).await;
+
+        // Competing connections: review approval on 'ra' racing with edit_task done on 'rb' releases 'join_wait' once.
+        let (st, rev_ra) = support::action(
+            addr1,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","review":{"title":"Ship RA","reasoning":[],"taskId":"ra"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{rev_ra}");
+        let rev_ra_id = rev_ra["data"]["message"]["id"].as_str().unwrap();
+        let (r1, r2) = tokio::join!(
+            support::action(
+                addr1,
+                "send_message",
+                Some("other-secret"),
+                json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":rev_ra_id}}),
+            ),
+            support::action(
+                addr2,
+                "edit_task",
+                Some("secret"),
+                json!({"id":"rb","state":"done"}),
+            ),
+        );
+        assert_eq!(r1.0, 200, "{r1:?}");
+        assert_eq!(r2.0, 200, "{r2:?}");
+        assert_eq!(state("join_wait").await, "accepted");
+        let join_counts = db
+            .read()
+            .await
+            .query_one(
+                "SELECT (SELECT count(*) FROM task_dispatch_attempts WHERE task_id='join_wait' AND occasion='retry'),
+                        (SELECT count(*) FROM inbox WHERE user_id='bot' AND reason='task_run' AND object_id='join_wait')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(join_counts.get::<_, i64>(0), 1);
+        assert_eq!(join_counts.get::<_, i64>(1), 1);
+
+        // Competing connections: review approval on 'rc' racing with edit_task done on 'rc' releases 'solo_wait' once.
+        let (st, rev_rc) = support::action(
+            addr1,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","review":{"title":"Ship RC","reasoning":[],"taskId":"rc"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{rev_rc}");
+        let rev_rc_id = rev_rc["data"]["message"]["id"].as_str().unwrap();
+        let (r1, r2) = tokio::join!(
+            support::action(
+                addr1,
+                "send_message",
+                Some("other-secret"),
+                json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":rev_rc_id}}),
+            ),
+            support::action(
+                addr2,
+                "edit_task",
+                Some("secret"),
+                json!({"id":"rc","state":"done"}),
+            ),
+        );
+        assert_eq!(r1.0, 200, "{r1:?}");
+        assert_eq!(r2.0, 200, "{r2:?}");
+        assert_eq!(state("solo_wait").await, "accepted");
+        let solo_counts = db
+            .read()
+            .await
+            .query_one(
+                "SELECT (SELECT count(*) FROM task_dispatch_attempts WHERE task_id='solo_wait' AND occasion='retry'),
+                        (SELECT count(*) FROM inbox WHERE user_id='bot' AND reason='task_run' AND object_id='solo_wait')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(solo_counts.get::<_, i64>(0), 1);
+        assert_eq!(solo_counts.get::<_, i64>(1), 1);
+
+        server2.abort();
+        server1.abort();
     });
 }

@@ -17,6 +17,36 @@ struct Graph<'a> {
     events: Vec<Value>,
     nudges: Vec<(String, String)>,
 }
+pub async fn lock_graph(tx: &Transaction<'_>) -> Result<(), Error> {
+    // Parent and dependency checks span multiple rows. Serialize graph edits within this workspace.
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock(106513,hashtext(current_schema()))",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn completed(
+    tx: &Transaction<'_>,
+    id: &str,
+    now: &str,
+    events: &mut Vec<Value>,
+    nudges: &mut Vec<(String, String)>,
+) -> Result<(), Error> {
+    let mut graph = Graph {
+        tx,
+        actor: "system:propagation",
+        now,
+        events: vec![],
+        nudges: vec![],
+    };
+    graph.dependents(&[id.to_owned()], false).await?;
+    events.extend(graph.events);
+    nudges.extend(graph.nudges);
+    Ok(())
+}
+
 impl Graph<'_> {
     async fn waits(&self, ids: &[String]) -> Result<bool, Error> {
         if ids.is_empty() {
@@ -171,40 +201,40 @@ impl Graph<'_> {
             .await?;
         Ok(Some(attempt))
     }
-    async fn free_dependents(&mut self, killed: &[String]) -> Result<(), Error> {
-        if killed.is_empty() {
+    async fn dependents(&mut self, ids: &[String], killed: bool) -> Result<(), Error> {
+        if ids.is_empty() {
             return Ok(());
         }
         let rows = self
             .tx
             .query(
                 "SELECT id,state,dependencies FROM tasks
-                 WHERE dependencies IS NOT NULL
-                   AND pg_input_is_valid(dependencies,'jsonb')
-                   AND jsonb_typeof(dependencies::jsonb)='array'
-                   AND EXISTS (
-                       SELECT 1 FROM jsonb_array_elements(dependencies::jsonb) item
-                       WHERE jsonb_typeof(item)='string' AND (item #>> '{}')=ANY($1)
-                   )
-                 ORDER BY position,created_at,id",
-                &[&killed],
+           WHERE ($2 OR state='hold') AND dependencies IS NOT NULL
+           AND CASE WHEN pg_input_is_valid(dependencies,'jsonb') THEN
+              jsonb_typeof(dependencies::jsonb)='array' AND dependencies::jsonb ?| $1
+           ELSE false END ORDER BY position,created_at,id",
+                &[&ids, &killed],
             )
             .await?;
         for r in rows {
             let task: &str = r.try_get(0)?;
-            let state: &str = r.try_get(1)?;
             let deps = parse_task_dependencies(r.try_get(2)?).unwrap_or_default();
-            let remaining: Vec<String> = deps
-                .into_iter()
-                .filter(|dep| !killed.iter().any(|k| k == dep))
-                .collect();
-            let mut patch = json!({
-                "id": task,
-                "dependencies": if remaining.is_empty() { Value::Null } else { json!(remaining) },
-            });
-            if state == "hold" {
-                patch["state"] = json!("proposed");
+            if !deps.iter().any(|dep| ids.contains(dep)) {
+                continue;
             }
+            let patch = if killed {
+                let remaining: Vec<_> = deps.into_iter().filter(|dep| !ids.contains(dep)).collect();
+                let mut patch = json!({"id":task,"dependencies":if remaining.is_empty(){Value::Null}else{json!(remaining)}});
+                if r.try_get::<_, &str>(1)? == "hold" {
+                    patch["state"] = json!("proposed");
+                }
+                patch
+            } else {
+                if self.waits(&deps).await? {
+                    continue;
+                }
+                json!({"id":task,"state":"accepted"})
+            };
             let mut dep_graph = Graph {
                 tx: self.tx,
                 actor: "system:propagation",
@@ -339,7 +369,7 @@ impl Graph<'_> {
                 self.dispatch(part, agent, "restart", None).await?;
             }
         }
-        self.free_dependents(&killed).await?;
+        self.dependents(&killed, true).await?;
         Ok(())
     }
 
@@ -495,13 +525,7 @@ impl Graph<'_> {
                 "workflowId",
             )));
         }
-        // Parent and dependency checks span multiple rows. Serialize graph edits within this workspace.
-        self.tx
-            .query_one(
-                "SELECT pg_advisory_xact_lock(106513,hashtext(current_schema()))",
-                &[],
-            )
-            .await?;
+        lock_graph(self.tx).await?;
         let mut input = input.clone();
         let prev = if let Some(id) = field(&input, "id") {
             let missing =
@@ -687,6 +711,9 @@ impl Graph<'_> {
                 change.as_str(),
             )
             .await?;
+        }
+        if !create && state == "done" && old != Some("done") {
+            self.dependents(&[id.clone()], false).await?;
         }
         Ok(id)
     }
