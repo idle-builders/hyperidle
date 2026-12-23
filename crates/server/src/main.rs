@@ -49,6 +49,14 @@ async fn serve(parent: Option<std::fs::File>) -> Result<(), &'static str> {
         Err(env::VarError::NotPresent) => String::new(),
         Err(env::VarError::NotUnicode(_)) => return Err("Invalid HYPERIDLE_VERSION"),
     };
+    let sign_in = match (
+        env::var("HYPERIDLE_SIGN_IN_ISSUER"),
+        env::var("HYPERIDLE_SIGN_IN_CLIENT_ID"),
+    ) {
+        (Ok(issuer), Ok(client)) => Some((issuer, client)),
+        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => None,
+        _ => return Err("Incomplete sign-in configuration"),
+    };
     let url = match env::var("DATABASE_URL") {
         Ok(u) if !u.trim().is_empty() => u,
         Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing DATABASE_URL"),
@@ -76,14 +84,20 @@ async fn serve(parent: Option<std::fs::File>) -> Result<(), &'static str> {
     db.batch_execute("SELECT id,key_hash FROM users LIMIT 0; SELECT step_id FROM pending_workflow_events LIMIT 0; SELECT next_run_at FROM workflow_steps LIMIT 0").await.map_err(|_|"Workspace migrations required")?;
     db.execute("INSERT INTO users(id,name,kind,role,status,created_at) VALUES('system:propagation','HyperIdle','ai','system','active',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ON CONFLICT(id) DO NOTHING",&[]).await.map_err(|_|"Cannot initialize workspace")?;
     let inbox = Inbox::new(Arc::new(RwLock::new(db)));
-    let mut app = router(inbox.clone(), &key, &version)?;
+    let (mut app, shared) = match sign_in {
+        Some((issuer, client)) => (
+            hyperidle_server::shared_router(inbox.clone(), &key, &version, &issuer, &client)?,
+            true,
+        ),
+        None => (router(inbox.clone(), &key, &version)?, false),
+    };
     if let Some(dir) = env::var_os("HYPERIDLE_BUNDLED_PLUGINS_DIR").filter(|d| !d.is_empty()) {
         app = app.layer(axum::Extension(BundledPlugins(dir.into())));
     }
     if let Some(dir) = env::var_os("HYPERIDLE_INSTALLED_PLUGINS_DIR").filter(|d| !d.is_empty()) {
         app = app.layer(axum::Extension(hyperidle_server::PluginStorage {
             base: dir.into(),
-            shared: false,
+            shared,
         }));
     }
     let mut term = signal(SignalKind::terminate()).map_err(|_| "Cannot listen for SIGTERM")?;

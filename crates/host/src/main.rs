@@ -713,6 +713,8 @@ fn main() -> Result<()> {
     }
     let service = |name: &str, db: &str| {
         let mut c = Command::new(bin.join(name));
+        c.env_remove("HYPERIDLE_SIGN_IN_ISSUER")
+            .env_remove("HYPERIDLE_SIGN_IN_CLIENT_ID");
         c.env(
             "DATABASE_URL",
             format!(

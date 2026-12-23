@@ -33,6 +33,7 @@ mod plugin_manifest;
 mod plugin_parts;
 mod plugins;
 pub use plugins::BundledPlugins;
+mod join;
 mod notices;
 mod preview;
 mod profile;
@@ -138,11 +139,27 @@ impl Workspace {
 #[derive(Clone)]
 struct AuthenticatedUser(String, String);
 
+pub fn shared_router(
+    inbox: Inbox,
+    deployment: &str,
+    version: &str,
+    issuer: &str,
+    client: &str,
+) -> Result<Router, &'static str> {
+    router_with_log(
+        inbox,
+        deployment,
+        version,
+        Some(join::SignIn::new(issuer, client)?),
+        Arc::new(|line| eprintln!("{line}")),
+    )
+}
 pub fn router(inbox: Inbox, deployment: &str, version: &str) -> Result<Router, &'static str> {
     router_with_log(
         inbox,
         deployment,
         version,
+        None,
         Arc::new(|line| eprintln!("{line}")),
     )
 }
@@ -151,6 +168,7 @@ fn router_with_log(
     inbox: Inbox,
     deployment: &str,
     version: &str,
+    sign_in: Option<join::SignIn>,
     log: LogSink,
 ) -> Result<Router, &'static str> {
     if deployment.trim().is_empty() {
@@ -167,7 +185,14 @@ fn router_with_log(
         version,
         log,
     };
-    let protected = Router::new()
+    let (api, protected) = match sign_in {
+        Some(s) => (join::routes(s), Router::new()),
+        None => (
+            Router::new(),
+            Router::new().route("/start", axum::routing::post(start::create)),
+        ),
+    };
+    let protected = protected
         .route(
             "/actions/search_plugins",
             axum::routing::post(actions::search_plugins),
@@ -176,7 +201,6 @@ fn router_with_log(
             "/actions/edit_plugin",
             axum::routing::post(actions::edit_plugin),
         )
-        .route("/start", axum::routing::post(start::create))
         .route("/search", axum::routing::get(find::get))
         .route(
             "/reads/read_message",
@@ -268,7 +292,7 @@ fn router_with_log(
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
-    let api = Router::new()
+    let api = api
         .route("/health", get(health))
         .route("/ws", get(live::upgrade))
         .merge(protected);
@@ -441,6 +465,7 @@ mod tests {
             Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
             "deployment-top-secret",
             "1.2.3",
+            None,
             Arc::new(move |line| captured.lock().unwrap().push(line.to_owned())),
         )
         .unwrap();

@@ -123,7 +123,7 @@ async fn update(
     Ok(())
 }
 
-async fn rotate(tx: &Transaction<'_>, id: &str) -> Result<String, Error> {
+pub(super) async fn rotate(tx: &Transaction<'_>, id: &str) -> Result<String, Error> {
     use std::fmt::Write;
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
@@ -132,8 +132,12 @@ async fn rotate(tx: &Transaction<'_>, id: &str) -> Result<String, Error> {
         write!(key, "{byte:02x}").unwrap();
     }
     let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
-    tx.execute("UPDATE users SET key_hash=$2 WHERE id=$1", &[&id, &hash])
+    let updated = tx
+        .execute("UPDATE users SET key_hash=$2 WHERE id=$1", &[&id, &hash])
         .await?;
+    if updated != 1 {
+        return Err(Error::Unavailable);
+    }
     Ok(key)
 }
 
