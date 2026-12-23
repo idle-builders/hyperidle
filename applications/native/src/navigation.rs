@@ -98,6 +98,7 @@ pub enum Destination {
     Home,
     People,
     Plugins,
+    Work,
 }
 
 impl Destination {
@@ -106,6 +107,7 @@ impl Destination {
             Self::Home => None,
             Self::People => Some("home-people"),
             Self::Plugins => Some("home-plugins"),
+            Self::Work => Some("home-work"),
         }
     }
 }
@@ -116,6 +118,7 @@ pub struct Navigation {
     owner: Option<(String, String)>,
     pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
+    pub(crate) work: crate::work::Panel,
 }
 
 impl Navigation {
@@ -182,6 +185,12 @@ impl State {
         }
     }
 
+    pub fn open_work(&mut self, tx: &mut Tx) {
+        if self.open_destination(Destination::Work, "work-query", tx) {
+            self.search_work();
+        }
+    }
+
     pub fn suspend_screens(&mut self) {
         self.navigation.reset();
     }
@@ -199,6 +208,7 @@ impl State {
             Destination::Home => false,
             Destination::People => self.poll_people(),
             Destination::Plugins => self.poll_plugins(),
+            Destination::Work => self.poll_work(tx),
         }
     }
 }
@@ -208,6 +218,7 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Home => base,
         Destination::People => crate::people::view(state, base),
         Destination::Plugins => crate::plugins::view(state, base),
+        Destination::Work => crate::work::view(state, base),
     }
 }
 
@@ -216,6 +227,7 @@ pub fn home(base: El) -> El {
         row()
             .gap(7.)
             .child(button("home-people", "People").on_press(State::open_people))
-            .child(button("home-plugins", "Plugins").on_press(State::open_plugins)),
+            .child(button("home-plugins", "Plugins").on_press(State::open_plugins))
+            .child(button("home-work", "Work").on_press(State::open_work)),
     )
 }

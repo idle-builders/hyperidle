@@ -1,0 +1,1690 @@
+use crate::{
+    State,
+    app::Session,
+    field,
+    local::{Connection, json},
+    navigation::{self, Destination, Pending, Request},
+    reader::{button, object, string},
+};
+use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune_http::{Client, Request as HttpRequest};
+use rune_json::Value;
+use std::{collections::HashSet, time::Duration};
+
+const LIMIT: usize = 100;
+const MAX_DEPTH: usize = 32;
+const INK: u32 = 0x282622;
+const MUTED: u32 = 0x655e53;
+const ACTIVE: u32 = 0x17604f;
+const PAPER: u32 = 0xffffff;
+const UNAVAILABLE: &str = "Work unavailable. Try again.";
+const ACCESS_DENIED: &str = "Work access unavailable.";
+const ITEM_UNAVAILABLE: &str = "Work item unavailable.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Team {
+    id: String,
+    name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskState {
+    Proposed,
+    Accepted,
+    Hold,
+    InProgress,
+    Blocked,
+    Review,
+    Done,
+    Killed,
+}
+
+impl TaskState {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "proposed" => Some(Self::Proposed),
+            "accepted" => Some(Self::Accepted),
+            "hold" => Some(Self::Hold),
+            "in_progress" => Some(Self::InProgress),
+            "blocked" => Some(Self::Blocked),
+            "review" => Some(Self::Review),
+            "done" => Some(Self::Done),
+            "killed" => Some(Self::Killed),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Proposed => "Proposed",
+            Self::Accepted => "Accepted",
+            Self::Hold => "On hold",
+            Self::InProgress => "In progress",
+            Self::Blocked => "Blocked",
+            Self::Review => "In review",
+            Self::Done => "Done",
+            Self::Killed => "Cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Need {
+    Stuck,
+    Input,
+    Review,
+}
+
+impl Need {
+    fn parse(value: Option<&Value>) -> Option<Option<Self>> {
+        match value {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(raw)) => match raw.as_str() {
+                "stuck" => Some(Some(Self::Stuck)),
+                "input" => Some(Some(Self::Input)),
+                "review" => Some(Some(Self::Review)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stuck => "Stuck",
+            Self::Input => "Needs input",
+            Self::Review => "Needs review",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paused {
+    Hold,
+    Stopped,
+}
+
+impl Paused {
+    fn parse(value: Option<&Value>) -> Option<Option<Self>> {
+        match value {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(raw)) => match raw.as_str() {
+                "hold" => Some(Some(Self::Hold)),
+                "stopped" => Some(Some(Self::Stopped)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hold => "Paused (hold)",
+            Self::Stopped => "Stopped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CriterionBy {
+    Check,
+    Review,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CriterionState {
+    Open,
+    Met,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Criterion {
+    what: String,
+    by: CriterionBy,
+    state: CriterionState,
+    how: Option<String>,
+}
+
+impl Criterion {
+    fn parse(value: &Value) -> Option<Self> {
+        let _id = string(value, "id")?;
+        let what = non_empty(string(value, "what")?)?;
+        let by = match string(value, "by")? {
+            "check" => CriterionBy::Check,
+            "review" => CriterionBy::Review,
+            _ => return None,
+        };
+        let state = match string(value, "state")? {
+            "open" => CriterionState::Open,
+            "met" => CriterionState::Met,
+            "failed" => CriterionState::Failed,
+            _ => return None,
+        };
+        let how = nullable_text(value, "how")?;
+        Some(Self {
+            what,
+            by,
+            state,
+            how,
+        })
+    }
+
+    fn display(&self) -> String {
+        let state = match self.state {
+            CriterionState::Open => "Open",
+            CriterionState::Met => "Met",
+            CriterionState::Failed => "Failed",
+        };
+        let by = match self.by {
+            CriterionBy::Check => "Checks itself",
+            CriterionBy::Review => "Review",
+        };
+        match &self.how {
+            Some(how) => format!("[{state}] {} · {by} · {how}", self.what),
+            None => format!("[{state}] {} · {by}", self.what),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReasonKind {
+    DecisionMade,
+    DecisionWaiting,
+    AssumptionHeld,
+    AssumptionOpen,
+    AssumptionBroke,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reason {
+    kind: ReasonKind,
+    what: String,
+    why: Option<String>,
+}
+
+impl Reason {
+    fn parse(value: &Value) -> Option<Self> {
+        let _id = string(value, "id")?;
+        let what = non_empty(string(value, "what")?)?;
+        let kind = match (string(value, "kind")?, string(value, "state")?) {
+            ("decision", "made") => ReasonKind::DecisionMade,
+            ("decision", "waiting") => ReasonKind::DecisionWaiting,
+            ("assumption", "held") => ReasonKind::AssumptionHeld,
+            ("assumption", "open") => ReasonKind::AssumptionOpen,
+            ("assumption", "broke") => ReasonKind::AssumptionBroke,
+            _ => return None,
+        };
+        let why = nullable_text(value, "why")?;
+        Some(Self { kind, what, why })
+    }
+
+    fn display(&self) -> String {
+        let prefix = match self.kind {
+            ReasonKind::DecisionMade => "Decision (made)",
+            ReasonKind::DecisionWaiting => "Decision (waiting)",
+            ReasonKind::AssumptionHeld => "Assumption (held)",
+            ReasonKind::AssumptionOpen => "Assumption (open)",
+            ReasonKind::AssumptionBroke => "Assumption (broke)",
+        };
+        match &self.why {
+            Some(why) => format!("{prefix}: {} — {why}", self.what),
+            None => format!("{prefix}: {}", self.what),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct OpenBelow {
+    input: u64,
+    review: u64,
+}
+
+impl OpenBelow {
+    fn parse(value: &Value) -> Option<Self> {
+        Some(Self {
+            input: value.get("input")?.as_u64()?,
+            review: value.get("review")?.as_u64()?,
+        })
+    }
+
+    fn summary(self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.input > 0 {
+            parts.push(format!("{} needs input", self.input));
+        }
+        if self.review > 0 {
+            parts.push(format!("{} needs review", self.review));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TaskSummary {
+    id: String,
+    title: String,
+    team_id: String,
+    state: TaskState,
+    paused: Option<Paused>,
+    need: Option<Need>,
+    owner_id: Option<String>,
+}
+
+impl TaskSummary {
+    fn parse(value: &Value) -> Option<Self> {
+        Some(Self {
+            id: non_empty(string(value, "id")?)?,
+            title: non_empty(string(value, "title")?)?,
+            team_id: non_empty(string(value, "teamId")?)?,
+            state: TaskState::parse(string(value, "state")?)?,
+            paused: Paused::parse(value.get("paused"))?,
+            need: Need::parse(value.get("need"))?,
+            owner_id: nullable_id(value, "ownerAgentId")?,
+        })
+    }
+
+    fn status_line(&self) -> String {
+        let mut parts = vec![self.state.label()];
+        if let Some(paused) = self.paused {
+            parts.push(paused.label());
+        }
+        if let Some(need) = self.need {
+            parts.push(need.label());
+        }
+        parts.join(" · ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PartNode {
+    task: TaskSummary,
+    open_below: OpenBelow,
+    children: Vec<PartNode>,
+}
+
+impl PartNode {
+    fn parse(value: &Value, depth: usize, seen: &mut HashSet<String>) -> Option<Self> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let task = TaskSummary::parse(value)?;
+        if !seen.insert(task.id.clone()) {
+            return None;
+        }
+        let open_below = OpenBelow::parse(value.get("openBelow")?)?;
+        let raw_children = value.get("children")?.as_array()?;
+        let mut children = Vec::with_capacity(raw_children.len());
+        for child in raw_children {
+            children.push(Self::parse(child, depth + 1, seen)?);
+        }
+        Some(Self {
+            task,
+            open_below,
+            children,
+        })
+    }
+
+    fn find_title(&self, id: &str) -> Option<&str> {
+        if self.task.id == id {
+            return Some(&self.task.title);
+        }
+        self.children.iter().find_map(|child| child.find_title(id))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TaskDetail {
+    task: TaskSummary,
+    description: Option<String>,
+    description_html: bool,
+    thread_id: String,
+    done_when: Vec<Criterion>,
+    reasons: Vec<Reason>,
+    dependencies: Vec<String>,
+    notes: Option<String>,
+    ancestors: Vec<TaskSummary>,
+    children: Vec<PartNode>,
+    open_below: OpenBelow,
+    attachments: Vec<String>,
+}
+
+impl TaskDetail {
+    fn parse(data: &Value, requested_id: &str) -> Option<Self> {
+        let raw_task = data.get("task")?;
+        let task = TaskSummary::parse(raw_task)?;
+        if task.id != requested_id {
+            return None;
+        }
+        let thread_id = non_empty(string(raw_task, "threadId")?)?;
+        if let Some(outer_thread) = data.get("threadId")
+            && outer_thread.as_str() != Some(thread_id.as_str())
+        {
+            return None;
+        }
+        let description_html = match raw_task.get("descriptionFormat") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(fmt)) if fmt == "markdown" => false,
+            Some(Value::String(fmt)) if fmt == "html" => true,
+            _ => return None,
+        };
+        let description = nullable_text(raw_task, "description")?;
+        let notes = nullable_text(raw_task, "notes")?;
+        let done_when = raw_task
+            .get("doneWhen")?
+            .as_array()?
+            .iter()
+            .map(Criterion::parse)
+            .collect::<Option<Vec<_>>>()?;
+        let reasons = raw_task
+            .get("reasons")?
+            .as_array()?
+            .iter()
+            .map(Reason::parse)
+            .collect::<Option<Vec<_>>>()?;
+        let dependencies = parse_dependencies(raw_task.get("dependencies"))?;
+        let mut seen_ancestors = HashSet::new();
+        seen_ancestors.insert(task.id.clone());
+        let mut ancestors = Vec::new();
+        for item in data.get("ancestors")?.as_array()? {
+            let summary = TaskSummary::parse(item)?;
+            if !seen_ancestors.insert(summary.id.clone()) {
+                return None;
+            }
+            ancestors.push(summary);
+        }
+        let open_below = OpenBelow::parse(data.get("openBelow")?)?;
+        let mut seen_parts = HashSet::new();
+        seen_parts.insert(task.id.clone());
+        let mut children = Vec::new();
+        for child in data.get("children")?.as_array()? {
+            children.push(PartNode::parse(child, 1, &mut seen_parts)?);
+        }
+        let attachments = match data.get("attachments") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| non_empty(v.as_str()?))
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        Some(Self {
+            task,
+            description,
+            description_html,
+            thread_id,
+            done_when,
+            reasons,
+            dependencies,
+            notes,
+            ancestors,
+            children,
+            open_below,
+            attachments,
+        })
+    }
+}
+
+fn non_empty(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn nullable_text(value: &Value, key: &str) -> Option<Option<String>> {
+    match value.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(raw)) => Some(non_empty(raw)),
+        _ => None,
+    }
+}
+
+fn nullable_id(value: &Value, key: &str) -> Option<Option<String>> {
+    match value.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(raw)) => Some(Some(non_empty(raw)?)),
+        _ => None,
+    }
+}
+
+fn parse_dependencies(value: Option<&Value>) -> Option<Vec<String>> {
+    let raw = match value {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(Value::String(raw)) if raw.trim().is_empty() => return Some(Vec::new()),
+        Some(Value::String(raw)) => raw,
+        _ => return None,
+    };
+    let parsed = json(raw)?;
+    let items = parsed.as_array()?;
+    let mut seen = HashSet::new();
+    let mut deps = Vec::new();
+    for item in items {
+        let id = non_empty(item.as_str()?)?;
+        if seen.insert(id.clone()) {
+            deps.push(id);
+        }
+    }
+    Some(deps)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ApiError {
+    Access,
+    Denied,
+    Unavailable,
+    Invalid,
+}
+
+fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result<Value, ApiError> {
+    let request = HttpRequest::post(format!("http://127.0.0.1:{}/api/actions/{name}", link.port))
+        .header("X-API-Key", &link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(body.to_string().into_bytes());
+    let response = client.send(&request).map_err(|_| ApiError::Unavailable)?;
+    let status = response.status();
+    if matches!(status, 401 | 403) {
+        return Err(ApiError::Access);
+    }
+    if !matches!(status, 200 | 422) {
+        return Err(ApiError::Unavailable);
+    }
+    let bytes = response
+        .read_to_end_limited(8 * 1024 * 1024)
+        .map_err(|_| ApiError::Invalid)?;
+    let data = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(json)
+        .ok_or(ApiError::Invalid)?;
+    match (status, data.get("ok").and_then(Value::as_bool)) {
+        (200, Some(true)) => data.get("data").cloned().ok_or(ApiError::Invalid),
+        (422, Some(false)) => {
+            let problems = data
+                .get("problems")
+                .and_then(Value::as_array)
+                .filter(|p| !p.is_empty())
+                .ok_or(ApiError::Invalid)?;
+            if problems
+                .iter()
+                .any(|p| string(p, "code") == Some("no_person"))
+            {
+                Err(ApiError::Access)
+            } else if problems
+                .iter()
+                .any(|p| matches!(string(p, "code"), Some("not_found" | "forbidden")))
+            {
+                Err(ApiError::Denied)
+            } else {
+                Err(ApiError::Unavailable)
+            }
+        }
+        _ => Err(ApiError::Invalid),
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pub(crate) query: TextEdit,
+    team: Option<String>,
+    teams: Vec<Team>,
+    rows: Vec<TaskSummary>,
+    capped: bool,
+    capped_before_team: bool,
+    selected: Option<String>,
+    return_task: Option<String>,
+    detail: Option<TaskDetail>,
+    pending: Option<Pending<Output>>,
+    notice: Option<&'static str>,
+}
+
+struct Load {
+    query: String,
+    team: Option<String>,
+    id: Option<String>,
+}
+
+enum Output {
+    List {
+        teams: Vec<Team>,
+        team: Option<String>,
+        rows: Vec<TaskSummary>,
+        capped: bool,
+        capped_before_team: bool,
+    },
+    Detail(TaskDetail),
+    ItemDenied(String),
+    AccessDenied,
+}
+
+impl Request for Load {
+    type Output = Output;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Output> {
+        if let Some(id) = self.id {
+            return match action(
+                client,
+                &session.link,
+                "open_task",
+                object([("id", id.clone().into())]),
+            ) {
+                Ok(data) => TaskDetail::parse(&data, &id)
+                    .map(Output::Detail)
+                    .ok_or("Unexpected task response."),
+                Err(ApiError::Access) => Ok(Output::AccessDenied),
+                Err(ApiError::Denied) => Ok(Output::ItemDenied(id)),
+                Err(ApiError::Invalid) => Err("Unexpected task response."),
+                Err(ApiError::Unavailable) => Err(UNAVAILABLE),
+            };
+        }
+        let user_data = match action(client, &session.link, "open_user", object([])) {
+            Ok(data) => data,
+            Err(ApiError::Access) => return Ok(Output::AccessDenied),
+            Err(ApiError::Invalid) => return Err("Unexpected teams response."),
+            Err(ApiError::Denied | ApiError::Unavailable) => return Err(UNAVAILABLE),
+        };
+        let user = match user_data.get("user") {
+            Some(Value::Null) => return Ok(Output::AccessDenied),
+            Some(user) => user,
+            None => return Err("Unexpected teams response."),
+        };
+        let raw_teams = user
+            .get("teams")
+            .and_then(Value::as_array)
+            .ok_or("Unexpected teams response.")?;
+        let mut seen_teams = HashSet::new();
+        let mut teams = Vec::new();
+        for item in raw_teams {
+            let id = string(item, "id")
+                .and_then(non_empty)
+                .ok_or("Unexpected teams response.")?;
+            let name = string(item, "name")
+                .and_then(non_empty)
+                .ok_or("Unexpected teams response.")?;
+            if seen_teams.insert(id.clone()) {
+                teams.push(Team { id, name });
+            }
+        }
+        let team = self
+            .team
+            .filter(|selected| teams.iter().any(|team| team.id == *selected));
+        let query = self.query.trim();
+        let has_text = !query.is_empty();
+        // Ask for LIMIT + 1 so we know definitively when more than LIMIT tasks match.
+        let mut fields = vec![("limit", ((LIMIT + 1) as u64).into())];
+        if has_text {
+            fields.push(("text", query.into()));
+        }
+        if let Some(team_id) = &team {
+            fields.push(("teamId", team_id.as_str().into()));
+        }
+        let data = match action(
+            client,
+            &session.link,
+            "search_tasks",
+            Value::Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect()),
+        ) {
+            Ok(data) => data,
+            Err(ApiError::Access) => return Ok(Output::AccessDenied),
+            Err(ApiError::Invalid) => return Err("Unexpected work response."),
+            Err(ApiError::Denied | ApiError::Unavailable) => return Err(UNAVAILABLE),
+        };
+        let raw_rows = data.as_array().ok_or("Unexpected work response.")?;
+        let capped = raw_rows.len() > LIMIT;
+        let mut seen_rows = HashSet::new();
+        let mut rows = Vec::new();
+        for item in raw_rows.iter().take(LIMIT) {
+            let summary = TaskSummary::parse(item).ok_or("Unexpected work response.")?;
+            if team
+                .as_deref()
+                .is_none_or(|team_id| summary.team_id == team_id)
+                && seen_rows.insert(summary.id.clone())
+            {
+                rows.push(summary);
+            }
+        }
+        // Server search_tasks ignores teamId when text is set, so capping happens before team filtering.
+        let capped_before_team = capped && has_text && team.is_some();
+        Ok(Output::List {
+            teams,
+            team,
+            rows,
+            capped,
+            capped_before_team,
+        })
+    }
+}
+
+impl State {
+    pub fn search_work(&mut self) {
+        if self.navigation.destination != Destination::Work {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        let p = &mut self.navigation.work;
+        if p.selected.is_none() && p.query.preedit().is_some() {
+            return;
+        }
+        p.pending = None;
+        p.notice = None;
+        p.detail = None;
+        if p.selected.is_none() {
+            p.rows.clear();
+            p.capped = false;
+            p.capped_before_team = false;
+        }
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+            p.pending = navigation::dispatch(
+                commands,
+                session,
+                Load {
+                    query: p.query.text.clone(),
+                    team: p.team.clone(),
+                    id: p.selected.clone(),
+                },
+            );
+        }
+        if p.pending.is_none() {
+            p.notice = Some(UNAVAILABLE);
+        }
+    }
+
+    fn submit_work_search(&mut self, tx: &mut Tx) {
+        if self.navigation.work.query.preedit().is_some() {
+            return;
+        }
+        self.navigation.work.selected = None;
+        self.navigation.work.return_task = None;
+        tx.clear_text_selection();
+        self.search_work();
+    }
+
+    fn select_work_team(&mut self, team: Option<String>, tx: &mut Tx) {
+        if self.navigation.work.query.preedit().is_some() {
+            return;
+        }
+        self.navigation.work.team = team;
+        self.navigation.work.selected = None;
+        self.navigation.work.return_task = None;
+        tx.clear_text_selection();
+        self.search_work();
+    }
+
+    fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
+        if from_list {
+            self.navigation.work.return_task = Some(id.clone());
+        }
+        self.navigation.work.selected = Some(id);
+        tx.clear_text_selection();
+        tx.focus("work-list", false);
+        self.search_work();
+    }
+
+    fn close_work_detail(&mut self, tx: &mut Tx) {
+        let p = &mut self.navigation.work;
+        p.pending = None;
+        p.selected = None;
+        p.detail = None;
+        p.notice = None;
+        tx.clear_text_selection();
+        if let Some(id) = p.return_task.take()
+            && p.rows.iter().any(|row| row.id == id)
+        {
+            let key = format!("work-task-{id}");
+            tx.focus(key.clone(), false);
+            tx.scroll_into_view(key);
+        } else {
+            tx.focus("work-query", false);
+        }
+    }
+
+    pub fn poll_work(&mut self, tx: &mut Tx) -> bool {
+        if self.navigation.destination != Destination::Work {
+            return false;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return true;
+        }
+        let p = &mut self.navigation.work;
+        let Some(result) = Pending::poll(&mut p.pending, UNAVAILABLE) else {
+            return false;
+        };
+        match result {
+            Ok(Output::List {
+                teams,
+                team,
+                rows,
+                capped,
+                capped_before_team,
+            }) => {
+                p.teams = teams;
+                p.team = team;
+                p.rows = rows;
+                p.capped = capped;
+                p.capped_before_team = capped_before_team;
+                p.detail = None;
+                p.notice = None;
+            }
+            Ok(Output::Detail(detail)) => {
+                if p.selected.as_deref() == Some(detail.task.id.as_str()) {
+                    p.detail = Some(detail);
+                    p.notice = None;
+                }
+            }
+            Ok(Output::ItemDenied(id)) => {
+                p.detail = None;
+                p.rows.retain(|row| row.id != id);
+                p.notice = Some(ITEM_UNAVAILABLE);
+                tx.clear_text_selection();
+            }
+            Ok(Output::AccessDenied) => {
+                p.teams.clear();
+                p.team = None;
+                p.rows.clear();
+                p.capped = false;
+                p.capped_before_team = false;
+                p.selected = None;
+                p.return_task = None;
+                p.detail = None;
+                p.notice = Some(ACCESS_DENIED);
+                tx.clear_text_selection();
+                tx.focus("work-back", false);
+            }
+            Err(message) => {
+                p.detail = None;
+                p.notice = Some(message);
+            }
+        }
+        true
+    }
+}
+
+fn line(label: &str, value: impl AsRef<str>) -> El {
+    text(format!("{label}: {}", value.as_ref()))
+        .color(Color::srgb(INK))
+        .wrap()
+}
+
+fn heading(title: impl Into<String>) -> El {
+    text(title.into())
+        .font(TextStyle::new(15., 650.))
+        .color(Color::srgb(INK))
+        .wrap()
+}
+
+fn muted(copy: impl Into<String>) -> El {
+    text(copy.into()).color(Color::srgb(MUTED)).wrap()
+}
+
+fn filter_button(key: String, label: &str, active: bool) -> El {
+    let a11y = if active {
+        format!("{label}, selected")
+    } else {
+        label.to_owned()
+    };
+    el().key(key)
+        .role("button")
+        .label(a11y)
+        .focusable(true)
+        .px(10.)
+        .py(7.)
+        .radius(6.)
+        .fill(Color::srgb(if active { ACTIVE } else { 0xe9e5dc }))
+        .child(
+            text(label.to_owned())
+                .color(Color::srgb(if active { PAPER } else { INK }))
+                .wrap(),
+        )
+}
+
+fn task_button(key_prefix: &str, task: &TaskSummary, from_list: bool, extra: Option<String>) -> El {
+    let id = task.id.clone();
+    let label = match extra {
+        Some(extra) => format!("{} · {} · {extra}", task.title, task.status_line()),
+        None => format!("{} · {}", task.title, task.status_line()),
+    };
+    button(format!("{key_prefix}-{id}"), &label).on_press(move |s: &mut State, tx: &mut Tx| {
+        s.open_work_task(id.clone(), from_list, tx);
+    })
+}
+
+fn append_parts(mut container: El, parts: &[PartNode], depth: usize) -> El {
+    let indent = if depth == 0 {
+        String::new()
+    } else {
+        format!("{}↳ ", "  ".repeat(depth))
+    };
+    for part in parts {
+        let id = part.task.id.clone();
+        let mut label = format!("{indent}{} · {}", part.task.title, part.task.status_line());
+        if let Some(open) = part.open_below.summary() {
+            label.push_str(" · ");
+            label.push_str(&open);
+        }
+        container = container.child(button(format!("work-part-{id}"), &label).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.open_work_task(id.clone(), false, tx);
+            },
+        ));
+        container = append_parts(container, &part.children, depth + 1);
+    }
+    container
+}
+
+fn known_title<'a>(panel: &'a Panel, detail: &'a TaskDetail, id: &str) -> Option<&'a str> {
+    detail
+        .ancestors
+        .iter()
+        .find(|t| t.id == id)
+        .map(|t| t.title.as_str())
+        .or_else(|| detail.children.iter().find_map(|c| c.find_title(id)))
+        .or_else(|| {
+            panel
+                .rows
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.title.as_str())
+        })
+}
+
+pub fn view(state: &State, base: El) -> El {
+    let p = &state.navigation.work;
+    let ink = Color::srgb(INK);
+    let mut page = base
+        .on_key_preview(|s: &mut State, e, tx| {
+            if matches!(e.key, Key::Escape)
+                && e.mods == Mods::default()
+                && s.navigation.work.query.preedit().is_none()
+            {
+                if s.navigation.work.selected.is_some() || s.navigation.work.detail.is_some() {
+                    s.close_work_detail(tx);
+                } else {
+                    s.close_screen(tx);
+                }
+                true
+            } else {
+                false
+            }
+        })
+        .child(button("work-back", "Back").on_press(State::close_screen))
+        .child(text("Work").font(TextStyle::new(19., 650.)).color(ink))
+        .child(
+            row()
+                .gap(8.)
+                .child(
+                    field(&p.query, "work-query", "Search work")
+                        .on_edit(|s: &mut State| &mut s.navigation.work.query)
+                        .on_submit(|s: &mut State, tx: &mut Tx| s.submit_work_search(tx)),
+                )
+                .child(
+                    button("work-search", "Search")
+                        .on_press(|s: &mut State, tx: &mut Tx| s.submit_work_search(tx)),
+                ),
+        );
+    let mut filters = row().gap(6.).child(
+        filter_button("work-all".into(), "All teams", p.team.is_none())
+            .on_press(|s: &mut State, tx: &mut Tx| s.select_work_team(None, tx)),
+    );
+    for team in &p.teams {
+        let id = team.id.clone();
+        let active = p.team.as_deref() == Some(team.id.as_str());
+        filters = filters.child(
+            filter_button(format!("work-team-{id}"), &team.name, active).on_press(
+                move |s: &mut State, tx: &mut Tx| s.select_work_team(Some(id.clone()), tx),
+            ),
+        );
+    }
+    page = page.child(el().w_full().scroll_x().child(filters));
+    if let Some(message) = p.notice {
+        page = page.child(muted(message));
+        if p.pending.is_none() && message != ITEM_UNAVAILABLE {
+            page = page.child(button("work-retry", "Retry").on_press(State::search_work));
+        }
+    } else if p.pending.is_some() {
+        page = page.child(muted(if p.selected.is_some() {
+            "Loading task…"
+        } else {
+            "Loading work…"
+        }));
+    }
+    let mut body = col().gap(8.).w_full();
+    if p.selected.is_some() {
+        body = body.child(
+            button("work-list", "Back to results")
+                .on_press(|s: &mut State, tx: &mut Tx| s.close_work_detail(tx)),
+        );
+        if let Some(detail) = &p.detail {
+            if !detail.ancestors.is_empty() {
+                body = body.child(heading("Parent path"));
+                let mut crumbs = row().gap(6.);
+                for ancestor in &detail.ancestors {
+                    let id = ancestor.id.clone();
+                    crumbs = crumbs.child(
+                        button(format!("work-ancestor-{id}"), &ancestor.title).on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.open_work_task(id.clone(), false, tx);
+                            },
+                        ),
+                    );
+                }
+                body = body.child(el().w_full().scroll_x().child(crumbs));
+            }
+            body = body
+                .child(
+                    text(detail.task.title.clone())
+                        .font(TextStyle::new(17., 650.))
+                        .color(ink)
+                        .wrap(),
+                )
+                .child(line("Status", detail.task.status_line()));
+            let team_name = p
+                .teams
+                .iter()
+                .find(|team| team.id == detail.task.team_id)
+                .map(|team| team.name.as_str())
+                .unwrap_or(detail.task.team_id.as_str());
+            body = body
+                .child(line("Team", team_name))
+                .child(line(
+                    "Owner",
+                    detail.task.owner_id.as_deref().unwrap_or("Unassigned"),
+                ))
+                .child(line("Thread", &detail.thread_id));
+            let description = if detail.description_html {
+                "HTML description (view in browser)"
+            } else {
+                detail.description.as_deref().unwrap_or("None")
+            };
+            body = body.child(line("Description", description));
+            if let Some(notes) = &detail.notes {
+                body = body.child(line("Notes", notes));
+            }
+            if !detail.attachments.is_empty() {
+                body = body.child(line("Attachments", detail.attachments.join(", ")));
+            }
+            body = body.child(heading("Criteria"));
+            if detail.done_when.is_empty() {
+                body = body.child(muted("None"));
+            } else {
+                for criterion in &detail.done_when {
+                    body = body.child(text(criterion.display()).color(ink).wrap());
+                }
+            }
+            body = body.child(heading("Reasons"));
+            if detail.reasons.is_empty() {
+                body = body.child(muted("None"));
+            } else {
+                for reason in &detail.reasons {
+                    body = body.child(text(reason.display()).color(ink).wrap());
+                }
+            }
+            body = body.child(heading("Dependencies"));
+            if detail.dependencies.is_empty() {
+                body = body.child(muted("None"));
+            } else {
+                for dep_id in &detail.dependencies {
+                    let id = dep_id.clone();
+                    let label = known_title(p, detail, dep_id)
+                        .map(|title| format!("{title} ({dep_id})"))
+                        .unwrap_or_else(|| dep_id.clone());
+                    body = body.child(button(format!("work-dep-{id}"), &label).on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            s.open_work_task(id.clone(), false, tx);
+                        },
+                    ));
+                }
+            }
+            let parts_heading = match detail.open_below.summary() {
+                Some(open) => format!("Parts · {open}"),
+                None => "Parts".into(),
+            };
+            body = body.child(heading(parts_heading));
+            if detail.children.is_empty() {
+                body = body.child(muted("None"));
+            } else {
+                body = append_parts(body, &detail.children, 0);
+            }
+        }
+    } else {
+        if p.capped {
+            let cap_notice = if p.capped_before_team && p.rows.is_empty() {
+                "No matches for this team in the first 100 search results. Narrow your search."
+            } else if p.capped_before_team {
+                "Showing matches from the first 100 search results. Narrow your search to see more."
+            } else {
+                "Showing first 100 results. More work matches — narrow your search or team."
+            };
+            body = body.child(muted(cap_notice).key("work-cap-notice"));
+        } else if p.rows.is_empty() && p.pending.is_none() && p.notice.is_none() {
+            body = body.child(muted("No work found"));
+        }
+        for task in &p.rows {
+            body = body.child(task_button("work-task", task, true, None));
+        }
+    }
+    page.child(
+        col()
+            .grow(1.)
+            .shrink()
+            .w_full()
+            .scroll(ScrollSpec::default())
+            .child(body),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{Command, Session},
+        local::Connection,
+    };
+    use rune::{Env, Ime, KeyEvent, Runtime};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        path::PathBuf,
+        sync::mpsc,
+        thread,
+    };
+
+    fn state() -> (State, mpsc::Receiver<Command>) {
+        let (commands, jobs) = mpsc::channel();
+        (
+            State {
+                navigation: Default::default(),
+                messages: Default::default(),
+                profile: PathBuf::new(),
+                status: Ok(Session {
+                    link: Connection {
+                        workspace: "w".into(),
+                        boot: "b".into(),
+                        port: 1,
+                        key: "secret".into(),
+                    },
+                    user: "u".into(),
+                }),
+                notice: None,
+                pending: false,
+                name: Default::default(),
+                company: Default::default(),
+                commands: Some(commands),
+                reader: Default::default(),
+                find: Default::default(),
+                conversation: Default::default(),
+                tasks: Default::default(),
+                you: Default::default(),
+                composer: Default::default(),
+                delivery: None,
+                updates: None,
+            },
+            jobs,
+        )
+    }
+
+    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.focused && !el.exiting)
+            .and_then(|el| el.key)
+    }
+
+    fn read_http(stream: &mut std::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        loop {
+            let mut buf = [0; 8192];
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&buf[..n]);
+            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..end]);
+                let length = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn navigation_error_retry_ime_detail_escape_and_identity() {
+        let (s, jobs) = state();
+        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_work(tx));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Work);
+        assert_eq!(focused_key(&rt).as_deref(), Some("work-query"));
+
+        // Verify search input and Search button fit inside viewport.
+        let elements = rt.elements();
+        let rect = |key| {
+            elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let input_rect = rect("work-query");
+        let btn_rect = rect("work-search");
+        assert!(
+            input_rect[2] >= 200. && btn_rect[2] >= 40. && btn_rect[0] + btn_rect[2] <= 720.,
+            "work search row layout broken: input={input_rect:?} btn={btn_rect:?}"
+        );
+
+        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        job(&Client::new(), &session, &|| false);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("work-retry"))
+        );
+
+        // Retrying hides Retry while loading.
+        rt.update(|s, _| s.search_work());
+        rt.frame(1. / 60.);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("work-retry"))
+        );
+        assert!(jobs.try_recv().is_ok());
+
+        // Verify team filter strip and detail rendering layout fit cleanly.
+        rt.update(|s, _| {
+            s.navigation.work.pending = None;
+            s.navigation.work.teams = vec![
+                Team {
+                    id: "team-1".into(),
+                    name: "Harbor Studio".into(),
+                },
+                Team {
+                    id: "team-2".into(),
+                    name: "Operations".into(),
+                },
+            ];
+            s.navigation.work.rows = vec![TaskSummary {
+                id: "t1".into(),
+                title: "Ship it".into(),
+                team_id: "team-1".into(),
+                state: TaskState::Accepted,
+                paused: None,
+                need: Some(Need::Input),
+                owner_id: None,
+            }];
+        });
+        rt.frame(1. / 60.);
+        let filter_elements = rt.elements();
+        let all_rect = filter_elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("work-all"))
+            .unwrap()
+            .rect;
+        let team_rect = filter_elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("work-team-team-1"))
+            .unwrap()
+            .rect;
+        assert!(
+            all_rect[2] > 20. && all_rect[3] > 15. && team_rect[2] > 20. && team_rect[3] > 15.,
+            "work team filter layout broken: all={all_rect:?} team={team_rect:?}"
+        );
+
+        // Open task detail, Escape returns to results and restores task focus.
+        rt.update(|s, tx| s.open_work_task("t1".into(), true, tx));
+        rt.frame(1. / 60.);
+        assert_eq!(focused_key(&rt).as_deref(), Some("work-list"));
+        let _ = jobs.try_recv().unwrap();
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Work);
+        assert!(rt.state.navigation.work.selected.is_none());
+        assert!(rt.state.navigation.work.pending.is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("work-task-t1"));
+
+        // IME preedit blocks Escape and Enter/team switches.
+        rt.update(|_, tx| tx.focus("work-query", false));
+        rt.frame(1. / 60.);
+        rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Work);
+        rt.update(|s, tx| s.select_work_team(Some("team-1".into()), tx));
+        assert!(rt.state.navigation.work.team.is_none());
+        assert!(jobs.try_recv().is_err());
+
+        // Ending IME lets Escape close Work and restore focus to home-work.
+        rt.ime(Ime::Commit("あ".into()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert_eq!(focused_key(&rt).as_deref(), Some("home-work"));
+
+        // Identity change resets Work screen via poll_screen.
+        rt.update(|s, tx| s.open_work(tx));
+        rt.state.status.as_mut().unwrap().user = "other".into();
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+    }
+
+    #[test]
+    fn authenticated_search_team_detail_criteria_parts_reasons_and_dependencies() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            // 1. No-text search with teamId passes teamId directly to search_tasks.
+            for (path, expect_team, expect_text, body) in [
+                (
+                    "open_user",
+                    false,
+                    false,
+                    r#"{"user":{"id":"u","teams":[{"id":"team-1","name":"Harbor Studio","isGlobal":true,"defaultRunnerId":"u"},{"id":"team-2","name":"Ops","isGlobal":false,"defaultRunnerId":"u"}]}}"#,
+                ),
+                (
+                    "search_tasks",
+                    true,
+                    false,
+                    r#"[{"id":"f2deda0d","parentTaskId":null,"teamId":"team-1","ownerAgentId":"a492","title":"Draft the trial reminder email","description":null,"descriptionFormat":"markdown","doneWhen":[{"id":"billing","what":"Names the billing day","by":"review","state":"open","how":null}],"state":"accepted","dependencies":null,"threadId":"fa8e","notes":null,"reasons":[],"paused":null,"need":"input"}]"#,
+                ),
+                // 2. Text search + team filter: server ignores teamId when text is set, client filters.
+                (
+                    "open_user",
+                    false,
+                    false,
+                    r#"{"user":{"id":"u","teams":[{"id":"team-1","name":"Harbor Studio"},{"id":"team-2","name":"Ops"}]}}"#,
+                ),
+                (
+                    "search_tasks",
+                    true,
+                    true,
+                    r#"[{"id":"a","teamId":"team-1","ownerAgentId":null,"title":"Trial copy","state":"accepted","paused":null,"need":null,"threadId":"one"},{"id":"b","teamId":"team-2","ownerAgentId":null,"title":"Trial ops","state":"proposed","paused":null,"need":null,"threadId":"two"}]"#,
+                ),
+                // 3. open_task matching proof shape + nested grandchildren + reasons + JSON string dependencies.
+                (
+                    "open_task",
+                    false,
+                    false,
+                    r#"{
+                        "task":{
+                            "id":"f2deda0d",
+                            "parentTaskId":null,
+                            "teamId":"team-1",
+                            "ownerAgentId":"a492",
+                            "title":"Draft the trial reminder email",
+                            "description":"Keep it short",
+                            "descriptionFormat":"markdown",
+                            "doneWhen":[{"id":"billing","what":"Names the billing day","by":"review","state":"open","how":null}],
+                            "state":"accepted",
+                            "dependencies":"[\"dep-1\",\"dep-2\"]",
+                            "threadId":"fa8e",
+                            "notes":"Check legal",
+                            "reasons":[
+                                {"id":"r1","kind":"decision","what":"Send 3 days before","state":"made","why":"Matches billing cadence"},
+                                {"id":"r2","kind":"assumption","what":"Dates are final","state":"open","why":null}
+                            ],
+                            "paused":"hold",
+                            "need":"input"
+                        },
+                        "ancestors":[{"id":"root-0","teamId":"team-1","ownerAgentId":null,"title":"Launch campaign","state":"in_progress","paused":null,"need":null}],
+                        "children":[
+                            {
+                                "id":"part-1",
+                                "parentTaskId":"f2deda0d",
+                                "teamId":"team-1",
+                                "ownerAgentId":null,
+                                "title":"Confirm the trial dates",
+                                "state":"proposed",
+                                "paused":null,
+                                "need":null,
+                                "children":[
+                                    {
+                                        "id":"grand-1",
+                                        "parentTaskId":"part-1",
+                                        "teamId":"team-1",
+                                        "ownerAgentId":null,
+                                        "title":"Verify invoice schedule",
+                                        "state":"blocked",
+                                        "paused":null,
+                                        "need":"review",
+                                        "children":[],
+                                        "openBelow":{"input":0,"review":0}
+                                    }
+                                ],
+                                "openBelow":{"input":0,"review":1}
+                            }
+                        ],
+                        "openBelow":{"input":0,"review":1},
+                        "threadId":"fa8e",
+                        "attachments":["doc-1"]
+                    }"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http(&mut stream);
+                assert!(req.starts_with(&format!("POST /api/actions/{path} ")));
+                assert!(req.to_lowercase().contains("x-api-key: secret"));
+                if path == "search_tasks" {
+                    assert!(req.contains(r#""limit":101"#), "{req}");
+                    assert!(!req.contains("threadId"));
+                    if expect_team {
+                        assert!(req.contains(r#""teamId":"team-1""#), "{req}");
+                    }
+                    if expect_text {
+                        assert!(req.contains(r#""text":"trial""#), "{req}");
+                    }
+                }
+                let envelope = format!(r#"{{"ok":true,"data":{body}}}"#);
+                write_http(&mut stream, "200 OK", &envelope);
+            }
+        });
+
+        let (s, _) = state();
+        let mut session = s.status.unwrap();
+        session.link.port = port;
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+
+        let Output::List {
+            teams,
+            team,
+            rows,
+            capped,
+            ..
+        } = Load {
+            query: String::new(),
+            team: Some("team-1".into()),
+            id: None,
+        }
+        .run(&client, &session)
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(teams.len(), 2);
+        assert_eq!(team.as_deref(), Some("team-1"));
+        assert_eq!(rows.len(), 1);
+        assert!(!capped);
+
+        let Output::List { rows, capped, .. } = Load {
+            query: " trial ".into(),
+            team: Some("team-1".into()),
+            id: None,
+        }
+        .run(&client, &session)
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "a");
+        assert!(!capped);
+
+        let Output::Detail(detail) = Load {
+            query: String::new(),
+            team: None,
+            id: Some("f2deda0d".into()),
+        }
+        .run(&client, &session)
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(detail.task.owner_id.as_deref(), Some("a492"));
+        assert_eq!(detail.task.need, Some(Need::Input));
+        assert_eq!(detail.task.paused, Some(Paused::Hold));
+        assert_eq!(detail.done_when.len(), 1);
+        assert_eq!(
+            detail.done_when[0].display(),
+            "[Open] Names the billing day · Review"
+        );
+        assert_eq!(detail.reasons.len(), 2);
+        assert_eq!(
+            detail.reasons[0].display(),
+            "Decision (made): Send 3 days before — Matches billing cadence"
+        );
+        assert_eq!(
+            detail.reasons[1].display(),
+            "Assumption (open): Dates are final"
+        );
+        assert_eq!(detail.dependencies, vec!["dep-1", "dep-2"]);
+        assert_eq!(detail.ancestors.len(), 1);
+        assert_eq!(detail.children.len(), 1);
+        assert_eq!(detail.children[0].children.len(), 1);
+        assert_eq!(detail.children[0].children[0].task.id, "grand-1");
+        assert_eq!(detail.open_below.review, 1);
+        assert_eq!(detail.attachments, vec!["doc-1"]);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn honest_100_cap_and_access_revocation_clears_cached_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            // 1. 101 tasks returned for text + team search (none in team-1): capped_before_team = true.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"},{"id":"team-2","name":"Ops"}]}}}"#,
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http(&mut stream);
+            let rows: Vec<String> = (0..=LIMIT)
+                .map(|i| {
+                    format!(
+                        r#"{{"id":"t{i}","teamId":"team-2","ownerAgentId":null,"title":"Item {i}","state":"accepted","paused":null,"need":null}}"#
+                    )
+                })
+                .collect();
+            write_http(
+                &mut stream,
+                "200 OK",
+                &format!(r#"{{"ok":true,"data":[{}]}}"#, rows.join(",")),
+            );
+
+            // 2. 101 tasks returned for all teams: capped = true, rows truncated to 100.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"}]}}}"#,
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                &format!(r#"{{"ok":true,"data":[{}]}}"#, rows.join(",")),
+            );
+
+            // 3. 422 not_found on open_task -> ItemDenied.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http(&mut stream);
+            write_http(
+                &mut stream,
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"not_found","message":"Task missing"}]}"#,
+            );
+
+            // 4. 403 on open_user -> AccessDenied.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http(&mut stream);
+            write_http(
+                &mut stream,
+                "403 Forbidden",
+                r#"{"ok":false,"problems":[{"code":"no_person","message":"No person"}]}"#,
+            );
+        });
+
+        let (mut s, jobs) = state();
+        s.status.as_mut().unwrap().link.port = port;
+        let session = s.status.clone().unwrap();
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+
+        let Output::List {
+            rows,
+            capped,
+            capped_before_team,
+            ..
+        } = Load {
+            query: "item".into(),
+            team: Some("team-1".into()),
+            id: None,
+        }
+        .run(&client, &session)
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert!(rows.is_empty());
+        assert!(capped);
+        assert!(capped_before_team);
+
+        let Output::List {
+            rows,
+            capped,
+            capped_before_team,
+            ..
+        } = Load {
+            query: String::new(),
+            team: None,
+            id: None,
+        }
+        .run(&client, &session)
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rows.len(), LIMIT);
+        assert!(capped);
+        assert!(!capped_before_team);
+
+        assert!(matches!(
+            Load {
+                query: String::new(),
+                team: None,
+                id: Some("t0".into()),
+            }
+            .run(&client, &session)
+            .unwrap(),
+            Output::ItemDenied(id) if id == "t0"
+        ));
+
+        // UI state: AccessDenied wipes cached teams, rows, selection, and moves focus to work-back.
+        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_work(tx));
+        let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.update(|s, _| {
+            s.navigation.work.teams = vec![Team {
+                id: "team-1".into(),
+                name: "Studio".into(),
+            }];
+            s.navigation.work.rows = rows;
+            s.navigation.work.capped = true;
+        });
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("work-cap-notice"))
+        );
+
+        job(&client, &sess, &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.work.teams.is_empty());
+        assert!(rt.state.navigation.work.rows.is_empty());
+        assert!(!rt.state.navigation.work.capped);
+        assert_eq!(rt.state.navigation.work.notice, Some(ACCESS_DENIED));
+        assert_eq!(focused_key(&rt).as_deref(), Some("work-back"));
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_reason_state_and_malformed_dependencies() {
+        let bad_reason = json(
+            r#"{
+                "task":{
+                    "id":"a","teamId":"t","ownerAgentId":null,"title":"T","description":null,
+                    "descriptionFormat":"markdown","doneWhen":[],"state":"accepted",
+                    "dependencies":null,"threadId":"th","notes":null,
+                    "reasons":[{"id":"r1","kind":"decision","what":"X","state":"held","why":null}],
+                    "paused":null,"need":null
+                },
+                "ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"
+            }"#,
+        )
+        .unwrap();
+        assert!(TaskDetail::parse(&bad_reason, "a").is_none());
+
+        let bad_deps = json(
+            r#"{
+                "task":{
+                    "id":"a","teamId":"t","ownerAgentId":null,"title":"T","description":null,
+                    "descriptionFormat":"markdown","doneWhen":[],"state":"accepted",
+                    "dependencies":"not-json","threadId":"th","notes":null,"reasons":[],
+                    "paused":null,"need":null
+                },
+                "ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"
+            }"#,
+        )
+        .unwrap();
+        assert!(TaskDetail::parse(&bad_deps, "a").is_none());
+
+        let html_desc = json(
+            r#"{
+                "task":{
+                    "id":"a","teamId":"t","ownerAgentId":null,"title":"T",
+                    "description":"<html><script>alert(1)</script></html>",
+                    "descriptionFormat":"html","doneWhen":[],"state":"accepted",
+                    "dependencies":"[]","threadId":"th","notes":null,"reasons":[],
+                    "paused":null,"need":null
+                },
+                "ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"
+            }"#,
+        )
+        .unwrap();
+        let parsed = TaskDetail::parse(&html_desc, "a").unwrap();
+        assert!(parsed.description_html);
+        assert!(parsed.dependencies.is_empty());
+    }
+}
