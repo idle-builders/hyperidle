@@ -1,0 +1,765 @@
+use crate::{
+    State,
+    app::Session,
+    navigation::{self, Destination, Pending, Request},
+    reader::{button, object, post, string},
+};
+use rune::{Color, El, Key, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune_http::Client;
+use rune_json::Value;
+use std::collections::HashSet;
+
+const INK: u32 = 0x282622;
+const MUTED: u32 = 0x655e53;
+const ERROR: &str = "Workflows unavailable. Refresh to check current state.";
+
+#[derive(Debug, PartialEq)]
+struct Workflow {
+    id: String,
+    name: String,
+    paused: bool,
+    details: String,
+}
+
+fn non_empty<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    string(value, field)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_who(step: &Value) -> navigation::Result<String> {
+    let who = step.get("who").ok_or(ERROR)?;
+    match string(who, "type") {
+        Some("program") => Ok(format!(
+            "Program: {}",
+            non_empty(who, "program").ok_or(ERROR)?
+        )),
+        Some("agent") => Ok(format!(
+            "Agent: {}",
+            non_empty(who, "agentId").ok_or(ERROR)?
+        )),
+        Some("person") => Ok(format!(
+            "Person: {}",
+            non_empty(who, "userId").ok_or(ERROR)?
+        )),
+        _ => Err(ERROR),
+    }
+}
+
+fn format_step(step: &Value) -> navigation::Result<String> {
+    let who = parse_who(step)?;
+    let mut parts = Vec::new();
+    if let Some(event) = non_empty(step, "event") {
+        parts.push(format!("Trigger: {event}"));
+        if let Some(filter) = step.get("filter").filter(|value| !value.is_null()) {
+            let mut filters = Vec::new();
+            for (field, label) in [("state", "state"), ("step", "step"), ("objectId", "object")] {
+                if let Some(value) = non_empty(filter, field) {
+                    filters.push(format!("{label}={value}"));
+                }
+            }
+            if !filters.is_empty() {
+                parts.push(format!("Filter: {}", filters.join(", ")));
+            }
+        }
+    } else if let Some(schedule) = non_empty(step, "schedule") {
+        parts.push(format!("Schedule: {schedule}"));
+        if let Some(next) = non_empty(step, "nextRunAt") {
+            parts.push(format!("Next run: {next}"));
+        }
+    } else {
+        parts.push("Trigger: Manual".into());
+    }
+    parts.push(who);
+    if let Some(prompt) = non_empty(step, "prompt") {
+        parts.push(format!("Prompt: {prompt}"));
+    }
+    Ok(parts.join(" · "))
+}
+
+fn parse(value: &Value) -> navigation::Result<Vec<Workflow>> {
+    let rows = value.as_array().ok_or(ERROR)?;
+    let mut seen = HashSet::new();
+    let mut workflows = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = non_empty(row, "id").ok_or(ERROR)?;
+        if !seen.insert(id) {
+            return Err(ERROR);
+        }
+        let name = non_empty(row, "name").ok_or(ERROR)?;
+        let paused = row.get("paused").and_then(Value::as_bool).ok_or(ERROR)?;
+        let steps = row.get("steps").and_then(Value::as_array).ok_or(ERROR)?;
+        let details = if steps.is_empty() {
+            "No steps".into()
+        } else {
+            steps
+                .iter()
+                .map(format_step)
+                .collect::<navigation::Result<Vec<_>>>()?
+                .join("\n")
+        };
+        workflows.push(Workflow {
+            id: id.into(),
+            name: name.into(),
+            paused,
+            details,
+        });
+    }
+    Ok(workflows)
+}
+
+enum Action {
+    Load,
+    Set(String, bool),
+}
+
+impl Request for Action {
+    type Output = Vec<Workflow>;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
+        if let Self::Set(id, paused) = self {
+            let edited = post(
+                client,
+                &session.link,
+                "/api/actions/edit_workflow",
+                object([(
+                    "change",
+                    Value::Array(vec![object([
+                        ("id", id.as_str().into()),
+                        ("paused", Value::Bool(paused)),
+                    ])]),
+                )]),
+            )
+            .map_err(|_| ERROR)?;
+            if !parse(&edited)?
+                .iter()
+                .any(|workflow| workflow.id == id && workflow.paused == paused)
+            {
+                return Err(ERROR);
+            }
+        }
+        let value = post(
+            client,
+            &session.link,
+            "/api/actions/search_workflows",
+            object([]),
+        )
+        .map_err(|_| ERROR)?;
+        parse(&value)
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    rows: Vec<Workflow>,
+    pending: Option<Pending<Vec<Workflow>>>,
+    updating: bool,
+    notice: Option<&'static str>,
+    focus_after: Option<String>,
+}
+
+impl State {
+    pub fn load_routines(&mut self, tx: &mut Tx) {
+        self.request_routines(Action::Load, None, tx);
+    }
+
+    fn request_routines(&mut self, action: Action, focus_after: Option<String>, tx: &mut Tx) {
+        if self.navigation.destination != Destination::Workflows {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        if self.navigation.routines.pending.is_some() {
+            return;
+        }
+        let updating = matches!(action, Action::Set(..));
+        let panel = &mut self.navigation.routines;
+        panel.notice = None;
+        panel.updating = updating;
+        panel.focus_after = focus_after;
+        panel.pending = match (&self.status, &self.commands) {
+            (Ok(session), Some(commands)) => navigation::dispatch(commands, session, action),
+            _ => None,
+        };
+        if panel.pending.is_none() {
+            panel.rows.clear();
+            panel.updating = false;
+            panel.notice = Some(ERROR);
+            if panel.focus_after.take().is_some() {
+                tx.focus("workflows-refresh", false);
+            }
+        }
+    }
+
+    pub fn poll_routines(&mut self, tx: &mut Tx) -> bool {
+        if self.navigation.destination != Destination::Workflows {
+            return false;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return true;
+        }
+        let panel = &mut self.navigation.routines;
+        let Some(result) = Pending::poll(&mut panel.pending, ERROR) else {
+            return false;
+        };
+        panel.updating = false;
+        let restore = panel.focus_after.take();
+        match result {
+            Ok(rows) => {
+                panel.rows = rows;
+                panel.notice = None;
+                if let Some(target) = restore {
+                    let keep = target == "workflows-refresh"
+                        || panel
+                            .rows
+                            .iter()
+                            .any(|workflow| format!("workflow-{}", workflow.id) == target);
+                    tx.focus(
+                        if keep {
+                            target
+                        } else {
+                            "workflows-refresh".into()
+                        },
+                        false,
+                    );
+                }
+            }
+            Err(message) => {
+                panel.rows.clear();
+                panel.notice = Some(message);
+                if restore.is_some() {
+                    tx.focus("workflows-refresh", false);
+                }
+            }
+        }
+        true
+    }
+}
+
+pub fn view(state: &State, base: El) -> El {
+    let panel = &state.navigation.routines;
+    let busy = panel.pending.is_some();
+    let ink = Color::srgb(INK);
+    let muted = Color::srgb(MUTED);
+    let mut page = base
+        .on_key_preview(|s: &mut State, event, tx| {
+            if event.key == Key::Escape && event.mods == Mods::default() {
+                s.close_screen(tx);
+                true
+            } else {
+                false
+            }
+        })
+        .child(
+            row()
+                .gap(8.)
+                .child(button("workflows-back", "Back").on_press(State::close_screen))
+                .child(
+                    button("workflows-refresh", "Refresh")
+                        .aria_disabled(busy)
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            s.request_routines(Action::Load, Some("workflows-refresh".into()), tx);
+                        }),
+                ),
+        )
+        .child(text("Workflows").font(TextStyle::new(19., 650.)).color(ink));
+    if busy {
+        let status = if panel.updating {
+            "Updating workflow…"
+        } else {
+            "Loading workflows…"
+        };
+        page = page.child(text(status).key("workflows-status").color(muted));
+    } else if let Some(message) = panel.notice {
+        page = page.child(text(message).key("workflows-status").color(muted).wrap());
+    } else if panel.rows.is_empty() {
+        page = page.child(text("No workflows").key("workflows-status").color(muted));
+    }
+    let mut rows = col().gap(12.).w_full();
+    for workflow in &panel.rows {
+        let id = workflow.id.clone();
+        let key = format!("workflow-{id}");
+        let paused = !workflow.paused;
+        let action_label = if workflow.paused { "Resume" } else { "Pause" };
+        let focus_key = key.clone();
+        rows = rows.child(
+            col()
+                .key(format!("workflow-row-{id}"))
+                .gap(5.)
+                .child(
+                    text(format!(
+                        "{} · {}",
+                        workflow.name,
+                        if workflow.paused { "Paused" } else { "Enabled" }
+                    ))
+                    .color(ink)
+                    .wrap(),
+                )
+                .child(text(workflow.details.clone()).color(muted).wrap())
+                .child(
+                    button(key, action_label)
+                        .label(format!("{action_label} {}", workflow.name))
+                        .aria_disabled(busy)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.request_routines(
+                                Action::Set(id.clone(), paused),
+                                Some(focus_key.clone()),
+                                tx,
+                            );
+                        }),
+                ),
+        );
+    }
+    page.child(
+        col()
+            .key("workflows-list")
+            .grow(1.)
+            .shrink()
+            .w_full()
+            .scroll(ScrollSpec::default())
+            .child(rows),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{Command, IDENTITY_CHANGED, Status, run},
+        local::Connection,
+    };
+    use rune::{Env, KeyEvent, Runtime};
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::TcpListener,
+        os::unix::{fs::DirBuilderExt, net::UnixListener},
+        path::PathBuf,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc::{self, Sender},
+        },
+        thread,
+        time::Duration,
+    };
+
+    const REAL_WORKFLOW: &str = r#"[{
+        "id": "b333528a-1582-44d6-9d0e-b60f85d53dda",
+        "teamId": "team-7111fa87-0d1d-4a61-9c09-b3006ec972e3",
+        "name": "Check trial wording",
+        "paused": true,
+        "steps": [{
+            "id": "2068d6ce-cbaa-42be-bff8-bf77b8e9211f",
+            "who": {"type": "person", "userId": "20c0b9ec-457b-4965-93fc-ce57b78a2a22"},
+            "event": null,
+            "filter": null,
+            "schedule": null,
+            "nextRunAt": null,
+            "prompt": "Check billing day.",
+            "documentId": "a24becc7-39a1-4de3-88aa-06ab16d24cd8"
+        }]
+    }]"#;
+
+    fn session(workspace: &str, user: &str, port: u16) -> Session {
+        Session {
+            link: Connection {
+                workspace: workspace.into(),
+                boot: "b".into(),
+                port,
+                key: "secret".into(),
+            },
+            user: user.into(),
+        }
+    }
+
+    fn state_with(status: Status, commands: Sender<Command>) -> State {
+        State {
+            navigation: Default::default(),
+            messages: Default::default(),
+            profile: PathBuf::new(),
+            status,
+            notice: None,
+            pending: false,
+            name: Default::default(),
+            company: Default::default(),
+            commands: Some(commands),
+            reader: Default::default(),
+            find: Default::default(),
+            conversation: Default::default(),
+            tasks: Default::default(),
+            you: Default::default(),
+            composer: Default::default(),
+            delivery: None,
+            updates: None,
+        }
+    }
+
+    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.focused && !el.exiting)
+            .and_then(|el| el.key)
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    #[test]
+    fn parses_real_action_shape_triggers_and_rejects_malformed() {
+        let real = crate::local::json(REAL_WORKFLOW).unwrap();
+        let rows = parse(&real).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].paused);
+        assert_eq!(rows[0].name, "Check trial wording");
+        assert!(rows[0].details.contains("Trigger: Manual"));
+        assert!(
+            rows[0]
+                .details
+                .contains("Person: 20c0b9ec-457b-4965-93fc-ce57b78a2a22")
+        );
+        assert!(rows[0].details.contains("Prompt: Check billing day."));
+
+        let varied = crate::local::json(
+            r#"[
+                {"id":"w1","name":"Scheduled","paused":false,"steps":[
+                    {"who":{"type":"program","program":"claude"},"event":null,"filter":null,"schedule":"0 9 * * 1","nextRunAt":"2026-12-28T09:00:00.000Z","prompt":""}
+                ]},
+                {"id":"w2","name":"Evented","paused":false,"steps":[
+                    {"who":{"type":"agent","agentId":"mira"},"event":"task.changed","filter":{"state":"done","step":"s1"},"schedule":null,"nextRunAt":null,"prompt":"Review."}
+                ]}
+            ]"#,
+        )
+        .unwrap();
+        let rows = parse(&varied).unwrap();
+        assert!(rows[0].details.contains("Schedule: 0 9 * * 1"));
+        assert!(
+            rows[0]
+                .details
+                .contains("Next run: 2026-12-28T09:00:00.000Z")
+        );
+        assert!(!rows[0].details.contains("Manual"));
+        assert!(rows[1].details.contains("Trigger: task.changed"));
+        assert!(rows[1].details.contains("Filter: state=done, step=s1"));
+        assert!(rows[1].details.contains("Agent: mira"));
+
+        // Duplicate id and invalid who are rejected.
+        let dup = crate::local::json(
+            r#"[{"id":"w1","name":"A","paused":false,"steps":[]},{"id":"w1","name":"B","paused":false,"steps":[]}]"#,
+        )
+        .unwrap();
+        assert!(parse(&dup).is_err());
+        let bad_who = crate::local::json(
+            r#"[{"id":"w1","name":"A","paused":false,"steps":[{"who":{"type":"unknown"}}]}]"#,
+        )
+        .unwrap();
+        assert!(parse(&bad_who).is_err());
+    }
+
+    #[test]
+    fn toggle_sends_single_write_blocks_repeats_and_restores_keyboard_focus() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let edit_hits = Arc::new(AtomicUsize::new(0));
+        let edit_hits_srv = edit_hits.clone();
+        let server = thread::spawn(move || {
+            // 1. Initial load: paused = true
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/search_workflows "));
+            assert!(req.ends_with("{}"), "{req}");
+            write_http(
+                &mut stream,
+                "200 OK",
+                &format!(r#"{{"ok":true,"data":{REAL_WORKFLOW}}}"#),
+            );
+
+            // 2. Resume write: edit_workflow -> search_workflows
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/edit_workflow "));
+            assert!(
+                req.ends_with(
+                    r#"{"change":[{"id":"b333528a-1582-44d6-9d0e-b60f85d53dda","paused":false}]}"#
+                ),
+                "{req}"
+            );
+            edit_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let resumed = REAL_WORKFLOW.replace("\"paused\": true", "\"paused\": false");
+            write_http(
+                &mut stream,
+                "200 OK",
+                &format!(r#"{{"ok":true,"data":{resumed}}}"#),
+            );
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/search_workflows "));
+            write_http(
+                &mut stream,
+                "200 OK",
+                &format!(r#"{{"ok":true,"data":{resumed}}}"#),
+            );
+
+            // 3. Failed pause write: 500 -> clears rows, forces refresh (no repeat write)
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/edit_workflow "));
+            edit_hits_srv.fetch_add(1, Ordering::SeqCst);
+            write_http(&mut stream, "500 Internal Server Error", "");
+
+            // 4. Refresh after failure: read-only search_workflows
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/search_workflows "));
+            write_http(
+                &mut stream,
+                "200 OK",
+                &format!(r#"{{"ok":true,"data":{resumed}}}"#),
+            );
+        });
+
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("ws-1", "u-ada", port);
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let mut rt = Runtime::new(
+            state_with(Ok(s1.clone()), commands),
+            crate::view,
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        rt.frame(1. / 60.);
+
+        // Open Workflows from Home via keyboard (Space on home-workflows).
+        rt.update(|_, tx| tx.focus("home-workflows", false));
+        rt.frame(1. / 60.);
+        let space = KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        };
+        rt.key(space.clone());
+        rt.key_up(space.clone());
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Workflows);
+        assert_eq!(focused_key(&rt).as_deref(), Some("workflows-refresh"));
+
+        let Command::Screen(_, load_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        load_job(&client, &s1, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+
+        // Focus workflow Resume button and double-press Space: only one write dispatches, focus stays put.
+        let wf_key = "workflow-b333528a-1582-44d6-9d0e-b60f85d53dda";
+        rt.update(|_, tx| tx.focus(wf_key, false));
+        rt.frame(1. / 60.);
+        assert_eq!(focused_key(&rt).as_deref(), Some(wf_key));
+        rt.key(space.clone());
+        rt.key_up(space.clone());
+        rt.key(space.clone());
+        rt.key_up(space.clone());
+        rt.frame(1. / 60.);
+        assert_eq!(focused_key(&rt).as_deref(), Some(wf_key));
+        assert_eq!(rt.state.navigation.destination, Destination::Workflows);
+        let Command::Screen(_, resume_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(jobs.try_recv().is_err());
+
+        // Another Space while aria_disabled/in-flight is ignored too.
+        rt.key(space.clone());
+        rt.key_up(space.clone());
+        rt.frame(1. / 60.);
+        assert!(jobs.try_recv().is_err());
+
+        resume_job(&client, &s1, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(!rt.state.navigation.routines.rows[0].paused);
+        assert_eq!(focused_key(&rt).as_deref(), Some(wf_key));
+
+        // Failing write clears rows and focuses Refresh so user must read before retrying.
+        rt.key(space.clone());
+        rt.key_up(space.clone());
+        rt.frame(1. / 60.);
+        let Command::Screen(_, fail_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        fail_job(&client, &s1, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.routines.rows.is_empty());
+        assert_eq!(rt.state.navigation.routines.notice, Some(ERROR));
+        assert_eq!(focused_key(&rt).as_deref(), Some("workflows-refresh"));
+
+        // Pressing Space on Refresh reloads via read-only search_workflows and keeps focus.
+        rt.key(space.clone());
+        rt.key_up(space.clone());
+        rt.frame(1. / 60.);
+        let Command::Screen(_, refresh_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        refresh_job(&client, &s1, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.routines.rows.len(), 1);
+        assert_eq!(focused_key(&rt).as_deref(), Some("workflows-refresh"));
+
+        // Escape works even while a refresh is in flight, cancelling the queued job and restoring Home focus.
+        rt.key(space.clone());
+        rt.key_up(space);
+        rt.frame(1. / 60.);
+        let Command::Screen(_, cancelled_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.routines.rows.is_empty());
+        assert_eq!(focused_key(&rt).as_deref(), Some("home-workflows"));
+        let verified_calls = AtomicUsize::new(0);
+        cancelled_job(&client, &s1, &|| {
+            verified_calls.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        assert_eq!(verified_calls.load(Ordering::SeqCst), 0);
+
+        server.join().unwrap();
+        assert_eq!(edit_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn identity_change_blocks_write_and_clears_screen_state() {
+        const ID: &str = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+        let profile = PathBuf::from(format!("/tmp/hi-wf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&profile);
+        fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        fs::write(profile.join("workspace-id"), ID).unwrap();
+        fs::write(profile.join("key"), "worker-key").unwrap();
+        let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fs::write(
+            profile.join("connection.json"),
+            format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":{port}}}"#),
+        )
+        .unwrap();
+
+        let user = Arc::new(Mutex::new("u-ada".to_owned()));
+        let edit_hits = Arc::new(AtomicUsize::new(0));
+        let (u_srv, hits_srv) = (user.clone(), edit_hits.clone());
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let req = read_http_request(&mut stream);
+                if req.starts_with("GET /api/health/auth") {
+                    let body =
+                        format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
+                    write_http(&mut stream, "200 OK", &body);
+                } else if req.starts_with("POST /api/actions/edit_workflow") {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    write_http(&mut stream, "500 Internal Server Error", "");
+                }
+            }
+        });
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (upd_tx, upd_rx) = mpsc::channel();
+        let worker = {
+            let p = profile.clone();
+            thread::spawn(move || run(p, cmd_rx, upd_tx, || {}))
+        };
+
+        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let s1 = status.expect("connected session");
+
+        // Identity changes on the server before edit_workflow runs: write must never hit server.
+        *user.lock().unwrap() = "u-other".into();
+        let pending = navigation::dispatch(&cmd_tx, &s1, Action::Set("wf-1".into(), true)).unwrap();
+        assert!(
+            pending
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(edit_hits.load(Ordering::SeqCst), 0);
+
+        // UI state cleanup via poll_routines and main::poll on identity change.
+        let (commands, jobs) = mpsc::channel();
+        let mut rt = Runtime::new(
+            state_with(Ok(s1.clone()), commands),
+            crate::view,
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        rt.frame(1. / 60.);
+        rt.update(|state, tx| state.open_routines(tx));
+        let Command::Screen(_, old_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.state.status = Ok(session("ws-1", "u-other", port));
+        rt.update(|state, tx| assert!(state.poll_routines(tx)));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.routines.pending.is_none());
+        old_job(&Client::new(), &s1, &|| true);
+        assert!(rt.state.navigation.routines.rows.is_empty());
+
+        let (status_tx, status_rx) = mpsc::channel();
+        rt.state.status = Ok(s1);
+        rt.state.updates = Some(status_rx);
+        rt.update(|state, tx| state.open_routines(tx));
+        status_tx
+            .send((Err(IDENTITY_CHANGED), None, false))
+            .unwrap();
+        rt.update(|state, tx| assert!(crate::poll(state, 1. / 60., tx)));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.routines.pending.is_none());
+
+        drop(cmd_tx);
+        drop(upd_rx);
+        worker.join().unwrap();
+        let _ = fs::remove_dir_all(profile);
+    }
+}

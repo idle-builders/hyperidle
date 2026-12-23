@@ -13,6 +13,7 @@ mod navigation;
 mod people;
 mod plugins;
 mod reader;
+mod routines;
 mod send;
 mod task;
 mod task_api;

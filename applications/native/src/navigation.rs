@@ -99,6 +99,7 @@ pub enum Destination {
     People,
     Plugins,
     Work,
+    Workflows,
 }
 
 impl Destination {
@@ -108,6 +109,7 @@ impl Destination {
             Self::People => Some("home-people"),
             Self::Plugins => Some("home-plugins"),
             Self::Work => Some("home-work"),
+            Self::Workflows => Some("home-workflows"),
         }
     }
 }
@@ -116,6 +118,7 @@ impl Destination {
 pub struct Navigation {
     pub destination: Destination,
     owner: Option<(String, String)>,
+    pub(crate) routines: crate::routines::Panel,
     pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
@@ -191,6 +194,12 @@ impl State {
         }
     }
 
+    pub fn open_routines(&mut self, tx: &mut Tx) {
+        if self.open_destination(Destination::Workflows, "workflows-refresh", tx) {
+            self.load_routines(tx);
+        }
+    }
+
     pub fn suspend_screens(&mut self) {
         self.navigation.reset();
     }
@@ -209,6 +218,7 @@ impl State {
             Destination::People => self.poll_people(),
             Destination::Plugins => self.poll_plugins(),
             Destination::Work => self.poll_work(tx),
+            Destination::Workflows => self.poll_routines(tx),
         }
     }
 }
@@ -219,6 +229,7 @@ pub fn view(state: &State, base: El) -> El {
         Destination::People => crate::people::view(state, base),
         Destination::Plugins => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
+        Destination::Workflows => crate::routines::view(state, base),
     }
 }
 
@@ -228,6 +239,7 @@ pub fn home(base: El) -> El {
             .gap(7.)
             .child(button("home-people", "People").on_press(State::open_people))
             .child(button("home-plugins", "Plugins").on_press(State::open_plugins))
-            .child(button("home-work", "Work").on_press(State::open_work)),
+            .child(button("home-work", "Work").on_press(State::open_work))
+            .child(button("home-workflows", "Workflows").on_press(State::open_routines)),
     )
 }
