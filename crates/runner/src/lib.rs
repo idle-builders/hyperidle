@@ -574,5 +574,6 @@ impl Stream {
     }
 }
 
+pub mod retry;
 #[cfg(test)]
 mod tests;
