@@ -315,6 +315,7 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 #[derive(Default)]
 pub struct Reader {
+    pub(crate) controls: crate::threads::Panel,
     scrolled_up: bool,
     matched: Option<String>,
     thread: Option<String>,
@@ -329,6 +330,14 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub fn thread_id(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+    pub fn set_title(&mut self, title: String) {
+        if let Some(page) = &mut self.page {
+            page.title = title;
+        }
+    }
     #[cfg(test)]
     pub fn test_thread() -> Self {
         Self {
@@ -342,7 +351,8 @@ impl Reader {
     }
 
     fn following(&self, tx: &Tx) -> bool {
-        self.matched.is_none()
+        !self.controls.open
+            && self.matched.is_none()
             && !self.scrolled_up
             && self.detail.is_none()
             && tx.text_selection().is_none()
@@ -402,6 +412,8 @@ impl State {
     pub fn refresh_after_send(&mut self, thread: &str, foreground: bool, tx: &Tx) {
         if self.reader.is_thread(thread) {
             if foreground
+                && !self.reader.controls.open
+                && !self.tasks.is_open()
                 && tx.text_selection().is_none()
                 && self.reader.can_compose()
                 && self.reader.queued.is_none()
@@ -610,6 +622,7 @@ impl State {
         if self.navigation.is_home()
             && !self.you.open
             && !self.conversation.open
+            && !self.reader.controls.open
             && tx.window_visible()
             && self.reader.pending.is_none()
             && self.reader.next.is_none_or(|next| Instant::now() >= next)
@@ -743,12 +756,18 @@ pub fn view(state: &State, base: El) -> El {
             .wrap(),
     );
 
+    if state.reader.controls.open {
+        return crate::threads::view(state, base);
+    }
     if state.tasks.is_open() {
         return crate::task::view(state, base);
     }
     let task_thread = id.clone();
     let mut controls = row()
         .gap(8.)
+        .child(
+            button("thread-controls", "Conversation details").on_press(State::open_thread_controls),
+        )
         .child(
             button("thread-tasks", "Tasks").on_press(move |s: &mut State, tx: &mut Tx| {
                 s.open_tasks(task_thread.clone(), tx);

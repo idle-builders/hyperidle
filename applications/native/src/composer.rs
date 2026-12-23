@@ -102,6 +102,7 @@ impl State {
         let focused = self.navigation.is_home()
             && tx.focus_within("message-draft-scroll")
             && self.reader.can_compose()
+            && !self.reader.controls.open
             && !self.conversation.open
             && !self.find.active
             && !self.tasks.is_open()
@@ -459,7 +460,14 @@ impl State {
                     self.composer.delivered = false;
                     self.composer.edit = TextEdit::default();
                 }
-                if self.navigation.is_home() && self.reader.can_compose() {
+                if self.navigation.is_home()
+                    && self.reader.can_compose()
+                    && !self.reader.controls.open
+                    && !self.tasks.is_open()
+                    && !self.conversation.open
+                    && !self.find.active
+                    && !self.you.open
+                {
                     tx.focus("message-draft", false);
                 }
             } else if !lookup {

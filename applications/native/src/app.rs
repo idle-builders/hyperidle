@@ -36,6 +36,12 @@ pub type Status = Result<Session, &'static str>;
 pub enum Command {
     Visible(bool),
     Screen(Session, crate::navigation::Job),
+    Threads(
+        Session,
+        String,
+        crate::threads::Request,
+        crate::threads::Reply,
+    ),
     You(Session, crate::you::Request, crate::you::Reply),
     Bind((Session, String, String)),
     Read(Session, Query, Reply),
@@ -186,6 +192,25 @@ pub fn run(
                 {
                     let result = query.load(&client, &session.link);
                     if health(&client, &profile).as_ref() == Ok(&session) {
+                        result
+                    } else {
+                        Err(Failure::Other)
+                    }
+                } else {
+                    Err(Failure::Other)
+                };
+                let _ = reply.send(result);
+                wake();
+            }
+            Ok(Command::Threads(session, id, request, reply)) => {
+                let verified = || {
+                    !session.user.is_empty()
+                        && status.as_ref() == Ok(&session)
+                        && health(&client, &profile).as_ref() == Ok(&session)
+                };
+                let result = if verified() {
+                    let result = request.run(&client, &session, &id, verified);
+                    if verified() {
                         result
                     } else {
                         Err(Failure::Other)

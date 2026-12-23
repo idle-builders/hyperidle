@@ -14,6 +14,7 @@ mod reader;
 mod send;
 mod task;
 mod task_api;
+mod threads;
 mod you;
 
 use app::{Command, Status};
@@ -143,6 +144,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         if state.navigation.is_home() {
             changed |= state.poll_you(tx);
             changed |= state.poll_conversation(tx);
+            changed |= state.poll_thread_controls(tx);
             changed |= state.poll_reader(tx);
         } else {
             changed |= state.poll_screen(tx);
@@ -188,9 +190,24 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         Ok(session) if !session.user.is_empty() => reader::view(
             state,
             base.on_key_preview(|s: &mut State, event, tx| {
+                let plain =
+                    !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
                 if s.conversation.open {
-                    if matches!(event.key, rune::Key::Escape) && !s.conversation.preediting() {
+                    if plain
+                        && matches!(event.key, rune::Key::Escape)
+                        && !s.conversation.preediting()
+                    {
                         s.cancel_conversation(tx);
+                        return true;
+                    }
+                    return false;
+                }
+                if s.reader.controls.open {
+                    if plain
+                        && matches!(event.key, rune::Key::Escape)
+                        && !s.reader.controls.preediting()
+                    {
+                        s.close_thread_controls(tx);
                         return true;
                     }
                     return false;
