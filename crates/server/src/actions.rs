@@ -983,6 +983,39 @@ fn refused(problems: Vec<Value>) -> Failure {
     )
 }
 
+pub(super) async fn adjust_thread(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, |v| {
+        crate::adjust::parse(v).map_err(validation)
+    })?;
+    let problems = crate::adjust::problems(&input);
+    if !problems.is_empty() {
+        return Err(refused(problems));
+    }
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let saved = match crate::adjust::write(&tx, &actor, &input, &now()).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Err(match e {
+                crate::changes::Error::Problems(p) => refused(p),
+                crate::changes::Error::Unavailable => unavailable(),
+            });
+        }
+    };
+    tx.commit().await.map_err(|_| unavailable())?;
+    drop(db);
+    for event in saved.events {
+        ws.inbox.thread(event)
+    }
+    Ok(Json(json!({"ok":true,"data":saved.view})))
+}
+
 pub(super) async fn edit_document(
     State(ws): State<Workspace>,
     Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
@@ -1005,8 +1038,8 @@ pub(super) async fn edit_document(
         Err(err) => {
             tx.rollback().await.map_err(|_| unavailable())?;
             return Err(match err {
-                crate::document_edit::Error::Problems(p) => refused(p),
-                crate::document_edit::Error::Unavailable => unavailable(),
+                crate::changes::Error::Problems(p) => refused(p),
+                crate::changes::Error::Unavailable => unavailable(),
             });
         }
     };

@@ -3,27 +3,24 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use tokio_postgres::{Error, Transaction};
 
+pub const HOST: Rule = Rule::Object(
+    &[
+        Field(
+            "kind",
+            Rule::Enum(&["document", "agent", "user", "team", "factory"]),
+            true,
+        ),
+        Field("id", Rule::Nonempty, true),
+    ],
+    false,
+);
 pub fn parse(input: Value) -> Result<Value, Vec<Value>> {
     use Rule::*;
     const SEARCH: Rule = Object(
         &[
             Field("mine", Boolean, false),
             Field("member", Nonempty, false),
-            Field(
-                "host",
-                Object(
-                    &[
-                        Field(
-                            "kind",
-                            Enum(&["document", "agent", "user", "team", "factory"]),
-                            true,
-                        ),
-                        Field("id", Nonempty, true),
-                    ],
-                    false,
-                ),
-                false,
-            ),
+            Field("host", HOST, false),
             Field("text", Nonempty, false),
             Field("ids", Array(&String, false), false),
             Field(
@@ -125,7 +122,7 @@ async fn hits(
     Ok(found)
 }
 
-fn participants(raw: &str) -> Vec<String> {
+pub(crate) fn participants(raw: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw)
         .ok()
         .filter(|v| v.iter().all(|s| !s.is_empty()))
@@ -168,11 +165,23 @@ pub async fn search(
     if ids.as_ref().is_some_and(Vec::is_empty) {
         return Ok((!open).then(|| json!([])));
     }
-    let rows=tx.query("SELECT id,participants,json_build_object('id',id,'hostKind',host_kind,'hostId',host_id,'initiatorId',initiator_id,'title',title,'pinned',pinned,'position',position,'resolvedAt',resolved_at,'deletedAt',deleted_at,'lastActiveAt',last_active_at,'createdAt',created_at)::text AS data
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT id,participants,{PROJECTION}::text AS data
  FROM threads WHERE deleted_at IS NULL AND ($1::text[] IS NULL OR id=ANY($1))
  AND ($2::text IS NULL OR (host_kind=$2 AND host_id=$3))
  AND ($4::text IS NULL OR strpos(participants,$4)>0)
- ORDER BY last_active_at DESC,id DESC",&[&ids,&host,&input["host"]["id"].as_str(),&member.map(|m|json!(m).to_string())]).await?;
+ ORDER BY last_active_at DESC,id DESC"
+            ),
+            &[
+                &ids,
+                &host,
+                &input["host"]["id"].as_str(),
+                &member.map(|m| json!(m).to_string()),
+            ],
+        )
+        .await?;
     let mut threads = vec![];
     for row in rows {
         let members = participants(row.try_get("participants")?);
@@ -415,4 +424,31 @@ async fn detail(
     Ok(
         json!({"thread":thread,"messages":messages,"members":members,"headMessageId":head,"hostTitle":host_title}),
     )
+}
+
+const PROJECTION: &str = "json_build_object('id',id,'hostKind',host_kind,'hostId',host_id,'initiatorId',initiator_id,'title',title,'pinned',pinned,'position',position,'resolvedAt',resolved_at,'deletedAt',deleted_at,'lastActiveAt',last_active_at,'createdAt',created_at)";
+
+/// Authorized by the writer under the thread lock. A delete or leave still returns the resulting view.
+pub(crate) async fn after_write(
+    tx: &Transaction<'_>,
+    actor: &str,
+    id: &str,
+) -> Result<Value, Error> {
+    let row = tx
+        .query_one(
+            &format!("SELECT participants,{PROJECTION}::text FROM threads WHERE id=$1"),
+            &[&id],
+        )
+        .await?;
+    let mut thread: Value = serde_json::from_str(row.try_get(1)?).expect("Postgres JSON");
+    thread["members"] = json!(participants(row.try_get(0)?));
+    let keys = [id.to_owned()];
+    let titles = crate::thread_titles::titles(tx, actor, &keys).await?;
+    thread["computedTitle"] = json!(
+        titles
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or("Untitled conversation")
+    );
+    detail(tx, thread, &active(tx, &keys).await?).await
 }

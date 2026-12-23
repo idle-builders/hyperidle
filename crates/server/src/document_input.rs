@@ -145,7 +145,7 @@ pub fn edit(mut input: Value) -> Result<Value, Vec<Value>> {
             Field("scopeKind", Enum(&["factory", "team", "user"]), false),
             Field("scopeId", Nullable(&String), false),
             Field("discipline", Nullable(&String), false),
-            Field("icon", Nullable(&Icon), false),
+            Field("icon", Nullable(&TextLimit(16, true)), false),
             Field(
                 "parent",
                 Nullable(&Object(

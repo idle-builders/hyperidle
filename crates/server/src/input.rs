@@ -6,7 +6,7 @@ pub(crate) enum Rule {
     String,
     Nonempty,
     Nullable(&'static Rule),
-    Icon,
+    TextLimit(usize, bool),
     Boolean,
     Enum(&'static [&'static str]),
     Object(&'static [Field], bool),
@@ -47,13 +47,18 @@ pub(crate) fn validate(
                 validate(*inner, input, path, issues)
             }
         }
-        Icon => {
-            validate(Nonempty, input, path, issues);
+        TextLimit(max, nonempty) => {
+            validate(
+                if nonempty { Nonempty } else { String },
+                input,
+                path,
+                issues,
+            );
             if input
                 .and_then(Value::as_str)
-                .is_some_and(|s| s.chars().count() > 16)
+                .is_some_and(|s| s.chars().count() > max)
             {
-                issues.push(json!({"origin":"string","code":"too_big","maximum":16,"inclusive":true,"path":path,"message":"Too big: expected string to have <=16 characters"}));
+                issues.push(json!({"origin":"string","code":"too_big","maximum":max,"inclusive":true,"path":path,"message":format!("Too big: expected string to have <={max} characters")}));
             }
         }
         String | Nonempty => match input.and_then(Value::as_str) {

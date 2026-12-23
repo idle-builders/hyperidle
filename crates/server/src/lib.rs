@@ -1,6 +1,9 @@
 //! HTTP entry points shared by the local and remote Rust hosts.
 mod actions;
+mod adjust;
+mod adjust_message;
 mod app_page;
+mod changes;
 pub mod clock;
 mod conversation_hits;
 mod conversations;
@@ -154,6 +157,10 @@ fn router_with_log(
             axum::routing::post(actions::search_threads),
         )
         .route("/health/auth", get(auth_health))
+        .route(
+            "/actions/adjust_thread",
+            axum::routing::post(actions::adjust_thread),
+        )
         .route("/auth/ws-token", axum::routing::post(live::issue))
         .route(
             "/reads/list_requests",

@@ -62,6 +62,21 @@ impl Inbox {
         self.publish(topic, Some(Arc::new(msg)));
     }
 
+    pub(super) fn thread(&self, mut change: Value) {
+        let kind = change["kind"].as_str().unwrap().to_owned();
+        self.payload(
+            format!("thread:{}", change["objectId"].as_str().unwrap()),
+            &kind,
+            change.clone(),
+        );
+        for key in ["before", "after"] {
+            if let Some(side) = change[key].as_object_mut() {
+                side.remove("title");
+            }
+        }
+        self.payload("conversations".into(), &kind, change);
+    }
+
     pub(super) fn document(&self, mut change: Value) {
         let kind = change["kind"].as_str().unwrap().to_owned();
         self.payload(

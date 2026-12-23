@@ -6,18 +6,7 @@ use crate::{
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
 
-pub enum Error {
-    Problems(Vec<Value>),
-    Unavailable,
-}
-impl From<tokio_postgres::Error> for Error {
-    fn from(_: tokio_postgres::Error) -> Self {
-        Self::Unavailable
-    }
-}
-fn problem(p: Value) -> Error {
-    Error::Problems(vec![p])
-}
+use crate::changes::{Error, Saved, problem, record_change};
 fn stale() -> Error {
     problem(
         json!({"code":"stale","message":"The document changed since you read it — open it again and retry."}),
@@ -81,39 +70,6 @@ async fn check_parent(
     Ok(())
 }
 
-pub struct Saved {
-    pub view: Value,
-    pub events: Vec<Value>,
-}
-async fn record_change(
-    tx: &Transaction<'_>,
-    actor: &str,
-    now: &str,
-    kind: &str,
-    before: Option<Value>,
-    after: Value,
-) -> Result<Value, Error> {
-    let id = after["id"].as_str().unwrap();
-    let change: String = tx
-        .query_one(
-            r#"INSERT INTO changes(id,object,object_id,kind,actor,"before","after",at)
- VALUES(gen_random_uuid()::text,'document',$1,$2,$3,$4,$5,$6) RETURNING id"#,
-            &[
-                &id,
-                &kind,
-                &actor,
-                &before.as_ref().map(Value::to_string),
-                &after.to_string(),
-                &now,
-            ],
-        )
-        .await?
-        .try_get(0)?;
-    Ok(
-        json!({"id":change,"object":"document","objectId":id,"kind":format!("document.{kind}"),"actor":actor,"before":before,"after":after,"at":now}),
-    )
-}
-
 async fn audit(
     tx: &Transaction<'_>,
     actor: &str,
@@ -134,7 +90,7 @@ async fn audit(
         });
         before
     });
-    record_change(tx, actor, now, kind, before, patch).await
+    record_change("document", tx, actor, now, kind, before, patch).await
 }
 
 pub async fn write(
@@ -295,7 +251,9 @@ pub async fn write(
     if !create && (old["scopeKind"] != scope || old["scopeId"].as_str() != owner) {
         for child in tree::narrow(tx, &id, scope, owner, now).await? {
             let after = json!({"id":child["id"],"scopeKind":scope,"scopeId":owner});
-            events.push(record_change(tx, actor, now, "changed", Some(child), after).await?);
+            events.push(
+                record_change("document", tx, actor, now, "changed", Some(child), after).await?,
+            );
         }
     }
     if create || old["body"] != body {
