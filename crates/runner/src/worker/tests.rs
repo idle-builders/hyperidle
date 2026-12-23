@@ -1,0 +1,1104 @@
+use super::support;
+
+use crate::{
+    Turn,
+    queue::enqueue,
+    worker::{Error, TurnRequest, Worker},
+};
+use hyperidle_storage::{Store, keys::*};
+use postgres::{Client, NoTls};
+use serde_json::json;
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+struct Harness {
+    _temp: support::Databases,
+    _rt: tokio::runtime::Runtime,
+    server_stop: CancellationToken,
+    addr: SocketAddr,
+    remote: String,
+    local: String,
+    spaces: tempfile::TempDir,
+}
+
+impl Harness {
+    fn new(name: &str) -> Self {
+        let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+        let mut temp = support::Databases {
+            admin: Client::connect(&url, NoTls).unwrap(),
+            names: vec![],
+        };
+        let remote = temp.prepare(&url, &format!("{name}_ws"), Store::LocalWorkspace, "db");
+        let local = temp.prepare(&url, &format!("{name}_local"), Store::Runner, "runner-db");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server_stop = CancellationToken::new();
+        let stop_clone = server_stop.clone();
+        let remote_clone = remote.clone();
+        let addr = rt.block_on(async move {
+            let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
+            tokio::spawn(driver);
+            let app = hyperidle_server::router(
+                hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+                "deployment",
+                "1",
+            )
+            .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(stop_clone.cancelled_owned())
+                    .await
+                    .unwrap()
+            });
+            addr
+        });
+        Self {
+            _temp: temp,
+            _rt: rt,
+            server_stop,
+            addr,
+            remote,
+            local,
+            spaces: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn ws(&self) -> Client {
+        Client::connect(&self.remote, NoTls).unwrap()
+    }
+
+    fn local(&self) -> Client {
+        Client::connect(&self.local, NoTls).unwrap()
+    }
+
+    fn seed_basic_workspace(&self) {
+        self.ws()
+            .batch_execute(
+                r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
+                    ('person','Person','human','founder','active','2025',encode(sha256('person-key'),'hex')),
+                    ('bot','Bot','ai','agent','active','2025',encode(sha256('bot-key'),'hex')),
+                    ('bot2','Bot2','ai','agent','active','2025',encode(sha256('bot2-key'),'hex'));
+                   INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025');
+                   INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
+                    ('person','t',true),('bot','t',false),('bot2','t',false);
+                   INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                    ('th','team','t','person','["person","bot","bot2"]','2025','2025');
+                   INSERT INTO tasks(id,team_id,title,description,owner_agent_id,state,thread_id,created_at,updated_at) VALUES
+                    ('task-1','t','First task','Carry out work','bot','accepted','th','2025','2025'),
+                    ('task-2','t','Second task','Other work','bot2','accepted','th','2025','2025');"#,
+            )
+            .unwrap();
+        let mut db = self.local();
+        let now = "2026-01-01T00:00:00.000Z";
+        persist_agent_runner_key(&mut db, "bot", "bot-key", now).unwrap();
+        persist_agent_runner_key(&mut db, "bot2", "bot2-key", now).unwrap();
+    }
+}
+
+fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !pred() {
+        assert!(start.elapsed() < timeout, "timed out waiting for condition");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn single_profile_lock_and_startup_recovery() {
+    let h = Harness::new("lock");
+    h.seed_basic_workspace();
+
+    // Seed a crashed running request + active session before startup.
+    let mut db = h.local();
+    db.batch_execute(
+        r#"INSERT INTO agent_session_requests(
+               id,source_kind,source_id,stream_id,task_id,agent_id,prompt_mode,
+               source_correlation_json,idempotency_key,status,session_id,created_at,updated_at
+           ) VALUES (
+               'crashed-req','task','task-1','task:task-1','task-1','bot','task',
+               '{"taskId":"task-1"}','k-crashed','running','crashed-sess',
+               '2025-01-01T00:00:00.000Z','2025-01-01T00:00:00.000Z'
+           );
+           INSERT INTO sessions(
+               id,request_id,agent_id,task_id,source_kind,source_id,
+               source_correlation_json,model_tier,started_at,state
+           ) VALUES (
+               'crashed-sess','crashed-req','bot','task-1','task','task-1',
+               '{"taskId":"task-1"}','default','2025-01-01T00:00:00.000Z','active'
+           );"#,
+    )
+    .unwrap();
+
+    let mut w1 = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+
+    // Startup recovered the crashed session under the exclusive profile lock.
+    let req_row = db
+        .query_one(
+            "SELECT status, error_code FROM agent_session_requests WHERE id='crashed-req'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(req_row.get::<_, String>(0), "failed");
+    assert_eq!(
+        req_row.get::<_, Option<String>>(1).as_deref(),
+        Some("RUNTIME_LOST")
+    );
+    let sess_state: String = db
+        .query_one("SELECT state FROM sessions WHERE id='crashed-sess'", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(sess_state, "crashed");
+
+    // Second Worker::open on the same profile returns Error::Busy.
+    assert!(matches!(
+        Worker::open(&h.local, h.addr, "person-key", h.spaces.path()),
+        Err(Error::Busy)
+    ));
+
+    // Tick flushes the recovered failure report to the workspace server.
+    w1.tick().unwrap();
+    let mut ws = h.ws();
+    let outcome: String = ws
+        .query_one(
+            "SELECT outcome FROM agent_sessions WHERE id='crashed-sess'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(outcome, "failed");
+
+    // Shutdown releases the profile lock so a new Worker can open.
+    w1.shutdown().unwrap();
+    let w2 = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    assert!(matches!(
+        Worker::open(&h.local, h.addr, "person-key", h.spaces.path()),
+        Err(Error::Busy)
+    ));
+
+    // Drop also releases the profile lock.
+    drop(w2);
+    let w3 = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    w3.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn no_launch_after_ownership_lost() {
+    let h = Harness::new("owner_lost");
+    h.seed_basic_workspace();
+    let launches = Arc::new(AtomicUsize::new(0));
+    let gate_entered = Arc::new(AtomicBool::new(false));
+    let gate_cancelled = Arc::new(AtomicBool::new(false));
+
+    let launches_run = launches.clone();
+    let entered_run = gate_entered.clone();
+    let cancelled_run = gate_cancelled.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let launches = launches_run.clone();
+            let entered = entered_run.clone();
+            let cancelled = cancelled_run.clone();
+            async move {
+                launches.fetch_add(1, Ordering::SeqCst);
+                entered.store(true, Ordering::SeqCst);
+                req.cancel.cancelled().await;
+                cancelled.store(true, Ordering::SeqCst);
+                Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+            }
+        },
+    )
+    .unwrap();
+
+    // Launch an active turn for bot.
+    let mut db = h.local();
+    let req1 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "run-1",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        gate_entered.load(Ordering::SeqCst)
+    });
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+
+    // Rotate bot's key on the server (simulating move to another device) AND enqueue a follow-up request.
+    h.ws()
+        .execute(
+            "UPDATE users SET key_hash=encode(sha256('moved-elsewhere'),'hex') WHERE id='bot'",
+            &[],
+        )
+        .unwrap();
+    let req2 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:other-stream",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "run-2",
+        "2026-01-01T00:00:01.000Z",
+    )
+    .unwrap();
+
+    // Tick detects 401 -> cancels live turn and queued request.
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        let status: String = db
+            .query_one(
+                "SELECT status FROM agent_session_requests WHERE id=$1",
+                &[&req1],
+            )
+            .unwrap()
+            .get(0);
+        status == "cancelled"
+    });
+    assert!(gate_cancelled.load(Ordering::SeqCst));
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&req2]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "cancelled"
+    );
+
+    // Even if another pending request arrives for the moved-away bot, tick MUST NOT admit or launch it,
+    // AND must cancel it cleanly rather than stranding it in `claimed`.
+    let req3 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:late-stream",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "run-3",
+        "2026-01-01T00:00:02.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    let r3 = db
+        .query_one(
+            "SELECT status, session_id, claim_token FROM agent_session_requests WHERE id=$1",
+            &[&req3],
+        )
+        .unwrap();
+    assert_eq!(r3.get::<_, String>(0), "cancelled");
+    assert_eq!(r3.get::<_, Option<String>>(1), None);
+    assert_eq!(r3.get::<_, Option<String>>(2), None);
+
+    // Even if moved_away=1 is set directly in local DB for bot2 (bypassing HTTP 401),
+    // tick MUST NOT admit or launch a queued request for bot2 and must cancel it.
+    db.execute(
+        "UPDATE agent_runner_keys SET moved_away=1 WHERE agent_id='bot2'",
+        &[],
+    )
+    .unwrap();
+    let req4 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-2","taskId":"task-2",
+            "defaultAgentId":"bot2","streamId":"task:task-2",
+            "sourceCorrelation":{"taskId":"task-2"}
+        }),
+        "run-4",
+        "2026-01-01T00:00:03.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    let r4 = db
+        .query_one(
+            "SELECT status, session_id, claim_token FROM agent_session_requests WHERE id=$1",
+            &[&req4],
+        )
+        .unwrap();
+    assert_eq!(r4.get::<_, String>(0), "cancelled");
+    assert_eq!(r4.get::<_, Option<String>>(1), None);
+    assert_eq!(r4.get::<_, Option<String>>(2), None);
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn prompt_contains_task_context() {
+    let h = Harness::new("prompt");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute(
+        r#"INSERT INTO tasks(id,team_id,title,description,done_when,state,thread_id,created_at,updated_at) VALUES
+            ('parent-t','t','Parent Objective','Parent description details','[{"id":"d0","what":"parent done","by":"check","how":null,"state":"open"}]','in_progress','th','2025','2025');
+           UPDATE tasks SET
+            parent_task_id='parent-t',
+            title='Ship billing export',
+            description='Generate CSV export with UTC timestamps',
+            done_when='[{"id":"d1","what":"csv passes schema","by":"check","how":null,"state":"open"}]',
+            notes='Keep header column names stable.',
+            dependencies='["dep-task-9"]'
+            WHERE id='task-1';
+           INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,parent_kind,parent_id,updated_by,created_at,updated_at) VALUES
+            ('doc-guide','team','t','Billing Format Guide','Always format money in integer cents.','markdown','active',1,'ordinary',NULL,NULL,'person','2025','2025'),
+            ('doc-persona','agent','bot','Bot Persona','You are the meticulous billing specialist.','markdown','active',1,'agent_file','agent','bot','person','2025','2025');
+           INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES
+            ('msg-1','person','th','2025-01-01T00:00:00.000Z','plain','{"text":"Remember to include zero-amount invoices."}','ck-1');
+           INSERT INTO agent_sessions(id,agent_id,task_id,thread_id,state,outcome,handover_notes,started_at,ended_at) VALUES
+            ('prev-sess','bot','task-1','th','ended','completed','Schema verified; implement CSV writer next.','2025-01-01T00:00:00.000Z','2025-01-01T00:01:00.000Z');
+           INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES
+            ('inb-1','bot','task_run','req-1','task-1','2026-01-01T00:00:00.000Z');"#,
+    )
+    .unwrap();
+
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let prompts_run = prompts.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let prompts = prompts_run.clone();
+            async move {
+                prompts.lock().unwrap().push(req.prompt);
+                Ok(Turn {
+                    id: "prog-sess-1".into(),
+                    text: "Completed export".into(),
+                })
+            }
+        },
+    )
+    .unwrap();
+
+    // Tick picks up inbox task_run, bakes full task context, claims, admits, and launches.
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        prompts.lock().unwrap().len() == 1
+            && h.local()
+                .query_one(
+                    "SELECT count(*) FROM sessions WHERE state='done' AND harness_session_id='prog-sess-1'",
+                    &[],
+                )
+                .unwrap()
+                .get::<_, i64>(0)
+                == 1
+    });
+
+    let full_prompt = prompts.lock().unwrap()[0].clone();
+    for expected in [
+        "task-1",
+        "Ship billing export",
+        "Generate CSV export with UTC timestamps",
+        "csv passes schema",
+        "Parent Objective",
+        "Keep header column names stable.",
+        "Billing Format Guide",
+        "Always format money in integer cents.",
+        "Schema verified; implement CSV writer next.",
+        "Remember to include zero-amount invoices.",
+        "dep-task-9",
+        "You are the meticulous billing specialist.",
+    ] {
+        assert!(
+            full_prompt.contains(expected),
+            "prompt missing expected task context {expected:?}:\n{full_prompt}"
+        );
+    }
+
+    // Also verify a task request WITHOUT contextBundle still includes the task ID and taskNotes.
+    let mut db = h.local();
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-no-bundle","taskId":"task-no-bundle",
+            "defaultAgentId":"bot","streamId":"task:task-no-bundle",
+            "sourceCorrelation":{"taskId":"task-no-bundle"},
+            "taskNotes":"Standalone note without context bundle"
+        }),
+        "k-no-bundle",
+        "2026-01-01T00:01:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        prompts.lock().unwrap().len() == 2
+    });
+    let minimal_prompt = prompts.lock().unwrap()[1].clone();
+    assert!(
+        minimal_prompt.contains("task-no-bundle"),
+        "prompt missing taskId when contextBundle is absent:\n{minimal_prompt}"
+    );
+    assert!(
+        minimal_prompt.contains("Standalone note without context bundle"),
+        "prompt missing taskNotes:\n{minimal_prompt}"
+    );
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn genuine_errors_do_not_strand_turns() {
+    let h = Harness::new("errors");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+
+    let launches = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(Mutex::new("retryable"));
+
+    let launches_run = launches.clone();
+    let mode_run = mode.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |_req: TurnRequest| {
+            let launches = launches_run.clone();
+            let current = *mode_run.lock().unwrap();
+            async move {
+                launches.fetch_add(1, Ordering::SeqCst);
+                match current {
+                    "retryable" => Err(io::Error::other("transient crash boom")),
+                    "no_retry" => Err(io::Error::other(
+                        "prompt is too long: context_length_exceeded",
+                    )),
+                    "panic" => panic!("unexpected task panic"),
+                    "ok" => Ok(Turn {
+                        id: "prog-ok".into(),
+                        text: "Recovered fine".into(),
+                    }),
+                    _ => unreachable!(),
+                }
+            }
+        },
+    )
+    .unwrap();
+
+    // 1. Pre-admission genuine errors: unsupported login='own', unsupported harness_type, and unwritable space_path.
+    let blocking_file = h.spaces.path().join("not-a-directory");
+    std::fs::write(&blocking_file, "blocker").unwrap();
+
+    let pre_cases = [
+        ("own-login", "claude-code", None, "own"),
+        ("bad-harness", "bogus-harness", None, "owner"),
+        (
+            "bad-space",
+            "claude-code",
+            Some(blocking_file.to_str().unwrap()),
+            "owner",
+        ),
+    ];
+    for (case, harness_type, space_path, login) in pre_cases {
+        db.execute(
+            "INSERT INTO agent_run_config(agent_user_id,harness_type,space_path,login)
+             VALUES('bot',$1,$2,$3)
+             ON CONFLICT(agent_user_id) DO UPDATE
+             SET harness_type=excluded.harness_type,space_path=excluded.space_path,login=excluded.login",
+            &[&harness_type, &space_path, &login],
+        )
+        .unwrap();
+        let req_id = enqueue(
+            &mut db,
+            &json!({
+                "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+                "defaultAgentId":"bot","streamId":format!("task:{case}"),
+                "sourceCorrelation":{"taskId":"task-1"}
+            }),
+            case,
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+
+        worker
+            .tick()
+            .unwrap_or_else(|e| panic!("tick failed on pre-admission case {case}: {e:?}"));
+
+        let row = db
+            .query_one(
+                "SELECT status, claim_token, error_message, session_id FROM agent_session_requests WHERE id=$1",
+                &[&req_id],
+            )
+            .unwrap();
+        assert_eq!(
+            row.get::<_, String>(0),
+            "failed",
+            "pre-admission error {case} stranded request"
+        );
+        assert_eq!(row.get::<_, Option<String>>(1), None);
+        assert!(row.get::<_, Option<String>>(2).is_some());
+        let sess_id = row.get::<_, Option<String>>(3).unwrap();
+        assert_eq!(
+            db.query_one("SELECT state FROM sessions WHERE id=$1", &[&sess_id])
+                .unwrap()
+                .get::<_, String>(0),
+            "crashed"
+        );
+        // Report was flushed to workspace server as ended/failed.
+        let ws_row = h
+            .ws()
+            .query_one(
+                "SELECT state, outcome FROM agent_sessions WHERE id=$1",
+                &[&sess_id],
+            )
+            .unwrap();
+        assert_eq!(ws_row.get::<_, String>(0), "ended");
+        assert_eq!(ws_row.get::<_, String>(1), "failed");
+    }
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+
+    // Restore valid config for bot.
+    db.execute(
+        "UPDATE agent_run_config SET harness_type='claude-code', space_path=NULL, login='owner' WHERE agent_user_id='bot'",
+        &[],
+    )
+    .unwrap();
+
+    // 2. Runtime retryable error -> settles current attempt failed + creates pending retry row + flushes queued report.
+    *mode.lock().unwrap() = "retryable";
+    let retry_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:runtime-retry",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "rt-retry",
+        "2026-01-01T00:01:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&retry_req],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "failed"
+    });
+    let retry_row = db
+        .query_one(
+            "SELECT status, attempt_count, previous_error, retry_after FROM agent_session_requests WHERE idempotency_key='rt-retry:retry:1'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(retry_row.get::<_, String>(0), "pending");
+    assert_eq!(retry_row.get::<_, i32>(1), 1);
+    assert_eq!(
+        retry_row.get::<_, Option<String>>(2).as_deref(),
+        Some("transient crash boom")
+    );
+    assert!(retry_row.get::<_, Option<String>>(3).is_some());
+
+    // 3. Non-retryable runtime error -> permanently failed, no retry row.
+    *mode.lock().unwrap() = "no_retry";
+    let fatal_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:runtime-fatal",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "rt-fatal",
+        "2026-01-01T00:02:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&fatal_req],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "failed"
+    });
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM agent_session_requests WHERE idempotency_key LIKE 'rt-fatal:retry:%'",
+            &[],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+
+    // 4. Panicking turn task -> caught and settled, not stranded.
+    *mode.lock().unwrap() = "panic";
+    let panic_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:runtime-panic",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "rt-panic",
+        "2026-01-01T00:03:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&panic_req],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "failed"
+    });
+
+    // 5. A deleted task in bot's inbox (Missing error on pickup) MUST NOT strand bot2's turn or block flush!
+    *mode.lock().unwrap() = "ok";
+    let bot2_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-2","taskId":"task-2",
+            "defaultAgentId":"bot2","streamId":"task:bot2-healthy",
+            "sourceCorrelation":{"taskId":"task-2"}
+        }),
+        "bot2-ok",
+        "2026-01-01T00:04:00.000Z",
+    )
+    .unwrap();
+    // Insert an inbox row for bot pointing to a nonexistent task so inbox::pickup("bot") returns Error::Missing.
+    h.ws()
+        .execute(
+            "INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES('bad-inb','bot','task_run','bad','does-not-exist','2026')",
+            &[],
+        )
+        .unwrap();
+
+    // Launch and collect bot2's turn despite bot's failing inbox item.
+    wait_until(Duration::from_secs(3), || {
+        let _ = worker.tick();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&bot2_req],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "completed"
+    });
+    let bot2_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&bot2_req],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        h.ws()
+            .query_one(
+                "SELECT outcome FROM agent_sessions WHERE id=$1",
+                &[&bot2_sess],
+            )
+            .unwrap()
+            .get::<_, String>(0),
+        "completed"
+    );
+
+    // 6. Workspace server going down mid-turn still collects and settles finished turns locally instead of stranding them.
+    let offline_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-2","taskId":"task-2",
+            "defaultAgentId":"bot2","streamId":"task:bot2-offline",
+            "sourceCorrelation":{"taskId":"task-2"}
+        }),
+        "bot2-offline",
+        "2026-01-01T00:05:00.000Z",
+    )
+    .unwrap();
+    let _ = worker.tick();
+    // Wait briefly for the instant turn future to complete, then shut down the workspace server.
+    std::thread::sleep(Duration::from_millis(50));
+    h.server_stop.cancel();
+    wait_until(Duration::from_secs(3), || {
+        matches!(worker.tick(), Err(Error::Unavailable))
+            && db
+                .query_one(
+                    "SELECT status FROM agent_session_requests WHERE id=$1",
+                    &[&offline_req],
+                )
+                .unwrap()
+                .get::<_, String>(0)
+                == "completed"
+    });
+    let offline_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&offline_req],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.query_one("SELECT state FROM sessions WHERE id=$1", &[&offline_sess])
+            .unwrap()
+            .get::<_, String>(0),
+        "done"
+    );
+    assert!(
+        db.query_one(
+            "SELECT count(*) FROM pending_session_reports WHERE session_id=$1",
+            &[&offline_sess],
+        )
+        .unwrap()
+        .get::<_, i64>(0)
+            >= 1
+    );
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn drain_cancellation_on_stop_handoff_and_shutdown() {
+    let h = Harness::new("drain_cancel");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+
+    let entered = Arc::new(AtomicUsize::new(0));
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let finish_now = Arc::new(AtomicBool::new(false));
+    let mode = Arc::new(Mutex::new("wait_cancel"));
+
+    let entered_r = entered.clone();
+    let cancelled_r = cancelled.clone();
+    let finish_r = finish_now.clone();
+    let mode_r = mode.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let entered = entered_r.clone();
+            let cancelled = cancelled_r.clone();
+            let finish = finish_r.clone();
+            let mode = *mode_r.lock().unwrap();
+            async move {
+                entered.fetch_add(1, Ordering::SeqCst);
+                if mode == "handoff_complete" {
+                    while !finish.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    return Ok(Turn {
+                        id: "handoff-prog-id".into(),
+                        text: "Handoff summary notes".into(),
+                    });
+                }
+                req.cancel.cancelled().await;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                cancelled.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+            }
+        },
+    )
+    .unwrap();
+
+    // 1. Remote stop_session via workspace API cancels and drains the active turn.
+    let stop_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:stop-test",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "stop-1",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) == 1
+    });
+    let stop_sess: String = db
+        .query_one(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &[&stop_req],
+        )
+        .unwrap()
+        .get(0);
+    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
+        .header("X-API-Key", "person-key")
+        .header("Content-Type", "application/json")
+        .send(json!({"id": stop_sess}).to_string().as_str())
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one("SELECT state FROM sessions WHERE id=$1", &[&stop_sess])
+            .unwrap()
+            .get::<_, String>(0)
+            == "stopped"
+    });
+    assert_eq!(cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.ws()
+            .query_one(
+                "SELECT outcome FROM agent_sessions WHERE id=$1",
+                &[&stop_sess],
+            )
+            .unwrap()
+            .get::<_, String>(0),
+        "stopped"
+    );
+
+    // 2. Handoff termination_reason set while turn completes with Ok(turn) preserves program_id and notes.
+    *mode.lock().unwrap() = "handoff_complete";
+    let handoff_req = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:handoff-test",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "handoff-1",
+        "2026-01-01T00:01:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) == 2
+    });
+    finish_now.store(true, Ordering::SeqCst);
+    // Give the turn future a moment to complete before handoff arrives in DB.
+    std::thread::sleep(Duration::from_millis(40));
+    db.execute(
+        "UPDATE agent_session_requests SET termination_reason='handoff' WHERE id=$1",
+        &[&handoff_req],
+    )
+    .unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&handoff_req],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+            == "completed"
+    });
+    let handoff_sess = db
+        .query_one(
+            "SELECT state, outcome, harness_session_id, notes FROM sessions WHERE request_id=$1",
+            &[&handoff_req],
+        )
+        .unwrap();
+    assert_eq!(handoff_sess.get::<_, String>(0), "done");
+    assert_eq!(handoff_sess.get::<_, String>(1), "completed");
+    assert_eq!(
+        handoff_sess.get::<_, Option<String>>(2).as_deref(),
+        Some("handoff-prog-id")
+    );
+    assert_eq!(
+        handoff_sess.get::<_, Option<String>>(3).as_deref(),
+        Some("Handoff summary notes")
+    );
+
+    // 3. Shutdown cancels and drains two active turns with RUNTIME_LOST without cancelling unrelated pending work.
+    *mode.lock().unwrap() = "wait_cancel";
+    let sd1 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:sd-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "sd-1",
+        "2026-01-01T00:02:00.000Z",
+    )
+    .unwrap();
+    let sd2 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-2","taskId":"task-2",
+            "defaultAgentId":"bot2","streamId":"task:sd-2",
+            "sourceCorrelation":{"taskId":"task-2"}
+        }),
+        "sd-2",
+        "2026-01-01T00:02:01.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) == 4
+    });
+
+    let queued_next = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:sd-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "sd-queued",
+        "2026-01-01T00:02:02.000Z",
+    )
+    .unwrap();
+
+    worker.shutdown().unwrap();
+
+    // Both active turns drained to completion during shutdown.
+    assert_eq!(cancelled.load(Ordering::SeqCst), 3);
+    for id in [&sd1, &sd2] {
+        let row = db
+            .query_one(
+                "SELECT status, termination_reason, error_code, session_id FROM agent_session_requests WHERE id=$1",
+                &[id],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "failed");
+        assert_eq!(row.get::<_, Option<String>>(1).as_deref(), Some("shutdown"));
+        assert_eq!(
+            row.get::<_, Option<String>>(2).as_deref(),
+            Some("RUNTIME_LOST")
+        );
+        let sid: String = row.get(3);
+        assert_eq!(
+            db.query_one("SELECT state FROM sessions WHERE id=$1", &[&sid])
+                .unwrap()
+                .get::<_, String>(0),
+            "crashed"
+        );
+        assert_eq!(
+            h.ws()
+                .query_one("SELECT outcome FROM agent_sessions WHERE id=$1", &[&sid])
+                .unwrap()
+                .get::<_, String>(0),
+            "failed"
+        );
+    }
+    // Unrelated queued request stays pending for the next runner startup.
+    assert_eq!(
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&queued_next],
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "pending"
+    );
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn no_active_processes_after_drop() {
+    let h = Harness::new("drop_cleanup");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+
+    let active_now = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(AtomicUsize::new(0));
+    let cleaned_up = Arc::new(AtomicUsize::new(0));
+
+    let active_r = active_now.clone();
+    let entered_r = entered.clone();
+    let cleaned_r = cleaned_up.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let active = active_r.clone();
+            let entered = entered_r.clone();
+            let cleaned = cleaned_r.clone();
+            async move {
+                active.fetch_add(1, Ordering::SeqCst);
+                entered.fetch_add(1, Ordering::SeqCst);
+                req.cancel.cancelled().await;
+                // Simulate async teardown (e.g. SIGTERM -> reap + bridge stop).
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                cleaned.fetch_add(1, Ordering::SeqCst);
+                active.fetch_sub(1, Ordering::SeqCst);
+                Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+            }
+        },
+    )
+    .unwrap();
+
+    for (stream, agent, key) in [("task:d1", "bot", "d1"), ("task:d2", "bot2", "d2")] {
+        enqueue(
+            &mut db,
+            &json!({
+                "sourceKind":"task","sourceId":key,"taskId":"task-1",
+                "defaultAgentId":agent,"streamId":stream,
+                "sourceCorrelation":{"taskId":"task-1"}
+            }),
+            key,
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+    }
+    worker.tick().unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) == 2
+    });
+    assert_eq!(active_now.load(Ordering::SeqCst), 2);
+
+    // Drop Worker WITHOUT calling shutdown(): Drop must cancel and fully drain all active turns
+    // before returning and before releasing the profile lock.
+    drop(worker);
+
+    assert_eq!(
+        active_now.load(Ordering::SeqCst),
+        0,
+        "active turn outlived Worker::drop"
+    );
+    assert_eq!(
+        cleaned_up.load(Ordering::SeqCst),
+        2,
+        "Worker::drop did not wait for active turns to finish cancellation cleanup"
+    );
+
+    // Profile lock is released after drop; reopening recovers the interrupted running sessions cleanly.
+    let reopened = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM sessions WHERE state='crashed'", &[],)
+            .unwrap()
+            .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM agent_session_requests WHERE status='failed' AND error_code='RUNTIME_LOST'",
+            &[],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    reopened.shutdown().unwrap();
+}

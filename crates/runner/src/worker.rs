@@ -1,0 +1,505 @@
+//! The profile lock lives on the same connection as recovery and admission.
+use crate::{
+    Bridge, Program, Run, Turn,
+    actions::Actions,
+    delivery, inbox,
+    ownership::{self, Owner},
+    queue::{self, Lease},
+    retry::*,
+    sessions::{self, ResultOfTurn},
+};
+use hyperidle_storage::keys::load_held_agent_runner_keys;
+use postgres::{Client, NoTls};
+use std::{
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::{runtime::Runtime, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+
+#[cfg(test)]
+struct TurnRequest {
+    pub prompt: String,
+
+    pub cancel: CancellationToken,
+}
+
+#[cfg(test)]
+type TurnFuture = std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<Turn>> + Send>>;
+
+#[derive(Clone)]
+enum Executor {
+    Live,
+    #[cfg(test)]
+    Custom(Arc<dyn Fn(TurnRequest) -> TurnFuture + Send + Sync>),
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Busy,
+    Database,
+    Unavailable,
+    Runtime,
+}
+impl From<postgres::Error> for Error {
+    fn from(_: postgres::Error) -> Self {
+        Self::Database
+    }
+}
+impl From<queue::Error> for Error {
+    fn from(_: queue::Error) -> Self {
+        Self::Database
+    }
+}
+impl From<io::Error> for Error {
+    fn from(_: io::Error) -> Self {
+        Self::Runtime
+    }
+}
+type Result<T> = std::result::Result<T, Error>;
+
+fn map_owner_error(err: ownership::Error) -> Error {
+    match err {
+        ownership::Error::Storage(_) => Error::Database,
+        _ => Error::Unavailable,
+    }
+}
+
+fn build_prompt(lease: &Lease) -> String {
+    let mut out = String::from(
+        "You are the assigned HyperIdle agent. Carry out the task in contextBundle.task. Use the hyperidle MCP tools for workspace actions. Return concise handover notes.\n",
+    );
+    if let Some(task_id) = lease.task.as_deref().filter(|id| !id.is_empty())
+        && lease.payload["contextBundle"]["task"]["id"].as_str() != Some(task_id)
+    {
+        out.push_str(&format!("Task ID: {task_id}\n"));
+    }
+    out.push_str(&lease.payload.to_string());
+    out
+}
+
+struct Active {
+    lease: Lease,
+    session: String,
+    cancel: CancellationToken,
+    turn: JoinHandle<io::Result<Turn>>,
+    harness: String,
+}
+pub struct Worker {
+    owner: Owner,
+    runtime: Runtime,
+    local: Arc<tokio_postgres::Client>,
+    addr: SocketAddr,
+    root: PathBuf,
+    active: Vec<Active>,
+    db: Client,
+    executor: Executor,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        for a in &self.active {
+            a.cancel.cancel();
+        }
+        for a in self.active.drain(..) {
+            let _ = self.runtime.block_on(a.turn);
+        }
+    }
+}
+
+fn timestamp(db: &mut Client, delay: i64) -> Result<String> {
+    Ok(db.query_one("SELECT to_char((clock_timestamp()+$1::bigint * interval '1 millisecond') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",&[&delay])?.try_get(0)?)
+}
+impl Worker {
+    pub fn open(url: &str, addr: SocketAddr, person: &str, root: &Path) -> Result<Self> {
+        Self::open_inner(url, addr, person, root, Executor::Live)
+    }
+    #[cfg(test)]
+    fn open_with<F, Fut>(
+        url: &str,
+        addr: SocketAddr,
+        person: &str,
+        root: &Path,
+        run: F,
+    ) -> Result<Self>
+    where
+        F: Fn(TurnRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = io::Result<Turn>> + Send + 'static,
+    {
+        Self::open_inner(
+            url,
+            addr,
+            person,
+            root,
+            Executor::Custom(Arc::new(move |req| Box::pin(run(req)))),
+        )
+    }
+    fn open_inner(
+        url: &str,
+        addr: SocketAddr,
+        person: &str,
+        root: &Path,
+        executor: Executor,
+    ) -> Result<Self> {
+        let mut db = Client::connect(url, NoTls)?;
+        if !db
+            .query_one(
+                "SELECT pg_try_advisory_lock(106517,hashtext(COALESCE(current_schema(),'')))",
+                &[],
+            )?
+            .try_get::<_, bool>(0)?
+        {
+            return Err(Error::Busy);
+        }
+        let owner =
+            Owner::new(Client::connect(url, NoTls)?, addr, person).map_err(map_owner_error)?;
+        let runtime = Runtime::new()?;
+        let (local, driver) = runtime.block_on(tokio_postgres::connect(url, NoTls))?;
+        runtime.spawn(driver);
+        let at = timestamp(&mut db, 0)?;
+        sessions::recover(&mut db, &at)?;
+        Ok(Self {
+            owner,
+            runtime,
+            local: Arc::new(local),
+            addr,
+            root: root.into(),
+            active: vec![],
+            db,
+            executor,
+        })
+    }
+    fn cancel_claimed(&mut self, lease: &Lease) -> Result<()> {
+        let at = timestamp(&mut self.db, 0)?;
+        self.db.execute(
+            "UPDATE agent_session_requests
+             SET status='cancelled',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=$3
+             WHERE id=$1 AND status='claimed' AND claim_token=$2",
+            &[&lease.id, &lease.token, &at],
+        )?;
+        Ok(())
+    }
+    fn launch(&mut self, lease: Lease) -> Result<()> {
+        let Some(cancel) = self
+            .owner
+            .cancellation(&lease.agent)
+            .filter(|token| !token.is_cancelled())
+        else {
+            self.cancel_claimed(&lease)?;
+            return Ok(());
+        };
+        let held = self
+            .db
+            .query_opt(
+                "SELECT FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",
+                &[&lease.agent],
+            )?
+            .is_some();
+        if !held {
+            self.cancel_claimed(&lease)?;
+            return Ok(());
+        }
+        let config = self.db.query_opt(
+            "SELECT harness_type,space_path,login FROM agent_run_config WHERE agent_user_id=$1",
+            &[&lease.agent],
+        )?;
+        let mut harness = None;
+        let mut path = None;
+        let mut failure: Option<String> = None;
+        if let Some(row) = config {
+            if row.try_get::<_, &str>(2)? != "owner" {
+                failure = Some("Agent login mode is not supported by this runner".into());
+            }
+            harness = row.try_get::<_, Option<String>>(0)?;
+            path = row.try_get::<_, Option<String>>(1)?;
+        }
+        let harness = harness.unwrap_or_else(|| "claude-code".into());
+        let program = match harness.as_str() {
+            "claude-code" => Some(Program::Claude),
+            "codex" => Some(Program::Codex),
+            _ => {
+                failure.get_or_insert_with(|| format!("Unsupported harness type: {harness}"));
+                None
+            }
+        };
+        let space = match path.filter(|p| !p.is_empty()) {
+            Some(p) => PathBuf::from(p),
+            None => self.root.join(
+                lease
+                    .agent
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+            ),
+        };
+        if failure.is_none()
+            && let Err(err) = std::fs::create_dir_all(&space)
+        {
+            failure = Some(format!("Cannot prepare agent space: {err}"));
+        }
+        if cancel.is_cancelled() {
+            self.cancel_claimed(&lease)?;
+            return Ok(());
+        }
+        let at = timestamp(&mut self.db, 0)?;
+        let Some(session) = sessions::admit(&mut self.db, &lease, "default", &at)? else {
+            return Ok(());
+        };
+        if let Some(reason) = failure {
+            let done = timestamp(&mut self.db, 0)?;
+            if !sessions::settle(
+                &mut self.db,
+                &lease.id,
+                &session,
+                ResultOfTurn::Failed(&reason),
+                &done,
+            )? {
+                return Err(Error::Database);
+            }
+            return Ok(());
+        }
+        let program = program.expect("program present when failure is none");
+        let local = self.local.clone();
+        let addr = self.addr;
+        let agent = lease.agent.clone();
+        let id = session.clone();
+        let task = lease.task.clone();
+        let payload = lease.payload.clone();
+        let prompt = build_prompt(&lease);
+        let resume = payload["resume"]["harnessSessionId"]
+            .as_str()
+            .map(str::to_owned);
+        let token = cancel.clone();
+        let executor = self.executor.clone();
+        let turn = self.runtime.spawn(async move {
+            let actions = Actions::new(
+                local,
+                addr,
+                &agent,
+                &id,
+                task.as_deref(),
+                payload["callingThreadId"].as_str(),
+            )
+            .map_err(io::Error::other)?;
+            let bridge = Bridge::start(actions).await?;
+            let result = match executor {
+                Executor::Live => {
+                    Run {
+                        program,
+                        space: &space,
+                        bridge: &bridge,
+                    }
+                    .turn(&prompt, resume.as_deref(), token)
+                    .await
+                }
+                #[cfg(test)]
+                Executor::Custom(run) => {
+                    run(TurnRequest {
+                        prompt,
+                        cancel: token,
+                    })
+                    .await
+                }
+            };
+            bridge.stop().await;
+            result
+        });
+        self.active.push(Active {
+            lease,
+            session,
+            cancel,
+            turn,
+            harness,
+        });
+        Ok(())
+    }
+    fn collect(&mut self, shutdown: bool) -> Result<()> {
+        let mut first_err: Option<Error> = None;
+        for index in (0..self.active.len()).rev() {
+            let db_stopped = if shutdown {
+                true
+            } else {
+                match self.db.query_opt(
+                    "SELECT FROM agent_session_requests WHERE id=$1 AND status='running' AND termination_reason IS NULL",
+                    &[&self.active[index].lease.id],
+                ) {
+                    Ok(row) => row.is_none(),
+                    Err(err) => {
+                        first_err.get_or_insert(err.into());
+                        false
+                    }
+                }
+            };
+            if db_stopped {
+                self.active[index].cancel.cancel();
+            }
+            if !shutdown && !self.active[index].turn.is_finished() {
+                continue;
+            }
+            let a = self.active.swap_remove(index);
+            let result = self
+                .runtime
+                .block_on(a.turn)
+                .unwrap_or_else(|_| Err(io::Error::other("Program task stopped")));
+            let at = match timestamp(&mut self.db, 0) {
+                Ok(at) => at,
+                Err(err) => {
+                    first_err.get_or_insert(err);
+                    continue;
+                }
+            };
+            let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
+            let (message, after);
+            let outcome = match &result {
+                Ok(turn) if !shutdown && !ownership_lost && !turn.id.is_empty() => {
+                    ResultOfTurn::Completed {
+                        program_id: &turn.id,
+                        notes: Some(&turn.text),
+                        tokens: None,
+                    }
+                }
+                _ if a.cancel.is_cancelled() || shutdown || ownership_lost => ResultOfTurn::Stopped,
+                Ok(_) => ResultOfTurn::Failed("Missing program session id"),
+                Err(e) => {
+                    let raw = e.to_string();
+                    message = if raw.is_empty() {
+                        "Program turn failed".into()
+                    } else {
+                        raw
+                    };
+                    match decide(RetryInput {
+                        failure: FailureInput {
+                            outcome: Outcome::Crashed,
+                            error_name: None,
+                            error_message: Some(&message),
+                        },
+                        agent_id: &a.lease.agent,
+                        harness_type: Some(&a.harness),
+                        attempt_count: i64::from(a.lease.attempt),
+                        previous_error: a.lease.previous_error.as_deref(),
+                    }) {
+                        RetryDecision::GiveUp { failure_reason } => {
+                            ResultOfTurn::Failed(failure_reason.unwrap_or(&message))
+                        }
+                        RetryDecision::Requeue { backoff_ms, .. }
+                        | RetryDecision::Pause { backoff_ms, .. } => {
+                            after = match timestamp(&mut self.db, backoff_ms as i64) {
+                                Ok(after) => after,
+                                Err(err) => {
+                                    first_err.get_or_insert(err);
+                                    continue;
+                                }
+                            };
+                            ResultOfTurn::Retry {
+                                after: &after,
+                                error: &message,
+                            }
+                        }
+                    }
+                }
+            };
+            match sessions::settle(&mut self.db, &a.lease.id, &a.session, outcome, &at) {
+                Ok(true) => {}
+                Ok(false) => {
+                    first_err.get_or_insert(Error::Database);
+                }
+                Err(err) => {
+                    first_err.get_or_insert(err.into());
+                }
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+    fn flush(&mut self) -> Result<()> {
+        let now = timestamp(&mut self.db, 0)?;
+        delivery::flush(&mut self.db, self.addr, &now, &CancellationToken::new())
+            .map_err(|_| Error::Unavailable)
+    }
+    pub fn tick(&mut self) -> Result<()> {
+        if let Err(err) = self.owner.check() {
+            let _ = self.collect(false);
+            return Err(map_owner_error(err));
+        }
+        if let Err(err) = self.owner.discover() {
+            let _ = self.collect(false);
+            let _ = self.flush();
+            return Err(map_owner_error(err));
+        }
+        let mut pickup_err: Option<Error> = None;
+        for key in load_held_agent_runner_keys(&mut self.db)? {
+            let now = timestamp(&mut self.db, 0)?;
+            match inbox::pickup(&mut self.db, self.addr, &key.agent_id, &now) {
+                Ok(_) => {}
+                Err(ownership::Error::Storage(err)) => {
+                    let _ = self.collect(false);
+                    return Err(err.into());
+                }
+                Err(ownership::Error::Refused) => {
+                    if let Err(err) = self.owner.check() {
+                        pickup_err.get_or_insert_with(|| map_owner_error(err));
+                    }
+                }
+                Err(ownership::Error::Missing | ownership::Error::Unavailable) => {
+                    pickup_err.get_or_insert(Error::Unavailable);
+                }
+            }
+        }
+        self.collect(false)?;
+        let now = timestamp(&mut self.db, 0)?;
+        if let Some(lease) = queue::claim(&mut self.db, "runner", &now, 15000)? {
+            self.launch(lease)?;
+        }
+        self.flush()?;
+        match pickup_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+    pub fn shutdown(mut self) -> Result<()> {
+        let mut first_err: Option<Error> = None;
+        match timestamp(&mut self.db, 0) {
+            Ok(at) => {
+                for a in &self.active {
+                    if !a.cancel.is_cancelled()
+                        && let Err(err) = self.db.execute(
+                            "UPDATE agent_session_requests
+                             SET termination_reason='shutdown',termination_requested_at=$2,updated_at=$2
+                             WHERE id=$1 AND status='running' AND termination_reason IS NULL",
+                            &[&a.lease.id, &at],
+                        )
+                    {
+                        first_err.get_or_insert(err.into());
+                    }
+                }
+            }
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
+        }
+        for a in &self.active {
+            a.cancel.cancel();
+        }
+        if let Err(err) = self.collect(true) {
+            first_err.get_or_insert(err);
+        }
+        if let Err(err) = self.flush() {
+            first_err.get_or_insert(err);
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+#[cfg(test)]
+mod tests;

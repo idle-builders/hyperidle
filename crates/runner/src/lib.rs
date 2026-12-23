@@ -121,23 +121,25 @@ impl Group {
         // Otherwise a helper ignoring TERM can outlive the process we waited on.
         let until = tokio::time::Instant::now() + grace;
         while tokio::time::Instant::now() < until {
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let result = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-                )
-            };
-            if result != 0 {
-                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
+            {
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let result = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        pid,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+                    )
+                };
+                if result != 0 {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
                 }
-                break;
-            }
-            if info.si_signo == libc::SIGCHLD {
-                break;
+                if info.si_signo == libc::SIGCHLD {
+                    break;
+                }
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
@@ -588,3 +590,4 @@ pub mod transcript;
 
 mod bake;
 pub mod inbox;
+pub mod worker;
