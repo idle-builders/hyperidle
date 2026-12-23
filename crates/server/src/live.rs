@@ -70,7 +70,13 @@ impl Inbox {
             change.clone(),
         );
         for key in ["before", "after"] {
-            if let Some(side) = change[key].as_object_mut() {
+            if kind == "thread.message" && !change[key].is_null() {
+                let mut side = json!({"threadId":change["objectId"],"messageId":change[key]["messageId"],"senderId":change["actor"]});
+                if let Some(m) = change[key].get("members") {
+                    side["members"] = m.clone()
+                }
+                change[key] = side;
+            } else if let Some(side) = change[key].as_object_mut() {
                 side.remove("title");
             }
         }
@@ -258,6 +264,22 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                         continue;
                     }
                     Err(_) => break,
+                }
+                if let Some(frame) = &payload
+                    && (topic == "conversations" || topic.starts_with("task:"))
+                    && frame["data"]["object"] == "thread"
+                {
+                    let Some(id) = frame["data"]["objectId"].as_str() else { continue };
+                    // Skipping one private discussion must not drop the global subscription.
+                    let sql = format!("SELECT 1 FROM threads t WHERE t.id=$2 AND
+                        (t.host_kind <> 'document' OR EXISTS (
+                          SELECT FROM documents d WHERE d.id=t.host_id AND {}))",
+                          crate::document_rows::VISIBLE);
+                    match inbox.db.read().await.query_opt(&sql, &[&actor,&id]).await {
+                        Ok(Some(_)) => {}
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    }
                 }
                 reply = match payload {
                     Some(data) => (*data).clone(),

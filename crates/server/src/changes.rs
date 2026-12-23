@@ -25,7 +25,19 @@ pub async fn record_change(
     before: Option<Value>,
     after: Value,
 ) -> Result<Value, Error> {
-    let id = after["id"].as_str().unwrap();
+    let id = after["id"].as_str().ok_or(Error::Unavailable)?.to_owned();
+    record_at(object, &id, tx, actor, now, kind, before, after).await
+}
+pub async fn record_at(
+    object: &str,
+    id: &str,
+    tx: &Transaction<'_>,
+    actor: &str,
+    now: &str,
+    kind: &str,
+    before: Option<Value>,
+    after: Value,
+) -> Result<Value, Error> {
     let change: String = tx
         .query_one(
             r#"INSERT INTO changes(id,object,object_id,kind,actor,"before","after",at)

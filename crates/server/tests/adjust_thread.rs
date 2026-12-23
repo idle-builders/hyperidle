@@ -509,7 +509,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(bot_doc_thr["data"]["hostTitle"], "Bot Memory");
     assert_eq!(bot_doc_thr["data"]["thread"]["computedTitle"], "Bot Memory");
     let bot_doc_tid = bot_doc_thr["data"]["thread"]["id"].as_str().unwrap();
-    let _ = next_ws(&mut global).await;
+    expect_no_ws(&mut global).await;
     // Even if outsider is added to participants on a private document thread, outsider still gets not_found.
     assert_eq!(
         call(json!({"id":bot_doc_tid,"members":["me","outsider"]}))
@@ -517,7 +517,7 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    let _ = next_ws(&mut global).await;
+    expect_no_ws(&mut global).await;
     assert_eq!(
         call_as("outsider-secret", json!({"id":bot_doc_tid,"pinned":true}))
             .await
@@ -526,7 +526,7 @@ async fn exercise(url: &str, schema: &str) {
     );
     // Stranger trying to restore a deleted private-doc thread gets not_found, not thread_deleted.
     assert_eq!(call(json!({"id":bot_doc_tid,"deleted":true})).await.0, 200);
-    let _ = next_ws(&mut global).await;
+    expect_no_ws(&mut global).await;
     assert_eq!(
         call_as("outsider-secret", json!({"id":bot_doc_tid,"deleted":false}))
             .await

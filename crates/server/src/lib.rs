@@ -19,12 +19,19 @@ mod effects;
 mod inbox_rows;
 mod input;
 mod live;
+mod mentions;
 mod preview;
 mod profile;
+mod program_run;
 mod reads;
 mod report;
 mod request_rows;
 mod requests;
+mod review_fields;
+mod send;
+mod send_input;
+mod send_rules;
+mod send_target;
 mod sessions;
 mod stop;
 mod task_rows;
@@ -157,6 +164,10 @@ fn router_with_log(
             axum::routing::post(actions::search_threads),
         )
         .route("/health/auth", get(auth_health))
+        .route(
+            "/actions/send_message",
+            axum::routing::post(actions::send_message),
+        )
         .route(
             "/actions/adjust_thread",
             axum::routing::post(actions::adjust_thread),

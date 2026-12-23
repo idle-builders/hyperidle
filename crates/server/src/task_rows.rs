@@ -130,13 +130,16 @@ pub async fn rows(db: &Client, input: &Value) -> Result<Vec<Value>, Error> {
         if task["id"].as_str().is_some_and(|id| excluded.contains(id)) {
             continue;
         }
-        task["doneWhen"] = parse_lines(&task["doneWhen"], done_when_line);
+        task["doneWhen"] = criteria(&task["doneWhen"]);
         task["reasons"] = parse_lines(&task["reasons"], reason);
         result.push(task);
     }
     Ok(result)
 }
 
+pub(crate) fn criteria(raw: &Value) -> Value {
+    parse_lines(raw, done_when_line)
+}
 fn parse_lines(raw: &Value, parse: fn(Value) -> Option<Value>) -> Value {
     let lines = raw
         .as_str()

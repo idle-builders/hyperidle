@@ -1016,18 +1016,67 @@ pub(super) async fn adjust_thread(
     Ok(Json(json!({"ok":true,"data":saved.view})))
 }
 
+fn run_header(headers: &HeaderMap) -> Value {
+    let mut runs = headers.get_all("x-hyperidle-run").iter();
+    let Some(raw) = runs
+        .next()
+        .filter(|_| runs.next().is_none())
+        .and_then(|h| serde_json::from_slice::<Value>(h.as_bytes()).ok())
+    else {
+        return Value::Null;
+    };
+    let field = |k: &str| raw.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let Some(session_id) = field("sessionId") else {
+        return Value::Null;
+    };
+    json!({"sessionId": session_id, "taskId": field("taskId"), "threadId": field("threadId")})
+}
+pub(super) async fn send_message(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let run = run_header(&headers);
+    let input = action_input(headers, body, &actor, |v| {
+        crate::send_input::parse(v).map_err(validation)
+    })?;
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let saved = match crate::send::write(&tx, &actor, &input, &run, &now()).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            tx.rollback().await.map_err(|_| unavailable())?;
+            return Err(match e {
+                crate::changes::Error::Problems(p) => refused(p),
+                crate::changes::Error::Unavailable => unavailable(),
+            });
+        }
+    };
+    tx.commit().await.map_err(|_| unavailable())?;
+    drop(db);
+    for event in saved.changes {
+        if event["object"] == "task" {
+            ws.inbox.changed("tasks".into());
+            ws.inbox
+                .changed(format!("task:{}", event["objectId"].as_str().unwrap()))
+        } else {
+            ws.inbox.thread(event)
+        }
+    }
+    for (user, id) in saved.nudges {
+        ws.inbox.inserted(user, id)
+    }
+    Ok(Json(json!({"ok":true,"data":saved.data})))
+}
+
 pub(super) async fn edit_document(
     State(ws): State<Workspace>,
     Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
-    let mut runs = headers.get_all("x-hyperidle-run").iter();
-    let run = runs
-        .next()
-        .filter(|_| runs.next().is_none())
-        .and_then(|h| serde_json::from_slice(h.as_bytes()).ok())
-        .unwrap_or(Value::Null);
+    let run = run_header(&headers);
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::edit(v).map_err(validation)
     })?;

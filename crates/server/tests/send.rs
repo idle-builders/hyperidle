@@ -1,0 +1,614 @@
+#[path = "support/sockets.rs"]
+mod sockets;
+mod support;
+use serde_json::{Value, json};
+use sockets::*;
+use tokio::net::TcpListener;
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn send_message() {
+    support::migrated(exercise);
+}
+async fn exercise(url: &str, schema: &str) {
+    let (db, conn) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    db.batch_execute(
+        "SET search_path=public;
+         INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
+           ('me','Me','human','member','active','2025',encode(sha256('secret'),'hex')),
+           ('other','Other','human','member','active','2025',encode(sha256('other-secret'),'hex')),
+           ('outsider','Outsider','human','member','active','2025',encode(sha256('outsider-secret'),'hex')),
+           ('sys','System','ai','system','active','2025',NULL),
+           ('system:propagation','HyperIdle','ai','system','active','2025',NULL);
+         INSERT INTO teams(id,name,created_at,is_global) VALUES
+           ('t','Team','2025',false),
+           ('t_out','OutTeam','2025',false);
+         INSERT INTO user_teams(user_id,team_id) VALUES
+           ('me','t'),
+           ('other','t'),
+           ('outsider','t_out');
+         ALTER TABLE documents ADD CONSTRAINT inject_failure CHECK(body<>'FAIL');",
+    )
+    .await
+    .unwrap();
+    let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
+    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    db.read().await.batch_execute(r#"INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at,title) VALUES('t','["me","other"]','2025','user','me','me','2025','Notes'),('hidden','["other"]','2025','user','other','other','2025',NULL);
+ INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key)
+ SELECT id,CASE WHEN id='b' THEN 'other' ELSE 'me' END,'t','2025-01-01T00:00:00.000Z','plain','{"text":"Hi"}','client-'||id FROM unnest(array['a','b','c','d','e','f']) id;
+ UPDATE messages SET payload=json_build_object('text',repeat('x',2047)||'😀','huddle','h')::text WHERE id='a';
+ UPDATE messages SET payload='{"text":"hidden","redacted":true}' WHERE id='b';
+ UPDATE messages SET type='questionnaire',payload='{"question":"Which?"}',resolved_at='2025' WHERE id='c';
+ UPDATE messages SET type='answer',payload='{"resolvesMessageId":"c","option":"A"}' WHERE id='d';
+ UPDATE messages SET payload='{"format":"html","text":"private body"}' WHERE id='e';
+ UPDATE messages SET deleted_at='2025' WHERE id='f';"#).await.unwrap();
+    let send =
+        async |input: Value| support::action(addr, "send_message", Some("secret"), input).await;
+    let payload = json!({"threadId":"t","text":"Draft","clientKey":"create-001"});
+    let (a, b) = tokio::join!(send(payload.clone()), send(payload.clone()));
+    assert_eq!(a.0, 200, "{}", a.1);
+    assert_eq!(a, b);
+    let original = &a.1["data"]["message"];
+    assert_eq!(original["payload"], json!({"text":"Draft"}));
+    assert_eq!(original["clientKey"], "create-001");
+    assert_eq!(
+        send(json!({"threadId":"t","text":"Other","clientKey":"create-001"}))
+            .await
+            .1["problems"][0]["code"],
+        "idempotency_conflict"
+    );
+    assert_eq!(
+        send(json!({"threadId":"hidden","text":"Leak"})).await.0,
+        422
+    );
+    let edit = send(json!({"threadId":"t","messageId":original["id"],"text":"Edited"})).await;
+    assert_eq!(
+        edit.1["data"]["message"]["payload"]["text"], "Edited",
+        "{edit:?}"
+    );
+    assert_eq!(edit.1["data"]["message"]["clientKey"], "create-001");
+    let question=send(json!({"threadId":"t","questionnaire":{"title":"Choice","question":"Which?","options":["A","B"]}})).await;
+    let q = &question.1["data"]["message"]["id"];
+    let answer = json!({"threadId":"t","answer":{"resolvesMessageId":q,"option":"B"},"clientKey":"answer-001"});
+    let other = async |input: Value| {
+        support::action(addr, "send_message", Some("other-secret"), input).await
+    };
+    let result = other(answer.clone()).await;
+    assert_eq!(result.0, 200, "{result:?}");
+    assert_eq!(other(answer).await, result);
+    let count: i64 = db
+        .read()
+        .await
+        .query_one(
+            "SELECT count(*) FROM messages WHERE client_key IN ('answer-001','create-001')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 2);
+    let (second, driver) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(driver);
+    let app = hyperidle_server::router(
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(second))),
+        "deployment",
+        "1",
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener.local_addr().unwrap();
+    let server2 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let race = json!({"recipients":["other"],"text":"@codex draft","clientKey":"ask-0001"});
+    let (a, b) = tokio::join!(
+        send(race.clone()),
+        support::action(addr2, "send_message", Some("secret"), race)
+    );
+    assert_eq!(a.0, 200, "{a:?}");
+    assert_eq!(a, b);
+    let counts = async || {
+        db.read().await.query_one("SELECT (SELECT count(*) FROM users WHERE run),(SELECT count(*) FROM inbox),(SELECT count(*) FROM messages WHERE client_key='ask-0001'),(SELECT count(*) FROM threads WHERE direct_key IS NOT NULL)",&[]).await.unwrap()
+    };
+    let row = counts().await;
+    for i in 0..4 {
+        assert_eq!(row.get::<_, i64>(i), 1, "counter {i}")
+    }
+    db.read()
+        .await
+        .batch_execute("ALTER TABLE inbox ADD CONSTRAINT inject_failure CHECK(false) NOT VALID")
+        .await
+        .unwrap();
+    assert_eq!(
+        send(json!({"recipients":["outsider"],"text":"@codex rollback"}))
+            .await
+            .0,
+        503
+    );
+    let row = counts().await;
+    for i in 0..4 {
+        assert_eq!(row.get::<_, i64>(i), 1)
+    }
+    db.read().await.batch_execute(r#"ALTER TABLE inbox DROP CONSTRAINT inject_failure;
+    INSERT INTO tasks(id,team_id,title,state,thread_id,created_at,updated_at,done_when) VALUES('task','t','Review','in_progress','t','2025','2025','[{"id":"x","what":"ship","by":"review","how":null,"state":"open"}]')"#).await.unwrap();
+    let review = json!({"threadId":"t","review":{"title":"Ready","reasoning":[],"taskId":"task"}});
+    let first = send(review.clone()).await;
+    assert_eq!(first.0, 200, "{first:?}");
+    let second = send(review).await;
+    assert_eq!(second.0, 200, "{second:?}");
+    let verdict = |r: &Value| json!({"threadId":"t","verdict":{"decision":"approve","resolvesMessageId":r["data"]["message"]["id"]}});
+    let historical = other(verdict(&first.1)).await;
+    assert_eq!(
+        historical.1["data"]["verdictEffect"], "historical",
+        "{historical:?}"
+    );
+    let current = verdict(&second.1);
+    assert_eq!(
+        send(current.clone()).await.1["problems"][0]["code"],
+        "verdict_self"
+    );
+    let (a, b) = tokio::join!(
+        other(current.clone()),
+        support::action(addr2, "send_message", Some("other-secret"), current)
+    );
+    let (win, lose) = if a.0 == 200 { (a, b) } else { (b, a) };
+    assert_eq!(win.1["data"]["verdictEffect"], "current", "{win:?}");
+    assert_eq!(lose.1["problems"][0]["code"], "verdict_race", "{lose:?}");
+    assert!(db.read().await.query_one("SELECT state='done' AND review_message_id IS NULL AND done_when::jsonb->0->>'state'='met' FROM tasks WHERE id='task'",&[]).await.unwrap().get::<_,bool>(0));
+    server2.abort();
+    server.abort();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
+    support::migrated(async |url, schema| {
+        let (db, conn) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        db.batch_execute(
+            "SET search_path=public;
+             INSERT INTO users(id,name,kind,role,status,created_at,key_hash,owner_user_id,run,program) VALUES
+               ('me','Me','human','member','active','2025',encode(sha256('secret'),'hex'),NULL,false,NULL),
+               ('other','Other','human','member','active','2025',encode(sha256('other-secret'),'hex'),NULL,false,NULL),
+               ('bot','Bot','ai','agent','active','2025',encode(sha256('bot-secret'),'hex'),'me',false,NULL),
+               ('run_owner','Codex for Me','ai','agent','active','2025',encode(sha256('run-secret'),'hex'),'me',true,'codex');
+             INSERT INTO teams(id,name,created_at,is_global) VALUES ('t','Team','2025',false);
+             INSERT INTO user_teams(user_id,team_id) VALUES ('me','t'),('other','t'),('bot','t'),('run_owner','t');
+             INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at) VALUES
+               ('thr','[\"me\",\"other\",\"bot\",\"run_owner\"]','2025','team','t','me','2025');
+             INSERT INTO tasks(id,team_id,title,state,thread_id,owner_agent_id,created_at,updated_at,done_when,dependencies) VALUES
+               ('task_run','t','Run Task','in_progress','thr','run_owner','2025','2025','[{\"id\":\"c1\",\"what\":\"ship\",\"by\":\"review\",\"how\":null,\"state\":\"open\"}]',NULL),
+               ('task_agent','t','Agent Task','in_progress','thr','bot','2025','2025','[{\"id\":\"c1\",\"what\":\"ship\",\"by\":\"review\",\"how\":null,\"state\":\"open\"}]',NULL),
+               ('dep_open','t','Open Dep','in_progress','thr',NULL,'2025','2025','[]',NULL),
+               ('task_dep','t','Blocked Task','in_progress','thr','bot','2025','2025','[{\"id\":\"c1\",\"what\":\"ship\",\"by\":\"review\",\"how\":null,\"state\":\"open\"}]','[\"dep_open\"]');
+             INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES
+               ('plain_me','me','thr','2025-01-01','plain','{\"text\":\"hello\"}','plain-me'),
+               ('redacted_other','other','thr','2025-01-01','plain','{\"text\":\"secret\",\"redacted\":true}','red-other');",
+        )
+        .await
+        .unwrap();
+        let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
+        let app =
+            hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
+                .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut ws_tasks = ws_connect(addr, "secret", &["tasks", "task:task_run"]).await;
+        let mut ws_run = ws_connect(addr, "run-secret", &["user:run_owner"]).await;
+        let mut ws_bot = ws_connect(addr, "bot-secret", &["user:bot"]).await;
+
+        // 1. Editing a plain message with a review body (even carrying taskId) must return message_immutable, not message_changed.
+        let (st, hijack) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","messageId":"plain_me","review":{"title":"Hijack","reasoning":[],"taskId":"task_run"}}),
+        )
+        .await;
+        assert_eq!(st, 422, "{hijack}");
+        assert_eq!(hijack["problems"][0]["code"], "message_immutable");
+
+        // 2. Non-author editing a redacted message returns not_your_message, not message_changed.
+        let (st, not_yours) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","messageId":"redacted_other","text":"nope"}),
+        )
+        .await;
+        assert_eq!(st, 422, "{not_yours}");
+        assert_eq!(not_yours["problems"][0]["code"], "not_your_message");
+
+        // 3. Second review on task already in `review`: changes row omits unchanged `state` and records `updatedAt`.
+        let (st, r1) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","review":{"title":"Round 1","reasoning":[],"taskId":"task_run"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{r1}");
+        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "tasks");
+        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "task:task_run");
+
+        let (st, r2) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","review":{"title":"Round 2","reasoning":[],"taskId":"task_run"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{r2}");
+        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "tasks");
+        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "task:task_run");
+        let r2_id = r2["data"]["message"]["id"].as_str().unwrap();
+        let diff_row = db
+            .read()
+            .await
+            .query_one(
+                r#"SELECT "before","after" FROM changes WHERE object='task' AND object_id='task_run' ORDER BY at DESC, id DESC LIMIT 1"#,
+                &[],
+            )
+            .await
+            .unwrap();
+        let before: Value = serde_json::from_str(diff_row.get(0)).unwrap();
+        let after: Value = serde_json::from_str(diff_row.get(1)).unwrap();
+        assert!(
+            before.get("state").is_none(),
+            "unchanged state in before: {before}"
+        );
+        assert!(
+            after.get("state").is_none(),
+            "unchanged state in after: {after}"
+        );
+        assert_eq!(after["reviewMessageId"], r2_id);
+        assert!(
+            after["updatedAt"].is_string(),
+            "missing updatedAt in after: {after}"
+        );
+
+        // 4. Approving review -> done retires the task's run owner and stages + nudges task_stop.
+        let (st, approved) = support::action(
+            addr,
+            "send_message",
+            Some("other-secret"),
+            json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":r2_id}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{approved}");
+        assert_eq!(approved["data"]["verdictEffect"], "current");
+        let run_status: String = db
+            .read()
+            .await
+            .query_one("SELECT status FROM users WHERE id='run_owner'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(run_status, "retired");
+        let stop_row = db
+            .read()
+            .await
+            .query_one(
+                "SELECT id, reason, object_id, key FROM inbox WHERE user_id='run_owner' AND reason='task_stop'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(stop_row.get::<_, &str>(1), "task_stop");
+        assert_eq!(stop_row.get::<_, &str>(2), "task_run");
+        assert!(
+            stop_row
+                .get::<_, &str>(3)
+                .starts_with("task-stop:task_run:")
+        );
+        let nudge = next_ws(&mut ws_run).await;
+        assert_eq!(nudge["kind"], "inbox");
+        assert_eq!(nudge["data"]["id"], stop_row.get::<_, &str>(0));
+
+        // 5. Agent-submitted review approved by human: runnable agent resumes -> task moves to in_progress (not done) + review_answered nudge.
+        let (st, bot_rev) = support::action(
+            addr,
+            "send_message",
+            Some("bot-secret"),
+            json!({"threadId":"thr","review":{"title":"Bot Ready","reasoning":[],"taskId":"task_agent"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{bot_rev}");
+        let bot_rev_id = bot_rev["data"]["message"]["id"].as_str().unwrap();
+        let (st, bot_ok) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":bot_rev_id}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{bot_ok}");
+        let task_agent = db
+            .read()
+            .await
+            .query_one(
+                "SELECT state, done_when::jsonb->0->>'state' FROM tasks WHERE id='task_agent'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(task_agent.get::<_, &str>(0), "in_progress");
+        assert_eq!(task_agent.get::<_, &str>(1), "met");
+        let bot_nudge = next_ws(&mut ws_bot).await;
+        assert_eq!(bot_nudge["kind"], "inbox");
+
+        // 6. Task in review with unfinished dependency refuses review -> in_progress (reject & withdraw) with dependency_blocked and rolls back.
+        let (st, dep_rev) = support::action(
+            addr,
+            "send_message",
+            Some("bot-secret"),
+            json!({"threadId":"thr","review":{"title":"Blocked","reasoning":[],"taskId":"task_dep"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{dep_rev}");
+        let dep_rev_id = dep_rev["data"]["message"]["id"].as_str().unwrap();
+        let (st, rej) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","verdict":{"decision":"reject","resolvesMessageId":dep_rev_id,"note":"Fix it"}}),
+        )
+        .await;
+        assert_eq!(st, 422, "{rej}");
+        assert_eq!(rej["problems"][0]["code"], "dependency_blocked");
+        assert_eq!(rej["problems"][0]["path"], "state");
+        let (st, wd) = support::action(
+            addr,
+            "send_message",
+            Some("bot-secret"),
+            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
+        )
+        .await;
+        assert_eq!(st, 422, "{wd}");
+        assert_eq!(wd["problems"][0]["code"], "dependency_blocked");
+        // Verify full rollback: review still open & type='review', task still in review, no review_answered inbox row, no bot WS nudge.
+        let check = db
+            .read()
+            .await
+            .query_one(
+                "SELECT m.type='review' AND m.resolved_at IS NULL, t.state='review',
+                        NOT EXISTS(SELECT 1 FROM inbox WHERE object_id=$1)
+                 FROM messages m, tasks t WHERE m.id=$1 AND t.id='task_dep'",
+                &[&dep_rev_id],
+            )
+            .await
+            .unwrap();
+        assert!(check.get::<_, bool>(0));
+        assert!(check.get::<_, bool>(1));
+        assert!(check.get::<_, bool>(2));
+        expect_no_ws(&mut ws_bot).await;
+
+        // Once dependency finishes, withdrawal succeeds and moves task to in_progress.
+        db.read()
+            .await
+            .execute("UPDATE tasks SET state='done' WHERE id='dep_open'", &[])
+            .await
+            .unwrap();
+        let (st, wd_ok) = support::action(
+            addr,
+            "send_message",
+            Some("bot-secret"),
+            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{wd_ok}");
+        let state_after: (String, Option<String>) = {
+            let row = db
+                .read()
+                .await
+                .query_one(
+                    "SELECT state, review_message_id FROM tasks WHERE id='task_dep'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(state_after, ("in_progress".into(), None));
+
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn system_actor_run_header_document_anchor_and_ws_projection() {
+    support::migrated(async |url, schema| {
+        let (db, conn) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        db.batch_execute(
+            "SET search_path=public;
+             INSERT INTO users(id,name,kind,role,status,created_at,key_hash,owner_user_id) VALUES
+               ('me','Me','human','member','active','2025',encode(sha256('secret'),'hex'),NULL),
+               ('other','Other','human','member','active','2025',encode(sha256('other-secret'),'hex'),NULL),
+               ('outsider','Outsider','human','member','active','2025',encode(sha256('outsider-secret'),'hex'),NULL),
+               ('bot','Bot','ai','agent','active','2025',encode(sha256('bot-secret'),'hex'),'me'),
+               ('system:propagation','HyperIdle','ai','system','active','2025',encode(sha256('sys-secret'),'hex'),NULL);
+             INSERT INTO teams(id,name,created_at,is_global) VALUES ('t','Team','2025',false);
+             INSERT INTO user_teams(user_id,team_id) VALUES ('me','t'),('other','t'),('bot','t');
+             INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at) VALUES
+               ('priv_doc','user','me','Secret Doc','Hello world','markdown','active',1,'ordinary','me','2025','2025');
+             INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at) VALUES
+               ('dm','[\"me\",\"other\"]','2025','user','me','me','2025'),
+               ('doc_thr','[\"me\"]','2025','document','priv_doc','me','2025'),
+               ('team_thr','[\"other\"]','2025','team','t','other','2025');
+             INSERT INTO tasks(id,team_id,title,state,thread_id,created_at,updated_at,done_when) VALUES
+               ('done_task','t','Shipped','done','dm','2025','2025','[]');",
+        )
+        .await
+        .unwrap();
+        let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
+        let app =
+            hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
+                .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        // 1. system:propagation may post to a DM and a private document thread without joining participants.
+        let (st, sys_dm) = support::action(
+            addr,
+            "send_message",
+            Some("sys-secret"),
+            json!({"threadId":"dm","text":"System notice"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{sys_dm}");
+        assert_eq!(sys_dm["data"]["thread"]["members"], json!(["me", "other"]));
+
+        let (st, sys_doc) = support::action(
+            addr,
+            "send_message",
+            Some("sys-secret"),
+            json!({"threadId":"doc_thr","text":"Doc notice"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{sys_doc}");
+        assert_eq!(sys_doc["data"]["thread"]["members"], json!(["me"]));
+
+        // 2. system:propagation posting a document-anchored comment on a private doc returns 422 anchor_needs_review (not 503).
+        let (st, sys_anchor) = support::action(
+            addr,
+            "send_message",
+            Some("sys-secret"),
+            json!({
+                "threadId": "doc_thr",
+                "text": "Comment",
+                "anchor": {"id": "a1", "part": "priv_doc", "label": "L", "spot": {"kind": "range", "start": 0, "end": 5}}
+            }),
+        )
+        .await;
+        assert_eq!(st, 422, "{sys_anchor}");
+        assert_eq!(sys_anchor["problems"][0]["code"], "anchor_needs_review");
+
+        // 3. system:propagation review on a done task succeeds as a no-op on task; human gets invalid_transition.
+        let (st, sys_rev) = support::action(
+            addr,
+            "send_message",
+            Some("sys-secret"),
+            json!({"threadId":"dm","review":{"title":"Shipped","reasoning":[],"taskId":"done_task"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{sys_rev}");
+        let (st, human_rev) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"dm","review":{"title":"Too late","reasoning":[],"taskId":"done_task"}}),
+        )
+        .await;
+        assert_eq!(st, 422, "{human_rev}");
+        assert_eq!(human_rev["problems"][0]["code"], "invalid_transition");
+
+        // 4. X-HyperIdle-Run with empty threadId normalizes to null and falls back to soleHumanForAgent.
+        let (st, fallback) = support::raw_path(
+            addr,
+            "POST",
+            "/api/actions/send_message",
+            &[
+                ("Content-Type", "application/json"),
+                ("X-API-Key", "bot-secret"),
+                ("X-HyperIdle-Run", r#"{"sessionId":"s1","threadId":""}"#),
+            ],
+            &json!({"text":"Hi human"}).to_string(),
+        )
+        .await;
+        assert_eq!(st, 200, "{fallback}");
+        assert_eq!(fallback["data"]["thread"]["hostKind"], "agent");
+        assert_eq!(fallback["data"]["thread"]["hostId"], "bot");
+        assert_eq!(fallback["data"]["thread"]["members"], json!(["bot", "me"]));
+
+        // 5. WS global projection: thread:<id> carries full payload; conversations strips payload on both create and overwrite, keeping members.
+        let mut ws_thread = ws_connect(addr, "other-secret", &["thread:team_thr"]).await;
+        let mut ws_global = ws_connect(addr, "outsider-secret", &["conversations"]).await;
+
+        let (st, sent) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"team_thr","text":"top secret body"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{sent}");
+        let msg_id = sent["data"]["message"]["id"].as_str().unwrap();
+
+        let t_evt = next_ws(&mut ws_thread).await;
+        assert_eq!(t_evt["kind"], "thread.message");
+        assert_eq!(t_evt["data"]["after"]["payload"]["text"], "top secret body");
+
+        let g_evt = next_ws(&mut ws_global).await;
+        assert_eq!(g_evt["kind"], "thread.message");
+        assert!(g_evt["data"]["before"].is_null());
+        assert_eq!(
+            g_evt["data"]["after"],
+            json!({"threadId":"team_thr","messageId":msg_id,"senderId":"me","members":["other","me"]})
+        );
+        assert!(!g_evt.to_string().contains("top secret body"));
+
+        let (st, edited) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"team_thr","messageId":msg_id,"text":"edited secret body"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{edited}");
+
+        let t_edit = next_ws(&mut ws_thread).await;
+        assert_eq!(
+            t_edit["data"]["before"]["payload"]["text"],
+            "top secret body"
+        );
+        assert_eq!(
+            t_edit["data"]["after"]["payload"]["text"],
+            "edited secret body"
+        );
+
+        let g_edit = next_ws(&mut ws_global).await;
+        assert_eq!(g_edit["kind"], "thread.message");
+        assert_eq!(
+            g_edit["data"]["before"],
+            json!({"threadId":"team_thr","messageId":msg_id,"senderId":"me"})
+        );
+        assert_eq!(
+            g_edit["data"]["after"],
+            json!({"threadId":"team_thr","messageId":msg_id,"senderId":"me"})
+        );
+        assert!(!g_edit.to_string().contains("secret body"));
+
+        server.abort();
+    });
+}

@@ -434,6 +434,20 @@ pub(crate) async fn after_write(
     actor: &str,
     id: &str,
 ) -> Result<Value, Error> {
+    let thread = thread_after_write(tx, actor, id).await?;
+    detail(tx, thread, &active(tx, &[id.to_owned()]).await?).await
+}
+pub(crate) async fn has_active(tx: &Transaction<'_>, id: &str) -> Result<bool, Error> {
+    Ok(active(tx, &[id.to_owned()])
+        .await?
+        .get(id)
+        .is_some_and(|v| !v.is_empty()))
+}
+pub(crate) async fn thread_after_write(
+    tx: &Transaction<'_>,
+    actor: &str,
+    id: &str,
+) -> Result<Value, Error> {
     let row = tx
         .query_one(
             &format!("SELECT participants,{PROJECTION}::text FROM threads WHERE id=$1"),
@@ -450,5 +464,5 @@ pub(crate) async fn after_write(
             .map(String::as_str)
             .unwrap_or("Untitled conversation")
     );
-    detail(tx, thread, &active(tx, &keys).await?).await
+    Ok(thread)
 }

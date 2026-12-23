@@ -12,7 +12,11 @@ pub(crate) enum Rule {
     Object(&'static [Field], bool),
     Array(&'static Rule, bool),
     Integer { min: i64, max: Option<i64> },
+    ClientKey,
     Positive,
+    Fraction,
+    List(&'static Rule, usize, usize),
+    Tagged(&'static [(&'static str, Rule)]),
 }
 
 use Rule::*;
@@ -130,20 +134,59 @@ pub(crate) fn validate(
                 }));
             }
         }
-        Array(item, nonempty) => {
+        ClientKey => {
+        let Some(key)=input.and_then(Value::as_str) else{issues.push(invalid_type("string",input,path));return};
+        if key.chars().count()<8{issues.push(json!({"origin":"string","code":"too_small","minimum":8,"inclusive":true,"path":path,"message":"Too small: expected string to have >=8 characters"}))}
+        validate(TextLimit(128,false),input,path,issues);
+        if key.is_empty()||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-:.".contains(&b)){
+        let pattern=r"/^[A-Za-z0-9_\-:.]+$/";
+        issues.push(json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":path,"message":format!("Invalid string: must match pattern {pattern}")}))
+        }
+        }
+        Fraction => match input.and_then(Value::as_f64){
+         None=>issues.push(invalid_type("number",input,path)),
+         Some(n) if n<0.0=>issues.push(json!({"origin":"number","code":"too_small","minimum":0,"inclusive":true,"path":path,"message":"Too small: expected number to be >=0"})),
+         Some(n) if n>1.0=>issues.push(json!({"origin":"number","code":"too_big","maximum":1,"inclusive":true,"path":path,"message":"Too big: expected number to be <=1"})),
+         _=>{}
+        },
+        Tagged(variants)=>{
+          let Some(obj)=input.and_then(Value::as_object) else {issues.push(invalid_type("object",input,path));return;};
+          let kind=obj.get("kind").and_then(Value::as_str);
+          if let Some((_,variant))=variants.iter().find(|(tag,_)|Some(*tag)==kind){
+           validate(*variant,input,path,issues)
+          }else{
+           let options:Vec<_>=variants.iter().map(|(k,_)|*k).collect();
+           path.push(json!("kind"));
+           issues.push(json!({"code":"invalid_union","errors":[],"note":"No matching discriminator","discriminator":"kind","options":options,"path":path,"message":format!("Invalid discriminator value. Expected '{}'", options.join("' | '"))}));
+           path.pop();
+          }
+        }
+        Array(item, _) | List(item, _, _) => {
+            let (min, max) = match rule {
+                List(_, lo, hi) => (lo, hi),
+                Array(_, nonempty) => (usize::from(nonempty), usize::MAX),
+                _ => unreachable!(),
+            };
             let Some(array) = input.and_then(Value::as_array) else {
                 issues.push(invalid_type("array", input, path));
                 return;
             };
+            if array.len() > max {
+                issues.push(json!({
+                    "origin": "array", "code": "too_big", "maximum": max, "inclusive": true,
+                    "path": path, "message": format!("Too big: expected array to have <={max} items")
+                }));
+                return;
+            }
             for (index, value) in array.iter().enumerate() {
                 path.push(json!(index));
                 validate(*item, Some(value), path, issues);
                 path.pop();
             }
-            if nonempty && array.is_empty() {
+            if array.len() < min {
                 issues.push(json!({
-                    "origin": "array", "code": "too_small", "minimum": 1, "inclusive": true,
-                    "path": path, "message": "Too small: expected array to have >=1 items"
+                    "origin": "array", "code": "too_small", "minimum": min, "inclusive": true,
+                    "path": path, "message": format!("Too small: expected array to have >={min} items")
                 }));
             }
         }
@@ -207,6 +250,54 @@ fn validate_integer(
     }
 }
 
+// Match non-strict Zod objects: validate first, then strip fields outside the schema.
+fn project(rule: Rule, value: &mut Value, tagged: bool) {
+    match rule {
+        Tagged(variants) => {
+            if let Some((_, variant)) = variants.iter().find(|(tag, _)| value["kind"] == *tag) {
+                project(*variant, value, true)
+            }
+        }
+        Object(fields, _) => value.as_object_mut().unwrap().retain(|key, v| {
+            if let Some(field) = fields.iter().find(|f| f.0 == key) {
+                project(field.1, v, false);
+                true
+            } else {
+                tagged && key == "kind"
+            }
+        }),
+        Array(item, _) | List(item, _, _) => {
+            for v in value.as_array_mut().unwrap() {
+                project(*item, v, false)
+            }
+        }
+        Nullable(inner) if !value.is_null() => project(*inner, value, false),
+        Integer { .. } | Positive => {
+            if let Some(n) = value.as_f64() {
+                *value = json!(n as i64);
+            }
+        }
+        Fraction => {
+            if let Some(n) = value.as_f64() {
+                if n == 0.0 {
+                    *value = json!(0);
+                } else if n == 1.0 {
+                    *value = json!(1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+pub fn parse_fields(rule: Rule, mut value: Value) -> Result<Value, Vec<Value>> {
+    let mut issues = vec![];
+    validate(rule, Some(&value), &mut vec![], &mut issues);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    project(rule, &mut value, false);
+    Ok(value)
+}
 pub fn by_id(input: Value) -> Result<Value, Vec<Value>> {
     let mut issues = vec![];
     validate(
@@ -219,5 +310,70 @@ pub fn by_id(input: Value) -> Result<Value, Vec<Value>> {
         Ok(input)
     } else {
         Err(issues)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tagged_fields_are_projected_and_bounded() {
+        const VALUE: Rule = List(
+            &Tagged(&[("area", Object(&[Field("x", Fraction, true)], false))]),
+            1,
+            2,
+        );
+        let valid = json!([{"kind":"area","x":0.5,"extra":true}]);
+        assert_eq!(
+            parse_fields(VALUE, valid).unwrap(),
+            json!([{"kind":"area","x":0.5}])
+        );
+        let errors =
+            parse_fields(VALUE, json!([{"kind":"other"},{"kind":"area","x":2}])).unwrap_err();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0]["path"], json!([0, "kind"]));
+        assert_eq!(errors[1]["code"], "too_big");
+        let empty = parse_fields(VALUE, json!([])).unwrap_err();
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0]["code"], "too_small");
+        assert_eq!(empty[0]["minimum"], 1);
+        // Zod 4 capSize aborts oversized arrays before validating elements.
+        let oversized =
+            parse_fields(VALUE, json!([{"kind":"other"},{"kind":"area","x":2},false])).unwrap_err();
+        assert_eq!(
+            oversized,
+            vec![json!({
+                "origin": "array",
+                "code": "too_big",
+                "maximum": 2,
+                "inclusive": true,
+                "path": [],
+                "message": "Too big: expected array to have <=2 items"
+            })]
+        );
+    }
+
+    #[test]
+    fn normalizes_whole_floats_like_javascript_numbers() {
+        const SHAPE: Rule = Object(
+            &[
+                Field("i", Integer { min: 0, max: None }, true),
+                Field("p", Positive, true),
+                Field("f0", Fraction, true),
+                Field("f1", Fraction, true),
+                Field("fh", Fraction, true),
+            ],
+            false,
+        );
+        let parsed = parse_fields(
+            SHAPE,
+            serde_json::from_str(r#"{"i":-0.0,"p":2.0,"f0":-0.0,"f1":1.0,"fh":0.5}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed, json!({"i": 0, "p": 2, "f0": 0, "f1": 1, "fh": 0.5}));
+        assert_eq!(
+            parsed.to_string(),
+            r#"{"f0":0,"f1":1,"fh":0.5,"i":0,"p":2}"#
+        );
     }
 }

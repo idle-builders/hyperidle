@@ -115,7 +115,7 @@ fn members(input: &Value, actor: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-async fn readable(
+pub(crate) async fn readable(
     tx: &Transaction<'_>,
     actor: &str,
     kind: &str,
