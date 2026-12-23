@@ -363,6 +363,19 @@ impl State {
         self.reconcile_composer();
     }
 
+    pub(crate) fn seed_question(&mut self, scope: Scope, question: String) {
+        if self.composer.scope.as_ref() != Some(&scope) || self.composer.pending.is_some() {
+            return;
+        }
+        if self.composer.edit.text.is_empty() {
+            self.composer.edit = TextEdit::new(question);
+            self.save_edit();
+            self.submit_message();
+        } else if self.composer.edit.text == question {
+            self.submit_message();
+        }
+    }
+
     pub fn reconcile_composer(&mut self) {
         if self.reader.can_compose()
             && !self.composer.checked
@@ -426,7 +439,7 @@ impl State {
             && valid_text(&self.composer.edit.text)
     }
 
-    fn submit_message(&mut self) {
+    pub(crate) fn submit_message(&mut self) {
         if !self.can_send() {
             return;
         }

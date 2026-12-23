@@ -171,11 +171,11 @@ pub fn run(
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
                 let result = if verified() {
-                    let creating = matches!(request, Request::Create(..));
+                    let creating = matches!(request, Request::Create(..) | Request::CreateAsk(..));
                     let result = request.run(&client, &session.link, &session.user);
                     if verified() {
                         result
-                    } else if creating {
+                    } else if creating && !matches!(result, Err(Failure::Unavailable)) {
                         Err(Failure::Unknown)
                     } else {
                         Err(Failure::Unavailable)

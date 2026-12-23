@@ -402,6 +402,7 @@ impl State {
     }
 
     pub fn thread_denied(&mut self, cleared: bool) {
+        self.find.ask = None;
         self.find.purge();
         self.find.clear_return();
         let attempt_removed = self
@@ -464,6 +465,7 @@ impl State {
 
     pub fn navigate(&mut self, query: Query) {
         self.save_edit();
+        self.find.ask = None;
         self.tasks = Default::default();
         self.reader = Reader::default();
         self.composer = Default::default();
@@ -562,6 +564,7 @@ impl State {
                         }
                     }
                     self.open_composer(&thread);
+                    self.finish_ask(&thread);
                 }
                 (Query::Detail(_, id), Ok(Output::Detail(body))) => {
                     let opening = reader.detail.is_none();

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod api;
 mod app;
+mod ask;
 mod asks;
 mod composer;
 mod conversation;

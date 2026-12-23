@@ -1,16 +1,18 @@
 use crate::{
     State,
     app::{Command, IDENTITY_CHANGED, Status},
+    draft::Record,
     field,
-    local::Connection,
+    local::{Connection, json},
     reader::{Query, Window, button, object, post, string},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_http::Client;
+use rune_http::{Client, Request as HttpRequest};
 use rune_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    time::Duration,
 };
 
 pub(crate) const MENTION_SEARCH_LIMIT: usize = 50;
@@ -22,7 +24,7 @@ pub struct Member {
     pub(crate) name: String,
     handle: String,
     agent: bool,
-    program: bool,
+    pub(crate) program: Option<&'static str>,
 }
 
 impl Member {
@@ -33,7 +35,7 @@ impl Member {
             name: name.into(),
             handle: id.into(),
             agent,
-            program: false,
+            program: None,
         }
     }
 
@@ -44,7 +46,17 @@ impl Member {
             name: name.into(),
             handle: handle.into(),
             agent: true,
-            program: false,
+            program: None,
+        }
+    }
+
+    pub(crate) fn program(program: &'static str) -> Self {
+        Self {
+            id: format!("program:{program}"),
+            name: format!("@{program}"),
+            handle: program.into(),
+            agent: true,
+            program: Some(program),
         }
     }
 
@@ -53,7 +65,7 @@ impl Member {
     }
 
     pub(crate) fn mention_label(&self) -> String {
-        if self.program {
+        if self.program.is_some() {
             format!("@{} (Program)", self.handle)
         } else if self.handle == self.name {
             format!("@{}", self.handle)
@@ -66,7 +78,13 @@ impl Member {
         format!(
             "{} ({})",
             self.name,
-            if self.agent { "Agent" } else { "Person" }
+            if self.program.is_some() {
+                "Program"
+            } else if self.agent {
+                "Agent"
+            } else {
+                "Person"
+            }
         )
     }
 }
@@ -101,9 +119,12 @@ fn safe_mention_name(raw: &str) -> bool {
 pub enum Request {
     Search(String),
     SearchMentions(String),
+    SearchAsk(String),
     Create(Vec<String>, String),
+    CreateAsk(Option<String>, String),
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Output {
     Members(Vec<Member>),
     Created(String),
@@ -216,7 +237,7 @@ impl Request {
                         name: trimmed.into(),
                         handle: handle.into(),
                         agent,
-                        program: false,
+                        program: None,
                     });
                 }
                 if mentions_only {
@@ -247,7 +268,7 @@ impl Request {
                                 name: handle.clone(),
                                 handle,
                                 agent: true,
-                                program: true,
+                                program: Some(program),
                             });
                         }
                     }
@@ -260,16 +281,153 @@ impl Request {
                         } else {
                             2_u8
                         };
-                        (rank, member.program)
+                        (rank, member.program.is_some())
                     });
                     members.truncate(MENTION_RESULT_LIMIT);
                 }
                 Ok(Output::Members(members))
             }
+            Self::SearchAsk(query) => search_ask(client, link, user, &query).map(Output::Members),
             Self::Create(members, title) => {
                 create(client, link, members, &title).map(Output::Created)
             }
+            Self::CreateAsk(agent, title) => {
+                create_ask(client, link, agent.as_deref(), &title).map(Output::Created)
+            }
         }
+    }
+}
+
+fn search_ask(
+    client: &Client,
+    link: &Connection,
+    user: &str,
+    query: &str,
+) -> Result<Vec<Member>, Failure> {
+    let data = post(client, link, "/api/actions/search_users", object([]))
+        .map_err(|_| Failure::Unavailable)?;
+    let rows = data.as_array().ok_or(Failure::Unavailable)?;
+    let needle = query.trim().to_lowercase();
+    let mut shadowed = HashSet::new();
+    for row in rows {
+        if string(row, "role") == Some("system") {
+            continue;
+        }
+        if let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) {
+            shadowed.insert(id.to_lowercase());
+        }
+        if row.get("run").and_then(Value::as_bool) != Some(true)
+            && let Some(raw_name) = string(row, "name")
+        {
+            let lower = raw_name.trim().to_lowercase();
+            if !lower.is_empty() {
+                shadowed.insert(lower);
+            }
+        }
+    }
+    let mut agents: Vec<(bool, String, Member)> = Vec::new();
+    for row in rows {
+        let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        let Some(raw_name) = string(row, "name") else {
+            continue;
+        };
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty()
+            || string(row, "kind") != Some("ai")
+            || id == user
+            || string(row, "status") == Some("retired")
+            || string(row, "role") == Some("system")
+            || row.get("run").and_then(Value::as_bool) == Some(true)
+            || agents.iter().any(|(_, _, existing)| existing.id == id)
+        {
+            continue;
+        }
+        if !needle.is_empty() && !trimmed.to_lowercase().contains(&needle) {
+            continue;
+        }
+        let owned = string(row, "ownerUserId") == Some(user);
+        let created = string(row, "createdAt").unwrap_or("").to_owned();
+        agents.push((
+            !owned,
+            created,
+            Member {
+                id: id.into(),
+                name: trimmed.into(),
+                handle: id.into(),
+                agent: true,
+                program: None,
+            },
+        ));
+    }
+    agents.sort_by(|a, b| (a.0, &a.1, &a.2.name, &a.2.id).cmp(&(b.0, &b.1, &b.2.name, &b.2.id)));
+    let mut members: Vec<Member> = agents.into_iter().map(|(_, _, member)| member).collect();
+    for program in PROGRAMS {
+        if shadowed.contains(program) {
+            continue;
+        }
+        let at = format!("@{program}");
+        if needle.is_empty()
+            || program.contains(&needle)
+            || at.contains(&needle)
+            || "program".contains(&needle)
+        {
+            members.push(Member::program(program));
+        }
+    }
+    Ok(members)
+}
+
+fn post_adjust_thread(client: &Client, link: &Connection, body: Value) -> Result<String, Failure> {
+    let request = HttpRequest::post(format!(
+        "http://127.0.0.1:{}/api/actions/adjust_thread",
+        link.port
+    ))
+    .header("X-API-Key", &link.key)
+    .header("Content-Type", "application/json")
+    .timeout(Duration::from_secs(5))
+    .body(body.to_string().into_bytes());
+    let response = client.send(&request).map_err(|_| Failure::Unknown)?;
+    let status = response.status();
+    if matches!(status, 400 | 401 | 403) {
+        return Err(Failure::Unavailable);
+    }
+    if !matches!(status, 200 | 422) {
+        return Err(Failure::Unknown);
+    }
+    let bytes = response
+        .read_to_end_limited(8 * 1024 * 1024)
+        .map_err(|_| Failure::Unknown)?;
+    let data = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(json)
+        .ok_or(Failure::Unknown)?;
+    match (status, data.get("ok").and_then(Value::as_bool)) {
+        (200, Some(true)) => data
+            .get("data")
+            .and_then(|data| data.get("thread"))
+            .and_then(|thread| string(thread, "id"))
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or(Failure::Unknown),
+        (422, Some(false)) => {
+            let valid = data
+                .get("problems")
+                .and_then(Value::as_array)
+                .is_some_and(|problems| {
+                    !problems.is_empty()
+                        && problems
+                            .iter()
+                            .all(|p| string(p, "code").is_some_and(|code| !code.trim().is_empty()))
+                });
+            Err(if valid {
+                Failure::Unavailable
+            } else {
+                Failure::Unknown
+            })
+        }
+        _ => Err(Failure::Unknown),
     }
 }
 
@@ -299,18 +457,30 @@ pub fn create(
     if !title.is_empty() {
         fields.push(("title".into(), title.into()));
     }
-    let data = post(
-        client,
-        link,
-        "/api/actions/adjust_thread",
-        Value::Object(fields),
-    )
-    .map_err(|_| Failure::Unknown)?;
-    data.get("thread")
-        .and_then(|thread| string(thread, "id"))
-        .filter(|id| !id.trim().is_empty())
-        .map(str::to_owned)
-        .ok_or(Failure::Unknown)
+    post_adjust_thread(client, link, Value::Object(fields))
+}
+
+pub fn create_ask(
+    client: &Client,
+    link: &Connection,
+    agent: Option<&str>,
+    title: &str,
+) -> Result<String, Failure> {
+    let title = title.trim();
+    if title.encode_utf16().count() > 512 {
+        return Err(Failure::Unavailable);
+    }
+    let mut fields = Vec::new();
+    if let Some(id) = agent {
+        if id.trim().is_empty() {
+            return Err(Failure::Unavailable);
+        }
+        fields.push(("members".into(), Value::Array(vec![id.into()])));
+    }
+    if !title.is_empty() {
+        fields.push(("title".into(), title.into()));
+    }
+    post_adjust_thread(client, link, Value::Object(fields))
 }
 
 #[derive(Default)]
@@ -319,19 +489,78 @@ pub struct Panel {
     owner: Option<(String, String)>,
     search: TextEdit,
     title: TextEdit,
+    pub(crate) question: Option<TextEdit>,
     results: Vec<Member>,
     selected: Vec<Member>,
     searching: Option<String>,
     queued_search: bool,
     pending: Option<Receiver<Result<Output, Failure>>>,
-    creating: bool,
+    pub(crate) creating: bool,
     unknown: bool,
     notice: Option<&'static str>,
 }
 
 impl Panel {
     pub fn preediting(&self) -> bool {
-        self.title.preedit().is_some() || self.search.preedit().is_some()
+        self.title.preedit().is_some()
+            || self.search.preedit().is_some()
+            || self
+                .question
+                .as_ref()
+                .is_some_and(|question| question.preedit().is_some())
+    }
+
+    fn is_ask(&self) -> bool {
+        self.question.is_some()
+    }
+
+    pub(crate) fn ask_message(&self) -> Option<String> {
+        let question = self.question.as_ref()?;
+        let [target] = self.selected.as_slice() else {
+            return None;
+        };
+        let body = question.text.trim();
+        if body.is_empty() {
+            return None;
+        }
+        Some(match target.program {
+            Some(program) => format!("@{program}\n\n{body}"),
+            None => body.to_owned(),
+        })
+    }
+
+    fn ask_title(&self) -> String {
+        let explicit = self.title.text.trim();
+        if !explicit.is_empty() {
+            return explicit.to_owned();
+        }
+        let Some(question) = &self.question else {
+            return String::new();
+        };
+        let cleaned = question.text.trim().replace(['\r', '\n'], " ");
+        let mut units = 0usize;
+        let mut end = 0usize;
+        for (idx, ch) in cleaned.char_indices() {
+            let next = units + ch.len_utf16();
+            if next > 120 {
+                break;
+            }
+            units = next;
+            end = idx + ch.len_utf8();
+        }
+        cleaned[..end].trim().to_owned()
+    }
+
+    fn question_too_long(&self) -> bool {
+        let Some(question) = &self.question else {
+            return false;
+        };
+        let prefix = self
+            .selected
+            .first()
+            .and_then(|member| member.program)
+            .map_or(0, |program| program.len() + 3);
+        question.text.trim().encode_utf16().count() + prefix > 16_384
     }
 
     fn same_session(&self, status: &Status) -> bool {
@@ -344,12 +573,24 @@ impl Panel {
     }
 
     fn ready(&self) -> bool {
-        self.pending.is_none()
-            && !self.creating
-            && !self.unknown
-            && !self.selected.is_empty()
-            && self.title.preedit().is_none()
-            && self.title.text.trim().encode_utf16().count() <= 512
+        if self.pending.is_some()
+            || self.creating
+            || self.unknown
+            || self.title.preedit().is_some()
+            || self.title.text.trim().encode_utf16().count() > 512
+        {
+            return false;
+        }
+        if let Some(question) = &self.question {
+            !question.is_composing()
+                && self.selected.len() == 1
+                && self.selected[0].agent
+                && self
+                    .ask_message()
+                    .is_some_and(|message| crate::composer::valid_text(&message))
+        } else {
+            !self.selected.is_empty() && self.selected.iter().all(|m| m.program.is_none())
+        }
     }
 
     fn available(&self) -> Vec<&str> {
@@ -388,10 +629,10 @@ impl State {
             self.conversation = Panel::default();
             return;
         }
-        let creating = matches!(request, Request::Create(..));
+        let creating = matches!(request, Request::Create(..) | Request::CreateAsk(..));
         let searching = match &request {
-            Request::Search(query) => Some(query.clone()),
-            Request::Create(..) | Request::SearchMentions(_) => None,
+            Request::Search(query) | Request::SearchAsk(query) => Some(query.clone()),
+            Request::Create(..) | Request::CreateAsk(..) | Request::SearchMentions(_) => None,
         };
         let (reply, response) = mpsc::channel();
         if commands
@@ -420,11 +661,39 @@ impl State {
             return;
         }
         let query = panel.search.text.trim().into();
-        self.request_conversation(Request::Search(query));
+        let request = if panel.is_ask() {
+            Request::SearchAsk(query)
+        } else {
+            Request::Search(query)
+        };
+        self.request_conversation(request);
     }
 
     fn add_member(&mut self, member: Member, tx: &mut Tx) {
         if self.conversation.creating || self.conversation.unknown {
+            return;
+        }
+        if self.conversation.is_ask() {
+            if !member.agent {
+                return;
+            }
+            self.conversation.selected.clear();
+            self.conversation.add(member);
+            if self.conversation.ready() {
+                tx.focus("create-conversation", false);
+            } else if self
+                .conversation
+                .question
+                .as_ref()
+                .is_some_and(|q| q.text.trim().is_empty())
+            {
+                tx.focus("ask-question", false);
+            } else {
+                tx.focus("conversation-search", false);
+            }
+            return;
+        }
+        if member.program.is_some() {
             return;
         }
         let next = neighbor(&self.conversation.available(), &member.id).map(str::to_owned);
@@ -472,7 +741,16 @@ impl State {
 
     fn create_conversation(&mut self) {
         let panel = &self.conversation;
-        if panel.ready() {
+        if !panel.ready() {
+            return;
+        }
+        if panel.is_ask() {
+            let target = panel.selected[0]
+                .program
+                .is_none()
+                .then(|| panel.selected[0].id.clone());
+            self.request_conversation(Request::CreateAsk(target, panel.ask_title()));
+        } else {
             self.request_conversation(Request::Create(
                 panel
                     .selected
@@ -484,7 +762,7 @@ impl State {
         }
     }
 
-    pub fn open_conversation(&mut self, tx: &mut Tx) {
+    pub(crate) fn open_panel(&mut self, question: Option<TextEdit>, tx: &mut Tx) {
         if self.conversation.creating {
             return;
         }
@@ -495,26 +773,44 @@ impl State {
             return;
         }
         let owner = (session.link.workspace.clone(), session.user.clone());
+        let focus = if question.is_some() {
+            "ask-question"
+        } else {
+            "conversation-search"
+        };
         self.save_edit();
         tx.clear_text_selection();
         self.conversation = Panel {
             open: true,
             owner: Some(owner),
+            question,
             ..Panel::default()
         };
-        tx.focus("conversation-search", false);
+        tx.focus(focus, false);
         self.search_members();
+    }
+
+    pub fn open_conversation(&mut self, tx: &mut Tx) {
+        self.open_panel(None, tx);
     }
 
     pub fn cancel_conversation(&mut self, tx: &mut Tx) {
         if !self.conversation.creating {
             self.conversation = Panel::default();
             self.reader.refresh_now();
-            tx.focus("new-conversation", false);
+            tx.focus(
+                if self.find.active {
+                    "ask-from-find"
+                } else {
+                    "new-conversation"
+                },
+                false,
+            );
         }
     }
 
     pub fn suspend_conversation(&mut self, next: &Status) {
+        self.suspend_ask(next);
         if !self.conversation.open {
             return;
         }
@@ -576,17 +872,53 @@ impl State {
         }
         match result {
             Ok(Output::Members(members)) => {
-                panel.results = members;
+                let ask = panel.is_ask();
+                panel.results = members
+                    .into_iter()
+                    .filter(|member| {
+                        if ask {
+                            member.agent
+                        } else {
+                            member.program.is_none()
+                        }
+                    })
+                    .collect();
                 if panel.results.is_empty() {
-                    panel.notice = Some("No matching people or agents.");
+                    panel.notice = Some(if ask {
+                        "No matching agents or programs."
+                    } else {
+                        "No matching people or agents."
+                    });
                 }
             }
             Ok(Output::Created(id)) => {
+                let ask_text = self.conversation.ask_message();
                 self.conversation = Panel::default();
+                self.find.active = false;
+                self.find.purge();
                 self.find.clear_return();
                 tx.clear_text_selection();
                 tx.focus_when_shown("message-draft", false);
+                let pending_ask = if let (Some(text), Ok(session)) = (ask_text, &self.status) {
+                    let scope = session.scope(&id);
+                    match scope.exists(&self.profile) {
+                        Ok(false) => {
+                            let _ = scope.save(
+                                &self.profile,
+                                &Record {
+                                    text: text.clone(),
+                                    key: None,
+                                },
+                            );
+                            Some((scope, text))
+                        }
+                        Ok(true) | Err(_) => None,
+                    }
+                } else {
+                    None
+                };
                 self.navigate(Query::Window(id, Window::Latest));
+                self.find.ask = pending_ask;
             }
             Err(Failure::Unknown) => {
                 panel.unknown = true;
@@ -597,6 +929,8 @@ impl State {
             Err(Failure::Unavailable) => {
                 panel.notice = Some(if creating {
                     "Workspace unavailable. Try again."
+                } else if panel.is_ask() {
+                    "Agent search unavailable. Try again."
                 } else {
                     "Participant search unavailable. Try again."
                 });
@@ -616,16 +950,71 @@ impl State {
 
 pub fn view(state: &State, base: El) -> El {
     let panel = &state.conversation;
-    let mut base = base.child(text("New conversation").color(Color::srgb(0x282622)));
+    let ask = panel.is_ask();
+    let mut base = base.child(
+        text(if ask {
+            "Ask an agent or program"
+        } else {
+            "New conversation"
+        })
+        .color(Color::srgb(0x282622)),
+    );
     if panel.creating {
-        return base.child(text("Creating conversation…").color(Color::srgb(0x655e53)));
+        return base.child(
+            text(if ask {
+                "Starting question…"
+            } else {
+                "Creating conversation…"
+            })
+            .color(Color::srgb(0x655e53)),
+        );
     }
     base = base.child(button("cancel-conversation", "Cancel").on_press(State::cancel_conversation));
     if let Some(notice) = panel.notice {
-        base = base.child(text(notice).color(Color::srgb(0x655e53)).wrap());
+        base = base.child(
+            text(notice)
+                .key("conversation-notice")
+                .color(Color::srgb(0x655e53))
+                .wrap(),
+        );
     }
     if panel.unknown {
+        if let Some(question) = &panel.question
+            && !question.text.trim().is_empty()
+        {
+            base = base.child(
+                text(question.text.clone())
+                    .color(Color::srgb(0x282622))
+                    .wrap()
+                    .selectable(true),
+            );
+        }
         return base;
+    }
+    if let Some(question) = &panel.question {
+        base = base.child(
+            field(question, "ask-question", "Question")
+                .on_edit_opt(|s: &mut State| {
+                    (!s.conversation.creating && !s.conversation.unknown)
+                        .then_some(&mut s.conversation.question)
+                        .and_then(Option::as_mut)
+                })
+                .on_submit(|s: &mut State, tx: &mut Tx| {
+                    if s.conversation.ready() {
+                        s.create_conversation();
+                    } else {
+                        tx.focus("conversation-search", false);
+                    }
+                }),
+        );
+        if panel.question_too_long() {
+            base = base.child(
+                text("Question is too long.")
+                    .key("ask-question-too-long")
+                    .color(Color::srgb(0x655e53))
+                    .wrap(),
+            );
+        }
     }
     base = base
         .child(
@@ -643,7 +1032,11 @@ pub fn view(state: &State, base: El) -> El {
                     field(
                         &panel.search,
                         "conversation-search",
-                        "Search people and agents",
+                        if ask {
+                            "Search agents and programs"
+                        } else {
+                            "Search people and agents"
+                        },
                     )
                     .on_edit_opt(|s: &mut State| {
                         (!s.conversation.creating && !s.conversation.unknown)
@@ -662,6 +1055,7 @@ pub fn view(state: &State, base: El) -> El {
     if panel.title.text.trim().encode_utf16().count() > 512 {
         base = base.child(
             text("Use 512 characters or fewer for the title.")
+                .key("conversation-title-too-long")
                 .color(Color::srgb(0x655e53))
                 .wrap(),
         );
@@ -696,10 +1090,13 @@ pub fn view(state: &State, base: El) -> El {
     }
     let ready = panel.ready();
     base = base.child(
-        button("create-conversation", "Create conversation")
-            .focusable(ready)
-            .disabled(!ready)
-            .on_press(|s: &mut State| s.create_conversation()),
+        button(
+            "create-conversation",
+            if ask { "Ask" } else { "Create conversation" },
+        )
+        .focusable(ready)
+        .disabled(!ready)
+        .on_press(|s: &mut State| s.create_conversation()),
     );
     base.child(
         col()
@@ -769,8 +1166,25 @@ mod tests {
             name: name.into(),
             handle: id.into(),
             agent,
-            program: false,
+            program: None,
         }
+    }
+
+    #[test]
+    fn ask_requires_question_and_one_agent_and_blocks_duplicate_creation() {
+        let mut panel = Panel {
+            question: Some(TextEdit::default()),
+            ..Default::default()
+        };
+        panel.add(member("agent", "Agent", true));
+        assert!(!panel.ready());
+        panel.question = Some(TextEdit::new("What changed?"));
+        assert!(panel.ready());
+        panel.creating = true;
+        assert!(!panel.ready());
+        panel.creating = false;
+        panel.unknown = true;
+        assert!(!panel.ready());
     }
 
     #[test]

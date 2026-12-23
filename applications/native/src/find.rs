@@ -76,6 +76,7 @@ pub fn load(client: &Client, link: &Connection, query: &str) -> Result<Vec<Hit>,
 #[derive(Default)]
 pub struct Find {
     pub active: bool,
+    pub(crate) ask: Option<(crate::draft::Scope, String)>,
     edit: TextEdit,
     submitted: Option<String>,
     result: Option<Result<Vec<Hit>, Failure>>,
@@ -89,6 +90,18 @@ impl Find {
 
     pub fn clear_return(&mut self) {
         self.return_to = None;
+    }
+
+    pub(crate) fn ask_initial_text(&self) -> String {
+        if self.edit.preedit().is_none() {
+            self.edit.text.trim().to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    pub(crate) fn blur(&mut self) {
+        self.edit.focused = false;
     }
 
     pub fn active_query(&self) -> Option<&str> {
@@ -177,6 +190,7 @@ pub fn view(state: &State, base: El) -> El {
                 )
                 .child(button("submit-find", "Search").on_press(|s: &mut State| s.submit_find())),
         );
+    base = base.child(button("ask-from-find", "Ask an agent or program").on_press(State::open_ask));
     let mut results = col().gap(8.).w_full();
     let status = match (&find.submitted, &find.result) {
         (Some(query), result) if find.query() == Some(query) => match result {

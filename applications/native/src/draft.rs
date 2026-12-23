@@ -32,6 +32,10 @@ impl Scope {
         path.join("record.json")
     }
 
+    pub fn exists(&self, profile: &Path) -> io::Result<bool> {
+        self.path(profile).try_exists()
+    }
+
     pub fn load(&self, profile: &Path) -> io::Result<Option<Record>> {
         let path = self.path(profile);
         let bytes = match fs::read(&path) {
