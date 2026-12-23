@@ -3031,3 +3031,521 @@ fn all_runner_paths_honor_same_base_path() {
     worker.shutdown().unwrap();
     wait_until(Duration::from_secs(3), || !online());
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn saves_changed_knowledge() {
+    use std::fs;
+    let h = Harness::new("savefiles");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute("INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at)
+    SELECT x,'team','t',x,'original','markdown','active',1,'ordinary','person','2025','2025'
+    FROM unnest(ARRAY['edited','removed','unchanged','linked','hardlinked','racing','hidden','folder','linkdir']) x;
+    INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,parent_kind,parent_id,updated_by,created_at,updated_at) VALUES
+    ('child','team','t','child','original','markdown','active',1,'ordinary','document','folder','person','2025','2025'),
+    ('linkchild','team','t','linkchild','original','markdown','active',1,'ordinary','document','linkdir','person','2025','2025');
+    INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at) VALUES
+    ('skilldoc','team','t','my-skill','original','markdown','active',1,'skill','person','2025','2025');
+    INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-1','bot','task_run','req-1','task-1','2026');").unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let ready = release.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let ready = ready.clone();
+            async move {
+                let manifest = req.space.join(".fabric/manifest.json");
+                let data: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&manifest)?).unwrap();
+                let path = |id: &str| {
+                    req.space
+                        .join(data["items"][id]["source_path"].as_str().unwrap())
+                };
+                fs::write(path("edited"), "new content")?;
+                fs::write(path("folder").join("index.md"), "folder update")?;
+                fs::write(path("child"), "child update")?;
+                fs::write(path("racing"), "conflicted draft")?;
+                fs::write(path("hidden"), "private draft")?;
+                fs::write(path("skilldoc"), "skill edit ignored")?;
+                fs::write(req.space.join("knowledge/untracked.md"), "new untracked")?;
+                fs::remove_file(path("removed"))?;
+                fs::remove_file(path("linked"))?;
+                std::os::unix::fs::symlink(req.space.join("AGENTS.md"), path("linked"))?;
+                fs::remove_file(path("hardlinked"))?;
+                fs::hard_link(req.space.join("AGENTS.md"), path("hardlinked"))?;
+                let decoy = req.space.join("work/decoy");
+                fs::create_dir_all(&decoy)?;
+                fs::write(decoy.join("index.md"), "symlinked dir index")?;
+                let child_name = path("linkchild").file_name().unwrap().to_owned();
+                fs::write(decoy.join(child_name), "symlinked dir child")?;
+                fs::remove_dir_all(path("linkdir"))?;
+                std::os::unix::fs::symlink(&decoy, path("linkdir"))?;
+                fs::write(manifest, "{}")?;
+                ready.notified().await;
+                Ok(Turn {
+                    id: "save".into(),
+                    text: "saved".into(),
+                    usage: None,
+                })
+            }
+        },
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    ws.batch_execute(
+        "UPDATE documents SET body='person edit', version=2 WHERE id='racing';
+    UPDATE documents SET scope_kind='user',scope_id='person' WHERE id='hidden'",
+    )
+    .unwrap();
+    release.notify_one();
+    wait_until(Duration::from_secs(4), || {
+        worker.active[0].turn.is_finished()
+    });
+    worker.tick().unwrap();
+    for row in ws
+        .query(
+            "SELECT id,body,version,updated_by FROM documents ORDER BY id",
+            &[],
+        )
+        .unwrap()
+    {
+        let id: &str = row.get(0);
+        let expected = match id {
+            "edited" => ("new content", 2, "bot"),
+            "folder" => ("folder update", 2, "bot"),
+            "child" => ("child update", 2, "bot"),
+            "racing" => ("person edit", 2, "person"),
+            _ => ("original", 1, "person"),
+        };
+        assert_eq!(
+            (
+                row.get::<_, &str>(1),
+                row.get::<_, i32>(2),
+                row.get::<_, &str>(3)
+            ),
+            expected,
+            "{id}"
+        );
+    }
+    let mut drafts = fs::read_dir(h.spaces.path().join(".unsaved"))
+        .unwrap()
+        .map(|e| {
+            let file = e.unwrap().path();
+            let v: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            (
+                v["id"].as_str().unwrap().to_owned(),
+                v["version"].as_i64().unwrap(),
+                v["body"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    drafts.sort();
+    assert_eq!(
+        drafts,
+        [
+            ("hidden".into(), 1, "private draft".into()),
+            ("racing".into(), 1, "conflicted draft".into()),
+        ]
+    );
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn writeback_cancellation_preserves_drafts_without_saving() {
+    use std::fs;
+    let h = Harness::new("wb_cancel");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute(
+        "INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at)
+         SELECT x,'team','t',x,'original','markdown','active',1,'ordinary','person','2025','2025'
+         FROM unnest(ARRAY['stop_doc','moved_doc','shut_doc']) x;",
+    )
+    .unwrap();
+    let entered = Arc::new(AtomicUsize::new(0));
+    let target = Arc::new(Mutex::new(("stop_doc", "stopped draft")));
+    let entered_r = entered.clone();
+    let target_r = target.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let entered = entered_r.clone();
+            let (doc_id, body) = *target_r.lock().unwrap();
+            async move {
+                let data: serde_json::Value =
+                    serde_json::from_slice(&fs::read(req.space.join(".fabric/manifest.json"))?)
+                        .unwrap();
+                let path = req
+                    .space
+                    .join(data["items"][doc_id]["source_path"].as_str().unwrap());
+                fs::write(path, body)?;
+                entered.fetch_add(1, Ordering::SeqCst);
+                req.cancel.cancelled().await;
+                Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+            }
+        },
+    )
+    .unwrap();
+
+    // 1. Remote stop_session cancels turn -> no server save, recoverable draft preserved.
+    ws.execute(
+        "INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-stop','bot','task_run','req-stop','task-1','2026')",
+        &[],
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) == 1
+    });
+    let stop_sess: String = h
+        .local()
+        .query_one(
+            "SELECT id FROM sessions WHERE agent_id='bot' AND state='active'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
+        .header("X-API-Key", "person-key")
+        .header("Content-Type", "application/json")
+        .send(json!({"id": stop_sess}).to_string().as_str())
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        h.local()
+            .query_one("SELECT state FROM sessions WHERE id=$1", &[&stop_sess])
+            .unwrap()
+            .get::<_, String>(0)
+            == "stopped"
+    });
+
+    // 2. Ownership lost (key rotated) cancels turn -> no server save, recoverable draft preserved.
+    *target.lock().unwrap() = ("moved_doc", "moved draft");
+    ws.execute(
+        "INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-move','bot','task_run','req-move','task-1','2026')",
+        &[],
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) == 2
+    });
+    ws.execute(
+        "UPDATE users SET key_hash=encode(sha256('rotated-away'),'hex') WHERE id='bot'",
+        &[],
+    )
+    .unwrap();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        h.local()
+            .query_one(
+                "SELECT count(*) FROM sessions WHERE agent_id='bot' AND state='stopped'",
+                &[],
+            )
+            .unwrap()
+            .get::<_, i64>(0)
+            == 2
+    });
+
+    // 3. Shutdown cancels active turn -> no server save, recoverable draft preserved.
+    *target.lock().unwrap() = ("shut_doc", "shutdown draft");
+    ws.execute(
+        "INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-shut','bot2','task_run','req-shut','task-2','2026')",
+        &[],
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        entered.load(Ordering::SeqCst) == 3
+    });
+    worker.shutdown().unwrap();
+
+    for id in ["stop_doc", "moved_doc", "shut_doc"] {
+        let row = ws
+            .query_one(
+                "SELECT body,version,updated_by FROM documents WHERE id=$1",
+                &[&id],
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                row.get::<_, &str>(0),
+                row.get::<_, i32>(1),
+                row.get::<_, &str>(2)
+            ),
+            ("original", 1, "person"),
+            "{id}"
+        );
+    }
+    let mut drafts = fs::read_dir(h.spaces.path().join(".unsaved"))
+        .unwrap()
+        .map(|e| {
+            let v: serde_json::Value =
+                serde_json::from_slice(&fs::read(e.unwrap().path()).unwrap()).unwrap();
+            (
+                v["id"].as_str().unwrap().to_owned(),
+                v["version"].as_i64().unwrap(),
+                v["body"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    drafts.sort();
+    assert_eq!(
+        drafts,
+        [
+            ("moved_doc".into(), 1, "moved draft".into()),
+            ("shut_doc".into(), 1, "shutdown draft".into()),
+            ("stop_doc".into(), 1, "stopped draft".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn writeback_save_cancels_in_flight_request_and_preserves_drafts() {
+    use axum::{Json, Router, routing::post};
+    use std::fs;
+    let (db, driver) = tokio_postgres::connect(
+        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(driver);
+    db.batch_execute("CREATE TEMP TABLE agent_runner_keys(agent_id text,agent_key text,moved_away integer); INSERT INTO agent_runner_keys VALUES('bot','key',0);")
+        .await
+        .unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let started_h = started.clone();
+    let release_h = release.clone();
+    let calls_h = calls.clone();
+    let app = Router::new().route(
+        "/api/actions/edit_document",
+        post(move || {
+            let started = started_h.clone();
+            let release = release_h.clone();
+            let calls = calls_h.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                started.notify_one();
+                release.notified().await;
+                Json(json!({"ok":true,"data":{}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let root = tempfile::tempdir().unwrap();
+    let space = root.path().join("space");
+    fs::create_dir_all(space.join(".fabric")).unwrap();
+    fs::create_dir_all(space.join("knowledge")).unwrap();
+    fs::write(space.join("knowledge/a.md"), "orig a").unwrap();
+    fs::write(space.join("knowledge/b.md"), "orig b").unwrap();
+    fs::write(
+        space.join(".fabric/manifest.json"),
+        json!({
+            "items": {
+                "doc-a": {"version": 1, "source_path": "knowledge/a.md"},
+                "doc-b": {"version": 2, "source_path": "knowledge/b.md"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let tracked = super::writeback::capture(&space).unwrap();
+    fs::write(space.join("knowledge/a.md"), "changed a").unwrap();
+    fs::write(space.join("knowledge/b.md"), "changed b").unwrap();
+
+    let actions =
+        crate::actions::Actions::new(Arc::new(db), addr, "bot", "s", Some("t"), None).unwrap();
+    let cancel = CancellationToken::new();
+    let cancel_task = cancel.clone();
+    let space_task = space.clone();
+    let root_path = root.path().to_path_buf();
+    let save_task = tokio::spawn(async move {
+        super::writeback::save(tracked, &space_task, &root_path, &actions, &cancel_task).await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("first edit_document request should start");
+    cancel.cancel();
+
+    let res = tokio::time::timeout(Duration::from_secs(1), save_task)
+        .await
+        .expect("writeback::save must cancel in-flight request promptly")
+        .unwrap();
+    assert!(res.is_ok());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let mut drafts = fs::read_dir(root.path().join(".unsaved"))
+        .unwrap()
+        .map(|e| {
+            let v: serde_json::Value =
+                serde_json::from_slice(&fs::read(e.unwrap().path()).unwrap()).unwrap();
+            (
+                v["id"].as_str().unwrap().to_owned(),
+                v["version"].as_i64().unwrap(),
+                v["body"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    drafts.sort();
+    assert_eq!(
+        drafts,
+        [
+            ("doc-a".into(), 1, "changed a".into()),
+            ("doc-b".into(), 2, "changed b".into()),
+        ]
+    );
+    release.notify_waiters();
+    server.abort();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn writeback_preserve_error_does_not_abort_remaining_files_or_clobber_turn_error() {
+    use std::fs;
+    let h = Harness::new("wb_err");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute(
+        "INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at)
+         SELECT x,'team','t',x,'original','markdown','active',1,'ordinary','person','2025','2025'
+         FROM unnest(ARRAY['aaa_racing','zzz_edited']) x;
+         INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-err','bot','task_run','req-err','task-1','2026');",
+    )
+    .unwrap();
+    // Block .unsaved so preserve() fails on aaa_racing.
+    fs::write(h.spaces.path().join(".unsaved"), "not a directory").unwrap();
+
+    let release = Arc::new(tokio::sync::Notify::new());
+    let ready = release.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let ready = ready.clone();
+            async move {
+                let data: serde_json::Value =
+                    serde_json::from_slice(&fs::read(req.space.join(".fabric/manifest.json"))?)
+                        .unwrap();
+                let path = |id: &str| {
+                    req.space
+                        .join(data["items"][id]["source_path"].as_str().unwrap())
+                };
+                fs::write(path("aaa_racing"), "stale draft")?;
+                fs::write(path("zzz_edited"), "still saved")?;
+                ready.notified().await;
+                Err(io::Error::other(crate::returns::NotReturned))
+            }
+        },
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    ws.execute(
+        "UPDATE documents SET body='person edit', version=2 WHERE id='aaa_racing'",
+        &[],
+    )
+    .unwrap();
+    release.notify_one();
+    wait_until(Duration::from_secs(4), || {
+        worker.active[0].turn.is_finished()
+    });
+    worker.tick().unwrap();
+
+    let saved = ws
+        .query_one(
+            "SELECT body,version,updated_by FROM documents WHERE id='zzz_edited'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            saved.get::<_, &str>(0),
+            saved.get::<_, i32>(1),
+            saved.get::<_, &str>(2)
+        ),
+        ("still saved", 2, "bot")
+    );
+    let err_msg: String = h
+        .local()
+        .query_one(
+            "SELECT error_message FROM agent_session_requests WHERE status='failed' ORDER BY created_at DESC LIMIT 1",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(err_msg, crate::returns::NotReturned.to_string());
+    worker.shutdown().unwrap();
+}
+
+#[test]
+fn writeback_capture_rejects_traversal_and_non_positive_versions() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let space = dir.path();
+    fs::create_dir_all(space.join(".fabric")).unwrap();
+    fs::create_dir_all(space.join("knowledge")).unwrap();
+    fs::create_dir_all(space.join("escape")).unwrap();
+    fs::write(space.join("escape/index.md"), "outside").unwrap();
+    fs::write(space.join("knowledge/ok.md"), "inside").unwrap();
+
+    // Non-positive versions are skipped rather than tracked.
+    fs::write(
+        space.join(".fabric/manifest.json"),
+        json!({
+            "items": {
+                "zero": {"version": 0, "source_path": "knowledge/ok.md"},
+                "neg": {"version": -1, "source_path": "knowledge/ok.md"},
+                "good": {"version": 1, "source_path": "knowledge/ok.md"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let tracked = super::writeback::capture(space).unwrap();
+    assert_eq!(tracked.len(), 1);
+
+    // Path traversal starting with "knowledge/.." is rejected.
+    fs::write(
+        space.join(".fabric/manifest.json"),
+        json!({
+            "items": {
+                "bad": {"version": 1, "source_path": "knowledge/../escape"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(super::writeback::capture(space).is_err());
+
+    // Symlinked directory inside knowledge is rejected.
+    std::os::unix::fs::symlink(space.join("escape"), space.join("knowledge/symdir")).unwrap();
+    fs::write(
+        space.join(".fabric/manifest.json"),
+        json!({
+            "items": {
+                "sym": {"version": 1, "source_path": "knowledge/symdir"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(super::writeback::capture(space).is_err());
+}

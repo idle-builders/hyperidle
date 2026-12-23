@@ -362,6 +362,16 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
 
     let args = std::fs::read_to_string(&args_log).unwrap();
     assert!(args.contains("--strict-mcp-config"));
+    for allowed in [
+        "Read(./knowledge/**)",
+        "Edit(./knowledge/**)",
+        "Write(./knowledge/**)",
+        "Read(./context/**)",
+        "Read(./work/**)",
+        "Write(./work/**)",
+    ] {
+        assert!(args.contains(allowed), "{allowed}");
+    }
     assert!(args.contains("--setting-sources"));
     assert!(args.contains(&bridge.url));
     assert!(args.contains(&bridge.token));

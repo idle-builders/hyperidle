@@ -1023,6 +1023,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rmcp",
+ "rustix",
  "rustls",
  "serde_json",
  "sha1",

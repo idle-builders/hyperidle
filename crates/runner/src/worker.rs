@@ -185,6 +185,7 @@ struct Active {
     prior_notes: NotesSnapshot,
 }
 mod live;
+mod writeback;
 pub struct Worker {
     live: live::Live,
     person: String,
@@ -344,9 +345,10 @@ impl Worker {
         let prompt = match failure {
             Some(reason) => Err(reason),
             None => crate::context::prepare(&space, &session, &at, &lease)
+                .and_then(|p| Ok((p, writeback::capture(&space)?)))
                 .map_err(|e| format!("Cannot prepare context: {e}")),
         };
-        let prompt = match prompt {
+        let (prompt, tracked) = match prompt {
             Ok(prompt) => prompt,
             Err(reason) => {
                 let done = timestamp(&mut self.db, 0)?;
@@ -380,6 +382,7 @@ impl Worker {
         let executor = self.executor.clone();
         let prior_notes = NotesSnapshot::capture(&space);
         let turn_space = space.clone();
+        let root = self.root.clone();
         let ready = self.live.ready.clone();
         let turn = self.runtime.spawn(async move {
             struct Wake(Arc<tokio::sync::Notify>);
@@ -399,7 +402,7 @@ impl Worker {
             )
             .map_err(io::Error::other)?;
             let gate = actions.gate.clone();
-            let bridge = Bridge::start(actions).await?;
+            let bridge = Bridge::start(actions.clone()).await?;
             let result = match executor {
                 Executor::Live => {
                     gate.run(
@@ -411,22 +414,25 @@ impl Worker {
                         task.as_deref(),
                         &prompt,
                         resume.as_deref(),
-                        token,
+                        token.clone(),
                     )
                     .await
                 }
                 #[cfg(test)]
                 Executor::Custom(run) => {
                     run(TurnRequest {
-                        space: turn_space,
+                        space: turn_space.clone(),
                         prompt,
-                        cancel: token,
+                        cancel: token.clone(),
                     })
                     .await
                 }
             };
             bridge.stop().await;
-            result
+            let saved = writeback::save(tracked, &turn_space, &root, &actions, &token).await;
+            let turn = result?;
+            saved?;
+            Ok(turn)
         });
         self.active.push(Active {
             lease,
