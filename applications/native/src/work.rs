@@ -347,6 +347,7 @@ struct TaskDetail {
     description: Option<String>,
     description_html: bool,
     thread_id: String,
+    review_message_id: Option<String>,
     done_when: Vec<Criterion>,
     reasons: Vec<Reason>,
     dependencies: Vec<String>,
@@ -423,6 +424,7 @@ impl TaskDetail {
             description,
             description_html,
             thread_id,
+            review_message_id: nullable_id(raw_task, "reviewMessageId")?,
             done_when,
             reasons,
             dependencies,
@@ -477,7 +479,7 @@ fn parse_dependencies(value: Option<&Value>) -> Option<Vec<String>> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ApiError {
+pub(crate) enum ApiError {
     Access,
     Denied,
     Stale,
@@ -486,7 +488,12 @@ enum ApiError {
     Invalid,
 }
 
-fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result<Value, ApiError> {
+pub(crate) fn action(
+    client: &Client,
+    link: &Connection,
+    name: &str,
+    body: Value,
+) -> Result<Value, ApiError> {
     let request = HttpRequest::post(format!("http://127.0.0.1:{}/api/actions/{name}", link.port))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
@@ -557,6 +564,36 @@ pub struct Panel {
     detail: Option<TaskDetail>,
     pending: Option<Pending<Output>>,
     notice: Option<&'static str>,
+    followed: Option<bool>,
+    follow_pending: Option<Pending<crate::watching::FollowResult>>,
+    follow_notice: Option<&'static str>,
+}
+
+impl Panel {
+    fn clear_follow(&mut self) {
+        self.followed = None;
+        self.follow_pending = None;
+        self.follow_notice = None;
+    }
+
+    fn deny_access(&mut self, tx: &mut Tx) {
+        self.teams.clear();
+        self.team = None;
+        self.rows.clear();
+        self.capped = false;
+        self.capped_before_team = false;
+        self.selected = None;
+        self.return_task = None;
+        self.detail = None;
+        self.edit = TextEdit::default();
+        self.lifecycle = Default::default();
+        self.planning = None;
+        self.pending = None;
+        self.clear_follow();
+        self.notice = Some(ACCESS_DENIED);
+        tx.clear_text_selection();
+        tx.focus("work-back", false);
+    }
 }
 
 struct Load {
@@ -685,6 +722,32 @@ impl Request for Load {
 }
 
 impl State {
+    fn follow_work(&mut self) {
+        if self.navigation.destination != Destination::Work {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        let p = &mut self.navigation.work;
+        if p.follow_pending.is_some() {
+            return;
+        }
+        p.follow_notice = None;
+        if let (Some(detail), Ok(session), Some(commands)) =
+            (&p.detail, &self.status, &self.commands)
+        {
+            p.follow_pending = navigation::dispatch(
+                commands,
+                session,
+                crate::watching::Follow(detail.task.id.clone(), p.followed.map(|f| !f)),
+            );
+        }
+        if p.follow_pending.is_none() {
+            p.follow_notice = Some("Following unavailable. Refresh and try again.");
+        }
+    }
     pub fn search_work(&mut self) {
         if self.navigation.destination != Destination::Work {
             return;
@@ -702,6 +765,7 @@ impl State {
         p.saving = false;
         p.notice = None;
         p.detail = None;
+        p.clear_follow();
         if p.selected.is_none() {
             p.rows.clear();
             p.capped = false;
@@ -789,6 +853,7 @@ impl State {
         p.detail = None;
         p.edit = TextEdit::default();
         p.notice = None;
+        p.clear_follow();
         tx.clear_text_selection();
         if let Some(id) = p.return_task.take()
             && p.rows.iter().any(|row| row.id == id)
@@ -810,8 +875,27 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let changed = lifecycle::poll(self) | planning::poll(self);
+        let mut changed = lifecycle::poll(self) | planning::poll(self);
         let p = &mut self.navigation.work;
+        if let Some(follow) = Pending::poll(
+            &mut p.follow_pending,
+            "Follow may not have changed. Refresh and try again.",
+        ) {
+            changed = true;
+            match follow {
+                Ok(crate::watching::FollowResult::State(id, enabled)) => {
+                    if p.selected.as_deref() == Some(id.as_str()) {
+                        p.followed = Some(enabled);
+                        p.follow_notice = None;
+                    }
+                }
+                Ok(crate::watching::FollowResult::AccessDenied) => {
+                    p.deny_access(tx);
+                    return true;
+                }
+                Err(message) => p.follow_notice = Some(message),
+            }
+        }
         let Some(result) = Pending::poll(&mut p.pending, UNAVAILABLE) else {
             return changed;
         };
@@ -843,6 +927,7 @@ impl State {
                 p.capped = capped;
                 p.capped_before_team = capped_before_team;
                 p.detail = None;
+                p.clear_follow();
                 p.notice = None;
             }
             Ok(Output::Detail(detail)) => {
@@ -850,9 +935,18 @@ impl State {
                     if let Some(row) = p.rows.iter_mut().find(|row| row.id == detail.task.id) {
                         *row = detail.task.clone();
                     }
+                    p.lifecycle.unlock();
+                    p.clear_follow();
+                    let id = detail.task.id.clone();
                     p.detail = Some(detail);
                     p.notice = None;
-                    p.lifecycle.unlock();
+                    if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+                        p.follow_pending = navigation::dispatch(
+                            commands,
+                            session,
+                            crate::watching::Follow(id, None),
+                        );
+                    }
                 }
             }
             Ok(Output::ItemDenied(id)) => {
@@ -860,27 +954,16 @@ impl State {
                 if p.selected.as_deref() == Some(id.as_str()) {
                     p.edit = TextEdit::default();
                     p.detail = None;
+                    p.clear_follow();
                     p.notice = Some(ITEM_UNAVAILABLE);
                     tx.clear_text_selection();
                 }
             }
-            Ok(Output::AccessDenied) => {
-                p.teams.clear();
-                p.team = None;
-                p.rows.clear();
-                p.capped = false;
-                p.capped_before_team = false;
-                p.selected = None;
-                p.return_task = None;
-                p.detail = None;
-                p.edit = TextEdit::default();
-                p.notice = Some(ACCESS_DENIED);
-                tx.clear_text_selection();
-                tx.focus("work-back", false);
-            }
+            Ok(Output::AccessDenied) => p.deny_access(tx),
             Err(message) => {
                 if !was_saving {
                     p.detail = None;
+                    p.clear_follow();
                 }
                 p.notice = Some(message);
             }
@@ -1079,6 +1162,30 @@ pub fn view(state: &State, base: El) -> El {
                         .wrap(),
                 )
                 .child(line("Status", detail.task.status_line()));
+            let follow_busy = p.follow_pending.is_some();
+            let follow_label = match p.followed {
+                Some(true) => "Unfollow task",
+                Some(false) => "Follow task",
+                None if follow_busy => "Checking follow…",
+                None => "Retry follow",
+            };
+            body = body.child(
+                button("work-follow", follow_label)
+                    .disabled(follow_busy)
+                    .focusable(!follow_busy)
+                    .on_press(State::follow_work),
+            );
+            if let Some(message) = p.follow_notice {
+                body = body.child(muted(message).key("work-follow-notice"));
+            }
+            if let Some(message) = &detail.review_message_id {
+                body = body.child(crate::you::route_button(
+                    "work-review",
+                    "Open linked review",
+                    &detail.thread_id,
+                    message,
+                ));
+            }
             let team_name = p
                 .teams
                 .iter()
@@ -1929,5 +2036,62 @@ mod tests {
         let parsed = TaskDetail::parse(&html_desc, "a").unwrap();
         assert!(parsed.description_html);
         assert!(parsed.dependencies.is_empty());
+        let blank_rev = json(r#"{"task":{"id":"a","teamId":"t","ownerAgentId":null,"title":"T","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"review","dependencies":null,"threadId":"th","reviewMessageId":"  ","notes":null,"reasons":[],"paused":null,"need":null},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}"#).unwrap();
+        assert!(TaskDetail::parse(&blank_rev, "a").is_none());
+    }
+
+    #[test]
+    fn follow_toggle_error_preserves_detail_and_review_opens_you() {
+        let (s, jobs) = state();
+        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_work(tx));
+        let _ = jobs.try_recv().unwrap();
+        let raw = json(r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"review","dependencies":null,"threadId":"th-1","reviewMessageId":"rev-1","notes":null,"reasons":[],"paused":null,"need":"review"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th-1"}"#).unwrap();
+        let detail = TaskDetail::parse(&raw, "t1").unwrap();
+        assert_eq!(detail.review_message_id.as_deref(), Some("rev-1"));
+        let has = |rt: &Runtime<State>, k: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
+        };
+
+        rt.update(|s, _| {
+            s.navigation.work.pending = None;
+            s.navigation.work.selected = Some("t1".into());
+            s.navigation.work.detail = Some(detail);
+            s.navigation.work.followed = Some(false);
+        });
+        rt.frame(1. / 60.);
+        assert!(has(&rt, "work-follow") && has(&rt, "work-review"));
+
+        rt.update(|s, _| s.follow_work());
+        let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        job(&Client::new(), &sess, &|| false);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert!(
+            rt.state.navigation.work.detail.is_some()
+                && rt.state.navigation.work.follow_notice.is_some()
+        );
+
+        rt.update(|s, tx| s.open_card(("th-1".into(), "rev-1".into()), tx));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.you.open && has(&rt, "you-back"));
+        let Command::You(_, crate::you::Request::Card(addr, crate::you::Action::Open), _) =
+            jobs.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(addr, ("th-1".into(), "rev-1".into()));
+
+        rt.update(|s, tx| s.open_work(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.state.you.open = false;
+        rt.state.status.as_mut().unwrap().user = "other".into();
+        rt.update(|s, tx| s.open_card(("th-1".into(), "rev-1".into()), tx));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(!rt.state.you.open && jobs.try_recv().is_err());
     }
 }

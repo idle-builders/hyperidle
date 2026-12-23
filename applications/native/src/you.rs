@@ -481,7 +481,31 @@ impl State {
         !self.you.newer_rounds.is_empty()
     }
 
-    fn open_card(&mut self, address: Address, tx: &mut Tx) {
+    pub(crate) fn open_card(&mut self, address: Address, tx: &mut Tx) {
+        if address.0.trim().is_empty() || address.1.trim().is_empty() {
+            return;
+        }
+        if !self.navigation.is_home() {
+            if !self.navigation.same_session(&self.status) {
+                self.suspend_screens();
+                tx.clear_text_selection();
+                return;
+            }
+            self.navigation.reset();
+            self.find.clear_return();
+        }
+        if !self.status.as_ref().is_ok_and(|s| !s.user.is_empty()) {
+            return;
+        }
+        if !self.you.open {
+            let generation = self.you.generation.wrapping_add(1);
+            self.you = Panel {
+                open: true,
+                generation,
+                ..Panel::default()
+            };
+            tx.focus("you-back", false);
+        }
         self.you.newer_rounds.clear();
         self.open_card_preserving_history(address, tx);
     }
@@ -980,7 +1004,7 @@ fn text(value: impl Into<String>) -> El {
         .wrap()
 }
 
-fn route_button(key: impl Into<String>, label: &str, thread: &str, message: &str) -> El {
+pub(crate) fn route_button(key: impl Into<String>, label: &str, thread: &str, message: &str) -> El {
     let address = (thread.to_owned(), message.to_owned());
     button(key, label).on_press(move |s: &mut State, tx: &mut Tx| s.open_card(address.clone(), tx))
 }

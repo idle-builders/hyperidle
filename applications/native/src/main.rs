@@ -26,6 +26,7 @@ mod task;
 mod task_api;
 mod teams;
 mod threads;
+mod watching;
 mod work;
 mod you;
 
