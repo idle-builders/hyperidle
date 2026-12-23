@@ -10,6 +10,8 @@ mod profile;
 mod report;
 mod sessions;
 mod stop;
+mod task_rows;
+mod task_search;
 mod tokens;
 mod visibility;
 mod workflows;
@@ -139,6 +141,10 @@ fn router_with_log(
         .route(
             "/actions/open_user",
             axum::routing::post(actions::open_user),
+        )
+        .route(
+            "/actions/search_tasks",
+            axum::routing::post(actions::search_tasks),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)

@@ -586,3 +586,124 @@ pub(super) async fn search_users(
     ws.inbox.add_presence(&mut rows);
     Ok(Json(json!({"ok":true,"data":rows})))
 }
+
+fn task_input(input: Value) -> Result<Value, Failure> {
+    let Some(map) = input.as_object() else {
+        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    };
+    let mut issues = Vec::new();
+    for name in ["ids", "excludeIds"] {
+        if let Some(v) = map.get(name) {
+            if let Some(items) = v.as_array() {
+                for (i, item) in items.iter().enumerate() {
+                    if !item.is_string() {
+                        issues.push(invalid_type("string", json!([name, i]), item));
+                    }
+                }
+            } else {
+                issues.push(invalid_type("array", json!([name]), v));
+            }
+        }
+    }
+    for name in [
+        "parentTaskId",
+        "ownerAgentId",
+        "startedBy",
+        "teamId",
+        "threadId",
+        "text",
+    ] {
+        if let Some(v) = map.get(name)
+            && !(v.is_string() || (name == "parentTaskId" && v.is_null()))
+        {
+            issues.push(invalid_type("string", json!([name]), v));
+        }
+    }
+    use hyperidle_domain::transitions::TaskState::*;
+    let states = [
+        Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
+    ]
+    .map(|s| s.as_str());
+    if let Some(v) = map.get("state")
+        && !v.as_str().is_some_and(|s| states.contains(&s))
+    {
+        let choices = states
+            .iter()
+            .map(|s| format!("{s:?}"))
+            .collect::<Vec<_>>()
+            .join("|");
+        issues.push(json!({"code":"invalid_value","values":states,"path":["state"],"message":format!("Invalid option: expected one of {choices}")}));
+    }
+    if let Some(v) = map.get("excludeKilled")
+        && !v.is_boolean()
+    {
+        issues.push(invalid_type("boolean", json!(["excludeKilled"]), v));
+    }
+    if let Some(v) = map.get("limit") {
+        match v.as_f64() {
+            None => issues.push(invalid_type("number",json!(["limit"]),v)),
+            Some(n) if n.fract() != 0. => {
+                let mut issue = invalid_type("int",json!(["limit"]),v);
+                issue["format"] = json!("safeint");
+                issues.push(issue);
+            }
+            Some(n) if n < 1. => {
+                if n < -9_007_199_254_740_991. {
+                    issues.push(json!({
+                        "origin":"int","code":"too_small","minimum":-9_007_199_254_740_991i64,
+                        "note":"Integers must be within the safe integer range.",
+                        "inclusive":true,"path":["limit"],"message":"Too small: expected int to be >=-9007199254740991"
+                    }));
+                }
+                issues.push(json!({
+                    "origin":"number","code":"too_small","minimum":0,"inclusive":false,
+                    "path":["limit"],"message":"Too small: expected number to be >0"
+                }));
+            }
+            Some(n) if n > 9_007_199_254_740_991. => issues.push(json!({
+                "origin":"int","code":"too_big","maximum":9_007_199_254_740_991i64,
+                "note":"Integers must be within the safe integer range.",
+                "inclusive":true,"path":["limit"],"message":"Too big: expected int to be <=9007199254740991"
+            })),
+            _ => {}
+        }
+    }
+    check_keys(
+        map,
+        &[
+            "ids",
+            "excludeIds",
+            "parentTaskId",
+            "ownerAgentId",
+            "startedBy",
+            "state",
+            "teamId",
+            "threadId",
+            "text",
+            "excludeKilled",
+            "limit",
+        ],
+        &mut issues,
+    );
+    if issues.is_empty() {
+        Ok(input)
+    } else {
+        Err(validation(issues))
+    }
+}
+pub(super) async fn search_tasks(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, task_input)?;
+    let db = ws.inbox.db.read().await;
+    let mut tasks = crate::task_rows::rows(&db, &input)
+        .await
+        .map_err(|_| unavailable())?;
+    crate::task_search::annotate(&db, &actor, &mut tasks)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(Json(json!({"ok":true,"data":tasks})))
+}

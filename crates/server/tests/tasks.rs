@@ -1,0 +1,288 @@
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn task_needs_follow_visibility() {
+    let (db, driver) = tokio_postgres::connect(
+        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(driver);
+    db.batch_execute(r#"set search_path=pg_temp;
+create temp table users(id text,key_hash text,owner_user_id text);
+insert into users values('me',encode(sha256('person'),'hex'),null);
+create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);
+insert into threads values('shown','team','t','[]',null),('hidden','user','other','["other"]',null);
+create temp table documents(id text,parent_kind text,scope_kind text,scope_id text,slot text);
+create temp table messages(thread_id text,type text,resolved_at text);
+insert into messages values('shown','review',null),('shown','questionnaire','2025'),('hidden','questionnaire',null);
+create temp table tasks(id text, team_id text, owner_agent_id text, title text, description text, state text, dependencies text, thread_id text, notes text, created_at text, updated_at text, outcome_verdict text, outcome_recorded_at text, outcome_recorded_by text, parent_task_id text, tokens_actual_json text, source_document_id text, completed_at text, outcome_summary text, position integer, done_when text, reasons text, paused text, started_by text, description_format text, workflow_id text, review_message_id text, archived_at text, workflow_step_id text);
+insert into tasks(id,thread_id,state,title,position,owner_agent_id) values('a','shown','accepted','First',0,'bot'),('b','hidden','accepted','Second',1,'bot'),('c','shown','done','Third',2,'bot'),('d','hidden','blocked','Last',3,'bot');
+update tasks set created_at='2025',updated_at='2026',description_format='markdown',done_when='[]',reasons='[]',dependencies='[]',team_id='t';"#).await.unwrap();
+    let app = hyperidle_server::router(
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db))),
+        "deployment",
+        "1",
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let call_raw = async |key: Option<&str>, raw_body: &str| {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let auth = key
+            .map(|k| format!("X-API-Key: {k}\r\n"))
+            .unwrap_or_default();
+        let req = format!(
+            "POST /api/actions/search_tasks HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}Connection: close\r\n\r\n{raw_body}",
+            raw_body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let (head, body) = out.split_once("\r\n\r\n").unwrap();
+        (
+            head.split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u16>()
+                .unwrap(),
+            serde_json::from_str::<Value>(body).unwrap(),
+        )
+    };
+    let call = async |input: Value| call_raw(Some("person"), &input.to_string()).await;
+    let (status, body) = call(json!({"ownerAgentId":"bot"})).await;
+    assert_eq!(status, 200, "{body}");
+    let needs = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["need"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(json!(needs), json!(["review", null, null, "stuck"]));
+    assert_eq!(
+        call(json!({"ids":["a"],"excludeIds":["a"]})).await.1["data"],
+        json!([])
+    );
+    for invalid in [
+        json!({"state":"invalid"}),
+        json!({"limit":0}),
+        json!({"ids":[null]}),
+        json!({"excludeKilled":1}),
+        json!({"key":true}),
+    ] {
+        assert_eq!(call(invalid).await.0, 400);
+    }
+    for limit in [-1e17, 1e17] {
+        let (status, body) = call(json!({"limit":limit})).await;
+        assert_eq!(status, 400);
+        let issues = body["details"]["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), if limit < 0. { 2 } else { 1 });
+        assert_eq!(
+            issues[0]["note"],
+            "Integers must be within the safe integer range."
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn task_search_filters_parsing_visibility_and_contract() {
+    let pg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let (db, driver) = tokio_postgres::connect(&pg, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let driver = tokio::spawn(driver);
+    let q = "select count(*) from information_schema.columns where table_schema='public' and table_name='tasks'";
+    let schema_cols: i64 = db.query_one(q, &[]).await.unwrap().get(0);
+    db.batch_execute(
+        r#"set search_path=pg_temp;
+create temp table users(id text,key_hash text,owner_user_id text);
+insert into users values('me',encode(sha256('person'),'hex'),null),('mine',null,'me');
+create temp table documents(id text,parent_kind text,scope_kind text,scope_id text,slot text);
+insert into documents values('doc_mine',null,'user','mine','ordinary'),('doc_priv',null,'user','other','ordinary'),('doc_task','task','user','other','ordinary');
+create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);
+insert into threads values('th_team','team','t1','[]',null),('th_fac','factory','f','[]',null),('th_dm_ok','user','u','["me","other"]',null),('th_dm_no','user','u','["other"]',null),('th_del','team','t1','[]','2025-01-01'),('th_doc_ok','document','doc_mine','[]',null),('th_doc_task','document','doc_task','[]',null),('th_doc_no','document','doc_priv','["me"]',null);
+create temp table messages(thread_id text,type text,resolved_at text);
+insert into messages values('th_team','review',null),('th_team','questionnaire',null),('th_team','text',null),('th_fac','review',null),('th_fac','questionnaire','2025-01-02'),('th_dm_ok','review','2025-01-02'),('th_dm_no','questionnaire',null),('th_del','questionnaire',null),('th_doc_ok','questionnaire',null),('th_doc_task','review',null),('th_doc_no','questionnaire',null);
+create temp table tasks(id text primary key,team_id text not null,owner_agent_id text,title text not null,description text,state text not null,dependencies text,thread_id text not null,notes text,created_at text not null,updated_at text not null,outcome_verdict text,outcome_recorded_at text,outcome_recorded_by text,parent_task_id text,tokens_actual_json text,source_document_id text,completed_at text,outcome_summary text,position integer not null default 0,done_when text not null default '[]',reasons text not null default '[]',paused text,started_by text,description_format text not null default 'markdown',workflow_id text,review_message_id text,archived_at text,workflow_step_id text);
+insert into tasks(id,parent_task_id,team_id,owner_agent_id,started_by,title,description,description_format,done_when,reasons,state,dependencies,thread_id,notes,created_at,updated_at,outcome_verdict,outcome_summary,outcome_recorded_at,outcome_recorded_by,tokens_actual_json,source_document_id,completed_at,position,paused,workflow_id,workflow_step_id,review_message_id,archived_at) values
+  ('r1',null,'t1','bot','me','Ship 100%_raw\path','alpha desc','html','[null,123,{"id":"","what":"check ok","by":"check","state":"open","how":null,"extra":1},{"id":"b","what":"","by":"check","state":"open","how":null},{"id":"c","what":"no how","by":"review","state":"met"},{"id":"d","what":"bad how","by":"review","state":"failed","how":9},{"id":"e","what":"rev ok","by":"review","state":"met","how":"me"}]','[null,{"id":"d1","kind":"decision","what":"go","state":"made","why":"fast","x":1},{"id":"d2","kind":"decision","what":"bad","state":"open","why":null},{"id":"a1","kind":"assumption","what":"holds","state":"broke","why":null},{"id":"a2","kind":"assumption","what":"bad","state":"made","why":null},{"id":"a3","kind":"assumption","what":"no why","state":"open"}]','accepted','["dep1"]','th_team','note1','2025-01-01','2026-01-01','met','good','2026-01-01','me','{"fast":1}','doc_mine','2026-01-01',1,'hold','wf1','ws1','rm1','2026-01-02'),
+  ('r2',null,'t2','bot','other','Other 100XXrawYpath','prefix ship in desc','markdown','not-json','{"not":"array"}','in_progress',null,'th_fac',null,'2025-01-03','2026-01-03',null,null,null,null,null,null,null,0,null,null,null,null,null),
+  ('c1','r1','t1','bot','me','Fast ship word',null,'markdown','[{"id":"g","what":"goal needle","by":"check","state":"open","how":"ci"}]','[]','review',null,'th_dm_ok',null,'2025-01-02','2026-01-02',null,null,null,null,null,null,null,0,null,null,null,null,null),
+  ('c2','r1','t1','other','me','Spaceship mid',null,'markdown','[]','[]','killed',null,'th_doc_ok',null,'2025-01-04','2026-01-04',null,null,null,null,null,null,null,0,'stopped',null,null,null,null),
+  ('v_doc',null,'t1',null,'me','Doc owned',null,'markdown','[]','[]','proposed',null,'th_doc_ok',null,'2025-01-05','2026-01-05',null,null,null,null,null,null,null,2,null,null,null,null,null),
+  ('v_task',null,'t1',null,'me','Doc task',null,'markdown','[]','[]','hold',null,'th_doc_task',null,'2025-01-06','2026-01-06',null,null,null,null,null,null,null,3,null,null,null,null,null),
+  ('h_doc',null,'t1',null,'me','Doc priv',null,'markdown','[]','[]','accepted',null,'th_doc_no',null,'2025-01-07','2026-01-07',null,null,null,null,null,null,null,4,null,null,null,null,null),
+  ('h_del',null,'t1',null,'me','Deleted th',null,'markdown','[]','[]','accepted',null,'th_del',null,'2025-01-08','2026-01-08',null,null,null,null,null,null,null,5,null,null,null,null,null),
+  ('h_blk',null,'t1',null,'me','Hidden blk',null,'markdown','[]','[]','blocked',null,'th_dm_no',null,'2025-01-09','2026-01-09',null,null,null,null,null,null,null,6,null,null,null,null,null);
+insert into tasks(id,team_id,title,state,thread_id,created_at,updated_at,position)
+  select 'bk_'||lpad(i::text,2,'0'),'t_bulk','BulkItem '||i,'proposed','th_dm_ok','2025-02-01','2026-02-01',i from generate_series(1,55)i;"#,
+    )
+    .await
+    .unwrap();
+    let app = hyperidle_server::router(
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db))),
+        "deployment",
+        "1",
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let raw = async |method: &str, headers: &[(&str, &str)], body: &str| {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let mut req = format!("{method} /api/actions/search_tasks HTTP/1.1\r\nHost: localhost\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !body.is_empty() {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        req.push_str("Connection: close\r\n\r\n");
+        req.push_str(body);
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let (head, payload) = out.split_once("\r\n\r\n").unwrap();
+        let st: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (st, serde_json::from_str::<Value>(payload).unwrap())
+    };
+    let jh = |k| [("Content-Type", "application/json"), ("X-API-Key", k)];
+    let call = async |v: Value| raw("POST", &jh("person"), &v.to_string()).await;
+    let ids = |v: &Value| -> Vec<String> {
+        v["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().into())
+            .collect()
+    };
+
+    // Actual schema projection (30 fields), DoneWhen/reason parsing, and visible needs.
+    let (st, full) = call(json!({"ids":["r1","r2"]})).await;
+    assert_eq!((st, ids(&full)), (200, vec!["r2".into(), "r1".into()]));
+    let (r2, r1) = (&full["data"][0], &full["data"][1]);
+    assert_eq!(r1.as_object().unwrap().len(), 30);
+    assert!(schema_cols == 0 || schema_cols as usize + 1 == 30);
+    let dw = json!([{"id":"","what":"check ok","by":"check","state":"open","how":null},{"id":"e","what":"rev ok","by":"review","state":"met","how":"me"}]);
+    let rs = json!([{"id":"d1","kind":"decision","what":"go","state":"made","why":"fast"},{"id":"a1","kind":"assumption","what":"holds","state":"broke","why":null}]);
+    assert_eq!((&r1["doneWhen"], &r1["reasons"]), (&dw, &rs));
+    assert_eq!(r1["position"], 1);
+    assert_eq!(r1["paused"], "hold");
+    assert_eq!(r1["archivedAt"], "2026-01-02");
+    assert_eq!(r1["reviewMessageId"], "rm1");
+    assert_eq!((&r2["doneWhen"], &r2["reasons"]), (&json!([]), &json!([])));
+    let vis_ids = [
+        "r1", "r2", "c1", "c2", "v_doc", "v_task", "h_doc", "h_del", "h_blk",
+    ];
+    let vis = call(json!({"ids": vis_ids})).await.1;
+    let rows = vis["data"].as_array().unwrap();
+    let got_needs: Vec<_> = vis_ids
+        .into_iter()
+        .map(|id| rows.iter().find(|r| r["id"] == id).unwrap()["need"].clone())
+        .collect();
+    assert_eq!(
+        json!(got_needs),
+        json!([
+            "input", "review", null, null, "input", "review", null, null, "stuck"
+        ])
+    );
+
+    // Filters: null/id parent, AND, ids precedence, wildcards % _ \, ranking, excludeKilled, excludeIds gap, limits.
+    for (q, want) in [
+        (
+            r#"{"parentTaskId":null,"teamId":"t1","limit":101}"#,
+            "r1,v_doc,v_task,h_doc,h_del,h_blk",
+        ),
+        (r#"{"parentTaskId":"r1"}"#, "c1,c2"),
+        (
+            r#"{"ownerAgentId":"bot","startedBy":"me","state":"review","threadId":"th_dm_ok"}"#,
+            "c1",
+        ),
+        (r#"{"parentTaskId":"r1","limit":1,"excludeIds":["c1"]}"#, ""),
+        (r#"{"ids":[]}"#, ""),
+        (
+            r#"{"ids":["r1","r2"],"threadId":"th_team","text":"nope","limit":1}"#,
+            "r1",
+        ),
+        (r#"{"text":"%_raw\\"}"#, "r1"),
+        (r#"{"text":"goal needle"}"#, "c1"),
+        (
+            r#"{"text":"ship","teamId":"t1","limit":101}"#,
+            "r1,c1,c2,r2",
+        ),
+        (r#"{"text":"ship","excludeKilled":true}"#, "r1,c1,r2"),
+        (r#"{"text":"ship","threadId":"th_fac"}"#, "r2"),
+        (r#"{"text":"ship","limit":2,"excludeIds":["r1"]}"#, "c1"),
+    ] {
+        let out = raw("POST", &jh("person"), q).await.1;
+        assert_eq!(ids(&out).join(","), want, "{q}");
+    }
+    assert_eq!(ids(&call(json!({"teamId":"t_bulk"})).await.1).len(), 55);
+    assert_eq!(ids(&call(json!({"text":"BulkItem"})).await.1).len(), 50);
+
+    // HTTP/auth/validation/native parity and DB loss.
+    let utf8 = [
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("X-API-Key", "person"),
+    ];
+    let p_only = [("X-API-Key", "person")];
+    let no_key = [("Content-Type", "application/json")];
+    let max_ok = r#"{"limit":9007199254740991,"startedBy":"me"}"#;
+    assert_eq!(raw("POST", &jh("person"), max_ok).await.0, 200);
+    assert_eq!(raw("POST", &p_only, "").await.0, 200);
+    assert_eq!(raw("POST", &utf8, "{}").await.0, 200);
+    assert_eq!(raw("GET", &p_only, "").await.0, 404);
+    assert_eq!(raw("POST", &no_key, "{}").await.0, 401);
+    let (st, nobody) = raw("POST", &[("X-API-Key", "deployment")], "").await;
+    assert_eq!(st, 403);
+    assert_eq!(nobody["problems"][0]["code"], "no_person");
+    assert_eq!(
+        raw("POST", &jh("deployment"), r#"{"limit":0}"#).await.0,
+        400
+    );
+    assert_eq!(raw("POST", &jh("person"), "{bad").await.0, 400);
+    for (body, code, field) in [
+        ("[]", "invalid_type", None),
+        (
+            r#"{"parentTaskId":123}"#,
+            "invalid_type",
+            Some("parentTaskId"),
+        ),
+        (
+            r#"{"ownerAgentId":null}"#,
+            "invalid_type",
+            Some("ownerAgentId"),
+        ),
+        (r#"{"excludeIds":"r1"}"#, "invalid_type", Some("excludeIds")),
+        (r#"{"state":null}"#, "invalid_value", Some("state")),
+        (r#"{"limit":1.5}"#, "invalid_type", Some("limit")),
+        (r#"{"limit":-1}"#, "too_small", Some("limit")),
+        (r#"{"limit":9007199254740992}"#, "too_big", Some("limit")),
+        (r#"{"extra":true}"#, "unrecognized_keys", None),
+    ] {
+        let (st, err) = raw("POST", &jh("person"), body).await;
+        let issue = &err["details"]["issues"][0];
+        let want_path: Vec<&str> = field.into_iter().collect();
+        assert_eq!((st, err["code"].as_str()), (400, Some("VALIDATION_ERROR")));
+        assert_eq!(
+            (issue["code"].as_str(), &issue["path"]),
+            (Some(code), &json!(want_path))
+        );
+    }
+    let frac = raw("POST", &jh("person"), r#"{"limit":1.5}"#).await.1;
+    assert_eq!(frac["details"]["issues"][0]["format"], "safeint");
+
+    driver.abort();
+    let _ = driver.await;
+    let err = call(json!({})).await;
+    assert_eq!(err, (503, json!({"error":"Workspace unavailable"})));
+    server.abort();
+}
