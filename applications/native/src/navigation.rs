@@ -101,6 +101,7 @@ pub enum Destination {
     Work,
     Workflows,
     Inbox,
+    Knowledge,
 }
 
 impl Destination {
@@ -112,6 +113,7 @@ impl Destination {
             Self::Work => Some("home-work"),
             Self::Workflows => Some("home-workflows"),
             Self::Inbox => Some("home-inbox"),
+            Self::Knowledge => Some("home-knowledge"),
         }
     }
 }
@@ -125,6 +127,7 @@ pub struct Navigation {
     pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
+    pub(crate) knowledge: crate::knowledge::Panel,
 }
 
 impl Navigation {
@@ -185,6 +188,12 @@ impl State {
         }
     }
 
+    pub fn open_knowledge(&mut self, tx: &mut Tx) {
+        if self.open_destination(Destination::Knowledge, "knowledge-query", tx) {
+            self.search_knowledge(tx);
+        }
+    }
+
     pub fn open_people(&mut self, tx: &mut Tx) {
         if self.open_destination(Destination::People, "people-query", tx) {
             self.search_people();
@@ -229,6 +238,7 @@ impl State {
             Destination::Work => self.poll_work(tx),
             Destination::Workflows => self.poll_routines(tx),
             Destination::Inbox => self.poll_inbox(tx),
+            Destination::Knowledge => self.poll_knowledge(tx),
         }
     }
 }
@@ -241,6 +251,7 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Work => crate::work::view(state, base),
         Destination::Workflows => crate::routines::view(state, base),
         Destination::Inbox => crate::inbox::view(state, base),
+        Destination::Knowledge => crate::knowledge::view(state, base),
     }
 }
 
@@ -252,6 +263,7 @@ pub fn home(base: El) -> El {
             .child(button("home-plugins", "Plugins").on_press(State::open_plugins))
             .child(button("home-work", "Work").on_press(State::open_work))
             .child(button("home-workflows", "Workflows").on_press(State::open_routines))
-            .child(button("home-inbox", "Inbox").on_press(State::open_inbox)),
+            .child(button("home-inbox", "Inbox").on_press(State::open_inbox))
+            .child(button("home-knowledge", "Knowledge").on_press(State::open_knowledge)),
     )
 }
