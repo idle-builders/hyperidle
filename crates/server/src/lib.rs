@@ -1,4 +1,6 @@
 //! HTTP entry points shared by the local and remote Rust hosts.
+pub mod clock;
+pub mod cron;
 mod live;
 mod tokens;
 use axum::{
@@ -114,12 +116,15 @@ fn router_with_log(
 }
 
 fn now() -> String {
+    timestamp(OffsetDateTime::now_utc())
+}
+fn timestamp(at: OffsetDateTime) -> String {
     const CONFIG: u128 = Config::DEFAULT
         .set_time_precision(TimePrecision::Second {
             decimal_digits: std::num::NonZeroU8::new(3),
         })
         .encode();
-    OffsetDateTime::now_utc()
+    at.to_offset(time::UtcOffset::UTC)
         .format(&Iso8601::<CONFIG>)
         .expect("UTC timestamp")
 }
