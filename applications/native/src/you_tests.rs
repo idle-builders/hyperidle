@@ -174,6 +174,9 @@ fn verdict_requires_current_readable_material_and_a_rejection_reason() {
         resolution: None,
         resolved_at: None,
         content: Content::Review(asks::Review {
+            stage: None,
+            flags: Vec::new(),
+            context: TaskContext::Loaded(vec!["Trial".into()]),
             title: "Draft".into(),
             reasoning: vec![],
             changed: vec![],
@@ -200,6 +203,33 @@ fn verdict_requires_current_readable_material_and_a_rejection_reason() {
         "person",
         &Decision::Reject("Explain the delay".into())
     ));
+    // Historical navigation or wrong designated reviewer blocks verdicts.
+    assert!(!eligible_for(&detail, "person", &Decision::Approve, true));
+    let Content::Review(review) = &mut detail.content else {
+        unreachable!()
+    };
+    review.reviewer = Some("other-person".into());
+    assert!(!eligible(&detail, "person", &Decision::Approve));
+    assert!(!eligible(
+        &detail,
+        "person",
+        &Decision::Reject("Not mine".into())
+    ));
+    let Content::Review(review) = &mut detail.content else {
+        unreachable!()
+    };
+    review.reviewer = Some("person".into());
+    assert!(eligible(&detail, "person", &Decision::Approve));
+    // Unavailable task criteria blocks verdict even when round id matches.
+    let Content::Review(review) = &mut detail.content else {
+        unreachable!()
+    };
+    review.context = TaskContext::Unavailable;
+    assert!(!eligible(&detail, "person", &Decision::Approve));
+    let Content::Review(review) = &mut detail.content else {
+        unreachable!()
+    };
+    review.context = TaskContext::Loaded(vec!["Trial".into()]);
     detail.message_id = "prior".into();
     assert!(!eligible(&detail, "person", &Decision::Approve));
     detail.message_id = "current".into();
@@ -273,7 +303,7 @@ fn pending_recovery_reconciles_without_resending_and_prunes() {
         record, outcome, ..
     } = Request::Card(
         ("t".into(), "q1".into()),
-        Action::Send(Arc::new(shown), Decision::Option("Day 7".into())),
+        Action::Send(Arc::new(shown), Decision::Option("Day 7".into()), false),
     )
     .run(&profile, &session, &client, || true)
     .unwrap()
@@ -354,7 +384,7 @@ fn competing_decision_reloads_who_acted_and_changed_revision_blocks_send() {
             Some((
                 200,
                 format!(
-                    r#"{{"ok":true,"data":{{"task":{{"id":"k","state":"review","reviewMessageId":"{round}"}}}}}}"#
+                    r#"{{"ok":true,"data":{{"task":{{"id":"k","title":"Trial","state":"review","reviewMessageId":"{round}","doneWhen":[],"reasons":[]}}}}}}"#
                 ),
             ))
         }
@@ -387,7 +417,7 @@ fn competing_decision_reloads_who_acted_and_changed_revision_blocks_send() {
     *phase.lock().unwrap() = 1;
     let Output::Card { card, outcome, .. } = Request::Card(
         ("t".into(), "r1".into()),
-        Action::Send(Arc::clone(&shown), Decision::Approve),
+        Action::Send(Arc::clone(&shown), Decision::Approve, false),
     )
     .run(&profile, &session, &client, || true)
     .unwrap() else {
@@ -406,7 +436,7 @@ fn competing_decision_reloads_who_acted_and_changed_revision_blocks_send() {
         ..
     } = Request::Card(
         ("t".into(), "r1".into()),
-        Action::Send(shown, Decision::Approve),
+        Action::Send(shown, Decision::Approve, false),
     )
     .run(&profile, &session, &client, || true)
     .unwrap()
@@ -478,6 +508,9 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
         resolution: None,
         resolved_at: None,
         content: Content::Review(asks::Review {
+            stage: None,
+            flags: Vec::new(),
+            context: TaskContext::Loaded(vec!["Trial".into()]),
             title: "Round 1".into(),
             reasoning: vec![],
             changed: vec![],
@@ -530,6 +563,9 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
         resolution: None,
         resolved_at: None,
         content: Content::Review(asks::Review {
+            stage: None,
+            flags: Vec::new(),
+            context: TaskContext::Loaded(vec!["Trial".into()]),
             title: "Round 1".into(),
             reasoning: vec![],
             changed: vec![],
@@ -604,6 +640,9 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
         resolution: None,
         resolved_at: Some("later".into()),
         content: Content::Review(asks::Review {
+            stage: None,
+            flags: Vec::new(),
+            context: TaskContext::Loaded(vec!["Trial".into()]),
             title: "Round 2".into(),
             reasoning: vec![],
             changed: vec![],
@@ -640,6 +679,516 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
         Some("Reply saved on an earlier version")
     );
     assert_eq!(rt.state.you.address, Some(("t".into(), "r2".into())));
+
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn native_review_displays_read_only_parts_and_earlier_round_link() {
+    let (tx, _rx) = mpsc::channel();
+    let mut state = state_for(std::env::temp_dir(), test_session(1), tx);
+    state.you.card = Some(Arc::new(Detail {
+        thread_id: "t".into(),
+        message_id: "m".into(),
+        sender_id: "author".into(),
+        author_name: "Ada".into(),
+        created_at: "now".into(),
+        resolved_at: None,
+        resolution: None,
+        content: Content::Review(asks::Review {
+            title: "Batch".into(),
+            stage: Some("Final".into()),
+            reasoning: vec!["Keep context".into()],
+            changed: vec![],
+            flags: vec!["Flagged on Replies: Check tone".into()],
+            context: TaskContext::Loaded(vec!["Works · check · met · Test passed".into()]),
+            previous_review_id: Some("old".into()),
+            reviewer: None,
+            task_id: None,
+            task_round: TaskRound::Standalone,
+            material: ReviewMaterial::ReadOnly(vec![asks::TextPart {
+                id: "p".into(),
+                label: "Items".into(),
+                title: "Replies".into(),
+                subject: None,
+                to: None,
+                body: "First\nHello".into(),
+            }]),
+        }),
+    }));
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    let words: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.text)
+        .collect();
+    for expected in [
+        "Final",
+        "First\nHello",
+        "Works · check · met · Test passed",
+        "Flagged on Replies: Check tone",
+        "Previous version",
+        "Read-only material. Verdicts require the web app.",
+    ] {
+        assert!(
+            words.iter().any(|text| text == expected),
+            "missing {expected}: {words:?}"
+        );
+    }
+    assert!(!words.iter().any(|text| text == "Approve this version"));
+    assert!(!eligible(
+        rt.state.you.card.as_ref().unwrap(),
+        "person",
+        &Decision::Approve
+    ));
+}
+
+#[test]
+fn pending_retry_reconciles_and_blocks_resend_on_stale_or_changed_evidence() {
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let mode = Arc::new(Mutex::new("drop_initial"));
+    let send_count = Arc::new(Mutex::new(0usize));
+    let saved_key = Arc::new(Mutex::new(None::<String>));
+    let (m_srv, s_srv, k_srv) = (mode.clone(), send_count.clone(), saved_key.clone());
+    let (port, handle) = serve(move |path, body| match path {
+        "/api/reads/read_message" => {
+            let v = json(body).unwrap();
+            if let Some(key) = v.get("clientKey").and_then(Value::as_str) {
+                assert_eq!(Some(key), k_srv.lock().unwrap().as_deref());
+                return match *m_srv.lock().unwrap() {
+                    "already_landed" => Some((
+                        200,
+                        format!(
+                            r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","authorName":"Me","createdAt":"2026-01-01T00:00:01Z","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{{"decision":"approve","resolvesMessageId":"r1","verdictEffect":"current"}}}}}}}}"#
+                        ),
+                    )),
+                    _ => Some((200, r#"{"ok":true,"data":{"message":null}}"#.into())),
+                };
+            }
+            let resolved =
+                (*m_srv.lock().unwrap() == "already_landed").then_some("2026-01-01T00:00:01Z");
+            Some((200, review_json("r1", resolved, Some("person"))))
+        }
+        "/api/actions/open_task" => {
+            let (round, done_state) = match *m_srv.lock().unwrap() {
+                "criteria_changed" => ("r1", "failed"),
+                "superseded" => ("r2", "met"),
+                _ => ("r1", "met"),
+            };
+            Some((
+                200,
+                format!(
+                    r#"{{"ok":true,"data":{{"task":{{"id":"k","title":"Trial","state":"review","reviewMessageId":"{round}","doneWhen":[{{"id":"d1","what":"Tests","by":"check","state":"{done_state}","how":"ci"}}],"reasons":[]}}}}}}"#
+                ),
+            ))
+        }
+        "/api/actions/send_message" => {
+            *s_srv.lock().unwrap() += 1;
+            let key = json(body)
+                .unwrap()
+                .get("clientKey")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned();
+            *k_srv.lock().unwrap() = Some(key);
+            None
+        }
+        _ => None,
+    });
+
+    let session = test_session(port);
+    let client = test_client();
+    let Output::Card {
+        card: Some(shown), ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Open)
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected review");
+    };
+    let shown = Arc::new(shown);
+
+    // 1. Initial approve drops reply -> pending record remains on disk.
+    let Output::Card {
+        record, outcome, ..
+    } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(Arc::clone(&shown), Decision::Approve, false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap()
+    else {
+        panic!("expected card");
+    };
+    assert_eq!(outcome, Some(Outcome::Unknown));
+    assert!(record.as_ref().is_some_and(|r| r.key.is_some()));
+    assert_eq!(*send_count.lock().unwrap(), 1);
+
+    // 2. Criteria changed on the task -> Retry reconciles read-only, does NOT call send_message.
+    *mode.lock().unwrap() = "criteria_changed";
+    let Output::Card {
+        card: Some(updated),
+        record,
+        outcome,
+        ..
+    } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Retry(Arc::clone(&shown), false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap()
+    else {
+        panic!("expected stale retry");
+    };
+    assert_eq!(outcome, Some(Outcome::Stale));
+    assert_eq!(*send_count.lock().unwrap(), 1);
+    assert!(record.as_ref().is_some_and(|r| r.key.is_some()));
+    assert_ne!(updated, *shown);
+
+    // 3. Round superseded -> Retry reconciles read-only, does NOT call send_message, UI hides Retry.
+    *mode.lock().unwrap() = "superseded";
+    let Output::Card {
+        card: Some(superseded),
+        record,
+        outcome,
+        ..
+    } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Retry(Arc::new(updated), false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap()
+    else {
+        panic!("expected stale retry on superseded round");
+    };
+    assert_eq!(outcome, Some(Outcome::Stale));
+    assert_eq!(*send_count.lock().unwrap(), 1);
+    let pending_rec = record.unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let mut state = state_for(profile.clone(), test_session(port), tx);
+    state.you.card = Some(Arc::new(superseded));
+    state.you.pending = Some(pending_from_record(&pending_rec));
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    let words: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.text)
+        .collect();
+    assert!(!words.iter().any(|w| w == "Retry same reply"));
+    assert!(words.iter().any(|w| w == "Check delivery"));
+    assert!(words.iter().any(|w| w == "Discard local reply"));
+
+    // 4. If the original send actually landed before the card became stale, Retry recovers Sent read-only.
+    *mode.lock().unwrap() = "already_landed";
+    let Output::Card {
+        record, outcome, ..
+    } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Retry(Arc::clone(&shown), false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap()
+    else {
+        panic!("expected reconciled sent");
+    };
+    assert_eq!(*send_count.lock().unwrap(), 1);
+    assert!(matches!(
+        outcome,
+        Some(Outcome::Sent {
+            effect: Some(Effect::Current),
+            ..
+        })
+    ));
+    assert!(record.is_none());
+
+    stop_server(port, handle);
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn eligible_pending_retry_sends_same_key_and_access_or_missing_criteria_block_send() {
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let scenario = Arc::new(Mutex::new("eligible_drop"));
+    let send_keys = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (sc_srv, keys_srv) = (scenario.clone(), send_keys.clone());
+    let (port, handle) = serve(move |path, body| match path {
+        "/api/reads/read_message" => {
+            let sc = *sc_srv.lock().unwrap();
+            let reviewer = if sc == "wrong_reviewer" {
+                Some("other-person")
+            } else {
+                Some("person")
+            };
+            Some((200, review_json("r1", None, reviewer)))
+        }
+        "/api/actions/open_task" => {
+            let sc = *sc_srv.lock().unwrap();
+            if sc == "missing_criteria" {
+                Some((
+                    200,
+                    r#"{"ok":true,"data":{"task":{"id":"k","state":"review","reviewMessageId":"r1"}}}"#
+                        .into(),
+                ))
+            } else {
+                Some((
+                    200,
+                    r#"{"ok":true,"data":{"task":{"id":"k","title":"Trial","state":"review","reviewMessageId":"r1","doneWhen":[{"id":"d1","what":"Checks","by":"check","state":"met","how":"ci"}],"reasons":[]}}}"#
+                        .into(),
+                ))
+            }
+        }
+        "/api/actions/send_message" => {
+            let key = json(body)
+                .unwrap()
+                .get("clientKey")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned();
+            keys_srv.lock().unwrap().push(key.clone());
+            if *sc_srv.lock().unwrap() == "eligible_drop" {
+                None
+            } else {
+                Some((
+                    200,
+                    format!(
+                        r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","clientKey":"{key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{{"decision":"approve","resolvesMessageId":"r1","verdictEffect":"current"}}}},"verdictEffect":"current","thread":{{"id":"t","deletedAt":null}}}}}}"#
+                    ),
+                ))
+            }
+        }
+        _ => None,
+    });
+
+    let session = test_session(port);
+    let client = test_client();
+
+    // 1. Wrong designated reviewer cannot send and does not hit send_message.
+    *scenario.lock().unwrap() = "wrong_reviewer";
+    let Output::Card {
+        card: Some(wrong_card),
+        ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Open)
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected wrong reviewer card");
+    };
+    assert!(!eligible(&wrong_card, "person", &Decision::Approve));
+    let Output::Card { outcome, .. } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(Arc::new(wrong_card), Decision::Approve, false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap() else {
+        panic!("expected stale for wrong reviewer");
+    };
+    assert_eq!(outcome, Some(Outcome::Stale));
+    assert!(send_keys.lock().unwrap().is_empty());
+
+    // 2. Missing task criteria marks TaskContext::Unavailable and blocks send_message.
+    *scenario.lock().unwrap() = "missing_criteria";
+    let Output::Card {
+        card: Some(no_criteria),
+        ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Open)
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected missing criteria card");
+    };
+    assert!(!no_criteria.has_current_review_material());
+    let Output::Card { outcome, .. } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(Arc::new(no_criteria), Decision::Approve, false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap() else {
+        panic!("expected stale for missing criteria");
+    };
+    assert_eq!(outcome, Some(Outcome::Stale));
+    assert!(send_keys.lock().unwrap().is_empty());
+
+    // 3. Unchanged, eligible pending approval retries with the exact same clientKey and succeeds.
+    *scenario.lock().unwrap() = "eligible_drop";
+    let Output::Card {
+        card: Some(shown), ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Open)
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected eligible card");
+    };
+    let shown = Arc::new(shown);
+    let Output::Card { outcome, .. } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(Arc::clone(&shown), Decision::Approve, false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap() else {
+        panic!("expected unknown send");
+    };
+    assert_eq!(outcome, Some(Outcome::Unknown));
+
+    *scenario.lock().unwrap() = "eligible_ok";
+    let Output::Card {
+        record, outcome, ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Retry(shown, false))
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected retried card");
+    };
+    assert!(matches!(
+        outcome,
+        Some(Outcome::Sent {
+            effect: Some(Effect::Current),
+            ..
+        })
+    ));
+    assert!(record.is_none());
+    let keys = send_keys.lock().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+
+    stop_server(port, handle);
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn historical_navigation_blocks_standalone_earlier_round_and_returns_to_newer() {
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let mut state = state_for(profile.clone(), test_session(1), cmd_tx);
+    state.you.open = true;
+    let standalone = |id: &str, prev: Option<&str>| Detail {
+        thread_id: "t".into(),
+        message_id: id.into(),
+        sender_id: "author".into(),
+        author_name: "Ada".into(),
+        created_at: "now".into(),
+        resolution: None,
+        resolved_at: None,
+        content: Content::Review(asks::Review {
+            title: format!("Review {id}"),
+            stage: None,
+            reasoning: vec!["Check".into()],
+            changed: vec![],
+            flags: vec![],
+            previous_review_id: prev.map(Into::into),
+            reviewer: Some("person".into()),
+            task_id: None,
+            task_round: TaskRound::Standalone,
+            context: TaskContext::None,
+            material: ReviewMaterial::Text(vec![asks::TextPart {
+                id: "p".into(),
+                label: "Email".into(),
+                title: "Copy".into(),
+                subject: None,
+                to: None,
+                body: format!("Body {id}"),
+            }]),
+        }),
+    };
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+
+    // Open round 2 (standalone, current) -> Approve shown.
+    rt.update(|s, tx| s.open_card(("t".into(), "r2".into()), tx));
+    let Command::You(_, Request::Card(addr, Action::Open), reply) = cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected r2 open");
+    };
+    assert_eq!(addr, ("t".into(), "r2".into()));
+    reply
+        .send(Ok(Output::Card {
+            card: Some(standalone("r2", Some("r1"))),
+            record: None,
+            resolution: None,
+            outcome: None,
+        }))
+        .unwrap();
+    rt.update(|s, tx| assert!(s.poll_you(tx)));
+    rt.frame(1. / 60.);
+    let words = |rt: &Runtime<State>| -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|el| !el.exiting)
+            .filter_map(|el| el.text)
+            .collect()
+    };
+    assert!(words(&rt).iter().any(|w| w == "Approve this version"));
+    assert!(words(&rt).iter().any(|w| w == "Previous version"));
+
+    // Navigate to previous version r1 -> Approve hidden, Next version shown, send blocked.
+    rt.update(|s, tx| s.open_previous_card(("t".into(), "r1".into()), tx));
+    let Command::You(_, Request::Card(addr, Action::Open), reply) = cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected r1 open");
+    };
+    assert_eq!(addr, ("t".into(), "r1".into()));
+    reply
+        .send(Ok(Output::Card {
+            card: Some(standalone("r1", None)),
+            record: None,
+            resolution: None,
+            outcome: None,
+        }))
+        .unwrap();
+    rt.update(|s, tx| assert!(s.poll_you(tx)));
+    rt.frame(1. / 60.);
+    let r1_words = words(&rt);
+    assert!(!r1_words.iter().any(|w| w == "Approve this version"));
+    assert!(r1_words.iter().any(|w| w == "Next version"));
+    assert!(
+        r1_words
+            .iter()
+            .any(|w| w == "Earlier version — verdicts apply only to the current round.")
+    );
+    rt.update(|s, _| s.send_you(Decision::Approve));
+    assert!(cmd_rx.try_recv().is_err());
+
+    // Navigate back to r2 via Next version -> Approve restored.
+    rt.update(|s, tx| s.open_next_card(tx));
+    let Command::You(_, Request::Card(addr, Action::Open), reply) = cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected r2 reopen");
+    };
+    assert_eq!(addr, ("t".into(), "r2".into()));
+    reply
+        .send(Ok(Output::Card {
+            card: Some(standalone("r2", Some("r1"))),
+            record: None,
+            resolution: None,
+            outcome: None,
+        }))
+        .unwrap();
+    rt.update(|s, tx| assert!(s.poll_you(tx)));
+    rt.frame(1. / 60.);
+    assert!(words(&rt).iter().any(|w| w == "Approve this version"));
+    assert!(!words(&rt).iter().any(|w| w == "Next version"));
 
     fs::remove_dir_all(profile).unwrap();
 }

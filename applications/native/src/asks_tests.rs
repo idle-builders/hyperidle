@@ -138,8 +138,14 @@ fn reads_exact_review_and_checks_current_round() {
     let Content::Review(review) = &mut result.content else {
         panic!("expected review");
     };
-    let current = json(r#"{"task":{"id":"k","state":"review","reviewMessageId":"m"}}"#).unwrap();
+    let current = json(r#"{"task":{"id":"k","title":"Trial","state":"review","reviewMessageId":"m","doneWhen":[],"reasons":[]}}"#).unwrap();
     review.task_round = task_round(&current, "k").unwrap();
+    // Linked review without loaded task criteria cannot be approved.
+    assert!(!result.has_current_review_material());
+    let Content::Review(review) = &mut result.content else {
+        panic!("expected review");
+    };
+    review.context = TaskContext::Loaded(task_context(&current, "k").unwrap());
     assert!(result.has_current_review_material());
     result.resolved_at = Some("later".into());
     assert!(!result.has_current_review_material());
@@ -291,4 +297,134 @@ fn serve(listener: &TcpListener, path: &str, status: u16, body: &str) {
         body.len()
     )
     .unwrap();
+}
+
+#[test]
+fn structured_material_is_read_only() {
+    let payload = json(r#"{"parts":[{"kind":"items","id":"p","label":"Batch","title":"Replies","items":[{"id":"i","title":"First","body":"Hello"}]}]}"#).unwrap();
+    let material = review_material(&payload).unwrap();
+    assert!(matches!(material, ReviewMaterial::ReadOnly(_)));
+
+    // Mixed text + structured parts stay read-only and preserve every part.
+    let mixed = json(r#"{"parts":[
+        {"kind":"text","id":"t1","label":"Email","title":"Notice","to":"ada@example.com","subject":"Day 10","body":"Billing starts on day 10."},
+        {"kind":"code","id":"c1","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"same","n":1,"text":""},{"op":"add","n":2,"text":"new"}]}]}]},
+        {"kind":"numbers","id":"n1","label":"KPI","title":"Q1","figures":[{"label":"Revenue","value":"$12k"}]},
+        {"kind":"items","id":"i1","label":"Batch","title":"Replies","items":[{"id":"x","title":"One","body":""}]}
+    ]}"#).unwrap();
+    let ReviewMaterial::ReadOnly(parts) = review_material(&mixed).unwrap() else {
+        panic!("expected read-only mixed parts");
+    };
+    assert_eq!(parts.len(), 4);
+    assert_eq!(parts[0].to.as_deref(), Some("ada@example.com"));
+    assert_eq!(parts[0].subject.as_deref(), Some("Day 10"));
+    assert_eq!(parts[0].body, "Billing starts on day 10.");
+    assert_eq!(parts[1].body, "a.rs\n--- hunk ---\n1   \n2 + new");
+    assert_eq!(parts[2].body, "Revenue: $12k");
+    assert_eq!(parts[3].body, "One");
+}
+
+#[test]
+fn schema_violations_flags_and_unknown_fields_never_silently_approve() {
+    let text_part =
+        r#"{"kind":"text","id":"p","label":"Email","title":"Reminder","body":"Day 10"}"#;
+    // Flags on a text-only review are displayed read-only rather than silently approved.
+    let flagged = json(&format!(
+        r#"{{"parts":[{text_part}],"flags":[{{"id":"f1","part":"p","label":"Day 10","spot":{{"kind":"range","start":0,"end":6}},"says":"Guessed without asking"}}]}}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        review_material(&flagged),
+        Some(ReviewMaterial::ReadOnly(_))
+    ));
+    let empty_flags = json(&format!(r#"{{"parts":[{text_part}],"flags":[]}}"#)).unwrap();
+    assert!(matches!(
+        review_material(&empty_flags),
+        Some(ReviewMaterial::Text(_))
+    ));
+
+    // >12 parts, unknown top-level field, duplicate part IDs, malformed flags, or invalid structured fields are Unsupported.
+    let thirteen: Vec<_> = (0..13)
+        .map(|i| {
+            format!(
+                r#"{{"kind":"text","id":"p{i}","label":"Email","title":"T","body":"Body {i}"}}"#
+            )
+        })
+        .collect();
+    for raw in [
+        format!(r#"{{"parts":[{}]}}"#, thirteen.join(",")),
+        format!(r#"{{"parts":[{text_part}],"unknownField":true}}"#),
+        format!(r#"{{"parts":[{text_part},{text_part}]}}"#),
+        format!(r#"{{"parts":[{text_part}],"stage":""}}"#),
+        format!(
+            r#"{{"parts":[{text_part}],"flags":[{{"id":"f1","part":"missing","label":"L","says":"S"}}]}}"#
+        ),
+        format!(
+            r#"{{"parts":[{text_part}],"flags":[{{"id":"f1","part":"p","label":"L","spot":{{"kind":"line","file":"a.rs","line":1}},"says":"S"}}]}}"#
+        ),
+        r#"{"parts":[{"kind":"text","id":"t","label":"Email","title":"T","body":""},{"kind":"items","id":"i","label":"Batch","title":"R","items":[{"id":"x","title":"One","body":"Hi"}]}]}"#.into(),
+        r#"{"parts":[{"kind":"items","id":"p","label":"Batch","title":"R","items":[{"title":"Missing id","body":"Hi"}]}]}"#.into(),
+        r#"{"parts":[{"kind":"items","id":"p","label":"Batch","title":"R","items":[{"id":"x","title":"One","body":"Hi","extra":1}]}]}"#.into(),
+        r#"{"parts":[{"kind":"numbers","id":"p","label":"KPI","title":"Q1","figures":[{"label":"","value":"12"}]}]}"#.into(),
+        r#"{"parts":[{"kind":"code","id":"p","label":"Diff","title":"Fix","files":[{"path":"a.rs","extra":1,"hunks":[{"lines":[{"op":"add","n":1,"text":"x"}]}]}]}]}"#.into(),
+        r#"{"parts":[{"kind":"code","id":"p","label":"Diff","title":"Fix","files":[{"path":"","hunks":[{"lines":[{"op":"add","n":1,"text":"x"}]}]}]}]}"#.into(),
+    ] {
+        assert_eq!(
+            review_material(&json(&raw).unwrap()),
+            Some(ReviewMaterial::Unsupported),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn structured_parts_keep_diff_numbers_and_item_content() {
+    for (raw, expected) in [
+        (
+            r#"{"kind":"code","id":"p","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"del","n":2,"text":"old"},{"op":"add","n":2,"text":"new"}]}]}]}"#,
+            "a.rs\n--- hunk ---\n2 - old\n2 + new",
+        ),
+        (
+            r#"{"kind":"numbers","id":"p","label":"KPI","title":"Q1","figures":[{"label":"Sales","value":"12","change":"+2","good":true},{"label":"Margin","value":"40%","good":false},{"label":"Count","value":"7"}]}"#,
+            "Sales: 12 +2 (good)\nMargin: 40% (bad)\nCount: 7",
+        ),
+        (
+            r#"{"kind":"items","id":"p","label":"Batch","title":"Replies","items":[{"id":"i","title":"First","body":"Hello"}]}"#,
+            "First\nHello",
+        ),
+    ] {
+        assert_eq!(display_part(&json(raw).unwrap()).unwrap().body, expected);
+    }
+}
+
+#[test]
+fn task_context_retains_criteria_and_reasons_and_rejects_bad_schema() {
+    let data = json(r#"{"task":{"id":"k","title":"Ship","doneWhen":[{"id":"d1","what":"Works","by":"check","state":"met","how":"Test passed"}],"reasons":[{"id":"r1","what":"Reuse","kind":"decision","state":"waiting","why":"Needs input"},{"id":"r2","what":"Latency","kind":"assumption","state":"held","why":null}]}}"#).unwrap();
+    let lines = task_context(&data, "k").unwrap();
+    assert_eq!(
+        lines,
+        vec![
+            "Ship",
+            "Done when",
+            "Works · check · met · Test passed",
+            "Decisions and assumptions",
+            "Reuse · decision · waiting · Needs input",
+            "Latency · assumption · held",
+        ]
+    );
+    // Wrong task id rejected.
+    assert!(task_context(&data, "other").is_none());
+    // Empty lists omit empty headings.
+    let empty = json(r#"{"task":{"id":"k","title":"Ship","doneWhen":[],"reasons":[]}}"#).unwrap();
+    assert_eq!(task_context(&empty, "k").unwrap(), vec!["Ship"]);
+    // Invalid doneWhen / reason enum states or mismatched decision/assumption state rejected.
+    for bad in [
+        r#"{"task":{"id":"k","title":"Ship","doneWhen":[{"id":"d1","what":"Works","by":"bot","state":"met","how":null}],"reasons":[]}}"#,
+        r#"{"task":{"id":"k","title":"Ship","doneWhen":[{"id":"d1","what":"","by":"check","state":"met","how":null}],"reasons":[]}}"#,
+        r#"{"task":{"id":"k","title":"Ship","doneWhen":[],"reasons":[{"id":"r1","what":"Reuse","kind":"decision","state":"broke","why":null}]}}"#,
+        r#"{"task":{"id":"k","title":"Ship","doneWhen":[],"reasons":[{"id":"r1","what":"Reuse","kind":"assumption","state":"made","why":null}]}}"#,
+        r#"{"task":{"id":"k","title":"Ship","doneWhen":[{"what":"Missing id","by":"check","state":"met","how":null}],"reasons":[]}}"#,
+    ] {
+        assert!(task_context(&json(bad).unwrap(), "k").is_none(), "{bad}");
+    }
 }

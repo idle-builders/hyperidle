@@ -1,7 +1,10 @@
 use crate::{
     State,
     app::{Command, Session, Status},
-    asks::{self, Content, Cursor, Detail, Failure, Page, Resolution, ReviewMaterial, TaskRound},
+    asks::{
+        self, Content, Cursor, Detail, Failure, Page, Resolution, ReviewMaterial, TaskContext,
+        TaskRound,
+    },
     decision::{Decision, Effect, Outcome, Target},
     draft::Record,
     local::json,
@@ -45,8 +48,8 @@ pub enum Action {
     Open,
     Refresh,
     Save(Decision),
-    Send(Arc<Detail>, Decision),
-    Retry,
+    Send(Arc<Detail>, Decision, bool),
+    Retry(Arc<Detail>, bool),
     Discard,
 }
 
@@ -75,6 +78,10 @@ fn valid_text(value: &str) -> bool {
 }
 
 fn eligible(card: &Detail, user: &str, choice: &Decision) -> bool {
+    eligible_for(card, user, choice, false)
+}
+
+fn eligible_for(card: &Detail, user: &str, choice: &Decision, historical: bool) -> bool {
     if user.is_empty() || card.sender_id == user || card.resolved_at.is_some() {
         return false;
     }
@@ -83,9 +90,22 @@ fn eligible(card: &Detail, user: &str, choice: &Decision) -> bool {
             options.contains(value)
         }
         (Content::Questionnaire { .. }, Decision::Text(value)) => valid_text(value),
-        (Content::Review(_), Decision::Approve) => card.has_current_review_material(),
-        (Content::Review(_), Decision::Reject(note)) => {
-            card.has_current_review_material() && valid_text(note)
+        (Content::Review(review), Decision::Approve) => {
+            !historical
+                && review
+                    .reviewer
+                    .as_deref()
+                    .is_none_or(|reviewer| reviewer == user)
+                && card.has_current_review_material()
+        }
+        (Content::Review(review), Decision::Reject(note)) => {
+            !historical
+                && review
+                    .reviewer
+                    .as_deref()
+                    .is_none_or(|reviewer| reviewer == user)
+                && card.has_current_review_material()
+                && valid_text(note)
         }
         _ => false,
     }
@@ -225,9 +245,11 @@ impl Request {
                 }
             }
             Action::Save(_) => unreachable!(),
-            Action::Send(shown, choice) => {
+            Action::Send(shown, choice, historical) => {
                 let current = card.as_ref().unwrap();
-                if current != shown.as_ref() || !eligible(current, &session.user, &choice) {
+                if current != shown.as_ref()
+                    || !eligible_for(current, &session.user, &choice, historical)
+                {
                     Some(Outcome::Stale)
                 } else {
                     target.save_draft(&choice)?;
@@ -235,7 +257,29 @@ impl Request {
                     Some(target.send(client)?)
                 }
             }
-            Action::Retry => Some(target.retry(client)?),
+            Action::Retry(shown, historical) => {
+                let pending = target
+                    .load()?
+                    .filter(|record| record.key.is_some())
+                    .ok_or(Problem::Storage)?;
+                let choice = record_decision(&pending).ok_or(Problem::Storage)?;
+                let current = card.as_ref().unwrap();
+                if current != shown.as_ref()
+                    || !eligible_for(current, &session.user, &choice, historical)
+                {
+                    let checked = target.reconcile(client)?;
+                    if matches!(
+                        checked,
+                        Outcome::Sent { .. } | Outcome::Denied | Outcome::Authentication
+                    ) {
+                        Some(checked)
+                    } else {
+                        Some(Outcome::Stale)
+                    }
+                } else {
+                    Some(target.retry(client)?)
+                }
+            }
             Action::Discard => {
                 target.discard()?;
                 let _ = recovery(profile, session, None);
@@ -256,11 +300,14 @@ impl Request {
                     Err(_) => card = None,
                 }
             }
-            Some(Outcome::Stale | Outcome::Refused(_)) => match read() {
-                Ok(next) if !matches!(next.content, Content::Unavailable) => card = Some(next),
-                Ok(_) | Err(Problem::Access) => return deny(),
-                Err(error) => return Err(error),
-            },
+            Some(Outcome::Stale | Outcome::Refused(_)) => {
+                let _ = recovery(profile, session, None);
+                match read() {
+                    Ok(next) if !matches!(next.content, Content::Unavailable) => card = Some(next),
+                    Ok(_) | Err(Problem::Access) => return deny(),
+                    Err(error) => return Err(error),
+                }
+            }
             _ => {}
         }
         let resolution = card.as_ref().and_then(|current| current.resolution.clone());
@@ -281,9 +328,14 @@ fn read_problem(failure: Failure) -> Problem {
     }
 }
 
-fn editor_allowed(card: &Detail, user: &str) -> bool {
-    eligible(card, user, &Decision::Text("draft".into()))
-        || eligible(card, user, &Decision::Approve)
+fn editor_allowed(card: &Detail, user: &str, historical: bool) -> bool {
+    eligible_for(card, user, &Decision::Text("draft".into()), historical)
+        || eligible_for(card, user, &Decision::Approve, historical)
+}
+
+struct Pending {
+    label: String,
+    decision: Option<Decision>,
 }
 
 #[derive(Default)]
@@ -291,6 +343,7 @@ pub struct Panel {
     pub open: bool,
     generation: u64,
     address: Option<Address>,
+    newer_rounds: Vec<Address>,
     before: Option<Cursor>,
     last_item: Option<String>,
     list_order: Vec<String>,
@@ -299,7 +352,7 @@ pub struct Panel {
     card: Option<Arc<Detail>>,
     resolution: Option<Resolution>,
     edit: TextEdit,
-    pending: Option<String>,
+    pending: Option<Pending>,
     sending: bool,
     reply: Option<(u64, Receiver<Result<Output>>)>,
     save: Option<(u64, Receiver<Result<Output>>)>,
@@ -333,6 +386,7 @@ impl State {
                 open: self.you.open,
                 generation,
                 address: self.you.address.clone(),
+                newer_rounds: std::mem::take(&mut self.you.newer_rounds),
                 before: self.you.before.clone(),
                 last_item: self.you.last_item.clone(),
                 list_order: std::mem::take(&mut self.you.list_order),
@@ -389,7 +443,7 @@ impl State {
         self.you.refresh = None;
         self.you.sending = matches!(
             request,
-            Request::Card(_, Action::Send(_, _) | Action::Retry)
+            Request::Card(_, Action::Send(_, _, _) | Action::Retry(_, _))
         );
         self.you.reply = self.dispatch_you(request);
         if self.you.reply.is_none() {
@@ -422,7 +476,45 @@ impl State {
         }
     }
 
+    fn is_historical(&self) -> bool {
+        !self.you.newer_rounds.is_empty()
+    }
+
     fn open_card(&mut self, address: Address, tx: &mut Tx) {
+        self.you.newer_rounds.clear();
+        self.open_card_preserving_history(address, tx);
+    }
+
+    fn open_previous_card(&mut self, address: Address, tx: &mut Tx) {
+        if let Some(current) = self.you.address.clone() {
+            if current == address {
+                return;
+            }
+            if let Some(pos) = self.you.newer_rounds.iter().position(|a| a == &address) {
+                self.you.newer_rounds.truncate(pos);
+            } else {
+                self.you.newer_rounds.push(current);
+            }
+        }
+        self.open_card_preserving_history(address, tx);
+    }
+
+    fn open_next_card(&mut self, tx: &mut Tx) {
+        if let Some(address) = self.you.newer_rounds.pop() {
+            self.open_card_preserving_history(address, tx);
+        }
+    }
+
+    fn open_current_card(&mut self, address: Address, tx: &mut Tx) {
+        if let Some(pos) = self.you.newer_rounds.iter().position(|a| a == &address) {
+            self.you.newer_rounds.truncate(pos);
+        } else {
+            self.you.newer_rounds.clear();
+        }
+        self.open_card_preserving_history(address, tx);
+    }
+
+    fn open_card_preserving_history(&mut self, address: Address, tx: &mut Tx) {
         self.flush_you_draft();
         if self.you.address.is_none() {
             self.you.last_item = Some(address.1.clone());
@@ -468,13 +560,26 @@ impl State {
     }
 
     fn send_you(&mut self, choice: Decision) {
+        let historical = self.is_historical();
         if !self.you.blocked
             && self.you.pending.is_none()
             && self.you.edit.preedit().is_none()
             && let (Some(card), Ok(session)) = (&self.you.card, &self.status)
-            && eligible(card, &session.user, &choice)
+            && eligible_for(card, &session.user, &choice, historical)
         {
-            self.act_you(Action::Send(Arc::clone(card), choice));
+            self.act_you(Action::Send(Arc::clone(card), choice, historical));
+        }
+    }
+
+    fn retry_you(&mut self) {
+        let historical = self.is_historical();
+        if !self.you.blocked
+            && let (Some(card), Some(pending), Ok(session)) =
+                (&self.you.card, &self.you.pending, &self.status)
+            && let Some(choice) = &pending.decision
+            && eligible_for(card, &session.user, choice, historical)
+        {
+            self.act_you(Action::Retry(Arc::clone(card), historical));
         }
     }
 
@@ -678,7 +783,7 @@ impl State {
                 self.you.pending = record
                     .as_ref()
                     .filter(|r| r.key.is_some())
-                    .map(pending_label);
+                    .map(pending_from_record);
                 let resolved = card.as_ref().is_some_and(|c| c.resolved_at.is_some());
                 if !background || outcome.is_some() {
                     self.you.notice = match outcome.as_ref() {
@@ -703,6 +808,12 @@ impl State {
                     self.you.notice = None;
                 }
                 self.you.resolution = resolution;
+                if matches!(
+                    card.as_ref().map(|c| &c.content),
+                    Some(Content::Questionnaire { .. })
+                ) {
+                    self.you.newer_rounds.clear();
+                }
                 self.you.card = card.map(Arc::new);
                 if !background {
                     self.you.blocked = false;
@@ -732,6 +843,7 @@ impl State {
                 if self.you.address.as_ref() == Some(&address) || !background {
                     self.suspend_you(&self.status.clone());
                     self.you.address = None;
+                    self.you.newer_rounds.clear();
                     self.you.notice = Some("Request unavailable".into());
                     self.you.refresh = self.dispatch_you(Request::List(None));
                     tx.clear_text_selection();
@@ -800,6 +912,48 @@ fn saved_choice(record: &Record) -> Option<(bool, String)> {
         .map(|value| (false, value.to_owned()))
 }
 
+fn record_decision(record: &Record) -> Option<Decision> {
+    let body = json(&record.text)?;
+    let fields = body.as_object()?;
+    let (kind, payload) = fields.get(1)?;
+    let payload_fields = payload.as_object()?;
+    match (kind.as_str(), payload_fields.len()) {
+        ("answer", 2) => {
+            if let Some(option) = payload
+                .get("option")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                Some(Decision::Option(option.to_owned()))
+            } else {
+                payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| valid_text(s))
+                    .map(|s| Decision::Text(s.to_owned()))
+            }
+        }
+        ("verdict", 2) if payload.get("decision").and_then(Value::as_str) == Some("approve") => {
+            Some(Decision::Approve)
+        }
+        ("verdict", 3) if payload.get("decision").and_then(Value::as_str) == Some("reject") => {
+            payload
+                .get("note")
+                .and_then(Value::as_str)
+                .filter(|s| valid_text(s))
+                .map(|s| Decision::Reject(s.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn pending_from_record(record: &Record) -> Pending {
+    Pending {
+        label: pending_label(record),
+        decision: record_decision(record),
+    }
+}
+
 fn pending_label(record: &Record) -> String {
     if let Some((_, value)) = saved_choice(record) {
         return value;
@@ -862,6 +1016,7 @@ pub fn view(state: &State, mut base: El) -> El {
         }));
     }
     if let (Some(card), Ok(session)) = (&panel.card, &state.status) {
+        let historical = !panel.newer_rounds.is_empty();
         content = content.child(text(card.author_name.clone()).wrap());
         match &card.content {
             Content::Questionnaire {
@@ -893,12 +1048,26 @@ pub fn view(state: &State, mut base: El) -> El {
             Content::Review(review) => {
                 content =
                     content.child(text(review.title.clone()).font(rune::TextStyle::new(19., 600.)));
+                if let Some(stage) = &review.stage {
+                    content = content.child(text(stage.clone()).wrap());
+                }
                 let routing = match review.reviewer.as_deref() {
                     Some(reviewer) if reviewer == session.user => "Addressed to you".into(),
                     Some(reviewer) => format!("Addressed to {reviewer}"),
                     None => "Open to any reviewer".into(),
                 };
                 content = content.child(text(routing).wrap());
+                match &review.context {
+                    TaskContext::None => {}
+                    TaskContext::Loaded(lines) => {
+                        for line in lines {
+                            content = content.child(text(line.clone()));
+                        }
+                    }
+                    TaskContext::Unavailable => {
+                        content = content.child(text("Task criteria and reasons unavailable"));
+                    }
+                }
                 for line in &review.reasoning {
                     content = content.child(text(line.clone()).wrap());
                 }
@@ -908,12 +1077,24 @@ pub fn view(state: &State, mut base: El) -> El {
                         content = content.child(text(line.clone()).wrap());
                     }
                 }
-                if let ReviewMaterial::Text(parts) = &review.material {
+                if !review.flags.is_empty() {
+                    content = content.child(text("Flagged by author"));
+                    for line in &review.flags {
+                        content = content.child(text(line.clone()).wrap());
+                    }
+                }
+                if let ReviewMaterial::Text(parts) | ReviewMaterial::ReadOnly(parts) =
+                    &review.material
+                {
                     for part in parts {
                         content = content
                             .child(text(part.label.clone()).wrap())
                             .child(text(part.title.clone()).wrap());
-                        for line in [&part.to, &part.subject].into_iter().flatten() {
+                        for line in [&part.to, &part.subject]
+                            .into_iter()
+                            .flatten()
+                            .filter(|s| !s.is_empty())
+                        {
                             content = content.child(text(line.clone()).wrap());
                         }
                         content = content.child(
@@ -923,42 +1104,64 @@ pub fn view(state: &State, mut base: El) -> El {
                         );
                     }
                 } else {
-                    content = content.child(text("Review material unavailable"));
-                }
-                if let Some(previous) = &review.previous_review_id {
-                    content = content.child(route_button(
-                        "previous-review",
-                        "Previous version",
-                        &card.thread_id,
-                        previous,
+                    content = content.child(text(
+                        "Unsupported review material. Open the web app to review it.",
                     ));
                 }
-                match &review.task_round {
+                if matches!(review.material, ReviewMaterial::ReadOnly(_)) {
+                    content =
+                        content.child(text("Read-only material. Verdicts require the web app."));
+                }
+                if let Some(previous) = &review.previous_review_id {
+                    let address = (card.thread_id.clone(), previous.clone());
+                    content =
+                        content.child(button("previous-review", "Previous version").on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.open_previous_card(address.clone(), tx)
+                            },
+                        ));
+                }
+                let current_round = match &review.task_round {
                     TaskRound::Linked {
                         review_message_id: Some(current),
-                    } if current != &card.message_id => {
-                        content = content
-                            .child(
-                                text("Earlier version — verdicts apply only to the current round.")
-                                    .wrap(),
-                            )
-                            .child(route_button(
-                                "current-review",
-                                "Open current version",
-                                &card.thread_id,
-                                current,
-                            ));
+                    } if current != &card.message_id => Some(current.as_str()),
+                    _ => None,
+                };
+                if historical || current_round.is_some() {
+                    content = content.child(
+                        text("Earlier version — verdicts apply only to the current round.").wrap(),
+                    );
+                }
+                if let Some(next) = panel.newer_rounds.last()
+                    && (next.0 != card.thread_id || current_round != Some(next.1.as_str()))
+                {
+                    content = content.child(
+                        button("next-review", "Next version")
+                            .on_press(|s: &mut State, tx: &mut Tx| s.open_next_card(tx)),
+                    );
+                }
+                if let Some(current) = current_round {
+                    let address = (card.thread_id.clone(), current.to_owned());
+                    content =
+                        content.child(button("current-review", "Open current version").on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.open_current_card(address.clone(), tx)
+                            },
+                        ));
+                } else if !historical {
+                    match &review.task_round {
+                        TaskRound::Linked {
+                            review_message_id: None,
+                        } if card.resolved_at.is_none() => {
+                            content = content.child(
+                                text("This review is no longer the current task round.").wrap(),
+                            );
+                        }
+                        TaskRound::Unavailable => {
+                            content = content.child(text("Current review round unavailable"));
+                        }
+                        _ => {}
                     }
-                    TaskRound::Linked {
-                        review_message_id: None,
-                    } if card.resolved_at.is_none() => {
-                        content = content
-                            .child(text("This review is no longer the current task round.").wrap());
-                    }
-                    TaskRound::Unavailable => {
-                        content = content.child(text("Current review round unavailable"))
-                    }
-                    _ => {}
                 }
             }
             Content::Unavailable => content = content.child(text("Request unavailable")),
@@ -974,15 +1177,34 @@ pub fn view(state: &State, mut base: El) -> El {
         }
         if let Some(pending) = &panel.pending {
             let enabled = !busy && !panel.blocked;
+            let retry_allowed = pending
+                .decision
+                .as_ref()
+                .is_some_and(|choice| eligible_for(card, &session.user, choice, historical));
             content = content
                 .child(text("Delivery unknown"))
-                .child(text(pending.clone()).wrap())
-                .child(
+                .child(text(pending.label.clone()).wrap());
+            if retry_allowed {
+                content = content.child(
                     button("retry-reply", "Retry same reply")
                         .focusable(enabled)
                         .disabled(!enabled)
-                        .on_press(|s: &mut State| s.act_you(Action::Retry)),
-                )
+                        .on_press(|s: &mut State| s.retry_you()),
+                );
+            } else {
+                content = content
+                    .child(
+                        text("This version can no longer be sent. Check whether your reply already arrived or discard it.")
+                            .wrap(),
+                    )
+                    .child(
+                        button("check-reply", "Check delivery")
+                            .focusable(enabled)
+                            .disabled(!enabled)
+                            .on_press(|s: &mut State| s.act_you(Action::Open)),
+                    );
+            }
+            content = content
                 .child(
                     button("discard-reply", "Discard local reply")
                         .focusable(enabled)
@@ -990,7 +1212,7 @@ pub fn view(state: &State, mut base: El) -> El {
                         .on_press(|s: &mut State| s.act_you(Action::Discard)),
                 )
                 .child(text("A discarded reply may already have arrived.").wrap());
-        } else if editor_allowed(card, &session.user) {
+        } else if editor_allowed(card, &session.user, historical) {
             let review = matches!(card.content, Content::Review(_));
             let label = if review { "Explain why" } else { "Your answer" };
             let enabled = !busy && !panel.blocked && panel.edit.preedit().is_none();

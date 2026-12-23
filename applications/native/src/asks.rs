@@ -1,7 +1,7 @@
 use crate::local::{Connection, json};
 use rune_http::{Client, ClientConfig, ProxyConfig, Request};
 use rune_json::Value;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cursor {
@@ -63,13 +63,23 @@ pub enum Content {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Review {
     pub title: String,
+    pub stage: Option<String>,
     pub reasoning: Vec<String>,
     pub changed: Vec<String>,
+    pub flags: Vec<String>,
     pub previous_review_id: Option<String>,
     pub reviewer: Option<String>,
     pub task_id: Option<String>,
     pub task_round: TaskRound,
+    pub context: TaskContext,
     pub material: ReviewMaterial,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TaskContext {
+    None,
+    Loaded(Vec<String>),
+    Unavailable,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +92,7 @@ pub enum TaskRound {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReviewMaterial {
     Text(Vec<TextPart>),
+    ReadOnly(Vec<TextPart>),
     Unsupported,
 }
 
@@ -110,13 +121,13 @@ impl Detail {
         };
         self.resolved_at.is_none()
             && matches!(&review.material, ReviewMaterial::Text(parts) if !parts.is_empty())
-            && match &review.task_round {
-                TaskRound::Standalone => review.task_id.is_none(),
-                TaskRound::Linked { review_message_id } => {
+            && match (&review.task_round, &review.context) {
+                (TaskRound::Standalone, TaskContext::None) => review.task_id.is_none(),
+                (TaskRound::Linked { review_message_id }, TaskContext::Loaded(_)) => {
                     review.task_id.is_some()
                         && review_message_id.as_deref() == Some(self.message_id.as_str())
                 }
-                TaskRound::Unavailable => false,
+                _ => false,
             }
     }
 }
@@ -132,6 +143,18 @@ fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
 
 fn field(value: &Value, key: &str) -> Option<String> {
     Some(value.get(key)?.as_str()?.to_owned())
+}
+
+fn non_empty(value: &Value, key: &str) -> Option<String> {
+    field(value, key).filter(|s| !s.is_empty())
+}
+
+fn only_keys(value: &Value, allowed: &[&str]) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(k, v)| allowed.contains(&k.as_str()) || matches!(v, Value::Null))
+    })
 }
 
 fn optional(value: &Value, key: &str) -> Option<Option<String>> {
@@ -189,9 +212,33 @@ fn page(data: &Value, limit: u64) -> Option<Page> {
 }
 
 fn review_material(payload: &Value) -> Option<ReviewMaterial> {
+    if !only_keys(
+        payload,
+        &[
+            "title",
+            "reasoning",
+            "stage",
+            "parts",
+            "flags",
+            "previousReviewId",
+            "changed",
+            "producedItemId",
+            "reviewer",
+            "taskId",
+        ],
+    ) {
+        return Some(ReviewMaterial::Unsupported);
+    }
     if payload
         .get("producedItemId")
         .is_some_and(|value| !matches!(value, Value::Null))
+    {
+        return Some(ReviewMaterial::Unsupported);
+    }
+    if let Some(stage) = payload
+        .get("stage")
+        .filter(|value| !matches!(value, Value::Null))
+        && stage.as_str().is_none_or(str::is_empty)
     {
         return Some(ReviewMaterial::Unsupported);
     }
@@ -202,29 +249,59 @@ fn review_material(payload: &Value) -> Option<ReviewMaterial> {
         return Some(ReviewMaterial::Unsupported);
     };
     let parts = parts.as_array()?;
-    if parts.is_empty() {
+    if parts.is_empty() || parts.len() > 12 {
         return Some(ReviewMaterial::Unsupported);
     }
+    let mut part_kinds = Vec::with_capacity(parts.len());
+    let mut part_ids = HashSet::with_capacity(parts.len());
     for part in parts {
-        let fields = part.as_object()?;
-        if field(part, "kind").as_deref() != Some("text")
-            || fields.iter().any(|(key, value)| {
-                !matches!(
-                    key.as_str(),
-                    "kind" | "id" | "label" | "title" | "subject" | "to" | "body"
-                ) && !matches!(value, Value::Null)
-            })
-        {
+        let Some(kind) = field(part, "kind") else {
+            return Some(ReviewMaterial::Unsupported);
+        };
+        let Some(id) = non_empty(part, "id") else {
+            return if parts
+                .iter()
+                .all(|p| field(p, "kind").as_deref() == Some("text"))
+            {
+                None
+            } else {
+                Some(ReviewMaterial::Unsupported)
+            };
+        };
+        if !part_ids.insert(id.clone()) {
+            return Some(ReviewMaterial::Unsupported);
+        }
+        part_kinds.push((id, kind));
+    }
+    let Some(flags) = parse_flags(payload, &part_kinds) else {
+        return Some(ReviewMaterial::Unsupported);
+    };
+    if parts
+        .iter()
+        .any(|p| field(p, "kind").as_deref() != Some("text"))
+    {
+        return Some(
+            match parts.iter().map(display_part).collect::<Option<Vec<_>>>() {
+                Some(parts) => ReviewMaterial::ReadOnly(parts),
+                None => ReviewMaterial::Unsupported,
+            },
+        );
+    }
+    for part in parts {
+        if !only_keys(
+            part,
+            &["kind", "id", "label", "title", "subject", "to", "body"],
+        ) {
             return Some(ReviewMaterial::Unsupported);
         }
     }
     let parts = parts
         .iter()
         .map(|part| {
-            let id = field(part, "id").filter(|s| !s.is_empty())?;
-            let label = field(part, "label").filter(|s| !s.is_empty())?;
-            let title = field(part, "title").filter(|s| !s.is_empty())?;
-            let body = field(part, "body").filter(|s| !s.is_empty())?;
+            let id = non_empty(part, "id")?;
+            let label = non_empty(part, "label")?;
+            let title = non_empty(part, "title")?;
+            let body = non_empty(part, "body")?;
             Some(TextPart {
                 id,
                 label,
@@ -234,8 +311,218 @@ fn review_material(payload: &Value) -> Option<ReviewMaterial> {
                 body,
             })
         })
-        .collect::<Option<_>>()?;
+        .collect::<Option<Vec<_>>>()?;
+    if !flags.is_empty() {
+        return Some(ReviewMaterial::ReadOnly(parts));
+    }
     Some(ReviewMaterial::Text(parts))
+}
+
+fn valid_spot(spot: &Value, part_kind: &str) -> bool {
+    let Some(kind) = field(spot, "kind") else {
+        return false;
+    };
+    match (part_kind, kind.as_str()) {
+        ("preview", "element") => {
+            only_keys(spot, &["kind", "selector"]) && non_empty(spot, "selector").is_some()
+        }
+        ("code", "line") => {
+            only_keys(spot, &["kind", "file", "line", "removed"])
+                && non_empty(spot, "file").is_some()
+                && spot
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n > 0)
+                && matches!(
+                    spot.get("removed"),
+                    None | Some(Value::Null) | Some(Value::Bool(_))
+                )
+        }
+        ("image", "region") => {
+            let unit = |key| {
+                spot.get(key)
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            };
+            only_keys(spot, &["kind", "x", "y", "w", "h"])
+                && match (unit("x"), unit("y"), unit("w"), unit("h")) {
+                    (Some(x), Some(y), Some(w), Some(h)) => {
+                        w > 0.0 && h > 0.0 && x + w <= 1.0 && y + h <= 1.0
+                    }
+                    _ => false,
+                }
+        }
+        ("numbers", "figure") => {
+            only_keys(spot, &["kind", "label"]) && non_empty(spot, "label").is_some()
+        }
+        ("text", "range") => {
+            only_keys(spot, &["kind", "start", "end"])
+                && match (
+                    spot.get("start").and_then(Value::as_u64),
+                    spot.get("end").and_then(Value::as_u64),
+                ) {
+                    (Some(start), Some(end)) => start < end,
+                    _ => false,
+                }
+        }
+        ("items", "item") => {
+            only_keys(spot, &["kind", "item"]) && non_empty(spot, "item").is_some()
+        }
+        _ => false,
+    }
+}
+
+fn parse_flags(payload: &Value, part_kinds: &[(String, String)]) -> Option<Vec<String>> {
+    let Some(raw) = payload.get("flags").filter(|v| !matches!(v, Value::Null)) else {
+        return Some(Vec::new());
+    };
+    let rows = raw.as_array()?;
+    if rows.len() > 26 {
+        return None;
+    }
+    let mut seen_ids = HashSet::with_capacity(rows.len());
+    let mut lines = Vec::with_capacity(rows.len());
+    for flag in rows {
+        if !only_keys(flag, &["id", "part", "label", "spot", "says"]) {
+            return None;
+        }
+        let id = non_empty(flag, "id")?;
+        if !seen_ids.insert(id) {
+            return None;
+        }
+        let part_id = non_empty(flag, "part")?;
+        let (_, part_kind) = part_kinds.iter().find(|(id, _)| id == &part_id)?;
+        let label = non_empty(flag, "label")?;
+        let says = non_empty(flag, "says")?;
+        if let Some(spot) = flag.get("spot").filter(|v| !matches!(v, Value::Null))
+            && !valid_spot(spot, part_kind)
+        {
+            return None;
+        }
+        lines.push(format!("Flagged on {label}: {says}"));
+    }
+    Some(lines)
+}
+
+fn rows<'a>(value: &'a Value, key: &str, max: usize) -> Option<&'a [Value]> {
+    let rows = value.get(key)?.as_array()?;
+    (!rows.is_empty() && rows.len() <= max).then_some(rows)
+}
+
+fn display_part(part: &Value) -> Option<TextPart> {
+    let kind = field(part, "kind")?;
+    let allowed: &[&str] = match kind.as_str() {
+        "text" => &["id", "kind", "label", "title", "body", "subject", "to"],
+        "code" => &["id", "kind", "label", "title", "files"],
+        "numbers" => &["id", "kind", "label", "title", "figures"],
+        "items" => &["id", "kind", "label", "title", "items"],
+        _ => return None,
+    };
+    if !only_keys(part, allowed) {
+        return None;
+    }
+    let id = non_empty(part, "id")?;
+    let label = non_empty(part, "label")?;
+    let title = non_empty(part, "title")?;
+    let mut lines = Vec::new();
+    match kind.as_str() {
+        "text" => lines.push(non_empty(part, "body")?),
+        "items" => {
+            let mut item_ids = HashSet::new();
+            for item in rows(part, "items", 50)? {
+                if !only_keys(item, &["id", "title", "body"]) {
+                    return None;
+                }
+                let item_id = non_empty(item, "id")?;
+                if !item_ids.insert(item_id) {
+                    return None;
+                }
+                let item_title = non_empty(item, "title")?;
+                let item_body = field(item, "body")?;
+                if item_body.is_empty() {
+                    lines.push(item_title);
+                } else {
+                    lines.push(format!("{item_title}\n{item_body}"));
+                }
+            }
+        }
+        "numbers" => {
+            let mut labels = HashSet::new();
+            for figure in rows(part, "figures", 24)? {
+                if !only_keys(figure, &["label", "value", "change", "good"]) {
+                    return None;
+                }
+                let fig_label = non_empty(figure, "label")?;
+                if !labels.insert(fig_label.clone()) {
+                    return None;
+                }
+                let value = non_empty(figure, "value")?;
+                let change = optional(figure, "change")?.filter(|s| !s.is_empty());
+                let good = match figure.get("good") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(true)) => Some("(good)"),
+                    Some(Value::Bool(false)) => Some("(bad)"),
+                    _ => return None,
+                };
+                let mut line = format!("{fig_label}: {value}");
+                if let Some(change) = change {
+                    line.push(' ');
+                    line.push_str(&change);
+                }
+                if let Some(good) = good {
+                    line.push(' ');
+                    line.push_str(good);
+                }
+                lines.push(line);
+            }
+        }
+        "code" => {
+            let mut paths = HashSet::new();
+            for file in rows(part, "files", 50)? {
+                if !only_keys(file, &["path", "hunks"]) {
+                    return None;
+                }
+                let path = non_empty(file, "path")?;
+                if !paths.insert(path.clone()) {
+                    return None;
+                }
+                lines.push(path);
+                for hunk in rows(file, "hunks", 50)? {
+                    if !only_keys(hunk, &["lines"]) {
+                        return None;
+                    }
+                    lines.push("--- hunk ---".into());
+                    for line in rows(hunk, "lines", 400)? {
+                        if !only_keys(line, &["op", "n", "text"]) {
+                            return None;
+                        }
+                        let op = match field(line, "op")?.as_str() {
+                            "add" => "+",
+                            "del" => "-",
+                            "same" => " ",
+                            _ => return None,
+                        };
+                        let n = line.get("n")?.as_u64().filter(|n| *n > 0)?;
+                        lines.push(format!("{n} {op} {}", field(line, "text")?));
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    let (subject, to) = if kind == "text" {
+        (optional(part, "subject")?, optional(part, "to")?)
+    } else {
+        (None, None)
+    };
+    Some(TextPart {
+        id,
+        label,
+        title,
+        subject,
+        to,
+        body: lines.join("\n"),
+    })
 }
 
 fn detail(data: &Value, thread_id: &str, message_id: &str) -> Option<Detail> {
@@ -262,7 +549,7 @@ fn detail(data: &Value, thread_id: &str, message_id: &str) -> Option<Detail> {
                 options: strings(payload.get("options")?)?,
             },
             "review" => {
-                let task_id = optional(payload, "taskId")?;
+                let task_id = optional(payload, "taskId")?.filter(|id| !id.trim().is_empty());
                 let previous_review_id = optional(payload, "previousReviewId")?;
                 if previous_review_id
                     .as_deref()
@@ -270,22 +557,48 @@ fn detail(data: &Value, thread_id: &str, message_id: &str) -> Option<Detail> {
                 {
                     return None;
                 }
+                let reviewer = optional(payload, "reviewer")?;
+                if reviewer.as_deref().is_some_and(str::is_empty) {
+                    return None;
+                }
+                let stage = match payload.get("stage") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                    _ => None,
+                };
+                let material = review_material(payload)?;
+                let flags = if matches!(material, ReviewMaterial::Unsupported) {
+                    Vec::new()
+                } else {
+                    let part_kinds: Vec<(String, String)> = payload
+                        .get("parts")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| Some((non_empty(p, "id")?, field(p, "kind")?)))
+                        .collect();
+                    parse_flags(payload, &part_kinds).unwrap_or_default()
+                };
+                let (task_round, context) = if task_id.is_some() {
+                    (TaskRound::Unavailable, TaskContext::Unavailable)
+                } else {
+                    (TaskRound::Standalone, TaskContext::None)
+                };
                 Content::Review(Review {
-                    title: field(payload, "title")?,
+                    title: non_empty(payload, "title")?,
+                    stage,
                     reasoning: strings(payload.get("reasoning")?)?,
                     changed: match payload.get("changed") {
                         None | Some(Value::Null) => Vec::new(),
                         Some(value) => strings(value)?,
                     },
+                    flags,
                     previous_review_id,
-                    reviewer: optional(payload, "reviewer")?,
-                    task_round: if task_id.is_some() {
-                        TaskRound::Unavailable
-                    } else {
-                        TaskRound::Standalone
-                    },
+                    reviewer,
+                    task_round,
+                    context,
                     task_id,
-                    material: review_material(payload)?,
+                    material,
                 })
             }
             _ => Content::Unavailable,
@@ -416,6 +729,75 @@ fn task_round(data: &Value, id: &str) -> Option<TaskRound> {
     })
 }
 
+fn task_context(data: &Value, id: &str) -> Option<Vec<String>> {
+    let task = data.get("task")?;
+    if task.get("id")?.as_str()? != id {
+        return None;
+    }
+    let mut lines = vec![non_empty(task, "title")?];
+    let done_when = task.get("doneWhen")?.as_array()?;
+    if done_when.len() > 200 {
+        return None;
+    }
+    if !done_when.is_empty() {
+        lines.push("Done when".into());
+        for entry in done_when {
+            let _ = field(entry, "id")?;
+            let what = non_empty(entry, "what")?;
+            let by = field(entry, "by")?;
+            if !matches!(by.as_str(), "check" | "review") {
+                return None;
+            }
+            let state = field(entry, "state")?;
+            if !matches!(state.as_str(), "open" | "met" | "failed") {
+                return None;
+            }
+            let how = match entry.get("how")? {
+                Value::Null => None,
+                Value::String(s) => (!s.trim().is_empty()).then(|| s.clone()),
+                _ => return None,
+            };
+            let mut parts = vec![what, by, state];
+            if let Some(how) = how {
+                parts.push(how);
+            }
+            lines.push(parts.join(" · "));
+        }
+    }
+    let reasons = task.get("reasons")?.as_array()?;
+    if reasons.len() > 200 {
+        return None;
+    }
+    if !reasons.is_empty() {
+        lines.push("Decisions and assumptions".into());
+        for entry in reasons {
+            let _ = field(entry, "id")?;
+            let what = non_empty(entry, "what")?;
+            let kind = field(entry, "kind")?;
+            let state = field(entry, "state")?;
+            let valid_state = match kind.as_str() {
+                "decision" => matches!(state.as_str(), "made" | "waiting"),
+                "assumption" => matches!(state.as_str(), "held" | "open" | "broke"),
+                _ => false,
+            };
+            if !valid_state {
+                return None;
+            }
+            let why = match entry.get("why")? {
+                Value::Null => None,
+                Value::String(s) => (!s.trim().is_empty()).then(|| s.clone()),
+                _ => return None,
+            };
+            let mut parts = vec![what, kind, state];
+            if let Some(why) = why {
+                parts.push(why);
+            }
+            lines.push(parts.join(" · "));
+        }
+    }
+    Some(lines)
+}
+
 pub fn read_message(
     link: &Connection,
     thread_id: &str,
@@ -435,14 +817,21 @@ pub fn read_message(
     let mut detail = detail(&data, thread_id, message_id).ok_or(Failure::Unexpected)?;
     if let Content::Review(review) = &mut detail.content {
         if let Some(id) = &review.task_id {
-            review.task_round = post(
+            let task_data = post(
                 link,
                 "/api/actions/open_task",
                 object([("id", id.as_str().into())]),
             )
-            .ok()
-            .and_then(|data| task_round(&data, id))
-            .unwrap_or(TaskRound::Unavailable);
+            .ok();
+            review.task_round = task_data
+                .as_ref()
+                .and_then(|data| task_round(data, id))
+                .unwrap_or(TaskRound::Unavailable);
+            review.context = task_data
+                .as_ref()
+                .and_then(|data| task_context(data, id))
+                .map(TaskContext::Loaded)
+                .unwrap_or(TaskContext::Unavailable);
         }
     }
     Ok(detail)
