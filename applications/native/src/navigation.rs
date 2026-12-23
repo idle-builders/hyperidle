@@ -100,6 +100,7 @@ pub enum Destination {
     Plugins,
     Work,
     Workflows,
+    Inbox,
 }
 
 impl Destination {
@@ -110,6 +111,7 @@ impl Destination {
             Self::Plugins => Some("home-plugins"),
             Self::Work => Some("home-work"),
             Self::Workflows => Some("home-workflows"),
+            Self::Inbox => Some("home-inbox"),
         }
     }
 }
@@ -119,6 +121,7 @@ pub struct Navigation {
     pub destination: Destination,
     owner: Option<(String, String)>,
     pub(crate) routines: crate::routines::Panel,
+    pub(crate) inbox: crate::inbox::Panel,
     pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
@@ -200,6 +203,12 @@ impl State {
         }
     }
 
+    pub fn open_inbox(&mut self, tx: &mut Tx) {
+        if self.open_destination(Destination::Inbox, "inbox-back", tx) {
+            self.refresh_inbox();
+        }
+    }
+
     pub fn suspend_screens(&mut self) {
         self.navigation.reset();
     }
@@ -219,6 +228,7 @@ impl State {
             Destination::Plugins => self.poll_plugins(),
             Destination::Work => self.poll_work(tx),
             Destination::Workflows => self.poll_routines(tx),
+            Destination::Inbox => self.poll_inbox(tx),
         }
     }
 }
@@ -230,6 +240,7 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Plugins => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
         Destination::Workflows => crate::routines::view(state, base),
+        Destination::Inbox => crate::inbox::view(state, base),
     }
 }
 
@@ -240,6 +251,7 @@ pub fn home(base: El) -> El {
             .child(button("home-people", "People").on_press(State::open_people))
             .child(button("home-plugins", "Plugins").on_press(State::open_plugins))
             .child(button("home-work", "Work").on_press(State::open_work))
-            .child(button("home-workflows", "Workflows").on_press(State::open_routines)),
+            .child(button("home-workflows", "Workflows").on_press(State::open_routines))
+            .child(button("home-inbox", "Inbox").on_press(State::open_inbox)),
     )
 }

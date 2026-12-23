@@ -1,0 +1,1309 @@
+use crate::{
+    State,
+    app::Session,
+    navigation::{self, Destination, Pending, Request},
+    reader::{button, object, post, string},
+};
+use rune::{Color, El, Key, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune_http::Client;
+use rune_json::Value;
+use std::collections::HashSet;
+
+const INK: u32 = 0x282622;
+const MUTED: u32 = 0x655e53;
+const ERROR: &str = "Inbox unavailable. Refresh to check current state.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Thread {
+        id: String,
+        message_id: Option<String>,
+    },
+    Unsupported {
+        object: String,
+        id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    id: String,
+    summary: String,
+    created_at: String,
+    read: bool,
+    source: Option<Source>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Follow {
+    id: String,
+    event: Option<String>,
+    object_id: Option<String>,
+    paused: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxData {
+    notifications: Vec<Notification>,
+    follows: Vec<Follow>,
+}
+
+fn non_empty<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    string(value, field)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn optional_non_empty(value: &Value, field: &str) -> navigation::Result<Option<String>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Err(ERROR)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Some(_) => Err(ERROR),
+    }
+}
+
+fn notification_summary(change: &Value, object_kind: &str, kind: &str) -> String {
+    let after = change.get("after");
+    match (object_kind, kind) {
+        ("thread", _) if after.and_then(|v| string(v, "type")) == Some("review") => {
+            "Review raised".into()
+        }
+        ("thread", _) if after.and_then(|v| string(v, "type")) == Some("questionnaire") => {
+            "Question asked".into()
+        }
+        ("thread", "message") => "Conversation message".into(),
+        ("thread", "created") => "New conversation".into(),
+        ("thread", _) => "Conversation updated".into(),
+        ("task", _) if after.and_then(|v| string(v, "state")) == Some("done") => "Task done".into(),
+        ("task", _) if after.and_then(|v| string(v, "state")) == Some("blocked") => {
+            "Task stuck".into()
+        }
+        ("task", "created") => "New task".into(),
+        ("task", _) => "Task updated".into(),
+        ("document", "created") => "New document".into(),
+        ("document", _) => "Document updated".into(),
+        ("user", _) => "Person updated".into(),
+        _ => format!("{object_kind} · {kind}"),
+    }
+}
+
+impl InboxData {
+    fn parse(data: &Value, expected_user: &str) -> navigation::Result<Self> {
+        if data.get("user").and_then(|u| string(u, "id")) != Some(expected_user) {
+            return Err(ERROR);
+        }
+        let inbox_rows = data.get("inbox").and_then(Value::as_array).ok_or(ERROR)?;
+        let follow_rows = data.get("follows").and_then(Value::as_array).ok_or(ERROR)?;
+
+        let mut seen_notifications = HashSet::new();
+        let mut notifications = Vec::with_capacity(inbox_rows.len());
+        for row in inbox_rows {
+            let id = non_empty(row, "id").ok_or(ERROR)?;
+            if !seen_notifications.insert(id) {
+                return Err(ERROR);
+            }
+            let read = optional_non_empty(row, "readAt")?.is_some();
+            let created_at = string(row, "createdAt").unwrap_or("").trim().to_owned();
+            let reason = non_empty(row, "reason").unwrap_or("Notification");
+            let (summary, source) = match row.get("change") {
+                None | Some(Value::Null) => (reason.to_owned(), None),
+                Some(change @ Value::Object(_)) => {
+                    let object_kind = non_empty(change, "object").ok_or(ERROR)?;
+                    let object_id = non_empty(change, "objectId").ok_or(ERROR)?;
+                    let kind = non_empty(change, "kind").unwrap_or(reason);
+                    let summary = notification_summary(change, object_kind, kind);
+                    let source = if object_kind == "thread" {
+                        let message_id = change
+                            .get("after")
+                            .and_then(|after| non_empty(after, "messageId"))
+                            .map(str::to_owned);
+                        Source::Thread {
+                            id: object_id.to_owned(),
+                            message_id,
+                        }
+                    } else {
+                        Source::Unsupported {
+                            object: object_kind.to_owned(),
+                            id: object_id.to_owned(),
+                        }
+                    };
+                    (summary, Some(source))
+                }
+                Some(_) => return Err(ERROR),
+            };
+            notifications.push(Notification {
+                id: id.to_owned(),
+                summary,
+                created_at,
+                read,
+                source,
+            });
+        }
+
+        let mut seen_follows = HashSet::new();
+        let mut follows = Vec::with_capacity(follow_rows.len());
+        for row in follow_rows {
+            let id = non_empty(row, "id").ok_or(ERROR)?;
+            if !seen_follows.insert(id) {
+                return Err(ERROR);
+            }
+            let paused = row.get("paused").and_then(Value::as_bool).ok_or(ERROR)?;
+            let event = optional_non_empty(row, "event")?;
+            let object_id = optional_non_empty(row, "objectId")?;
+            follows.push(Follow {
+                id: id.to_owned(),
+                event,
+                object_id,
+                paused,
+            });
+        }
+
+        Ok(Self {
+            notifications,
+            follows,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pending: Option<Pending<InboxData>>,
+    data: Option<InboxData>,
+    notice: Option<&'static str>,
+    restore_focus: Option<String>,
+}
+
+pub struct Load;
+
+impl Request for Load {
+    type Output = InboxData;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<InboxData> {
+        let data = post(
+            client,
+            &session.link,
+            "/api/actions/open_user",
+            object([("id", session.user.clone().into())]),
+        )
+        .map_err(|_| ERROR)?;
+        InboxData::parse(&data, &session.user)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mutation {
+    MarkRead(Vec<String>),
+    SetFollowPaused { id: String, paused: bool },
+}
+
+pub struct Update(pub Mutation);
+
+impl Request for Update {
+    type Output = InboxData;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<InboxData> {
+        let body = match self.0 {
+            Mutation::MarkRead(ids) => {
+                if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
+                    return Err(ERROR);
+                }
+                object([
+                    ("id", session.user.clone().into()),
+                    (
+                        "inbox",
+                        object([(
+                            "read",
+                            Value::Array(ids.into_iter().map(Into::into).collect()),
+                        )]),
+                    ),
+                ])
+            }
+            Mutation::SetFollowPaused { id, paused } => {
+                if id.trim().is_empty() {
+                    return Err(ERROR);
+                }
+                object([
+                    ("id", session.user.clone().into()),
+                    (
+                        "follows",
+                        object([(
+                            "change",
+                            Value::Array(vec![object([
+                                ("id", id.into()),
+                                ("paused", paused.into()),
+                            ])]),
+                        )]),
+                    ),
+                ])
+            }
+        };
+        post(client, &session.link, "/api/actions/edit_user", body).map_err(|_| ERROR)?;
+        Load.run(client, session)
+    }
+}
+
+impl State {
+    pub fn refresh_inbox(&mut self) {
+        self.inbox_request(None, None, None);
+    }
+
+    fn inbox_request(
+        &mut self,
+        update: Option<Mutation>,
+        restore_focus: Option<String>,
+        tx: Option<&mut Tx>,
+    ) {
+        if self.navigation.destination != Destination::Inbox {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            if let Some(tx) = tx {
+                tx.clear_text_selection();
+            }
+            return;
+        }
+        let panel = &mut self.navigation.inbox;
+        if panel.pending.is_some() {
+            return;
+        }
+        panel.data = None;
+        panel.notice = None;
+        panel.restore_focus = restore_focus;
+        if let Some(tx) = tx {
+            tx.focus("inbox-back", false);
+        }
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+            panel.pending = match update {
+                Some(mutation) => navigation::dispatch(commands, session, Update(mutation)),
+                None => navigation::dispatch(commands, session, Load),
+            };
+        }
+        if panel.pending.is_none() {
+            panel.restore_focus = None;
+            panel.notice = Some(ERROR);
+        }
+    }
+
+    pub fn mark_all_inbox_read(&mut self, tx: &mut Tx) {
+        let Some(data) = &self.navigation.inbox.data else {
+            return;
+        };
+        let ids: Vec<String> = data
+            .notifications
+            .iter()
+            .filter(|row| !row.read)
+            .map(|row| row.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.inbox_request(Some(Mutation::MarkRead(ids)), None, Some(tx));
+    }
+
+    pub fn open_inbox_source(
+        &mut self,
+        thread_id: String,
+        message_id: Option<String>,
+        tx: &mut Tx,
+    ) {
+        if self.navigation.destination != Destination::Inbox {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        if self.navigation.inbox.pending.is_some() {
+            return;
+        }
+        self.navigation.reset();
+        self.find.clear_return();
+        tx.clear_text_selection();
+        let window = match message_id {
+            Some(id) => crate::reader::Window::Match(id),
+            None => crate::reader::Window::Latest,
+        };
+        self.navigate(crate::reader::Query::Window(thread_id, window));
+        tx.focus("recent", false);
+    }
+
+    pub fn poll_inbox(&mut self, tx: &mut Tx) -> bool {
+        if self.navigation.destination != Destination::Inbox {
+            return false;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return true;
+        }
+        let Some(result) = Pending::poll(&mut self.navigation.inbox.pending, ERROR) else {
+            return false;
+        };
+        let restore = self.navigation.inbox.restore_focus.take();
+        match result {
+            Ok(data) => {
+                let focus_target = restore.filter(|key| {
+                    key == "inbox-refresh"
+                        || data
+                            .follows
+                            .iter()
+                            .any(|follow| key == &format!("follow-{}", follow.id))
+                });
+                self.navigation.inbox.data = Some(data);
+                self.navigation.inbox.notice = None;
+                if let Some(key) = focus_target {
+                    tx.focus(key, false);
+                }
+            }
+            Err(error) => {
+                self.navigation.inbox.data = None;
+                self.navigation.inbox.notice = Some(error);
+                if restore.as_deref() == Some("inbox-refresh") {
+                    tx.focus("inbox-refresh", false);
+                }
+            }
+        }
+        true
+    }
+}
+
+pub fn view(state: &State, base: El) -> El {
+    let panel = &state.navigation.inbox;
+    let ink = Color::srgb(INK);
+    let muted = Color::srgb(MUTED);
+    let busy = panel.pending.is_some();
+    let has_unread = panel
+        .data
+        .as_ref()
+        .is_some_and(|data| data.notifications.iter().any(|row| !row.read));
+
+    let mut controls = row()
+        .gap(8.)
+        .child(button("inbox-back", "Back").on_press(State::close_screen))
+        .child(
+            button("inbox-refresh", "Refresh")
+                .disabled(busy)
+                .focusable(!busy)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.inbox_request(None, Some("inbox-refresh".into()), Some(tx));
+                }),
+        );
+    if has_unread {
+        controls = controls.child(
+            button("inbox-mark-all-read", "Mark all read")
+                .disabled(busy)
+                .focusable(!busy)
+                .on_press(State::mark_all_inbox_read),
+        );
+    }
+
+    let mut content = col().gap(8.).w_full();
+    if let Some(message) = panel.notice {
+        content = content.child(text(message).key("inbox-notice").color(muted).wrap());
+    }
+    if busy {
+        content = content.child(text("Loading inbox…").color(muted));
+    }
+    if let Some(data) = &panel.data {
+        if data.notifications.is_empty() {
+            content = content.child(text("No notifications").color(muted));
+        }
+        for item in &data.notifications {
+            let heading = if item.created_at.is_empty() {
+                item.summary.clone()
+            } else {
+                format!("{} · {}", item.summary, item.created_at)
+            };
+            content = content.child(
+                text(heading)
+                    .key(format!("notification-{}", item.id))
+                    .color(ink)
+                    .wrap(),
+            );
+            match &item.source {
+                Some(Source::Thread { id, message_id }) => {
+                    let thread_id = id.clone();
+                    let message_id = message_id.clone();
+                    content = content.child(
+                        button(format!("source-{}", item.id), "Open source")
+                            .disabled(busy)
+                            .focusable(!busy)
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                s.open_inbox_source(thread_id.clone(), message_id.clone(), tx);
+                            }),
+                    );
+                }
+                Some(Source::Unsupported { object, .. }) => {
+                    content = content.child(
+                        text(format!("Open source unavailable here for {object}."))
+                            .key(format!("source-unsupported-{}", item.id))
+                            .color(muted)
+                            .wrap(),
+                    );
+                }
+                None => {}
+            }
+            if !item.read {
+                let id = item.id.clone();
+                content = content.child(
+                    button(format!("read-{}", item.id), "Mark read")
+                        .disabled(busy)
+                        .focusable(!busy)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.inbox_request(
+                                Some(Mutation::MarkRead(vec![id.clone()])),
+                                None,
+                                Some(tx),
+                            );
+                        }),
+                );
+            } else {
+                content = content.child(
+                    text("Read")
+                        .key(format!("read-done-{}", item.id))
+                        .color(muted),
+                );
+            }
+        }
+
+        content = content.child(
+            text("Follow preferences")
+                .font(TextStyle::new(16., 600.))
+                .color(ink),
+        );
+        if data.follows.is_empty() {
+            content = content.child(text("No follow preferences").color(muted));
+        }
+        for follow in &data.follows {
+            let paused = follow.paused;
+            content = content.child(
+                text(format!(
+                    "{} · {} · {}",
+                    follow.event.as_deref().unwrap_or("Follow"),
+                    follow.object_id.as_deref().unwrap_or("All"),
+                    if paused { "Paused" } else { "Active" }
+                ))
+                .key(format!("follow-row-{}", follow.id))
+                .color(ink)
+                .wrap(),
+            );
+            let id = follow.id.clone();
+            let focus_key = format!("follow-{}", follow.id);
+            content = content.child(
+                button(focus_key.clone(), if paused { "Resume" } else { "Pause" })
+                    .disabled(busy)
+                    .focusable(!busy)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.inbox_request(
+                            Some(Mutation::SetFollowPaused {
+                                id: id.clone(),
+                                paused: !paused,
+                            }),
+                            Some(focus_key.clone()),
+                            Some(tx),
+                        );
+                    }),
+            );
+        }
+    }
+
+    base.on_key_preview(|s: &mut State, event, tx| {
+        if event.key == Key::Escape && event.mods == Mods::default() {
+            s.close_screen(tx);
+            true
+        } else {
+            false
+        }
+    })
+    .child(controls)
+    .child(text("Inbox").font(TextStyle::new(19., 650.)).color(ink))
+    .child(
+        col()
+            .key("inbox-scroll")
+            .grow(1.)
+            .shrink()
+            .w_full()
+            .scroll(ScrollSpec::default())
+            .child(content),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{Command, IDENTITY_CHANGED, Status, run},
+        draft::{Record, new_key},
+        local::Connection,
+        reader::{Query, Window},
+    };
+    use rune::{Env, KeyEvent, Runtime};
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::TcpListener,
+        os::unix::{fs::DirBuilderExt, net::UnixListener},
+        path::PathBuf,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc::{self, Sender},
+        },
+        thread,
+        time::Duration,
+    };
+
+    const OPEN_USER_PROOF: &str = r#"{
+        "ok": true,
+        "data": {
+            "user": {
+                "id": "20c0b9ec-457b-4965-93fc-ce57b78a2a22",
+                "kind": "human",
+                "name": "Ada",
+                "role": "founder",
+                "status": "active",
+                "avatarUrl": null,
+                "createdAt": "2026-12-23T10:21:36.245Z",
+                "agentCategory": null,
+                "ownerUserId": null,
+                "health": null,
+                "discipline": null,
+                "what": null,
+                "run": false,
+                "program": null,
+                "teams": [
+                    {
+                        "id": "team-7111fa87-0d1d-4a61-9c09-b3006ec972e3",
+                        "name": "Harbor Studio",
+                        "isGlobal": true,
+                        "defaultRunnerId": "20c0b9ec-457b-4965-93fc-ce57b78a2a22"
+                    }
+                ],
+                "edges": []
+            },
+            "documentIds": [],
+            "follows": [
+                {
+                    "id": "1b7a6ff7-9d6e-4da9-b91f-abbc7a21342c",
+                    "event": "review.raised_for_me",
+                    "objectId": null,
+                    "paused": false
+                },
+                {
+                    "id": "6a75089d-0e18-4212-a1b7-5e35a03bf81b",
+                    "event": "mention.of_me",
+                    "objectId": null,
+                    "paused": false
+                },
+                {
+                    "id": "efbb681f-da9b-48ad-a51e-0ad4c862d860",
+                    "event": "started.done_or_stuck",
+                    "objectId": null,
+                    "paused": false
+                },
+                {
+                    "id": "2ed11823-8148-4b69-ae9e-b776474f485d",
+                    "event": "followed.changed",
+                    "objectId": null,
+                    "paused": false
+                },
+                {
+                    "id": "378abdd0-c976-4eaa-9161-6db66cabc1c6",
+                    "event": "task.changed",
+                    "objectId": "f2deda0d-c95d-40e2-8839-75597d55abc8",
+                    "paused": false
+                },
+                {
+                    "id": "b9734b00-4ff2-47cd-9afc-4ff051ee0806",
+                    "event": "task.changed",
+                    "objectId": "6fa87290-ed89-49fb-8fac-483a49ff4520",
+                    "paused": false
+                },
+                {
+                    "id": "52354766-2575-445c-883c-56ebd6195992",
+                    "event": "task.changed",
+                    "objectId": "94878ae9-5ad0-45e7-9817-e1f7cff450e2",
+                    "paused": false
+                }
+            ],
+            "inbox": []
+        }
+    }"#;
+
+    fn session(workspace: &str, user: &str, port: u16) -> Session {
+        Session {
+            link: Connection {
+                workspace: workspace.into(),
+                boot: "b".into(),
+                port,
+                key: "secret".into(),
+            },
+            user: user.into(),
+        }
+    }
+
+    fn state_with(
+        profile: PathBuf,
+        status: Status,
+        commands: Sender<Command>,
+        reader: crate::reader::Reader,
+    ) -> State {
+        State {
+            navigation: Default::default(),
+            messages: Default::default(),
+            profile,
+            status,
+            notice: None,
+            pending: false,
+            name: Default::default(),
+            company: Default::default(),
+            commands: Some(commands),
+            reader,
+            find: Default::default(),
+            conversation: Default::default(),
+            tasks: Default::default(),
+            you: Default::default(),
+            composer: Default::default(),
+            delivery: None,
+            updates: None,
+        }
+    }
+
+    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.focused && !el.exiting)
+            .and_then(|el| el.key)
+    }
+
+    fn read_http(socket: &mut std::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        loop {
+            let mut bytes = [0; 4096];
+            let n = socket.read(&mut bytes).unwrap();
+            assert!(n > 0);
+            request.extend_from_slice(&bytes[..n]);
+            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&request[..end]);
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().unwrap())
+                    })
+                    .unwrap_or(0);
+                if request.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8(request).unwrap()
+    }
+
+    fn write_http(socket: &mut std::net::TcpStream, status: &str, body: &str) {
+        let _ = write!(
+            socket,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    fn client() -> Client {
+        Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
+    }
+
+    #[test]
+    fn load_decodes_open_user_proof_and_rejects_wrong_identity_or_malformed_rows() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for (status, response) in [
+                ("200 OK", OPEN_USER_PROOF),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"someone-else"},"inbox":[],"follows":[]}}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"20c0b9ec-457b-4965-93fc-ce57b78a2a22"},"inbox":null,"follows":[]}}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"20c0b9ec-457b-4965-93fc-ce57b78a2a22"},"inbox":[],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null}]}}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"20c0b9ec-457b-4965-93fc-ce57b78a2a22"},"inbox":[{"id":"   ","reason":"follow","createdAt":"2026-12-23T10:00:00.000Z","readAt":null}],"follows":[]}}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"20c0b9ec-457b-4965-93fc-ce57b78a2a22"},"inbox":[{"id":"n-1","reason":"follow","createdAt":"now","readAt":null},{"id":"n-1","reason":"follow","createdAt":"now","readAt":null}],"follows":[]}}"#,
+                ),
+                ("401 Unauthorized", ""),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let req = read_http(&mut socket);
+                assert!(req.starts_with("POST /api/actions/open_user "));
+                assert!(req.to_lowercase().contains("x-api-key: secret"));
+                assert!(
+                    req.ends_with(r#"{"id":"20c0b9ec-457b-4965-93fc-ce57b78a2a22"}"#),
+                    "{req}"
+                );
+                write_http(&mut socket, status, response);
+            }
+        });
+        let client = client();
+        let s = session("w", "20c0b9ec-457b-4965-93fc-ce57b78a2a22", port);
+
+        let loaded = Load.run(&client, &s).unwrap();
+        assert!(loaded.notifications.is_empty());
+        assert_eq!(loaded.follows.len(), 7);
+        assert_eq!(
+            loaded.follows[0],
+            Follow {
+                id: "1b7a6ff7-9d6e-4da9-b91f-abbc7a21342c".into(),
+                event: Some("review.raised_for_me".into()),
+                object_id: None,
+                paused: false,
+            }
+        );
+        assert_eq!(
+            loaded.follows[4],
+            Follow {
+                id: "378abdd0-c976-4eaa-9161-6db66cabc1c6".into(),
+                event: Some("task.changed".into()),
+                object_id: Some("f2deda0d-c95d-40e2-8839-75597d55abc8".into()),
+                paused: false,
+            }
+        );
+
+        for _ in 0..6 {
+            assert_eq!(Load.run(&client, &s), Err(ERROR));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn update_uses_own_identity_for_mark_read_follow_toggle_and_fails_without_replaying() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = session("w", "me", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            for (path, expected, status, response) in [
+                (
+                    "edit_user",
+                    r#"{"id":"me","inbox":{"read":["n-1"]}}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{}}"#,
+                ),
+                (
+                    "open_user",
+                    r#"{"id":"me"}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"me"},"inbox":[{"id":"n-1","reason":"follow","createdAt":"2026-12-23T10:00:00.000Z","readAt":"2026-12-23T10:05:00.000Z"},{"id":"n-2","reason":"follow","createdAt":"2026-12-23T10:01:00.000Z","readAt":null}],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":false}]}}"#,
+                ),
+                (
+                    "edit_user",
+                    r#"{"id":"me","follows":{"change":[{"id":"f-1","paused":true}]}}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{}}"#,
+                ),
+                (
+                    "open_user",
+                    r#"{"id":"me"}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"me"},"inbox":[],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":true}]}}"#,
+                ),
+                (
+                    "edit_user",
+                    r#"{"id":"me","follows":{"change":[{"id":"f-1","paused":false}]}}"#,
+                    "422 Unprocessable Entity",
+                    r#"{"ok":false,"problems":[{"code":"unknown_follow","message":"No follow"}]}"#,
+                ),
+                (
+                    "open_user",
+                    r#"{"id":"me"}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"me"},"inbox":[],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":true}]}}"#,
+                ),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_http(&mut socket);
+                assert!(request.starts_with(&format!("POST /api/actions/{path} ")));
+                assert!(request.to_lowercase().contains("x-api-key: secret"));
+                assert!(request.ends_with(expected), "{request}");
+                write_http(&mut socket, status, response);
+            }
+        });
+        let client = client();
+
+        // Mark one notification read keeps the other unread after reload.
+        let after_read = Update(Mutation::MarkRead(vec!["n-1".into()]))
+            .run(&client, &s)
+            .unwrap();
+        assert_eq!(after_read.notifications.len(), 2);
+        assert!(after_read.notifications[0].read);
+        assert!(!after_read.notifications[1].read);
+
+        // Pause follow persists and reloads paused=true.
+        let after_pause = Update(Mutation::SetFollowPaused {
+            id: "f-1".into(),
+            paused: true,
+        })
+        .run(&client, &s)
+        .unwrap();
+        assert!(after_pause.follows[0].paused);
+
+        // Failed edit_user returns ERROR without calling open_user; Load checks server truth without replaying write.
+        assert_eq!(
+            Update(Mutation::SetFollowPaused {
+                id: "f-1".into(),
+                paused: false,
+            })
+            .run(&client, &s),
+            Err(ERROR)
+        );
+        let reloaded = Load.run(&client, &s).unwrap();
+        assert!(reloaded.follows[0].paused);
+
+        // Empty read list or blank follow id is refused before hitting network.
+        assert_eq!(
+            Update(Mutation::MarkRead(vec![])).run(&client, &s),
+            Err(ERROR)
+        );
+        assert_eq!(
+            Update(Mutation::SetFollowPaused {
+                id: "   ".into(),
+                paused: true,
+            })
+            .run(&client, &s),
+            Err(ERROR)
+        );
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn runtime_keyboard_mark_read_open_source_follow_toggle_and_failure_recovery() {
+        let (commands, jobs) = mpsc::channel();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let initial_payload = r#"{"ok":true,"data":{"user":{"id":"u-ada"},"inbox":[{"id":"n-1","reason":"follow","change":{"id":"c-1","object":"thread","objectId":"t-1","kind":"message","actor":"u-mira","before":null,"after":{"messageId":"m-42","type":"plain","payload":{"text":"Hi"}},"at":"2026-12-23T10:30:00.000Z"},"followId":"f-1","objectId":"t-1","createdAt":"2026-12-23T10:30:00.000Z","seenAt":null,"readAt":null},{"id":"n-2","reason":"follow","change":{"id":"c-2","object":"task","objectId":"task-1","kind":"changed","actor":"u-mira","before":{"state":"running"},"after":{"state":"done"},"at":"2026-12-23T10:31:00.000Z"},"followId":"f-2","objectId":"task-1","createdAt":"2026-12-23T10:31:00.000Z","seenAt":null,"readAt":null}],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":false},{"id":"f-2","event":"task.changed","objectId":"task-1","paused":true}]}}"#;
+        let after_read_one = r#"{"ok":true,"data":{"user":{"id":"u-ada"},"inbox":[{"id":"n-1","reason":"follow","change":{"id":"c-1","object":"thread","objectId":"t-1","kind":"message","actor":"u-mira","before":null,"after":{"messageId":"m-42","type":"plain","payload":{"text":"Hi"}},"at":"2026-12-23T10:30:00.000Z"},"followId":"f-1","objectId":"t-1","createdAt":"2026-12-23T10:30:00.000Z","seenAt":"2026-12-23T10:32:00.000Z","readAt":"2026-12-23T10:32:00.000Z"},{"id":"n-2","reason":"follow","change":{"id":"c-2","object":"task","objectId":"task-1","kind":"changed","actor":"u-mira","before":{"state":"running"},"after":{"state":"done"},"at":"2026-12-23T10:31:00.000Z"},"followId":"f-2","objectId":"task-1","createdAt":"2026-12-23T10:31:00.000Z","seenAt":null,"readAt":null}],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":false},{"id":"f-2","event":"task.changed","objectId":"task-1","paused":true}]}}"#;
+        let after_read_all = r#"{"ok":true,"data":{"user":{"id":"u-ada"},"inbox":[{"id":"n-1","reason":"follow","change":{"id":"c-1","object":"thread","objectId":"t-1","kind":"message","actor":"u-mira","before":null,"after":{"messageId":"m-42","type":"plain","payload":{"text":"Hi"}},"at":"2026-12-23T10:30:00.000Z"},"followId":"f-1","objectId":"t-1","createdAt":"2026-12-23T10:30:00.000Z","seenAt":"2026-12-23T10:32:00.000Z","readAt":"2026-12-23T10:32:00.000Z"},{"id":"n-2","reason":"follow","change":{"id":"c-2","object":"task","objectId":"task-1","kind":"changed","actor":"u-mira","before":{"state":"running"},"after":{"state":"done"},"at":"2026-12-23T10:31:00.000Z"},"followId":"f-2","objectId":"task-1","createdAt":"2026-12-23T10:31:00.000Z","seenAt":"2026-12-23T10:33:00.000Z","readAt":"2026-12-23T10:33:00.000Z"}],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":false},{"id":"f-2","event":"task.changed","objectId":"task-1","paused":true}]}}"#;
+        let after_pause = r#"{"ok":true,"data":{"user":{"id":"u-ada"},"inbox":[{"id":"n-1","reason":"follow","change":{"id":"c-1","object":"thread","objectId":"t-1","kind":"message","actor":"u-mira","before":null,"after":{"messageId":"m-42","type":"plain","payload":{"text":"Hi"}},"at":"2026-12-23T10:30:00.000Z"},"followId":"f-1","objectId":"t-1","createdAt":"2026-12-23T10:30:00.000Z","seenAt":"2026-12-23T10:32:00.000Z","readAt":"2026-12-23T10:32:00.000Z"},{"id":"n-2","reason":"follow","change":{"id":"c-2","object":"task","objectId":"task-1","kind":"changed","actor":"u-mira","before":{"state":"running"},"after":{"state":"done"},"at":"2026-12-23T10:31:00.000Z"},"followId":"f-2","objectId":"task-1","createdAt":"2026-12-23T10:31:00.000Z","seenAt":"2026-12-23T10:33:00.000Z","readAt":"2026-12-23T10:33:00.000Z"}],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":true},{"id":"f-2","event":"task.changed","objectId":"task-1","paused":true}]}}"#;
+
+        let server = thread::spawn(move || {
+            for (path, expected, status, response) in [
+                ("open_user", r#"{"id":"u-ada"}"#, "200 OK", initial_payload),
+                (
+                    "edit_user",
+                    r#"{"id":"u-ada","inbox":{"read":["n-1"]}}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{}}"#,
+                ),
+                ("open_user", r#"{"id":"u-ada"}"#, "200 OK", after_read_one),
+                (
+                    "edit_user",
+                    r#"{"id":"u-ada","inbox":{"read":["n-2"]}}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{}}"#,
+                ),
+                ("open_user", r#"{"id":"u-ada"}"#, "200 OK", after_read_all),
+                (
+                    "edit_user",
+                    r#"{"id":"u-ada","follows":{"change":[{"id":"f-1","paused":true}]}}"#,
+                    "200 OK",
+                    r#"{"ok":true,"data":{}}"#,
+                ),
+                ("open_user", r#"{"id":"u-ada"}"#, "200 OK", after_pause),
+                (
+                    "edit_user",
+                    r#"{"id":"u-ada","follows":{"change":[{"id":"f-1","paused":false}]}}"#,
+                    "500 Internal Server Error",
+                    r#"{"ok":false}"#,
+                ),
+                ("open_user", r#"{"id":"u-ada"}"#, "200 OK", after_pause),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let req = read_http(&mut socket);
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{path} ")),
+                    "{req}"
+                );
+                assert!(req.ends_with(expected), "{req}");
+                write_http(&mut socket, status, response);
+            }
+        });
+
+        let s1 = session("ws-1", "u-ada", port);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+
+        // Open Inbox from Home.
+        rt.update(|s, tx| s.open_inbox(tx));
+        rt.frame(1. / 60.);
+        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-back"));
+
+        // While loading, Refresh is disabled and Tab does not focus it.
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_ne!(focused_key(&rt).as_deref(), Some("inbox-refresh"));
+
+        let Command::Screen(_, initial_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+
+        // While Inbox is active, main::poll does NOT dispatch background reader queries.
+        rt.update(|s, tx| {
+            crate::poll(s, 1. / 60., tx);
+        });
+        assert!(jobs.try_recv().is_err());
+
+        let client = client();
+        let run_next = |jobs: &mpsc::Receiver<Command>, rt: &mut Runtime<State>| {
+            let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+                panic!("expected screen job")
+            };
+            job(&client, &s1, &|| true);
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            rt.frame(1. / 60.);
+        };
+        initial_job(&client, &s1, &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1. / 60.);
+
+        // Layout check: header buttons and scroll container fit inside (720, 580).
+        let elements = rt.elements();
+        let rect = |key| {
+            elements
+                .iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let scroll_rect = rect("inbox-scroll");
+        let mark_all_rect = rect("inbox-mark-all-read");
+        assert!(
+            scroll_rect[2] >= 600. && mark_all_rect[0] + mark_all_rect[2] <= 720.,
+            "inbox layout broken: scroll={scroll_rect:?} mark_all={mark_all_rect:?}"
+        );
+        // Non-thread notification renders explicit unsupported notice and no broken Open source button.
+        assert!(
+            elements
+                .iter()
+                .any(|el| !el.exiting && el.key.as_deref() == Some("source-unsupported-n-2"))
+        );
+        assert!(
+            !elements
+                .iter()
+                .any(|el| !el.exiting && el.key.as_deref() == Some("source-n-2"))
+        );
+
+        let press_space = |rt: &mut Runtime<State>| {
+            let space = KeyEvent {
+                key: Key::Text(" ".into()),
+                mods: Mods::default(),
+            };
+            rt.key(space.clone());
+            rt.key_up(space);
+            rt.frame(1. / 60.);
+        };
+
+        // 1. Mark single notification read via keyboard; focus stays valid while loading, n-2 stays unread.
+        rt.update(|_, tx| tx.focus("read-n-1", false));
+        rt.frame(1. / 60.);
+        press_space(&mut rt);
+        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-back"));
+        run_next(&jobs, &mut rt);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.key.as_deref() == Some("read-n-1"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.key.as_deref() == Some("read-n-2"))
+        );
+
+        // 2. Mark all read via keyboard marks remaining unread (n-2) and hides Mark all read.
+        rt.update(|_, tx| tx.focus("inbox-mark-all-read", false));
+        rt.frame(1. / 60.);
+        press_space(&mut rt);
+        run_next(&jobs, &mut rt);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.key.as_deref() == Some("inbox-mark-all-read"))
+        );
+
+        // 3. Pause follow via keyboard restores focus to follow-f-1 and changes label to Resume.
+        rt.update(|_, tx| tx.focus("follow-f-1", false));
+        rt.frame(1. / 60.);
+        press_space(&mut rt);
+        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-back"));
+        run_next(&jobs, &mut rt);
+        assert_eq!(focused_key(&rt).as_deref(), Some("follow-f-1"));
+        assert!(rt.state.navigation.inbox.data.as_ref().unwrap().follows[0].paused);
+
+        // 4. Failed resume shows error notice, clears stale data, and Refresh queries open_user without replaying write.
+        press_space(&mut rt);
+        run_next(&jobs, &mut rt);
+        assert_eq!(rt.state.navigation.inbox.notice, Some(ERROR));
+        assert!(rt.state.navigation.inbox.data.is_none());
+        rt.update(|_, tx| tx.focus("inbox-refresh", false));
+        rt.frame(1. / 60.);
+        press_space(&mut rt);
+        run_next(&jobs, &mut rt);
+        assert!(rt.state.navigation.inbox.notice.is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-refresh"));
+        assert!(rt.state.navigation.inbox.data.as_ref().unwrap().follows[0].paused);
+
+        // 5. Open exact thread message source navigates to Window::Match("m-42") and focuses "recent".
+        rt.update(|_, tx| tx.focus("source-n-1", false));
+        rt.frame(1. / 60.);
+        press_space(&mut rt);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert_eq!(focused_key(&rt).as_deref(), Some("recent"));
+        let Command::Read(_, query, _) = jobs.try_recv().unwrap() else {
+            panic!("expected reader query")
+        };
+        assert_eq!(
+            query,
+            Query::Window("t-1".into(), Window::Match("m-42".into()))
+        );
+
+        // 6. Modified Escape does not close Inbox; bare Escape closes and restores focus to home-inbox.
+        rt.state.reader = Default::default();
+        rt.update(|s, tx| s.open_inbox(tx));
+        rt.frame(1. / 60.);
+        let _ = jobs.try_recv().unwrap();
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Inbox);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.inbox.pending.is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("home-inbox"));
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn identity_isolation_stale_reply_worker_block_and_draft_preservation() {
+        // 1. Draft preservation across Inbox open + Escape.
+        let profile = std::env::temp_dir().join(format!("hi-inbox-draft-{}", new_key().unwrap()));
+        fs::create_dir(&profile).unwrap();
+        let s1 = session("ws-1", "u-ada", 1);
+        let s2 = session("ws-1", "u-other", 1);
+        let scope = s1.scope("thread");
+        let saved = Record {
+            text: "Saved draft".into(),
+            key: None,
+        };
+        scope.save(&profile, &saved).unwrap();
+
+        let (commands, jobs) = mpsc::channel();
+        let mut state = state_with(
+            profile.clone(),
+            Ok(s1.clone()),
+            commands,
+            crate::reader::Reader::test_thread(),
+        );
+        state.open_composer("thread");
+
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt.update(|_, tx| tx.focus("message-draft", false));
+        rt.frame(1. / 60.);
+        rt.paste(" + unsaved");
+        rt.frame(1. / 60.);
+        let expected_draft = rt.state.composer.draft_text().to_owned();
+
+        rt.update(|s, tx| s.open_inbox(tx));
+        rt.frame(1. / 60.);
+        let Command::Screen(_, old_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.reader.is_thread("thread"));
+        assert_eq!(rt.state.composer.draft_text(), expected_draft);
+        assert_eq!(
+            scope.load(&profile).unwrap(),
+            Some(Record {
+                text: expected_draft,
+                key: None,
+            })
+        );
+        // Late dropped job does not execute or touch Inbox.
+        old_job(&client(), &s1, &|| true);
+        assert!(rt.state.navigation.inbox.data.is_none());
+
+        // 2. Direct poll_inbox and open_inbox_source refuse changed identity and wipe state.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = read_http(&mut socket);
+            write_http(
+                &mut socket,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"u-ada"},"inbox":[],"follows":[]}}"#,
+            );
+        });
+        let s1_http = session("ws-1", "u-ada", port);
+        rt.state.status = Ok(s1_http.clone());
+        rt.update(|s, tx| s.open_inbox(tx));
+        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        job(&client(), &s1_http, &|| true);
+        server.join().unwrap();
+        rt.state.status = Ok(s2.clone());
+        rt.update(|s, tx| assert!(s.poll_inbox(tx)));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.inbox.data.is_none());
+
+        // open_inbox_source under changed identity suspends instead of dispatching Command::Read.
+        rt.state.status = Ok(s1.clone());
+        rt.update(|s, tx| s.open_inbox(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.state.status = Ok(s2);
+        rt.update(|s, tx| s.open_inbox_source("t-1".into(), Some("m-1".into()), tx));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(jobs.try_recv().is_err());
+
+        // 3. main::poll IDENTITY_CHANGED transition suspends Inbox and wipes state.
+        let (upd_tx, upd_rx) = mpsc::channel();
+        rt.state.status = Ok(s1);
+        rt.state.updates = Some(upd_rx);
+        rt.update(|s, tx| s.open_inbox(tx));
+        let _ = jobs.try_recv().unwrap();
+        upd_tx.send((Err(IDENTITY_CHANGED), None, false)).unwrap();
+        rt.update(|s, tx| assert!(crate::poll(s, 1. / 60., tx)));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.inbox.pending.is_none());
+        assert!(rt.state.navigation.inbox.data.is_none());
+        assert!(rt.state.navigation.inbox.notice.is_none());
+
+        let _ = fs::remove_dir_all(profile);
+
+        // 4. Real worker executes Inbox Load, wakes UI, and blocks after server identity changes.
+        const ID: &str = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+        let worker_profile = PathBuf::from(format!("/tmp/hi-inbox-worker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&worker_profile);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&worker_profile)
+            .unwrap();
+        fs::write(worker_profile.join("workspace-id"), ID).unwrap();
+        fs::write(worker_profile.join("key"), "worker-key").unwrap();
+        let _host = UnixListener::bind(worker_profile.join("host.sock")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fs::write(
+            worker_profile.join("connection.json"),
+            format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":{port}}}"#),
+        )
+        .unwrap();
+
+        let user = Arc::new(Mutex::new("u-ada".to_owned()));
+        let open_hits = Arc::new(AtomicUsize::new(0));
+        let (u_srv, hits_srv) = (user.clone(), open_hits.clone());
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let req = read_http(&mut stream);
+                if req.starts_with("GET /api/health/auth") {
+                    let body =
+                        format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
+                    write_http(&mut stream, "200 OK", &body);
+                } else if req.starts_with("POST /api/actions/open_user") {
+                    assert!(req.to_lowercase().contains("x-api-key: worker-key"));
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    write_http(
+                        &mut stream,
+                        "200 OK",
+                        r#"{"ok":true,"data":{"user":{"id":"u-ada"},"inbox":[],"follows":[{"id":"f-1","event":"mention.of_me","objectId":null,"paused":false}]}}"#,
+                    );
+                }
+            }
+        });
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (upd_tx, upd_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let worker = {
+            let p = worker_profile.clone();
+            thread::spawn(move || {
+                run(p, cmd_rx, upd_tx, move || {
+                    let _ = wake_tx.send(());
+                })
+            })
+        };
+
+        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let connected = status.expect("connected session");
+        while wake_rx.try_recv().is_ok() {}
+        let pending = navigation::dispatch(&cmd_tx, &connected, Load).unwrap();
+        let loaded = pending
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.follows.len(), 1);
+        wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(open_hits.load(Ordering::SeqCst), 1);
+
+        // After server identity flips, Screen refuses to hit open_user and reports IDENTITY_CHANGED.
+        *user.lock().unwrap() = "u-other".into();
+        let pending = navigation::dispatch(&cmd_tx, &connected, Load).unwrap();
+        assert!(
+            pending
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(open_hits.load(Ordering::SeqCst), 1);
+        loop {
+            let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            if status.is_err() {
+                assert_eq!(status.err(), Some(IDENTITY_CHANGED));
+                break;
+            }
+        }
+
+        drop(cmd_tx);
+        drop(upd_rx);
+        worker.join().unwrap();
+        let _ = fs::remove_dir_all(worker_profile);
+    }
+}

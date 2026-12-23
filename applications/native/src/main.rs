@@ -7,6 +7,7 @@ mod conversation;
 mod decision;
 mod draft;
 mod find;
+mod inbox;
 mod local;
 mod messages;
 mod navigation;
