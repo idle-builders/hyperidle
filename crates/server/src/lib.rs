@@ -1,4 +1,6 @@
 //! HTTP entry points shared by the local and remote Rust hosts.
+mod live;
+mod tokens;
 use axum::{
     Extension, Json, Router,
     extract::{OriginalUri, Request, State},
@@ -7,6 +9,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+pub use live::Inbox;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc};
@@ -15,7 +18,6 @@ use time::{
     OffsetDateTime,
     format_description::well_known::iso8601::{Config, Iso8601, TimePrecision},
 };
-use tokio_postgres::Client;
 
 type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -30,7 +32,7 @@ impl fmt::Debug for SecretHash {
 
 #[derive(Clone)]
 struct Workspace {
-    db: Arc<Client>,
+    inbox: Inbox,
     deployment: SecretHash,
     version: String,
     log: LogSink,
@@ -68,11 +70,11 @@ impl Workspace {
 }
 
 #[derive(Clone)]
-struct AuthenticatedUser(String);
+struct AuthenticatedUser(String, String);
 
-pub fn router(db: Arc<Client>, deployment: &str, version: &str) -> Result<Router, &'static str> {
+pub fn router(inbox: Inbox, deployment: &str, version: &str) -> Result<Router, &'static str> {
     router_with_log(
-        db,
+        inbox,
         deployment,
         version,
         Arc::new(|line| eprintln!("{line}")),
@@ -80,7 +82,7 @@ pub fn router(db: Arc<Client>, deployment: &str, version: &str) -> Result<Router
 }
 
 fn router_with_log(
-    db: Arc<Client>,
+    inbox: Inbox,
     deployment: &str,
     version: &str,
     log: LogSink,
@@ -94,16 +96,20 @@ fn router_with_log(
         version.to_owned()
     };
     let ws = Workspace {
-        db,
+        inbox,
         deployment: SecretHash(Sha256::digest(deployment).into()),
         version,
         log,
     };
     let protected = Router::new()
         .route("/health/auth", get(auth_health))
+        .route("/auth/ws-token", axum::routing::post(live::issue))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
-    let api = Router::new().route("/health", get(health)).merge(protected);
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/ws", get(live::upgrade))
+        .merge(protected);
     Ok(Router::new().nest("/api", api).with_state(ws))
 }
 
@@ -176,6 +182,7 @@ async fn authenticate(
     };
     let digest = Sha256::digest(key.as_bytes());
     let holder = ws
+        .inbox
         .db
         .query_opt(
             "SELECT id FROM users WHERE key_hash=$1 LIMIT 1",
@@ -197,12 +204,14 @@ async fn authenticate(
             return Err(unauthorized());
         }
     };
-    request.extensions_mut().insert(AuthenticatedUser(user_id));
+    request
+        .extensions_mut()
+        .insert(AuthenticatedUser(user_id, format!("{digest:x}")));
     Ok(next.run(request).await)
 }
 
 async fn auth_health(
-    Extension(AuthenticatedUser(user_id)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(user_id, _)): Extension<AuthenticatedUser>,
 ) -> Json<Value> {
     Json(json!({"status":"ok","timestamp":now(),"userId":user_id}))
 }
@@ -262,7 +271,7 @@ mod tests {
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
         let captured = logs.clone();
         let app = router_with_log(
-            Arc::new(db),
+            Inbox::new(Arc::new(db)),
             "deployment-top-secret",
             "1.2.3",
             Arc::new(move |line| captured.lock().unwrap().push(line.to_owned())),
