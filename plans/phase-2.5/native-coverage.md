@@ -32,6 +32,33 @@ The local checks used a private demo profile with the runner disabled. No extern
 
 At f2449eef0 the Mac window showed Harbor Studio tasks, trial task controls and the published Checklist under Welcome with revision 2 and its Markdown body. Escape returned from task detail to results and Home. Owner, author and scope labels included raw IDs. The combined native suite passed 133 tests. At 078b86ae6 repository verification, 861 affected tests and 1,117 service tests passed.
 
+### Integrated desktop workflows
+
+These checks used the Mac client and a private local host with the runner disabled. The host ran the normal actions against a migrated database. The scenario names below identify scratch data.
+
+| Area | Rust commits | What was checked |
+| --- | --- | --- |
+| History and Find | c938bd9c2, 0f97434d4 | Opened the matching transcript message in an ended one-minute huddle. A search for Trial returned conversation, Work and document hits. Only transcript rows in the loaded window fold. HTML apps stay closed. |
+| Work | 9e3e100c5, ae830a31f, 3bf763bb9, 34b167262 | Created Scratch plan, verified follow and unfollow, and read back the archive flag after archiving and restoring the finished task. Attachment titles load in a batch. The Rune test opened Markdown, refused HTML and cleared inaccessible material. |
+| People | d4ca21725, 88a486f84 | Set the team's default runner and checked its identity. The signed-in person's profile showed Scratch plan. Human profiles list work they started. Agent profiles list assigned tasks. |
+| Routines and plugins | e853f858b, 9a4ab530b | Saved a manual workflow. Installed test plugins from a folder and a ZIP. Git installation has request coverage only. |
+| Inbox and You | c7a077c05, 6b2c35193 | In the Mac window, opened the trial reminder task from its notification, opened Reminder timing, saw Mira's question with Day 7 and returned to the same task. The next Escape lost the Inbox origin in this build. |
+| Knowledge | afcfeffc2 | Published Checklist and verified team and workspace visibility in successive revisions. A regression test caught a blank sharing title after creation and passed after the fix. |
+| Scoped notifications | 88627f4de | Marked the current conversation read. The unrelated task notification stayed unread. |
+| Readable names | c670f1d5a | Verified Mira as owner of the trial task. Missing names use unavailable labels. |
+| Workflow chains | e1e9fd070 | Ran and removed a manual workflow, then appended a step to a separate workflow and read it back. The live check exposed a crash serializing new steps and a false mismatch after the database reordered filter keys. The corrected client passed the same check. |
+| Knowledge comments and icons | 126a6f214, 2ede3a78f | Followed and unfollowed Checklist, opened its discussion, posted a scratch comment, resolved and reopened it. Set, changed and cleared its icon. Resolve controls appear only through Open discussion. The window response lacks host kind for other routes. |
+| Profile documents | 51da73bdb | Created a missing About document for Ada. Two subsequent opens returned the same document ID and the expected identity slot. |
+| Nested task navigation | 6627674f7 | Replayed the Inbox path above in the Mac release build. Escape restored Inbox with keyboard focus on the same notification. Rune tests also covered Find and the original Work list including its team, order and query. |
+
+At 6627674f7, formatting, locked checks for all targets, 184 locked native tests and the locked macOS release build passed. The two main-only commits through 33b22b39c changed only the worktree cleanup rule already present on rust via 1e0fafb30.
+
+At 2ede3a78f, 177 locked tests passed and the Mac release build succeeded. In the Mac window, Checklist showed Ada as author. Open discussion led to its two comments with separate Resolve controls.
+
+At 34b167262, repository verification, 861 affected tests, 2,004 full unit and component tests and 1,117 service tests passed. The changes through 6627674f7 after that host check touched only the native client. At afcfeffc2, 165 locked native tests passed.
+
+The Work action to add a review criterion serves the same purpose as React's Ask for a review. Both append a requirement to `doneWhen`. Neither creates a review card. Questions belong to the conversation, so parts sharing one conversation can show the same question. Work displays up to 100 matches and disables reorder on incomplete results.
+
 ## Actual surface inventory
 
 React route authority: [App.tsx](../../layers/core-ui/src/App.tsx). Sidebar destinations and overlays: [Sidebar.tsx](../../layers/core-ui/src/Sidebar.tsx). Desktop bridge inventory: [preload.ts](../../applications/desktop/src/preload.ts) (`join`, `cancelJoin`, `runner.state`, `runner.moveHere`, `folders.pick/list/add/remove`, `speech.start/stop/audio`) — every retained bridge capability needs a native host path before Electron deletion. Paths in the evidence column are under `layers/core-ui/src` unless qualified.
@@ -56,7 +83,7 @@ React route authority: [App.tsx](../../layers/core-ui/src/App.tsx). Sidebar dest
 
 ## Implementation order
 
-Mapped ready bundles in `T-dgpbwj` (29 implementation tasks; `T-sfexfp` is this ledger):
+Initial bundles under `T-dgpbwj` in dependency order. The integration record above tracks later splits and actual results.
 
 - **Foundation first:** `T-47kmbc` (shared home destination switch and authenticated worker path).
 - **Independent module reads & core writes:** `T-8vxadw` (thread metadata/pin/resolve/follow), `T-6mzx9w` (group participant add/remove), `T-gcqqgr` (own plain-text edit & ordinary reply), `T-snra6v` (inbox notifications & follow prefs), `T-akasey` (people/teams reads), `T-nb9dyw` (work/task reads), `T-xbsxg7` (document tree/search/read), `T-5zan5f` (workflow read + pause/resume), `T-rz6598` (plugin inventory + bundled install).
@@ -79,6 +106,14 @@ These workflows use existing authenticated actions in `layers/core-ui/src`.
 9. `T-mzv2rk` **Non-HTML review parts and multi-round review reading** (`Judge.tsx`, `ReviewPart.tsx`, `review-page.ts`, `asks.rs`, `you.rs`): Render `code` diffs (read-only), `numbers` figures and `items` checklists alongside existing `text` reviews; show task `Loop.tsx` criteria/reasons and multi-round `previousReviewId` history; keep explicit refusal for `preview` HTML frames, `image` regions and interactive pinning.
 
 Note on scope: HyperIdle has no file-attachment upload API (task `attachments` are task-parented document IDs) and no standalone services configuration API (services appear only as plugin metadata), so neither is a native migration bundle.
+
+## Limits to carry into the next pass
+
+- Keep the local stack for development. No installed profiles were modified. Git plugin installation, real agent login expiry, the working week, accessibility and the upgrade path still need live checks.
+- The Work list is bounded. Searches cannot reorder incomplete results. Conversation controls still use a full thread response and can fail at the 8 MiB limit. A metadata-only action and cursor-based Work results need server work.
+- The thread timeline shows bounded history. Tasks, generated documents and session history live in a separate panel. Huddle participants and transcripts across page boundaries need richer read data. A verdict preview can lack its decision or target.
+- Message edits use a fresh read before writing. There is still a race between that read and the write. Non-message operations without replay keys can require manual inspection after lost replies.
+- A structured or flagged review is read-only. Approval of text requires current, supported evidence. Detecting every superseded standalone card on an already-open page needs server support.
 
 ## Hard queue: missing contracts or platform proof
 

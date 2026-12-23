@@ -73,3 +73,17 @@ For a repeatable comparison use two independent questions on the same thread, re
 On macOS 15.7.1 arm64, both the web and native clients recovered one saved answer after a dropped response. The web result opened the conversation. The native result highlighted the answering message after a host restart. In a separate native reading check the initial window returned 40 of 1,000 messages (about 12 KB). The reader stayed in place as 40 more arrived.
 
 The automated web flow took 695 ms to answer and 696 ms to inspect a revision. Native automation took about 1.3 seconds for three actions to answer during a burst of 100 updates from ten synthetic senders. Opening the revised text took about 430 ms. Each native automation action includes an observation delay. These timings cannot rank human speed. The web idle conversation received 401 WebSocket payload bytes in one minute. An earlier native requests list received 28,470 HTTP body bytes in one minute before a redundant health read was removed. The views differ. Repeat on identical views before drawing conclusions about idle cost.
+
+## Check the other screens
+
+Use the same demo profile for these checks. The host keeps changes when you quit and reopen the window.
+
+- **Work**. Open the trial task and choose **Open requests in conversation**. Open a question, then use **Back to task**. Questions belong to the conversation, while reviews belong to a task. Open **My order** to move tasks. Clear search before reordering.
+- **People**. Open a person's profile to see work they started or an agent's profile for assigned work. Start a conversation and check the recipient list before creating it.
+- **Knowledge**. Create a Markdown document, save, reopen and check its revision. Editing from two windows on the same profile is blocked. To test a conflict, change the document through the local API after opening the editor. The stale save should preserve your draft.
+- **Workflows**. Create a manual workflow for a person and save it. Check the saved actor and prompt before running it. In demo mode an agent cannot pick up the task.
+- **Inbox**. Open a task or document notification and press Escape to return. Mark a conversation seen and check that other unread notifications remain.
+- **Find**. Search for a distinctive word in your document or task and open the result. Back should recover the search. HTML apps are listed without executing their contents.
+- **Plugins**. Choose a team and install a bundled plugin in the demo. Refresh to check the installed state.
+
+See the [migration ledger](../../plans/phase-2.5/native-coverage.md) for the checks already run and the remaining platform work. Keep using the shipping client for installed profiles, shared sign-in, live calls and interactive reviews.
