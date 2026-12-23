@@ -1,5 +1,7 @@
 #[path = "lifecycle.rs"]
 mod lifecycle;
+#[path = "standards.rs"]
+mod standards;
 use crate::{
     State,
     app::Session,
@@ -527,6 +529,8 @@ fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result
                 .any(|p| matches!(string(p, "code"), Some("not_found" | "forbidden")))
             {
                 Err(ApiError::Denied)
+            } else if problems.iter().any(|p| string(p, "code") == Some("stale")) {
+                Err(ApiError::Stale)
             } else {
                 Err(ApiError::Refused)
             }
@@ -539,6 +543,8 @@ fn action(client: &Client, link: &Connection, name: &str, body: Value) -> Result
 pub struct Panel {
     pub(crate) query: TextEdit,
     lifecycle: lifecycle::Panel,
+    edit: TextEdit,
+    saving: bool,
     team: Option<String>,
     teams: Vec<Team>,
     rows: Vec<TaskSummary>,
@@ -558,6 +564,8 @@ struct Load {
 }
 
 enum Output {
+    Saved(TaskDetail),
+    SaveFailed(&'static str),
     List {
         teams: Vec<Team>,
         team: Option<String>,
@@ -689,6 +697,7 @@ impl State {
         }
         p.pending = None;
         p.lifecycle = Default::default();
+        p.saving = false;
         p.notice = None;
         p.detail = None;
         if p.selected.is_none() {
@@ -737,6 +746,8 @@ impl State {
         if from_list {
             self.navigation.work.return_task = Some(id.clone());
         }
+        self.navigation.work.edit = TextEdit::default();
+        self.navigation.work.saving = false;
         self.navigation.work.selected = Some(id);
         tx.clear_text_selection();
         tx.focus("work-list", false);
@@ -747,8 +758,10 @@ impl State {
         let p = &mut self.navigation.work;
         p.pending = None;
         p.lifecycle = Default::default();
+        p.saving = false;
         p.selected = None;
         p.detail = None;
+        p.edit = TextEdit::default();
         p.notice = None;
         tx.clear_text_selection();
         if let Some(id) = p.return_task.take()
@@ -776,7 +789,21 @@ impl State {
         let Some(result) = Pending::poll(&mut p.pending, UNAVAILABLE) else {
             return changed;
         };
+        let was_saving = std::mem::take(&mut p.saving);
         match result {
+            Ok(Output::Saved(detail)) => {
+                if p.selected.as_deref() == Some(detail.task.id.as_str()) {
+                    if let Some(row) = p.rows.iter_mut().find(|r| r.id == detail.task.id) {
+                        *row = detail.task.clone();
+                    }
+                    p.edit = TextEdit::default();
+                    p.detail = Some(detail);
+                    p.notice = None;
+                }
+            }
+            Ok(Output::SaveFailed(message)) => {
+                p.notice = Some(message);
+            }
             Ok(Output::List {
                 teams,
                 team,
@@ -804,6 +831,7 @@ impl State {
             }
             Ok(Output::ItemDenied(id)) => {
                 p.detail = None;
+                p.edit = TextEdit::default();
                 p.rows.retain(|row| row.id != id);
                 p.notice = Some(ITEM_UNAVAILABLE);
                 tx.clear_text_selection();
@@ -817,12 +845,15 @@ impl State {
                 p.selected = None;
                 p.return_task = None;
                 p.detail = None;
+                p.edit = TextEdit::default();
                 p.notice = Some(ACCESS_DENIED);
                 tx.clear_text_selection();
                 tx.focus("work-back", false);
             }
             Err(message) => {
-                p.detail = None;
+                if !was_saving {
+                    p.detail = None;
+                }
                 p.notice = Some(message);
             }
         }
@@ -926,6 +957,7 @@ pub fn view(state: &State, base: El) -> El {
             if matches!(e.key, Key::Escape)
                 && e.mods == Mods::default()
                 && s.navigation.work.query.preedit().is_none()
+                && s.navigation.work.edit.preedit().is_none()
             {
                 if s.navigation.work.selected.is_some() || s.navigation.work.detail.is_some() {
                     s.close_work_detail(tx);
@@ -975,7 +1007,9 @@ pub fn view(state: &State, base: El) -> El {
             page = page.child(button("work-retry", "Retry").on_press(State::search_work));
         }
     } else if p.pending.is_some() {
-        page = page.child(muted(if p.selected.is_some() {
+        page = page.child(muted(if p.saving {
+            "Saving…"
+        } else if p.selected.is_some() {
             "Loading task…"
         } else {
             "Loading work…"
@@ -1029,8 +1063,10 @@ pub fn view(state: &State, base: El) -> El {
             } else {
                 detail.description.as_deref().unwrap_or("None")
             };
-            body = body.child(lifecycle::view(state, &detail.task));
-            body = body.child(line("Description", description));
+            body = body
+                .child(lifecycle::view(state, &detail.task))
+                .child(line("Description", description))
+                .child(standards::view(p));
             if let Some(notes) = &detail.notes {
                 body = body.child(line("Notes", notes));
             }
@@ -1189,7 +1225,7 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
-    fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+    pub(super) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
         write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
