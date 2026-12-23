@@ -4,6 +4,7 @@ pub mod clock;
 pub mod cron;
 mod live;
 mod sessions;
+mod stop;
 mod tokens;
 mod visibility;
 mod workflows;
@@ -117,6 +118,10 @@ fn router_with_log(
         .route(
             "/actions/search_sessions",
             axum::routing::post(actions::search_sessions),
+        )
+        .route(
+            "/actions/stop_session",
+            axum::routing::post(actions::stop_session),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)

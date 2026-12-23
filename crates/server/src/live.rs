@@ -10,9 +10,15 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio_postgres::Client;
 
 #[derive(Clone)]
+struct Update {
+    recipient: String,
+    inbox_id: Option<String>,
+}
+
+#[derive(Clone)]
 pub struct Inbox {
     pub(super) db: Arc<Client>,
-    updates: broadcast::Sender<String>,
+    updates: broadcast::Sender<Update>,
     tickets: Arc<Mutex<Tokens>>,
 }
 
@@ -35,6 +41,13 @@ impl Inbox {
         }
     }
 
+    pub(super) fn inserted(&self, recipient: String, inbox_id: String) {
+        let _ = self.updates.send(Update {
+            recipient,
+            inbox_id: Some(inbox_id),
+        });
+    }
+
     /// The caller supplies the authenticated recipient. The single statement
     /// commits before the nudge. A receiver always rereads authoritative rows.
     pub async fn mark_read(
@@ -53,7 +66,10 @@ impl Inbox {
             )
             .await?;
         if count > 0 {
-            let _ = self.updates.send(recipient.to_owned());
+            let _ = self.updates.send(Update {
+                recipient: recipient.to_owned(),
+                inbox_id: None,
+            });
         }
         Ok(count)
     }
@@ -132,7 +148,7 @@ pub(super) async fn upgrade(
 }
 
 async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String) {
-    let mut events: Option<broadcast::Receiver<String>> = None;
+    let mut events: Option<broadcast::Receiver<Update>> = None;
     let topic = format!("user:{actor}");
     let mut reply = json!({"type":"connected"});
     loop {
@@ -184,15 +200,19 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String)
                     None => std::future::pending().await,
                 }
             } => {
-                match event {
-                    Ok(target) if target != actor => continue,
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                let inbox_id = match event {
+                    Ok(update) if update.recipient != actor => continue,
+                    Ok(update) => update.inbox_id,
+                    Err(RecvError::Lagged(_)) => None,
                     Err(RecvError::Closed) => break,
-                }
+                };
                 if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) {
                     break;
                 }
-                reply = json!({"type":"update","topic":topic});
+                reply = match inbox_id {
+                    Some(id) => json!({"type":"update","topic":topic,"kind":"inbox","data":{"id":id}}),
+                    None => json!({"type":"update","topic":topic}),
+                };
             }
         }
     }

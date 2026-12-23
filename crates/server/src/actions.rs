@@ -239,3 +239,58 @@ pub(super) async fn search_sessions(
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"ok":true,"data":rows})))
 }
+fn stop_input(input: Value) -> Result<String, Failure> {
+    let Some(map) = input.as_object() else {
+        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    };
+    let mut issues = vec![];
+    let id = match map.get("id") {
+        Some(Value::String(s)) => s.as_str(),
+        Some(v) => {
+            issues.push(invalid_type("string", json!(["id"]), v));
+            ""
+        }
+        None => {
+            issues.push(json!({"code":"invalid_type","expected":"string","path":["id"],"message":"Invalid input: expected string, received undefined"}));
+            ""
+        }
+    };
+    check_keys(map, &["id"], &mut issues);
+    if issues.is_empty() {
+        Ok(id.into())
+    } else {
+        Err(validation(issues))
+    }
+}
+
+pub(super) async fn stop_session(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    use crate::stop::Outcome::*;
+    let id = action_input(headers, body, &actor, stop_input)?;
+    let problem = |code: &str, message: &str| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+        )
+    };
+    match crate::stop::request(&ws.inbox.db, &actor, &id, &now())
+        .await
+        .map_err(|_| unavailable())?
+    {
+        Inserted { agent, inbox_id } => ws.inbox.inserted(agent, inbox_id),
+        Unchanged => {}
+        MissingSession => return Err(problem("not_found", "Session not found.")),
+        MissingAgent => return Err(problem("not_found", "Agent not found.")),
+        Forbidden => {
+            return Err(problem(
+                "forbidden",
+                "Only the agent's owner or a team member may stop it.",
+            ));
+        }
+    }
+    Ok(Json(json!({"ok":true,"data":null})))
+}
