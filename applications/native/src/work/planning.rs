@@ -15,7 +15,7 @@ pub(super) struct Draft {
     html: bool,
     pub(super) title: TextEdit,
     initial_brief: String,
-    brief: TextEdit,
+    pub(super) brief: TextEdit,
     initial_deps: Vec<String>,
     dependencies: Option<Vec<String>>,
     confirmed: bool,
@@ -35,8 +35,8 @@ impl Draft {
         let mut fields = vec![("title", non_empty(&self.title.text)?.into())];
         if let Some(id) = &self.id {
             fields.push(("id", id.as_str().into()));
-            if let Some(v) = &self.version {
-                fields.push(("version", v.as_str().into()));
+            if let Some(v) = self.version.as_deref().and_then(non_empty) {
+                fields.push(("version", v.into()));
             }
             if let Some(p) = &self.parent_change {
                 fields.push((
@@ -51,15 +51,20 @@ impl Draft {
             }
         }
         let edit = self.id.is_some();
-        if !self.html
-            && (edit && self.brief.text != self.initial_brief
-                || !edit && !self.brief.text.trim().is_empty())
+        if edit && self.brief.text != self.initial_brief
+            || !edit && !self.brief.text.trim().is_empty()
         {
+            let description = if self.html {
+                self.version.as_deref().and_then(non_empty)?;
+                (!self.brief.text.trim().is_empty()).then(|| self.brief.text.clone())
+            } else {
+                non_empty(&self.brief.text)
+            };
+            fields.push(("description", description.map_or(Value::Null, Value::from)));
             fields.push((
-                "description",
-                non_empty(&self.brief.text).map_or(Value::Null, Value::from),
+                "descriptionFormat",
+                if self.html { "html" } else { "markdown" }.into(),
             ));
-            fields.push(("descriptionFormat", "markdown".into()));
         }
         if let Some(deps) = &self.dependencies
             && (edit && deps != &self.initial_deps || !edit && !deps.is_empty())
@@ -180,6 +185,7 @@ impl State {
         } else if p.teams.len() == 1 {
             draft.team = p.teams[0].id.clone();
         }
+        p.close_brief_preview();
         p.planning = Some(draft);
     }
 
@@ -195,7 +201,18 @@ impl State {
             return;
         }
         let Some(body) = d.body() else {
-            d.notice = Some("Choose a team and enter a title.");
+            d.notice = Some(
+                if d.html
+                    && d.id.is_some()
+                    && d.brief.text != d.initial_brief
+                    && non_empty(&d.title.text).is_some()
+                    && d.version.as_deref().and_then(non_empty).is_none()
+                {
+                    "Reload the task before changing its HTML."
+                } else {
+                    "Choose a team and enter a title."
+                },
+            );
             return;
         };
         if !d.confirmed {
@@ -298,7 +315,13 @@ pub(super) fn view(state: &State, page: El) -> El {
             form = form.child(line("Parent", lookup_title(p, pid).unwrap_or(pid)));
         }
         form = form.child(if d.html {
-            muted("HTML brief preserved. Edit in browser.")
+            muted(if d.brief.text == d.initial_brief {
+                "HTML brief unchanged."
+            } else if d.brief.text.trim().is_empty() {
+                "Remove HTML brief."
+            } else {
+                "Replace HTML brief with edited source."
+            })
         } else {
             line("Brief", &d.brief.text)
         });
@@ -333,7 +356,32 @@ pub(super) fn view(state: &State, page: El) -> El {
                 .on_edit(|s: &mut State| &mut s.navigation.work.planning.as_mut().unwrap().title),
         );
         form = form.child(if d.html {
-            muted("HTML brief preserved. Edit in browser.")
+            col().gap(5.).w_full().child(heading("HTML source")).child(
+                rune::auto_grow(
+                    rune::text_input(&d.brief, TextStyle::new(15., 400.))
+                        .label("HTML source")
+                        .key("plan-brief")
+                        .indent_with_tab(false)
+                        .return_inserts_newline(true)
+                        .w_full()
+                        .color(Color::srgb(INK))
+                        .on_edit_opt(|s: &mut State| {
+                            s.navigation
+                                .work
+                                .planning
+                                .as_mut()
+                                .filter(|draft| {
+                                    draft.html && !draft.confirmed && !draft.is_locked()
+                                })
+                                .map(|d| &mut d.brief)
+                        }),
+                    3,
+                    12,
+                )
+                .key("brief-scroll")
+                .fill(Color::srgb(0xffffff))
+                .padding(8.),
+            )
         } else {
             field(&d.brief, "plan-brief", "Brief")
                 .on_edit(|s: &mut State| &mut s.navigation.work.planning.as_mut().unwrap().brief)
@@ -436,6 +484,7 @@ mod tests {
             team: "team".into(),
             html: true,
             title: TextEdit::new("Renamed"),
+            initial_brief: "Do not overwrite".into(),
             brief: TextEdit::new("Do not overwrite"),
             initial_deps: vec!["dep-1".into()],
             dependencies: Some(vec!["dep-1".into()]),
@@ -454,6 +503,99 @@ mod tests {
         ] {
             assert!(body.get(k).is_none());
         }
+    }
+
+    #[test]
+    fn edit_html_keeps_format_and_checks_revision() {
+        let mut draft = Draft {
+            id: Some("task".into()),
+            title: TextEdit::new("Page"),
+            initial_brief: "<b>Old</b>".into(),
+            html: true,
+            brief: TextEdit::new("  <b>New</b>  "),
+            ..Default::default()
+        };
+        assert!(draft.body().is_none());
+        draft.version = Some("revision".into());
+        let body = draft.body().unwrap();
+        assert_eq!(string(&body, "description"), Some("  <b>New</b>  "));
+        assert_eq!(string(&body, "descriptionFormat"), Some("html"));
+        assert_eq!(string(&body, "version"), Some("revision"));
+        draft.brief = TextEdit::new("  ");
+        assert_eq!(draft.body().unwrap().get("description"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn html_missing_version_notice_blank_version_and_markdown_unaffected() {
+        let (mut s, _jobs) = super::super::tests::state();
+        s.open_work(&mut Tx::default());
+        s.navigation.work.planning = Some(Draft {
+            id: Some("task".into()),
+            version: None,
+            team: "team".into(),
+            html: true,
+            title: TextEdit::new("   "),
+            initial_brief: "<b>Keep</b>".into(),
+            brief: TextEdit::new("<b>Keep</b>"),
+            ..Default::default()
+        });
+        s.save_plan();
+        assert_eq!(
+            s.navigation.work.planning.as_ref().unwrap().notice,
+            Some("Choose a team and enter a title.")
+        );
+
+        let blank_ver = Draft {
+            id: Some("task".into()),
+            version: Some("   ".into()),
+            team: "team".into(),
+            html: true,
+            title: TextEdit::new("Renamed"),
+            initial_brief: "<b>Keep</b>".into(),
+            brief: TextEdit::new("<b>Keep</b>"),
+            ..Default::default()
+        }
+        .body()
+        .unwrap();
+        assert!(blank_ver.get("version").is_none());
+
+        s.navigation.work.planning = Some(Draft {
+            id: Some("task".into()),
+            version: Some("   ".into()),
+            team: "team".into(),
+            html: true,
+            title: TextEdit::new("Page"),
+            initial_brief: "<b>Old</b>".into(),
+            brief: TextEdit::new("<b>New</b>"),
+            ..Default::default()
+        });
+        s.save_plan();
+        assert_eq!(
+            s.navigation.work.planning.as_ref().unwrap().notice,
+            Some("Reload the task before changing its HTML.")
+        );
+
+        // Markdown edits remain unaffected: trimmed, markdown format, no version required.
+        let mut md = Draft {
+            id: Some("md".into()),
+            team: "team".into(),
+            html: false,
+            title: TextEdit::new("Doc"),
+            initial_brief: "Old".into(),
+            brief: TextEdit::new("Old"),
+            ..Default::default()
+        };
+        let title_only = md.body().unwrap();
+        assert!(title_only.get("description").is_none());
+        assert!(title_only.get("descriptionFormat").is_none());
+        md.brief = TextEdit::new("  Updated  ");
+        let edited = md.body().unwrap();
+        assert_eq!(string(&edited, "description"), Some("Updated"));
+        assert_eq!(string(&edited, "descriptionFormat"), Some("markdown"));
+        md.brief = TextEdit::new("   ");
+        let cleared = md.body().unwrap();
+        assert_eq!(cleared.get("description"), Some(&Value::Null));
+        assert_eq!(string(&cleared, "descriptionFormat"), Some("markdown"));
     }
 
     #[test]
