@@ -833,6 +833,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-connect"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "hyperidle-domain",
+ "reqwest",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "hyperidle-domain"
 version = "0.1.0"
 dependencies = [
@@ -1790,6 +1804,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",

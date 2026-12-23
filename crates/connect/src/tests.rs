@@ -1,0 +1,741 @@
+use super::*;
+use axum::{Form, Json, http::HeaderMap, routing::post};
+use std::{
+    collections::HashMap,
+    future::Future,
+    pin::pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+use tokio::sync::Mutex as AsyncMutex;
+
+// Serialize tests that bind or interact with the fixed loopback callback port 52817.
+static PORT_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+async fn spawn_router(router: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
+
+fn ok_health(version: &'static str) -> Router {
+    Router::new().route(
+        "/api/health",
+        get(move || async move { Json(json!({"status": "ok", "version": version})) }),
+    )
+}
+
+#[test]
+fn address_normalizes_and_rejects_invalid_inputs() {
+    assert_eq!(address("example.com"), Ok("https://example.com".into()));
+    assert_eq!(
+        address("  https://example.com/team///  "),
+        Ok("https://example.com/team".into())
+    );
+    assert_eq!(
+        address("http://127.0.0.1:3001/"),
+        Ok("http://127.0.0.1:3001".into())
+    );
+    assert_eq!(
+        address("http://[::1]:3001/"),
+        Ok("http://[::1]:3001".into())
+    );
+
+    for bad in [
+        "",
+        "   ",
+        "http://example.org",
+        "http://localhost:3001",
+        "http://0.0.0.0:3001",
+        "http://127.0.0.2:3001",
+        "ftp://example.com",
+        "javascript:alert(1)",
+        "https://user@example.com",
+        "https://:pass@example.com",
+        "https://example.com?x=1",
+        "https://example.com#frag",
+        "//example.com",
+        "/example.com",
+        "\\\\example.com",
+        "https://ex\nample.com",
+        "https://example.com/a\tb",
+    ] {
+        assert_eq!(
+            address(bad),
+            Err(Error::Address),
+            "expected Address error for {bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() {
+    let _guard = PORT_LOCK.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let fields = json!({
+        "clientId": "desktop",
+        "authorizationEndpoint": format!("{base}/authorize?ignored=1"),
+        "tokenEndpoint": format!("{base}/token"),
+    });
+    let expected = Arc::new(Mutex::new(String::new()));
+    let challenge = expected.clone();
+    let service = Router::new()
+        .route(
+            "/api/health",
+            get(|| async { Json(json!({"status": "ok", "version": "1.1"})) }),
+        )
+        .route(
+            "/api/join",
+            get(move || async move { Json(fields) }).post(
+                |h: HeaderMap, Json(data): Json<Value>| async move {
+                    assert_eq!(h["authorization"], "Bearer signed");
+                    if let Some(company) = data.get("company") {
+                        let Some(name) = company.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        else {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error": "Name your company."})),
+                            );
+                        };
+                        if name == "Studio" {
+                            return (StatusCode::OK, Json(json!({"key": "person-key"})));
+                        }
+                    }
+                    (
+                        StatusCode::CONFLICT,
+                        Json(json!({"details": {"needsTeam": true}})),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/token",
+            post(move |Form(f): Form<HashMap<String, String>>| async move {
+                assert_eq!(f["code"], "code+here");
+                assert_eq!(f["client_id"], "desktop");
+                assert_eq!(f["grant_type"], "authorization_code");
+                assert_eq!(f["redirect_uri"], CALLBACK);
+                assert_eq!(f["code_verifier"].len(), 43);
+                assert_eq!(
+                    URL.encode(Sha256::digest(&f["code_verifier"])),
+                    *challenge.lock().unwrap()
+                );
+                Json(json!({"id_token": "signed"}))
+            }),
+        )
+        .route(
+            "/api/health/auth",
+            get(|h: HeaderMap| async move {
+                assert_eq!(h["x-api-key"], "person-key");
+                Json(json!({"status": "ok", "userId": "ada"}))
+            }),
+        )
+        .route(
+            "/api/actions/open_user",
+            post(|h: HeaderMap| async move {
+                assert_eq!(h["x-api-key"], "person-key");
+                Json(json!({
+                    "ok": true,
+                    "data": {
+                        "user": {
+                            "id": "ada",
+                            "kind": "human",
+                            "teams": [{"id": "global", "isGlobal": true}]
+                        }
+                    }
+                }))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+
+    assert!(matches!(
+        Login::start("http://example.org", "1.0", |_| panic!()).await,
+        Err(Error::Address)
+    ));
+    assert!(matches!(
+        Login::start(&base, "2.0", |_| panic!()).await,
+        Err(Error::Version)
+    ));
+
+    // Direct future drop (not just task abort) immediately frees the fixed callback port.
+    let stale = {
+        let seen = Arc::new(Mutex::new(None));
+        let capture = seen.clone();
+        let mut fut = pin!(Login::start(&base, "1.0", move |url| {
+            *capture.lock().unwrap() = Some(url);
+            Ok(())
+        }));
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Pending => {
+                    if let Some(url) = seen.lock().unwrap().take() {
+                        break url;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                Poll::Ready(res) => panic!("expected pending login, got {}", res.is_ok()),
+            }
+        }
+    };
+    // Immediately bindable right after dropping fut, without awaiting anything else.
+    drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
+
+    let stale_state = stale
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let callback_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let task_slot = callback_task.clone();
+    let login = Login::start(&base, "1.0", move |url| {
+        let q = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+        assert_eq!(q["response_type"], "code");
+        assert_eq!(q["client_id"], "desktop");
+        assert_eq!(q["scope"], "openid email profile");
+        assert_eq!(q["prompt"], "select_account");
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["redirect_uri"], CALLBACK);
+        assert!(!q.contains_key("ignored"));
+        *expected.lock().unwrap() = q["code_challenge"].clone();
+        assert_ne!(q["state"], stale_state);
+        *task_slot.lock().unwrap() = Some(tokio::spawn(async move {
+            let http = Client::builder().no_proxy().build().unwrap();
+            // Non-callback path returns 404 and keeps waiting.
+            assert_eq!(
+                http.get("http://127.0.0.1:52817/")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+            // Stale code callback returns 400 and keeps waiting.
+            assert_eq!(
+                http.get(format!("{CALLBACK}?state={stale_state}&code=old"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            // Stale error callback returns 400 and keeps waiting.
+            assert_eq!(
+                http.get(format!(
+                    "{CALLBACK}?state={stale_state}&error=access_denied"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+                400
+            );
+            // Duplicate state (stale + current, or current + extra) must be rejected as 400 without consuming login.
+            for dup in [
+                format!(
+                    "{CALLBACK}?state={stale_state}&state={}&code=hijack",
+                    q["state"]
+                ),
+                format!("{CALLBACK}?state={}&state=extra&code=hijack", q["state"]),
+            ] {
+                assert_eq!(http.get(dup).send().await.unwrap().status(), 400);
+            }
+            // Valid callback finishes the login with 200.
+            let ok = http
+                .get(format!("{CALLBACK}?state={}&code=code%2Bhere", q["state"]))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok.status(), 200);
+            assert_eq!(
+                ok.text().await.unwrap(),
+                "Signed in. You can close this tab."
+            );
+        }));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    callback_task.lock().unwrap().take().unwrap().await.unwrap();
+
+    // Retry needsTeam: omitted or blank company returns Company, then trimmed name succeeds.
+    assert!(matches!(login.join(None).await, Err(Error::Company)));
+    assert!(matches!(login.join(Some("   ")).await, Err(Error::Company)));
+    let account = login.join(Some("  Studio  ")).await.unwrap();
+    assert_eq!(
+        (account.address, account.team, account.person, account.key),
+        (base, "global".into(), "ada".into(), "person-key".into())
+    );
+    TcpListener::bind("127.0.0.1:52817").await.unwrap();
+}
+
+#[tokio::test]
+async fn version_checks_reject_whitespace_padded_mismatch_and_bad_health() {
+    // Whitespace-padded incompatible major version must not bypass version_fits.
+    let padded = spawn_router(ok_health(" 2.0 ")).await;
+    assert!(matches!(
+        Login::start(&padded, "1.0", |_| panic!()).await,
+        Err(Error::Version)
+    ));
+    assert!(matches!(
+        Login::start(&padded, " 1.0 ", |_| panic!()).await,
+        Err(Error::Version)
+    ));
+
+    // Missing version or non-ok status is Unavailable.
+    let missing_version = spawn_router(Router::new().route(
+        "/api/health",
+        get(|| async { Json(json!({"status": "ok"})) }),
+    ))
+    .await;
+    assert!(matches!(
+        Login::start(&missing_version, "1.0", |_| panic!()).await,
+        Err(Error::Unavailable)
+    ));
+
+    let bad_status = spawn_router(Router::new().route(
+        "/api/health",
+        get(|| async { Json(json!({"status": "degraded", "version": "1.0"})) }),
+    ))
+    .await;
+    assert!(matches!(
+        Login::start(&bad_status, "1.0", |_| panic!()).await,
+        Err(Error::Unavailable)
+    ));
+
+    // 409 needsTeam on /api/health must not be misclassified as Error::Company.
+    let conflict_health = spawn_router(Router::new().route(
+        "/api/health",
+        get(|| async {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"details": {"needsTeam": true}})),
+            )
+        }),
+    ))
+    .await;
+    assert!(matches!(
+        Login::start(&conflict_health, "1.0", |_| panic!()).await,
+        Err(Error::Unavailable)
+    ));
+}
+
+#[tokio::test]
+async fn malformed_provider_fails_before_opening_browser() {
+    let cases = [
+        (
+            json!({"authorizationEndpoint": "https://id.example.com/a", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Unavailable,
+        ),
+        (
+            json!({"clientId": "   ", "authorizationEndpoint": "https://id.example.com/a", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Unavailable,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Unavailable,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "https://id.example.com/a"}),
+            Error::Unavailable,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "http://evil.example.com/a", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Address,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "https://id.example.com/a", "tokenEndpoint": "http://evil.example.com/t"}),
+            Error::Address,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "javascript:alert(1)", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Address,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "https://user:pass@id.example.com/a", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Address,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "https://id.example.com/a#frag", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Address,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "https://id.example.com/au\nth", "tokenEndpoint": "https://id.example.com/t"}),
+            Error::Address,
+        ),
+        (
+            json!({"clientId": "d", "authorizationEndpoint": "https://id.example.com/a", "tokenEndpoint": "https://id.example.com/to\rken"}),
+            Error::Address,
+        ),
+    ];
+
+    for (payload, expected) in cases {
+        let router = ok_health("1.0").route("/api/join", get(move || async move { Json(payload) }));
+        let base = spawn_router(router).await;
+        let err = Login::start(&base, "1.0", |_| panic!("browser must not open")).await;
+        assert!(
+            matches!(err, Err(ref e) if e == &expected),
+            "got {:?}",
+            err.err()
+        );
+    }
+
+    // 404 or 409-needsTeam on GET /api/join must be Unavailable (not Company).
+    for status in [StatusCode::NOT_FOUND, StatusCode::CONFLICT] {
+        let router = ok_health("1.0").route(
+            "/api/join",
+            get(move || async move { (status, Json(json!({"details": {"needsTeam": true}}))) }),
+        );
+        let base = spawn_router(router).await;
+        assert!(matches!(
+            Login::start(&base, "1.0", |_| panic!()).await,
+            Err(Error::Unavailable)
+        ));
+    }
+
+    // Remote HTTPS servers must not point OAuth endpoints at loopback HTTP (SSRF guard).
+    for (auth, token) in [
+        ("http://127.0.0.1:8080/a", "https://id.example.com/t"),
+        ("https://id.example.com/a", "http://127.0.0.1:8080/t"),
+        ("http://[::1]:8080/a", "https://id.example.com/t"),
+        ("https://id.example.com/a", "http://[::1]:8080/t"),
+    ] {
+        let p = json!({"clientId": "d", "authorizationEndpoint": auth, "tokenEndpoint": token});
+        assert_eq!(
+            provider_config("https://team.example.com", &p).err(),
+            Some(Error::Address)
+        );
+    }
+    let valid_https = json!({
+        "clientId": "d",
+        "authorizationEndpoint": "https://id.example.com/a",
+        "tokenEndpoint": "https://id.example.com/t"
+    });
+    assert!(provider_config("https://team.example.com", &valid_https).is_ok());
+}
+
+#[tokio::test]
+async fn callback_failures_busy_port_and_bad_token_exchange() {
+    let _guard = PORT_LOCK.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let token_reply: Arc<Mutex<(StatusCode, Value)>> =
+        Arc::new(Mutex::new((StatusCode::OK, json!({"id_token": "signed"}))));
+    let reply_state = token_reply.clone();
+    let fields = json!({
+        "clientId": "desktop",
+        "authorizationEndpoint": format!("{base}/authorize"),
+        "tokenEndpoint": format!("{base}/token"),
+    });
+    let router = ok_health("1.0")
+        .route("/api/join", get(move || async move { Json(fields) }))
+        .route(
+            "/token",
+            post(move || {
+                let (status, body) = reply_state.lock().unwrap().clone();
+                async move { (status, Json(body)) }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    // Busy fixed callback port fails with Busy and does not open browser.
+    let blocker = TcpListener::bind("127.0.0.1:52817").await.unwrap();
+    assert!(matches!(
+        Login::start(&base, "1.0", |_| panic!(
+            "browser must not open when port is busy"
+        ))
+        .await,
+        Err(Error::Busy)
+    ));
+    drop(blocker);
+
+    // Browser launch error frees the callback port immediately.
+    assert!(matches!(
+        Login::start(&base, "1.0", |_| Err(Error::Unavailable)).await,
+        Err(Error::Unavailable)
+    ));
+    drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
+
+    // Valid-state denial cases: provider error, missing code, whitespace code, code+error, duplicate code.
+    for suffix in [
+        "error=access_denied",
+        "",
+        "code=%20%20",
+        "code=ok&error=access_denied",
+        "code=first&code=second",
+    ] {
+        let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+        let slot = task.clone();
+        let res = Login::start(&base, "1.0", move |url| {
+            let state = url
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            let query = if suffix.is_empty() {
+                format!("state={state}")
+            } else {
+                format!("state={state}&{suffix}")
+            };
+            *slot.lock().unwrap() = Some(tokio::spawn(async move {
+                let http = Client::builder().no_proxy().build().unwrap();
+                let resp = http
+                    .get(format!("{CALLBACK}?{query}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), 400, "suffix={suffix}");
+            }));
+            Ok(())
+        })
+        .await;
+        task.lock().unwrap().take().unwrap().await.unwrap();
+        assert!(
+            matches!(res, Err(Error::Denied)),
+            "suffix={suffix} got {:?}",
+            res.err()
+        );
+        drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
+    }
+
+    // Token endpoint error cases: control chars in id_token, 409-needsTeam, 401.
+    for (status, body, expected) in [
+        (
+            StatusCode::OK,
+            json!({"id_token": "bad\r\ntoken"}),
+            Error::Unavailable,
+        ),
+        (
+            StatusCode::CONFLICT,
+            json!({"details": {"needsTeam": true}}),
+            Error::Unavailable,
+        ),
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({"error": "invalid_client"}),
+            Error::Denied,
+        ),
+    ] {
+        *token_reply.lock().unwrap() = (status, body);
+        let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+        let slot = task.clone();
+        let res = Login::start(&base, "1.0", move |url| {
+            let state = url
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            *slot.lock().unwrap() = Some(tokio::spawn(async move {
+                let http = Client::builder().no_proxy().build().unwrap();
+                let resp = http
+                    .get(format!("{CALLBACK}?state={state}&code=ok"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), 200);
+            }));
+            Ok(())
+        })
+        .await;
+        task.lock().unwrap().take().unwrap().await.unwrap();
+        assert!(
+            matches!(res, Err(ref e) if e == &expected),
+            "got {:?}",
+            res.err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn signed_in_identity_checks_reject_invalid_accounts() {
+    let _guard = PORT_LOCK.lock().await;
+
+    struct Scenario {
+        name: &'static str,
+        auth: (StatusCode, Value),
+        open_user: (StatusCode, Value),
+        expected: Error,
+        expect_open_user_called: bool,
+    }
+
+    let scenarios = [
+        Scenario {
+            name: "deployment key (empty userId)",
+            auth: (StatusCode::OK, json!({"status": "ok", "userId": ""})),
+            open_user: (StatusCode::OK, json!({"ok": true, "data": {"user": null}})),
+            expected: Error::Identity,
+            expect_open_user_called: false,
+        },
+        Scenario {
+            name: "auth status not ok",
+            auth: (StatusCode::OK, json!({"status": "bad", "userId": "ada"})),
+            open_user: (
+                StatusCode::OK,
+                json!({"ok": true, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "g", "isGlobal": true}]}}}),
+            ),
+            expected: Error::Identity,
+            expect_open_user_called: false,
+        },
+        Scenario {
+            name: "open_user ok false",
+            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            open_user: (
+                StatusCode::OK,
+                json!({"ok": false, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "g", "isGlobal": true}]}}}),
+            ),
+            expected: Error::Identity,
+            expect_open_user_called: true,
+        },
+        Scenario {
+            name: "mismatched user id",
+            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            open_user: (
+                StatusCode::OK,
+                json!({"ok": true, "data": {"user": {"id": "bob", "kind": "human", "teams": [{"id": "g", "isGlobal": true}]}}}),
+            ),
+            expected: Error::Identity,
+            expect_open_user_called: true,
+        },
+        Scenario {
+            name: "non-human user",
+            auth: (StatusCode::OK, json!({"status": "ok", "userId": "mira"})),
+            open_user: (
+                StatusCode::OK,
+                json!({"ok": true, "data": {"user": {"id": "mira", "kind": "ai", "teams": [{"id": "g", "isGlobal": true}]}}}),
+            ),
+            expected: Error::Identity,
+            expect_open_user_called: true,
+        },
+        Scenario {
+            name: "no global team",
+            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            open_user: (
+                StatusCode::OK,
+                json!({"ok": true, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "sub", "isGlobal": false}]}}}),
+            ),
+            expected: Error::Identity,
+            expect_open_user_called: true,
+        },
+        Scenario {
+            name: "global team blank id",
+            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            open_user: (
+                StatusCode::OK,
+                json!({"ok": true, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "   ", "isGlobal": true}]}}}),
+            ),
+            expected: Error::Identity,
+            expect_open_user_called: true,
+        },
+        Scenario {
+            name: "409 needsTeam on health/auth is Unavailable",
+            auth: (
+                StatusCode::CONFLICT,
+                json!({"details": {"needsTeam": true}}),
+            ),
+            open_user: (StatusCode::OK, json!({})),
+            expected: Error::Unavailable,
+            expect_open_user_called: false,
+        },
+        Scenario {
+            name: "409 needsTeam on open_user is Unavailable",
+            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            open_user: (
+                StatusCode::CONFLICT,
+                json!({"details": {"needsTeam": true}}),
+            ),
+            expected: Error::Unavailable,
+            expect_open_user_called: true,
+        },
+        Scenario {
+            name: "401 on health/auth is Denied",
+            auth: (StatusCode::UNAUTHORIZED, json!({"error": "nope"})),
+            open_user: (StatusCode::OK, json!({})),
+            expected: Error::Denied,
+            expect_open_user_called: false,
+        },
+    ];
+
+    for scenario in scenarios {
+        let open_called = Arc::new(AtomicBool::new(false));
+        let open_flag = open_called.clone();
+        let auth_resp = scenario.auth;
+        let open_resp = scenario.open_user;
+        let base = spawn_router(
+            Router::new()
+                .route(
+                    "/api/join",
+                    post(|| async { Json(json!({"key": "person-key"})) }),
+                )
+                .route(
+                    "/api/health/auth",
+                    get(move || {
+                        let (s, b) = auth_resp.clone();
+                        async move { (s, Json(b)) }
+                    }),
+                )
+                .route(
+                    "/api/actions/open_user",
+                    post(move || {
+                        open_flag.store(true, Ordering::SeqCst);
+                        let (s, b) = open_resp.clone();
+                        async move { (s, Json(b)) }
+                    }),
+                ),
+        )
+        .await;
+        let login = Login {
+            http: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+                .unwrap(),
+            base,
+            token: "signed".into(),
+        };
+        let err = login.join(None).await.err();
+        assert_eq!(err, Some(scenario.expected), "scenario: {}", scenario.name);
+        assert_eq!(
+            open_called.load(Ordering::SeqCst),
+            scenario.expect_open_user_called,
+            "open_user call mismatch for scenario: {}",
+            scenario.name
+        );
+    }
+
+    // Also verify POST /api/join 409 without needsTeam:true is Unavailable, and 401 is Denied.
+    let join_calls = Arc::new(AtomicUsize::new(0));
+    let counter = join_calls.clone();
+    let base = spawn_router(Router::new().route(
+        "/api/join",
+        post(move || {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(json!({"details": {"needsTeam": false}})),
+                    )
+                } else {
+                    (StatusCode::UNAUTHORIZED, Json(json!({"error": "expired"})))
+                }
+            }
+        }),
+    ))
+    .await;
+    let login = Login {
+        http: Client::builder().no_proxy().build().unwrap(),
+        base,
+        token: "signed".into(),
+    };
+    assert_eq!(login.join(None).await.err(), Some(Error::Unavailable));
+    assert_eq!(login.join(None).await.err(), Some(Error::Denied));
+}
