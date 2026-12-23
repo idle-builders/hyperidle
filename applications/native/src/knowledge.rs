@@ -17,7 +17,7 @@ const MUTED: u32 = 0x655e53;
 const UNAVAILABLE: &str = "Knowledge unavailable. Try again.";
 const DENIED: &str = "Document unavailable.";
 const UNEXPECTED: &str = "Unexpected knowledge response.";
-const HTML_REFUSAL: &str = "HTML documents are not supported here. HTML is not executed.";
+
 const UNSUPPORTED_FORMAT: &str = "Unsupported document format.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ impl Format {
     fn label(self) -> &'static str {
         match self {
             Self::Markdown => "Markdown",
-            Self::Html => "HTML (unsupported)",
+            Self::Html => "App",
             Self::Other => "Unsupported",
         }
     }
@@ -369,10 +369,55 @@ fn ordered_tree(rows: &[Document]) -> Vec<(&Document, usize)> {
     out
 }
 
+#[cfg(target_os = "macos")]
+enum PreviewWindow {
+    Real(hyperidle_viewer::Window),
+    #[cfg(test)]
+    Test {
+        closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
+#[cfg(target_os = "macos")]
+impl PreviewWindow {
+    fn closed(&self) -> bool {
+        match self {
+            Self::Real(window) => window.closed(),
+            #[cfg(test)]
+            Self::Test { closed } => closed.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl Drop for PreviewWindow {
+    fn drop(&mut self) {
+        if let Self::Test { closed } = self {
+            closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct Preview {
+    doc_id: String,
+    version: u64,
+    window: PreviewWindow,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+type PreviewOpener = Box<dyn FnMut(&str) -> Option<PreviewWindow>>;
+
 #[derive(Default)]
 pub struct Panel {
     editor: documents::Editor,
     drafts: std::collections::HashMap<Option<String>, documents::Editor>,
+    #[cfg(target_os = "macos")]
+    preview: Option<Preview>,
+    #[cfg(target_os = "macos")]
+    preview_notice: Option<&'static str>,
+    #[cfg(all(test, target_os = "macos"))]
+    preview_opener: Option<PreviewOpener>,
     seen: Option<(String, navigation::Pending<()>)>,
     seen_notice: Option<&'static str>,
     pub(crate) discussion: crate::discussion::Panel,
@@ -388,12 +433,82 @@ pub struct Panel {
 }
 
 impl Panel {
+    fn close_preview(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.preview = None;
+            self.preview_notice = None;
+        }
+    }
+
+    fn reconcile_preview(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let keep = self.preview.as_ref().is_some_and(|preview| {
+                !preview.window.closed()
+                    && self.opening.is_none()
+                    && self.selected.as_deref() == Some(preview.doc_id.as_str())
+                    && self.opened.as_ref().is_some_and(|doc| {
+                        doc.id == preview.doc_id
+                            && doc.version == preview.version
+                            && doc.format == Format::Html
+                    })
+            });
+            if self.preview.is_some() && !keep {
+                self.close_preview();
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn opened_id(&self) -> Option<&str> {
         self.opened.as_ref().map(|doc| doc.id.as_str())
     }
 }
 
 impl State {
+    #[cfg(target_os = "macos")]
+    fn open_html_preview(&mut self, id: &str, revision: u64, tx: &mut Tx) {
+        if self.navigation.destination != Destination::Knowledge {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        let p = &mut self.navigation.knowledge;
+        if p.opening.is_some() || p.selected.as_deref() != Some(id) {
+            return;
+        }
+        let Some(body) = p
+            .opened
+            .as_ref()
+            .filter(|doc| doc.id == id && doc.version == revision && doc.format == Format::Html)
+            .map(|doc| doc.body.clone())
+        else {
+            return;
+        };
+        p.close_preview();
+        #[cfg(test)]
+        let window = match &mut p.preview_opener {
+            Some(opener) => opener(&body),
+            None => hyperidle_viewer::Window::open(&body).map(PreviewWindow::Real),
+        };
+        #[cfg(not(test))]
+        let window = hyperidle_viewer::Window::open(&body).map(PreviewWindow::Real);
+        if let Some(window) = window {
+            p.preview = Some(Preview {
+                doc_id: id.to_owned(),
+                version: revision,
+                window,
+            });
+        } else {
+            p.preview_notice = Some("Couldn’t open the app preview.");
+        }
+    }
+
     pub fn open_find_document(&mut self, id: String, return_to: String, tx: &mut Tx) -> bool {
         if !self.open_source_document(id, tx) {
             return false;
@@ -455,6 +570,7 @@ impl State {
         p.seen_notice = None;
         p.discussion = Default::default();
         p.opening = None;
+        p.close_preview();
         p.opened = None;
         p.doc_notice = None;
         p.selected = Some(id.clone());
@@ -489,6 +605,7 @@ impl State {
         p.seen_notice = None;
         p.discussion = Default::default();
         p.opening = None;
+        p.close_preview();
         p.opened = None;
         p.doc_notice = None;
         tx.clear_text_selection();
@@ -524,6 +641,7 @@ impl State {
         p.seen_notice = None;
         p.discussion = Default::default();
         p.opening = None;
+        p.close_preview();
         p.opened = None;
         p.selected = None;
         p.pending = None;
@@ -593,6 +711,7 @@ impl State {
                 }
                 Err(message) => {
                     let p = &mut self.navigation.knowledge;
+                    p.close_preview();
                     p.opened = None;
                     p.doc_notice = Some(message);
                     if p.selected.is_some() {
@@ -604,6 +723,7 @@ impl State {
             }
             changed = true;
         }
+        changed |= self.navigation.knowledge.reconcile_preview();
         if let Some(result) = Pending::poll(&mut self.navigation.knowledge.pending, UNAVAILABLE) {
             let p = &mut self.navigation.knowledge;
             match result {
@@ -790,12 +910,36 @@ fn detail_view(panel: &Panel) -> El {
             }
         }
         Format::Html => {
-            detail = detail.child(
-                text(HTML_REFUSAL)
-                    .key(format!("document-refusal-{}", doc.id))
-                    .color(muted)
-                    .wrap(),
-            );
+            #[cfg(target_os = "macos")]
+            {
+                let id = doc.id.clone();
+                let revision = doc.version;
+                detail = detail
+                    .child(
+                        button(format!("document-preview-{id}"), "Open app preview").on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.open_html_preview(&id, revision, tx);
+                            },
+                        ),
+                    )
+                    .child(
+                        text("Opens in a separate window with network and microphone access blocked.")
+                            .wrap()
+                            .color(muted),
+                    );
+                if let Some(notice) = panel.preview_notice {
+                    detail = detail.child(
+                        text(notice)
+                            .key("document-preview-notice")
+                            .color(muted)
+                            .wrap(),
+                    );
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                detail = detail.child(text("App previews require macOS."));
+            }
         }
         Format::Other => {
             detail = detail.child(
@@ -1399,7 +1543,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stale_replies_denied_clears_html_refusal_and_keyboard_navigation() {
+    fn stale_replies_denied_clears_html_preview_and_keyboard_navigation() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
@@ -1534,7 +1678,7 @@ pub(crate) mod tests {
             !e.exiting && e.key.as_deref() == Some("child-3a78fa2d-7bb5-4ff8-b9c2-0ca327990104")
         }));
 
-        // Opening HTML document via keyboard Space on its child link renders explicit refusal, never document-body.
+        // Opening HTML document via keyboard Space offers an isolated preview, never document-body.
         rt.update(|_, tx| tx.focus("child-3a78fa2d-7bb5-4ff8-b9c2-0ca327990104", false));
         rt.frame(1. / 60.);
         assert_eq!(
@@ -1556,7 +1700,7 @@ pub(crate) mod tests {
         rt.frame(1. / 60.);
         assert!(rt.elements().iter().any(|e| {
             !e.exiting
-                && e.key.as_deref() == Some("document-refusal-3a78fa2d-7bb5-4ff8-b9c2-0ca327990104")
+                && e.key.as_deref() == Some("document-preview-3a78fa2d-7bb5-4ff8-b9c2-0ca327990104")
         }));
         assert!(!rt.elements().iter().any(|e| {
             !e.exiting
@@ -1737,10 +1881,236 @@ pub(crate) mod tests {
         press(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn html_preview_failure_keeps_detail_and_stale_session_suspends() {
+        let press = |rt: &mut Runtime<State>, key| {
+            let ev = KeyEvent {
+                key,
+                mods: Mods::default(),
+            };
+            rt.key(ev.clone());
+            rt.key_up(ev);
+            rt.frame(1. / 60.);
+        };
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("w", "u", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_knowledge(tx));
+        let _ = jobs.recv().unwrap();
+        rt.state.navigation.knowledge.pending = None;
+
+        let html_json = r#"{"ok":true,"data":{"document":{"id":"h1","title":"Calculator","body":"<button>Hi</button>","format":"html","status":"active","version":2,"updatedBy":"ada","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[],"siblings":[],"scopeName":"Factory"}}"#;
+        let doc = DocumentView::parse(
+            crate::local::json(html_json).unwrap().get("data").unwrap(),
+            "h1",
+        )
+        .unwrap();
+        rt.update(|s, _| {
+            s.navigation.knowledge.selected = Some("h1".into());
+            s.navigation.knowledge.opened = Some(doc);
+        });
+        rt.frame(1. / 60.);
+
+        // On a worker test thread Window::open returns None: failure must NOT wipe out the detail view.
+        rt.update(|_, tx| tx.focus("document-preview-h1", false));
+        rt.frame(1. / 60.);
+        press(&mut rt, Key::Text(" ".into()));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("knowledge-doc-title")),
+            "preview open failure wiped out the document detail view"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("document-preview-h1")),
+            "preview open failure removed the preview button"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("document-preview-notice")),
+            "preview open failure did not surface document-preview-notice"
+        );
+
+        // Stale session on preview button press must immediately suspend screens.
+        rt.state.status = Ok(session("w", "other", 1));
+        rt.update(|_, tx| tx.focus("document-preview-h1", false));
+        rt.frame(1. / 60.);
+        press(&mut rt, Key::Text(" ".into()));
+        assert_eq!(
+            rt.state.navigation.destination,
+            Destination::Home,
+            "stale session preview press did not suspend screens"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn html_preview_guards_stale_selection_and_closes_on_every_transition() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let make_doc = |id: &str, format: &str, version: u64, body: &str| {
+            let raw = format!(
+                r#"{{"ok":true,"data":{{"document":{{"id":"{id}","title":"Doc {id}","body":"{body}","format":"{format}","status":"active","version":{version},"updatedBy":"ada","scopeKind":"factory","scopeId":null}},"ancestors":[],"children":[],"siblings":[],"scopeName":"Factory"}}}}"#
+            );
+            DocumentView::parse(crate::local::json(&raw).unwrap().get("data").unwrap(), id).unwrap()
+        };
+
+        let opened_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let windows: Arc<Mutex<Vec<Arc<AtomicBool>>>> = Arc::new(Mutex::new(Vec::new()));
+        let install_opener = |panel: &mut Panel| {
+            let bodies = opened_bodies.clone();
+            let wins = windows.clone();
+            panel.preview_opener = Some(Box::new(move |html| {
+                bodies.lock().unwrap().push(html.to_owned());
+                let closed = Arc::new(AtomicBool::new(false));
+                wins.lock().unwrap().push(closed.clone());
+                Some(PreviewWindow::Test { closed })
+            }));
+        };
+
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("w", "u", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_knowledge(tx));
+        let _ = jobs.recv().unwrap();
+        rt.state.navigation.knowledge.pending = None;
+        install_opener(&mut rt.state.navigation.knowledge);
+
+        let load_html = |rt: &mut Runtime<State>, id: &str, version: u64, body: &str| {
+            let doc = make_doc(id, "html", version, body);
+            rt.update(|s, _| {
+                let p = &mut s.navigation.knowledge;
+                p.opening = None;
+                p.selected = Some(id.into());
+                p.opened = Some(doc);
+            });
+            rt.frame(1. / 60.);
+        };
+
+        // 1. Exact HTML document opens isolated preview with exact body; stale id/version/selection/format/opening refused.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| {
+            s.open_html_preview("h2", 2, tx); // wrong id
+            s.open_html_preview("h1", 1, tx); // stale revision
+        });
+        assert!(opened_bodies.lock().unwrap().is_empty());
+
+        rt.state.navigation.knowledge.selected = Some("other".into());
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx)); // stale selection mismatch
+        assert!(opened_bodies.lock().unwrap().is_empty());
+        rt.state.navigation.knowledge.selected = Some("h1".into());
+
+        // Non-HTML document with same id/version is refused.
+        rt.state.navigation.knowledge.opened = Some(make_doc("h1", "markdown", 2, "# md"));
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        assert!(opened_bodies.lock().unwrap().is_empty());
+
+        // Matching HTML document opens preview cleanly.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        assert_eq!(opened_bodies.lock().unwrap().as_slice(), &["<h1>v2</h1>"]);
+        let w1 = windows.lock().unwrap().last().unwrap().clone();
+        assert!(!w1.load(Ordering::SeqCst));
+
+        // 2. Opening another document closes previous preview.
+        rt.update(|s, tx| s.open_knowledge_document("h2".into(), tx));
+        let _ = jobs.recv().unwrap();
+        assert!(
+            w1.load(Ordering::SeqCst),
+            "selection change did not close preview"
+        );
+
+        // 3. Closing document closes preview.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        let w2 = windows.lock().unwrap().last().unwrap().clone();
+        rt.update(|s, tx| s.close_knowledge_document(tx));
+        assert!(
+            w2.load(Ordering::SeqCst),
+            "close document did not close preview"
+        );
+
+        // 4. Searching knowledge closes preview.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        let w3 = windows.lock().unwrap().last().unwrap().clone();
+        rt.update(|s, tx| s.search_knowledge(tx));
+        let _ = jobs.recv().unwrap();
+        assert!(w3.load(Ordering::SeqCst), "search did not close preview");
+
+        // 5. Denied document closes preview.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        let w4 = windows.lock().unwrap().last().unwrap().clone();
+        rt.update(|s, tx| s.deny_knowledge_document("h1", tx));
+        assert!(w4.load(Ordering::SeqCst), "denial did not close preview");
+
+        // 6. Replacing opened/selected document (e.g. creating a new Markdown doc via documents::poll)
+        //    closes the old HTML preview on poll_knowledge.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        let w5 = windows.lock().unwrap().last().unwrap().clone();
+        rt.update(|s, _| {
+            let p = &mut s.navigation.knowledge;
+            p.selected = Some("new-md".into());
+            p.opened = Some(make_doc("new-md", "markdown", 1, "# New"));
+        });
+        rt.update(|s, tx| assert!(s.poll_knowledge(tx)));
+        assert!(
+            w5.load(Ordering::SeqCst),
+            "replacing opened document with new markdown doc did not close preview"
+        );
+
+        // 7. User closing the preview window itself drops preview on poll_knowledge.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        let w6 = windows.lock().unwrap().last().unwrap().clone();
+        w6.store(true, Ordering::SeqCst);
+        rt.update(|s, tx| assert!(s.poll_knowledge(tx)));
+        assert!(rt.state.navigation.knowledge.preview.is_none());
+
+        // 8. Session change (via poll_screen or stale preview button press) closes preview immediately.
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        let w7 = windows.lock().unwrap().last().unwrap().clone();
+        rt.state.status = Ok(session("w", "other", 1));
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        assert!(
+            w7.load(Ordering::SeqCst),
+            "session change on preview press did not close preview"
+        );
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+
+        // 9. Leaving Knowledge (close_screen) closes preview.
+        rt.state.status = Ok(s1);
+        rt.update(|s, tx| s.open_knowledge(tx));
+        let _ = jobs.recv().unwrap();
+        rt.state.navigation.knowledge.pending = None;
+        install_opener(&mut rt.state.navigation.knowledge);
+        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
+        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
+        let w8 = windows.lock().unwrap().last().unwrap().clone();
+        rt.update(|s, tx| s.close_screen(tx));
+        assert!(
+            w8.load(Ordering::SeqCst),
+            "leaving Knowledge did not close preview"
+        );
+    }
 }
 
 impl Panel {
     pub(crate) fn drop_denied_document(&mut self, id: &str, tx: &mut Tx) {
+        self.close_preview();
         self.discussion = Default::default();
         self.seen = None;
         self.seen_notice = None;
