@@ -182,3 +182,6 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
     tx.commit()?;
     Ok(migrations.len() - applied.len())
 }
+
+#[cfg(unix)]
+pub mod cluster;
