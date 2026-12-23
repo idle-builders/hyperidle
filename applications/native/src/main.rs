@@ -23,6 +23,7 @@ mod references;
 mod routines;
 mod send;
 mod settings;
+mod sharing;
 mod task;
 mod task_api;
 mod teams;

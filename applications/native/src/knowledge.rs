@@ -47,18 +47,18 @@ impl Format {
 
 #[derive(Debug, PartialEq)]
 pub struct Document {
-    id: String,
-    title: String,
-    parent: Option<String>,
-    position: u64,
-    format: Format,
-    status: Option<String>,
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) parent: Option<String>,
+    pub(crate) position: u64,
+    pub(crate) format: Format,
+    pub(crate) status: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct DocLink {
-    id: String,
-    title: String,
+    pub(crate) id: String,
+    pub(crate) title: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -67,15 +67,20 @@ pub struct DocumentView {
     pub(crate) title: String,
     pub(crate) body: String,
     pub(crate) format: Format,
-    version: u64,
+    pub(crate) version: u64,
     updated_by: String,
-    scope_kind: String,
-    scope_id: Option<String>,
+    pub(crate) scope_kind: String,
+    pub(crate) scope_id: Option<String>,
     scope_name: Option<String>,
-    discipline: Option<String>,
-    status: Option<String>,
+    pub(crate) discipline: Option<String>,
+    pub(crate) status: Option<String>,
+    pub(crate) slot: String,
+    pub(crate) parent_kind: Option<String>,
+    pub(crate) parent_id: Option<String>,
+    pub(crate) position: u64,
     ancestors: Vec<DocLink>,
-    children: Vec<DocLink>,
+    pub(crate) children: Vec<DocLink>,
+    pub(crate) siblings: Vec<(String, String, u64)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,37 +99,39 @@ fn optional_string(value: &Value, field: &str) -> navigation::Result<Option<Stri
     }
 }
 
-fn parse_links(value: &Value, field: &str, exclude_id: &str) -> navigation::Result<Vec<DocLink>> {
+fn parse_doc_refs(
+    value: &Value,
+    field: &str,
+    exclude_id: &str,
+) -> navigation::Result<Vec<(String, String, u64)>> {
     let Some(raw) = value.get(field) else {
         return Ok(Vec::new());
     };
-    let rows = raw.as_array().ok_or(UNEXPECTED)?;
-    let mut seen = HashSet::new();
-    let mut links = Vec::new();
-    for item in rows {
-        let Some(id) = string(item, "id")
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        else {
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    for item in raw.as_array().ok_or(UNEXPECTED)? {
+        let Some(id) = string(item, "id").map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
-        if id == exclude_id || !seen.insert(id) {
-            continue;
+        if id != exclude_id && seen.insert(id) {
+            let t = string(item, "title")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let pos = item.get("position").and_then(Value::as_u64).unwrap_or(0);
+            out.push((id.into(), t.unwrap_or("Untitled").into(), pos));
         }
-        let title = string(item, "title")
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .unwrap_or("Untitled");
-        links.push(DocLink {
-            id: id.to_owned(),
-            title: title.to_owned(),
-        });
     }
-    Ok(links)
+    Ok(out)
+}
+
+fn parse_links(value: &Value, field: &str, exclude_id: &str) -> navigation::Result<Vec<DocLink>> {
+    Ok(parse_doc_refs(value, field, exclude_id)?
+        .into_iter()
+        .map(|(id, title, _)| DocLink { id, title })
+        .collect())
 }
 
 impl DocumentView {
-    fn parse(data: &Value, expected_id: &str) -> navigation::Result<Self> {
+    pub(crate) fn parse(data: &Value, expected_id: &str) -> navigation::Result<Self> {
         let doc = data.get("document").ok_or(UNEXPECTED)?;
         let id = string(doc, "id")
             .map(str::trim)
@@ -159,8 +166,14 @@ impl DocumentView {
         let scope_name = optional_string(data, "scopeName")?;
         let discipline = optional_string(doc, "discipline")?;
         let status = optional_string(doc, "status")?;
+        let slot = optional_string(doc, "slot")?.unwrap_or_else(|| "ordinary".into());
+        let parent_kind = optional_string(doc, "parentKind")?;
+        let parent_id = optional_string(doc, "parentId")?
+            .filter(|pid| parent_kind.as_deref() != Some("document") || pid != id);
+        let position = doc.get("position").and_then(Value::as_u64).unwrap_or(0);
         let ancestors = parse_links(data, "ancestors", id)?;
         let children = parse_links(data, "children", id)?;
+        let siblings = parse_doc_refs(data, "siblings", id)?;
         Ok(Self {
             id: id.to_owned(),
             title,
@@ -173,8 +186,13 @@ impl DocumentView {
             scope_name,
             discipline,
             status,
+            slot,
+            parent_kind,
+            parent_id,
+            position,
             ancestors,
             children,
+            siblings,
         })
     }
 
@@ -339,12 +357,13 @@ pub struct Panel {
     editor: documents::Editor,
     pub(crate) query: TextEdit,
     pending: Option<Pending<Vec<Document>>>,
-    rows: Vec<Document>,
-    opened: Option<DocumentView>,
+    pub(crate) rows: Vec<Document>,
+    pub(crate) opened: Option<DocumentView>,
+    pub(crate) sharing: crate::sharing::Panel,
     opening: Option<Pending<OpenOutcome>>,
-    selected: Option<String>,
+    pub(crate) selected: Option<String>,
     search_notice: Option<&'static str>,
-    doc_notice: Option<&'static str>,
+    pub(crate) doc_notice: Option<&'static str>,
 }
 
 impl State {
@@ -374,6 +393,7 @@ impl State {
             return;
         }
         let p = &mut self.navigation.knowledge;
+        p.sharing = crate::sharing::Panel::default();
         p.opening = None;
         p.opened = None;
         p.doc_notice = None;
@@ -403,6 +423,7 @@ impl State {
         }
         let p = &mut self.navigation.knowledge;
         let return_id = p.selected.take();
+        p.sharing = crate::sharing::Panel::default();
         p.opening = None;
         p.opened = None;
         p.doc_notice = None;
@@ -433,6 +454,7 @@ impl State {
         self.find.clear_return();
         self.navigation.inbox_return = None;
         let p = &mut self.navigation.knowledge;
+        p.sharing = crate::sharing::Panel::default();
         p.opening = None;
         p.opened = None;
         p.selected = None;
@@ -458,12 +480,13 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let mut changed = documents::poll(self);
+        let mut changed = documents::poll(self) | self.poll_sharing(tx);
         if let Some(result) = Pending::poll(&mut self.navigation.knowledge.opening, UNAVAILABLE) {
             let p = &mut self.navigation.knowledge;
             match result {
                 Ok(OpenOutcome::Opened(doc)) => {
                     if p.selected.as_deref() == Some(doc.id.as_str()) {
+                        p.sharing.opened(&doc);
                         p.opened = Some(doc);
                         p.doc_notice = None;
                         tx.clear_text_selection();
@@ -472,11 +495,7 @@ impl State {
                 }
                 Ok(OpenOutcome::Denied(id)) => {
                     if p.selected.as_deref() == Some(id.as_str()) {
-                        p.opened = None;
-                        p.selected = None;
-                        p.rows.retain(|row| row.id != id);
-                        p.doc_notice = Some(DENIED);
-                        tx.clear_text_selection();
+                        p.drop_denied_document(&id, tx);
                         let focus =
                             if self.find.can_go_back() || self.navigation.inbox_return.is_some() {
                                 "knowledge-back"
@@ -642,6 +661,9 @@ fn detail_view(panel: &Panel) -> El {
                 .color(muted)
                 .wrap(),
         );
+    if doc.format == Format::Markdown {
+        detail = detail.child(crate::sharing::view(panel));
+    }
     match doc.format {
         Format::Markdown => {
             if doc.body.is_empty() {
@@ -717,11 +739,14 @@ pub fn view(state: &State, base: El) -> El {
                 && event.mods == Mods::default()
                 && s.navigation.knowledge.query.preedit().is_none()
                 && !s.navigation.knowledge.editor.active
+                && !s.navigation.knowledge.sharing.preediting()
             {
                 if s.navigation.knowledge.selected.is_some()
                     || s.navigation.knowledge.opened.is_some()
                 {
-                    s.close_knowledge_document(tx);
+                    if !s.navigation.knowledge.sharing.close_picker(tx) {
+                        s.close_knowledge_document(tx);
+                    }
                 } else {
                     s.close_screen(tx);
                 }
@@ -840,7 +865,7 @@ pub fn view(state: &State, base: El) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         app::{Command, Status},
@@ -941,7 +966,7 @@ mod tests {
         }
     }"##;
 
-    pub(super) fn session(workspace: &str, user: &str, port: u16) -> Session {
+    pub(crate) fn session(workspace: &str, user: &str, port: u16) -> Session {
         Session {
             link: Connection {
                 workspace: workspace.into(),
@@ -953,7 +978,7 @@ mod tests {
         }
     }
 
-    pub(super) fn state_with(
+    pub(crate) fn state_with(
         profile: PathBuf,
         status: Status,
         commands: Sender<Command>,
@@ -980,14 +1005,14 @@ mod tests {
         }
     }
 
-    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+    pub(crate) fn focused_key(rt: &Runtime<State>) -> Option<String> {
         rt.elements()
             .into_iter()
             .find(|el| el.focused && !el.exiting)
             .and_then(|el| el.key)
     }
 
-    pub(super) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         let mut bytes = Vec::new();
         let mut buf = [0; 4096];
         loop {
@@ -1014,7 +1039,7 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
-    pub(super) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+    pub(crate) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
         let _ = write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1022,7 +1047,7 @@ mod tests {
         );
     }
 
-    pub(super) fn no_proxy_client() -> Client {
+    pub(crate) fn no_proxy_client() -> Client {
         Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
     }
 
@@ -1465,5 +1490,63 @@ mod tests {
                 .iter()
                 .any(|e| !e.exiting && e.key.as_deref() == Some("knowledge-retry"))
         );
+    }
+}
+
+impl Panel {
+    pub(crate) fn drop_denied_document(&mut self, id: &str, tx: &mut Tx) {
+        (self.sharing, self.opening, self.opened, self.selected) = Default::default();
+        self.rows.retain(|row| row.id != id);
+        self.doc_notice = Some(DENIED);
+        tx.clear_text_selection();
+        tx.focus("knowledge-query", false);
+    }
+
+    pub(crate) fn sync_saved_document(&mut self, doc: &DocumentView) {
+        if let Some(row) = self.rows.iter_mut().find(|r| r.id == doc.id) {
+            row.title = doc.title.clone();
+            row.status = doc.status.clone();
+            row.position = doc.position;
+            let ok = doc.parent_kind.as_deref() == Some("document");
+            row.parent = ok.then(|| doc.parent_id.clone()).flatten();
+        }
+    }
+
+    pub(crate) fn move_targets(&self) -> Vec<(String, String)> {
+        let mut blocked: HashSet<&str> = self.selected.as_deref().into_iter().collect();
+        if let Some(doc) = &self.opened {
+            blocked.extend(doc.children.iter().map(|c| c.id.as_str()));
+        }
+        while self.rows.iter().fold(false, |g, r| {
+            let child = r.parent.as_deref().is_some_and(|p| blocked.contains(p));
+            g | (child && blocked.insert(r.id.as_str()))
+        }) {}
+        let cur = self
+            .opened
+            .as_ref()
+            .filter(|d| d.parent_kind.as_deref() == Some("document"))
+            .and_then(|d| d.parent_id.as_deref());
+        let titles: HashMap<&str, &str> = self
+            .rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.title.as_str()))
+            .collect();
+        let list: Vec<&Document> = ordered_tree(&self.rows)
+            .into_iter()
+            .map(|(d, _)| d)
+            .filter(|d| !blocked.contains(d.id.as_str()) && Some(d.id.as_str()) != cur)
+            .collect();
+        list.iter()
+            .map(|d| {
+                let dup = list.iter().filter(|o| o.title == d.title).count() > 1;
+                let p = d.parent.as_deref().and_then(|i| titles.get(i).copied());
+                let label = if dup {
+                    format!("{} ({})", d.title, p.unwrap_or("top level"))
+                } else {
+                    d.title.clone()
+                };
+                (d.id.clone(), label)
+            })
+            .collect()
     }
 }

@@ -28,8 +28,8 @@ pub struct Person {
 
 #[derive(Debug, PartialEq)]
 pub struct Team {
-    id: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
     members: Vec<String>,
     current: bool,
     default_runner_id: Option<String>,

@@ -231,6 +231,7 @@ pub fn poll(state: &mut State) -> bool {
                 let created = p.editor.target.is_none();
                 if created || p.selected.as_deref() == Some(doc.id.as_str()) {
                     p.selected = Some(doc.id.clone());
+                    p.sharing.opened(&doc);
                     p.opened = Some(doc);
                 }
                 p.editor = Editor {
@@ -549,6 +550,10 @@ mod behavior {
         rt.update(|s, _| assert!(poll(s)));
         let opened = rt.state.navigation.knowledge.opened.as_ref().unwrap();
         assert_eq!((opened.id.as_str(), opened.version), ("new-1", 1));
+        assert_eq!(
+            rt.state.navigation.knowledge.sharing.title.text,
+            opened.title
+        );
 
         // Edit advances opened version to 2 without sending format.
         rt.update(|s, tx| s.edit_knowledge(false, tx));
