@@ -1,8 +1,10 @@
 //! HTTP entry points shared by the local and remote Rust hosts.
+mod actions;
 pub mod clock;
 pub mod cron;
 mod live;
 mod tokens;
+mod workflows;
 use axum::{
     Extension, Json, Router,
     extract::{OriginalUri, Request, State},
@@ -106,7 +108,12 @@ fn router_with_log(
     let protected = Router::new()
         .route("/health/auth", get(auth_health))
         .route("/auth/ws-token", axum::routing::post(live::issue))
+        .route(
+            "/actions/search_workflows",
+            axum::routing::post(actions::search_workflows),
+        )
         .fallback(not_found)
+        .method_not_allowed_fallback(not_found)
         .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
     let api = Router::new()
         .route("/health", get(health))
