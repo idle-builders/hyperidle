@@ -463,7 +463,7 @@ mod tests {
                 Query::Recent,
                 "actions/search_threads",
                 r#""mine":true"#,
-                r#"{"ok":true,"data":[{"id":"t","computedTitle":"Title"}]}"#,
+                r#"{"ok":true,"data":[{"id":"t","computedTitle":"Title","pinned":false,"position":0,"resolvedAt":null,"lastActiveAt":"now","need":null}]}"#,
                 "200 OK",
             ),
             (
@@ -495,10 +495,10 @@ mod tests {
             assert!(raw.contains("X-API-Key: k\r\n"));
             assert!(raw.contains(payload), "{raw}");
             match query {
-                Query::Find(..) => unreachable!(),
+                Query::Find(..) | Query::Position(..) => unreachable!(),
                 Query::Recent => assert_eq!(
                     result,
-                    Ok(Output::Recent(vec![("t".into(), "Title".into())]))
+                    crate::ordering::parse(crate::local::json(r#"[{"id":"t","computedTitle":"Title","pinned":false,"position":0,"resolvedAt":null,"lastActiveAt":"now"}]"#).unwrap()).map(Output::Recent)
                 ),
                 Query::Window(..) => assert!(matches!(result, Ok(Output::Page(_)))),
                 Query::Detail(..) if status.starts_with("200") => {

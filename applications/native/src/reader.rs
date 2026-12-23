@@ -12,10 +12,10 @@ use std::{
 };
 
 const LIMIT: usize = 40;
-const RECENT: usize = 30;
 const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const INVALID: &str = "Unexpected workspace response.";
+const POSITION_UNCONFIRMED: &str = "Position change unconfirmed. Refresh to inspect current order.";
 
 pub(crate) fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field)?.as_str()
@@ -158,6 +158,7 @@ pub enum Window {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
     Recent,
+    Position(Vec<(String, u32)>),
     Find(String),
     Window(String, Window),
     Detail(String, String),
@@ -211,7 +212,7 @@ pub(crate) fn post(
 
 #[derive(Debug, PartialEq)]
 pub enum Output {
-    Recent(Vec<(String, String)>),
+    Recent(Vec<crate::ordering::Item>),
     Found(Vec<crate::find::Hit>),
     Page(Page),
     Detail(String),
@@ -221,27 +222,18 @@ impl Query {
     pub fn load(&self, client: &Client, link: &Connection) -> Result<Output, Failure> {
         match self {
             Self::Find(query) => crate::find::load(client, link, query).map(Output::Found),
+            Self::Position(changes) => {
+                crate::ordering::apply_positions(client, link, changes)?;
+                Self::Recent.load(client, link)
+            }
             Self::Recent => {
                 let data = post(
                     client,
                     link,
                     "/api/actions/search_threads",
-                    object([("mine", true.into()), ("limit", (RECENT as u64).into())]),
+                    object([("mine", true.into())]),
                 )?;
-                let threads = data
-                    .as_array()
-                    .ok_or(Failure::Other)?
-                    .iter()
-                    .take(RECENT)
-                    .map(|thread| {
-                        Some((
-                            string(thread, "id")?.into(),
-                            string(thread, "computedTitle")?.into(),
-                        ))
-                    })
-                    .collect::<Option<_>>()
-                    .ok_or(Failure::Other)?;
-                Ok(Output::Recent(threads))
+                crate::ordering::parse(data).map(Output::Recent)
             }
             Self::Window(id, window) => {
                 let mut fields = vec![
@@ -319,10 +311,11 @@ pub struct Reader {
     scrolled_up: bool,
     matched: Option<String>,
     thread: Option<String>,
-    recent: Vec<(String, String)>,
+    pub(crate) recent: Vec<crate::ordering::Item>,
+    pub(crate) ordering: crate::ordering::List,
     page: Option<Page>,
     detail: Option<(String, String)>,
-    pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
+    pub(crate) pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
     queued: Option<Query>,
     next: Option<Instant>,
     failures: u32,
@@ -389,6 +382,14 @@ impl Reader {
     pub fn refresh_now(&mut self) {
         self.next = None;
     }
+
+    pub(crate) fn loading(&self) -> bool {
+        self.next.is_none()
+    }
+
+    pub(crate) fn has_notice(&self) -> bool {
+        self.notice.is_some()
+    }
 }
 
 impl State {
@@ -446,6 +447,15 @@ impl State {
         }
     }
 
+    pub(crate) fn read_order_position(&mut self, changes: Vec<(String, u32)>) {
+        if !changes.is_empty() && self.reader.pending.is_none() {
+            if self.reader.notice == Some(POSITION_UNCONFIRMED) {
+                self.reader.notice = None;
+            }
+            self.read(Query::Position(changes));
+        }
+    }
+
     fn read(&mut self, query: Query) {
         if self.reader.pending.is_some() {
             self.reader.queued = Some(query);
@@ -467,7 +477,11 @@ impl State {
         self.save_edit();
         self.find.ask = None;
         self.tasks = Default::default();
-        self.reader = Reader::default();
+        let ordering = std::mem::take(&mut self.reader.ordering);
+        self.reader = Reader {
+            ordering,
+            ..Reader::default()
+        };
         self.composer = Default::default();
         self.messages.reset();
         if let Query::Window(id, _) = &query {
@@ -500,7 +514,12 @@ impl State {
             let delay = Duration::from_secs((2 << reader.failures).min(30));
             reader.next = Some(Instant::now() + delay);
             tx.wake_after(delay);
-            if result.is_ok() && reader.notice == Some(INVALID) {
+            if result.is_ok()
+                && matches!(
+                    reader.notice,
+                    Some(INVALID | POSITION_UNCONFIRMED | "Workspace access unavailable.")
+                )
+            {
                 reader.notice = None;
             }
             match (query, result) {
@@ -612,6 +631,9 @@ impl State {
                     reader.detail = None;
                     reader.notice = Some("Message unavailable.");
                     reader.queued = Some(Query::Window(thread, Window::Latest));
+                }
+                (Query::Position(..), Err(_)) => {
+                    reader.notice = Some(POSITION_UNCONFIRMED);
                 }
                 (_, Err(Failure::Denied)) => {
                     let cleared = self
@@ -726,24 +748,7 @@ pub fn view(state: &State, base: El) -> El {
         base = base.child(text(notice).color(Color::srgb(MUTED)).wrap());
     }
     let Some(id) = reader.thread.as_ref() else {
-        let mut list = col().gap(7.).w_full();
-        for (id, title) in &reader.recent {
-            let id = id.clone();
-            list = list.child(button(format!("thread-{id}"), title).on_press(
-                move |s: &mut State| {
-                    s.find.clear_return();
-                    s.navigate(Query::Window(id.clone(), Window::Latest));
-                },
-            ));
-        }
-        if reader.recent.is_empty() && reader.notice.is_none() {
-            let label = if reader.next.is_none() {
-                "Loading conversations…"
-            } else {
-                "No recent conversations"
-            };
-            list = list.child(text(label).color(Color::srgb(MUTED)));
-        }
+        let list = crate::ordering::view(state, &reader.recent);
         return crate::navigation::home(base)
             .child(button("open-you", "You").on_press(|s: &mut State| s.open_you()))
             .child(button("open-find", "Find").on_press(State::show_find))
@@ -751,7 +756,7 @@ pub fn view(state: &State, base: El) -> El {
                 button("new-conversation", "New conversation").on_press(State::open_conversation),
             )
             .child(
-                text("Recent conversations")
+                text("Conversations")
                     .font(TextStyle::new(19., 650.))
                     .color(Color::srgb(INK)),
             )

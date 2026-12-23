@@ -14,6 +14,7 @@ mod knowledge;
 mod local;
 mod messages;
 mod navigation;
+mod ordering;
 mod people;
 mod plugins;
 mod reader;
