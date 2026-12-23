@@ -1,3 +1,5 @@
+#[path = "documents.rs"]
+mod documents;
 use crate::{
     State,
     app::Session,
@@ -334,6 +336,7 @@ fn ordered_tree(rows: &[Document]) -> Vec<(&Document, usize)> {
 
 #[derive(Default)]
 pub struct Panel {
+    editor: documents::Editor,
     pub(crate) query: TextEdit,
     pending: Option<Pending<Vec<Document>>>,
     rows: Vec<Document>,
@@ -430,7 +433,7 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let mut changed = false;
+        let mut changed = documents::poll(self);
         if let Some(result) = Pending::poll(&mut self.navigation.knowledge.opening, UNAVAILABLE) {
             let p = &mut self.navigation.knowledge;
             match result {
@@ -682,6 +685,7 @@ pub fn view(state: &State, base: El) -> El {
             if matches!(event.key, Key::Escape)
                 && event.mods == Mods::default()
                 && s.navigation.knowledge.query.preedit().is_none()
+                && !s.navigation.knowledge.editor.active
             {
                 if s.navigation.knowledge.selected.is_some()
                     || s.navigation.knowledge.opened.is_some()
@@ -716,6 +720,21 @@ pub fn view(state: &State, base: El) -> El {
                         .on_press(|s: &mut State, tx: &mut Tx| s.search_knowledge(tx)),
                 ),
         );
+    page = page.child(
+        button("document-create", "New Markdown document")
+            .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(true, tx)),
+    );
+    if panel
+        .opened
+        .as_ref()
+        .is_some_and(|d| d.format == Format::Markdown)
+    {
+        page = page.child(
+            button("document-edit", "Edit Markdown")
+                .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(false, tx)),
+        );
+    }
+    page = page.child(documents::view(panel));
     if let Some(message) = panel.search_notice {
         page = page.child(
             text(message)
@@ -891,7 +910,7 @@ mod tests {
         }
     }"##;
 
-    fn session(workspace: &str, user: &str, port: u16) -> Session {
+    pub(super) fn session(workspace: &str, user: &str, port: u16) -> Session {
         Session {
             link: Connection {
                 workspace: workspace.into(),
@@ -903,7 +922,7 @@ mod tests {
         }
     }
 
-    fn state_with(
+    pub(super) fn state_with(
         profile: PathBuf,
         status: Status,
         commands: Sender<Command>,
@@ -937,7 +956,7 @@ mod tests {
             .and_then(|el| el.key)
     }
 
-    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    pub(super) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         let mut bytes = Vec::new();
         let mut buf = [0; 4096];
         loop {
@@ -964,7 +983,7 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
-    fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+    pub(super) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
         let _ = write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -972,7 +991,7 @@ mod tests {
         );
     }
 
-    fn no_proxy_client() -> Client {
+    pub(super) fn no_proxy_client() -> Client {
         Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
     }
 
