@@ -18,6 +18,8 @@ mod documents;
 mod effects;
 mod event_rules;
 mod events;
+mod excerpt;
+mod find;
 mod inbox_rows;
 mod input;
 mod live;
@@ -155,6 +157,7 @@ fn router_with_log(
         log,
     };
     let protected = Router::new()
+        .route("/search", axum::routing::get(find::get))
         .route(
             "/reads/read_message",
             axum::routing::post(actions::read_message),

@@ -7,6 +7,59 @@ pub async fn candidates(
     query: &str,
     after: Option<&Value>,
 ) -> Result<Vec<Value>, Error> {
+    page(db, actor, query, after, Mode::Threads).await
+}
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Mode {
+    Threads,
+    Find,
+    Apps,
+}
+
+const MEMBER_CHECK: &str = r#"jsonb_typeof(title.members) = 'array'
+    AND NOT jsonb_path_exists(title.members, '$[*] ? (@.type() != "string" || @ == "")')
+    AND title.members @> $1::text::jsonb"#;
+
+const MESSAGE_DISPLAY: &str = r#"
+    SELECT m.id, m.created_at, display.*
+    FROM messages AS m
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN pg_input_is_valid(m.payload, 'jsonb')
+                    THEN m.payload::jsonb END AS payload
+    ) AS parsed
+    CROSS JOIN LATERAL (
+        SELECT CASE m.type
+            WHEN 'plain' THEN payload->>'text'
+            WHEN 'questionnaire' THEN payload->>'question'
+            WHEN 'answer' THEN coalesce(nullif(payload->>'option', ''), payload->>'text')
+            WHEN 'review' THEN payload->>'title'
+            WHEN 'verdict' THEN payload->>'note'
+        END AS display_text,
+        CASE WHEN m.type = 'questionnaire' THEN payload->>'title' END AS subtitle,
+        coalesce(m.type = 'plain' AND parsed.payload->>'format' = 'html', false) AS html
+        FROM (
+            SELECT jsonb_object_agg(key, value) AS payload
+            FROM jsonb_each(CASE WHEN jsonb_typeof(parsed.payload) = 'object'
+                                 THEN parsed.payload END)
+            WHERE jsonb_typeof(value) = 'string'
+        ) AS strings
+    ) AS display
+    WHERE m.thread_id = t.id
+      AND m.deleted_at IS NULL AND m.redacted_at IS NULL
+      AND parsed.payload->'redacted' IS DISTINCT FROM 'true'::jsonb
+      AND ((display.html AND display.display_text ILIKE $3 ESCAPE '\')
+        OR (NOT display.html AND (display.display_text ILIKE $2 ESCAPE '\'
+                                OR display.subtitle ILIKE $2 ESCAPE '\')))
+"#;
+
+pub async fn page(
+    db: &impl GenericClient,
+    actor: &str,
+    query: &str,
+    after: Option<&Value>,
+    mode: Mode,
+) -> Result<Vec<Value>, Error> {
     let mut pattern = String::from("%");
     for ch in query.chars() {
         if matches!(ch, '\\' | '%' | '_') {
@@ -26,74 +79,140 @@ pub async fn candidates(
     let app_pattern = format!("%{longest}%");
     let actor = serde_json::json!([actor]).to_string();
     let cursor = |key: &str| after.and_then(|row| row.get(key)).and_then(Value::as_str);
-    let rows = db
-        .query(
-            r#"
-        SELECT json_build_object(
-            'id', t.id, 'hostKind', t.host_kind, 'hostId', t.host_id,
-            'lastActiveAt', t.last_active_at, 'participants', t.participants,
-            'messageId', m.id, 'messageAt', m.created_at,
-            'text', m.display_text, 'subtitle', m.subtitle,
-            'html', coalesce(m.html, false), 'titleMatch', title.matches
-        )::text
-        FROM threads AS t
-        CROSS JOIN LATERAL (
-            SELECT CASE WHEN pg_input_is_valid(t.participants, 'jsonb')
-                        THEN t.participants::jsonb END AS members,
-                   coalesce(t.title ILIKE $2 ESCAPE '\', false) AS matches
-        ) AS title
-        LEFT JOIN LATERAL (
-            SELECT m.id, m.created_at, display.*
-            FROM messages AS m
-            CROSS JOIN LATERAL (
-                SELECT CASE WHEN pg_input_is_valid(m.payload, 'jsonb')
-                            THEN m.payload::jsonb END AS payload
-            ) AS parsed
-            CROSS JOIN LATERAL (
-                SELECT CASE m.type
-                    WHEN 'plain' THEN payload->>'text'
-                    WHEN 'questionnaire' THEN payload->>'question'
-                    WHEN 'answer' THEN coalesce(nullif(payload->>'option', ''), payload->>'text')
-                    WHEN 'review' THEN payload->>'title'
-                    WHEN 'verdict' THEN payload->>'note'
-                END AS display_text,
-                CASE WHEN m.type = 'questionnaire' THEN payload->>'title' END AS subtitle,
-                coalesce(m.type = 'plain' AND parsed.payload->>'format' = 'html', false) AS html
-                FROM (
-                    SELECT jsonb_object_agg(key, value) AS payload
-                    FROM jsonb_each(CASE WHEN jsonb_typeof(parsed.payload) = 'object'
-                                         THEN parsed.payload END)
-                    WHERE jsonb_typeof(value) = 'string'
-                ) AS strings
-            ) AS display
-            WHERE m.thread_id = t.id
-              AND m.deleted_at IS NULL AND m.redacted_at IS NULL
-              AND parsed.payload->'redacted' IS DISTINCT FROM 'true'::jsonb
-              AND ((display.html AND display.display_text ILIKE $3 ESCAPE '\')
-                OR (NOT display.html AND (display.display_text ILIKE $2 ESCAPE '\'
-                                        OR display.subtitle ILIKE $2 ESCAPE '\')))
-        ) AS m ON jsonb_typeof(title.members) = 'array'
-            AND NOT jsonb_path_exists(title.members, '$[*] ? (@.type() != "string" || @ == "")')
-            AND title.members @> $1::text::jsonb
-        WHERE t.deleted_at IS NULL
-          AND (title.matches OR m.id IS NOT NULL)
-          AND ($4::text IS NULL OR (t.last_active_at, t.id) < ($4, $5)
-            OR (t.id = $5 AND $6::text IS NOT NULL AND $7::text IS NOT NULL
-                AND (m.created_at, m.id) > ($6, $7)))
-        ORDER BY t.last_active_at DESC, t.id DESC, m.created_at, m.id
-        LIMIT 50
-        "#,
-            &[
-                &actor,
-                &pattern,
-                &app_pattern,
-                &cursor("lastActiveAt"),
-                &cursor("id"),
-                &cursor("messageAt"),
-                &cursor("messageId"),
-            ],
-        )
-        .await?;
+
+    let rows = match mode {
+        Mode::Threads => {
+            let sql = format!(
+                r#"
+                SELECT json_build_object(
+                    'id', t.id, 'hostKind', t.host_kind, 'hostId', t.host_id,
+                    'lastActiveAt', t.last_active_at, 'participants', t.participants,
+                    'messageId', m.id, 'messageAt', m.created_at,
+                    'text', m.display_text, 'subtitle', m.subtitle,
+                    'html', coalesce(m.html, false), 'titleMatch', title.matches
+                )::text
+                FROM threads AS t
+                CROSS JOIN LATERAL (
+                    SELECT CASE WHEN pg_input_is_valid(t.participants, 'jsonb')
+                                THEN t.participants::jsonb END AS members,
+                           coalesce(t.title ILIKE $2 ESCAPE '\', false) AS matches
+                ) AS title
+                LEFT JOIN LATERAL ({MESSAGE_DISPLAY}) AS m ON {MEMBER_CHECK}
+                WHERE t.deleted_at IS NULL
+                  AND (title.matches OR m.id IS NOT NULL)
+                  AND ($4::text IS NULL OR (t.last_active_at, t.id) < ($4, $5)
+                    OR (t.id = $5 AND $6::text IS NOT NULL AND $7::text IS NOT NULL
+                        AND (m.created_at, m.id) > ($6, $7)))
+                ORDER BY t.last_active_at DESC, t.id DESC, m.created_at, m.id
+                LIMIT 50
+                "#
+            );
+            db.query(
+                &sql,
+                &[
+                    &actor,
+                    &pattern,
+                    &app_pattern,
+                    &cursor("lastActiveAt"),
+                    &cursor("id"),
+                    &cursor("messageAt"),
+                    &cursor("messageId"),
+                ],
+            )
+            .await?
+        }
+        Mode::Find => {
+            let sql = format!(
+                r#"
+                SELECT json_build_object(
+                    'id', t.id, 'title', t.title, 'hostKind', t.host_kind, 'hostId', t.host_id,
+                    'lastActiveAt', t.last_active_at, 'participants', t.participants,
+                    'messageId', m.id, 'messageAt', m.created_at,
+                    'text', m.display_text, 'subtitle', m.subtitle,
+                    'html', coalesce(m.html, false), 'titleMatch', title.matches
+                )::text
+                FROM threads AS t
+                CROSS JOIN LATERAL (
+                    SELECT CASE WHEN pg_input_is_valid(t.participants, 'jsonb')
+                                THEN t.participants::jsonb END AS members,
+                           coalesce(t.title ILIKE $2 ESCAPE '\', false) AS matches
+                ) AS title
+                LEFT JOIN LATERAL ({MESSAGE_DISPLAY}) AS m ON true
+                WHERE t.deleted_at IS NULL
+                  AND {MEMBER_CHECK}
+                  AND (title.matches OR m.id IS NOT NULL)
+                  AND ($4::text IS NULL
+                    OR t.last_active_at < $4
+                    OR (t.last_active_at = $4 AND t.id > $5)
+                    OR (t.id = $5 AND $6::text IS NOT NULL AND $7::text IS NOT NULL
+                        AND (m.created_at, m.id) > ($6, $7)))
+                ORDER BY t.last_active_at DESC, t.id ASC, m.created_at, m.id
+                LIMIT 50
+                "#
+            );
+            db.query(
+                &sql,
+                &[
+                    &actor,
+                    &pattern,
+                    &app_pattern,
+                    &cursor("lastActiveAt"),
+                    &cursor("id"),
+                    &cursor("messageAt"),
+                    &cursor("messageId"),
+                ],
+            )
+            .await?
+        }
+        Mode::Apps => {
+            let sql = format!(
+                r#"
+                SELECT json_build_object(
+                    'id', t.id, 'messageId', m.id, 'messageAt', m.created_at,
+                    'text', m.text, 'html', true
+                )::text
+                FROM threads AS t
+                CROSS JOIN LATERAL (
+                    SELECT CASE WHEN pg_input_is_valid(t.participants, 'jsonb')
+                                THEN t.participants::jsonb END AS members
+                ) AS title
+                JOIN LATERAL (
+                    SELECT m.id, m.created_at, parsed.payload->>'text' AS text
+                    FROM messages AS m
+                    CROSS JOIN LATERAL (
+                        SELECT CASE WHEN pg_input_is_valid(m.payload, 'jsonb')
+                                    THEN m.payload::jsonb END AS payload
+                    ) AS parsed
+                    WHERE m.thread_id = t.id
+                      AND m.deleted_at IS NULL AND m.redacted_at IS NULL
+                      AND m.type = 'plain'
+                      AND jsonb_typeof(parsed.payload) = 'object'
+                      AND parsed.payload->'redacted' IS DISTINCT FROM 'true'::jsonb
+                      AND parsed.payload->>'format' = 'html'
+                      AND jsonb_typeof(parsed.payload->'text') = 'string'
+                      AND parsed.payload->>'text' ILIKE $2 ESCAPE '\'
+                ) AS m ON true
+                WHERE t.deleted_at IS NULL
+                  AND {MEMBER_CHECK}
+                  AND ($3::text IS NULL
+                    OR m.created_at < $3
+                    OR (m.created_at = $3 AND m.id > $4))
+                ORDER BY m.created_at DESC, m.id ASC
+                LIMIT 50
+                "#
+            );
+            db.query(
+                &sql,
+                &[
+                    &actor,
+                    &app_pattern,
+                    &cursor("messageAt"),
+                    &cursor("messageId"),
+                ],
+            )
+            .await?
+        }
+    };
 
     rows.iter()
         .map(|row| {
@@ -276,5 +395,75 @@ mod tests {
         );
         assert_eq!(hits[7]["titleMatch"], true);
         assert_eq!(hits[7]["text"], Value::Null);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires HYPERIDLE_TEST_PG"]
+    async fn find_and_apps_modes_respect_ordering_membership_and_cursors() {
+        let (db, connection) = tokio_postgres::connect(
+            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(connection);
+        db.batch_execute(
+            r#"SET search_path = pg_temp;
+            CREATE TEMP TABLE threads (id text, host_kind text, host_id text,
+              last_active_at text, participants text, title text, deleted_at text);
+            CREATE TEMP TABLE messages (id text, thread_id text, created_at text,
+              type text, payload text, deleted_at text, redacted_at text);
+            INSERT INTO threads VALUES
+              ('t_a', 'team', 'tm', '5', '["actor"]', 'token', NULL),
+              ('t_b', 'team', 'tm', '5', '["actor"]', 'token', NULL),
+              ('t_nm', 'team', 'tm', '6', '["other"]', 'token', NULL);
+            INSERT INTO messages VALUES
+              ('a1', 't_a', '1', 'plain', '{"text":"token"}', NULL, NULL),
+              ('a2', 't_a', '2', 'plain', '{"text":"token"}', NULL, NULL),
+              ('b1', 't_b', '1', 'plain', '{"format":"html","text":"<title>token b1</title>"}', NULL, NULL),
+              ('b2', 't_b', '2', 'plain', '{"format":"html","text":"<title>token b2</title>"}', NULL, NULL),
+              ('b3', 't_b', '2', 'plain', '{"format":"html","text":"<title>token b3</title>"}', NULL, NULL),
+              ('n1', 't_nm', '3', 'plain', '{"format":"html","text":"<title>token nm</title>"}', NULL, NULL);
+            "#,
+        )
+        .await
+        .unwrap();
+
+        let find = page(&db, "actor", "token", None, Mode::Find).await.unwrap();
+        let find_pairs: Vec<_> = find
+            .iter()
+            .map(|r| (r["id"].as_str(), r["messageId"].as_str()))
+            .collect();
+        // Find orders tied last_active_at by t.id ASC and excludes non-member t_nm.
+        assert_eq!(
+            find_pairs,
+            vec![
+                (Some("t_a"), Some("a1")),
+                (Some("t_a"), Some("a2")),
+                (Some("t_b"), Some("b1")),
+                (Some("t_b"), Some("b2")),
+                (Some("t_b"), Some("b3")),
+            ]
+        );
+        // Skipping t_a with messageId=null (while messageAt="1") skips a2 (created_at="2") too.
+        let mut skip_a = find[0].clone();
+        skip_a["messageId"] = Value::Null;
+        assert_eq!(
+            page(&db, "actor", "token", Some(&skip_a), Mode::Find)
+                .await
+                .unwrap(),
+            find[2..]
+        );
+
+        let apps = page(&db, "actor", "token", None, Mode::Apps).await.unwrap();
+        let app_ids: Vec<_> = apps.iter().map(|r| r["messageId"].as_str()).collect();
+        // Apps orders by message created_at DESC, id ASC, HTML-only, member-only.
+        assert_eq!(app_ids, vec![Some("b2"), Some("b3"), Some("b1")]);
+        assert_eq!(
+            page(&db, "actor", "token", Some(&apps[0]), Mode::Apps)
+                .await
+                .unwrap(),
+            apps[1..]
+        );
     }
 }
