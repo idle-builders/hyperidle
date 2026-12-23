@@ -1,7 +1,7 @@
-config={iceServers:[]};
+media.config={iceServers:[]};
 const context=new AudioContext();
 const tone=context.createOscillator();
-capture=async()=>{
+media.capture=async()=>{
   const out=context.createMediaStreamDestination();
   tone.frequency.value=FREQ;
   tone.connect(out);
@@ -9,7 +9,7 @@ capture=async()=>{
   await context.resume();
   return out.stream;
 };
-play=stream=>{
+media.play=stream=>{
   const source=context.createMediaStreamSource(stream);
   const meter=context.createAnalyser();
   meter.fftSize=8192;
@@ -23,4 +23,4 @@ play=stream=>{
   },100);
   return ()=>{clearInterval(timer);source.disconnect()};
 };
-cleanup=()=>{try{tone.stop()}catch{}context.close().catch(()=>{})};
+media.cleanup=()=>{try{tone.stop()}catch{}context.close().catch(()=>{})};

@@ -61,7 +61,7 @@ fn verify_constraints() {
     // Prove production capture() calls getUserMedia with echoCancellation, noiseSuppression,
     // autoGainControl, and video:false without touching the real microphone.
     let stub = r#"
-    config={iceServers:[]};
+    media.config={iceServers:[]};
     Object.defineProperty(navigator,"mediaDevices",{
       configurable:true,
       value:{
@@ -69,7 +69,7 @@ fn verify_constraints() {
           report({type:"constraints",constraints});
           const ctx=new AudioContext();
           const out=ctx.createMediaStreamDestination();
-          cleanup=()=>ctx.close().catch(()=>{});
+          media.cleanup=()=>ctx.close().catch(()=>{});
           return out.stream;
         }
       }

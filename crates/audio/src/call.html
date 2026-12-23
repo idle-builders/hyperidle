@@ -7,7 +7,7 @@ button{font:inherit;padding:8px 18px;border-radius:10px;background:white;border:
 #leave{background:#ad362c;color:white;border-color:transparent}
 </style>
 <p id="status" role="status">Waiting for microphone access…</p>
-<button id="mute" disabled>Mute</button><button id="leave">Leave</button>
+<button type="button" id="mute" disabled>Mute</button><button type="button" id="leave">Leave</button>
 <script>
 (()=>{
 "use strict";
@@ -15,20 +15,21 @@ const report=event=>window.webkit?.messageHandlers?.call?.postMessage(JSON.strin
 const statusLine=document.querySelector("#status"), mute=document.querySelector("#mute");
 const peers=new Map(), waiting=new Map();
 let local, ended=false, muted=false, sequence=Promise.resolve();
-let config={iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]};
-let capture=()=>navigator.mediaDevices.getUserMedia({video:false,audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-let play=stream=>{
+const media={};
+media.config={iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]};
+media.capture=()=>navigator.mediaDevices.getUserMedia({video:false,audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+media.play=stream=>{
   const audio=new Audio();
   audio.srcObject=stream;
   audio.play().catch(()=>{if(!ended)statusLine.textContent="Couldn’t play huddle audio."});
   return ()=>{audio.pause();audio.srcObject=null};
 };
-let cleanup=()=>{};
+
 /*TEST*/
 function update(){
   if(ended)return;
   const count=[...peers.values()].filter(p=>p.pc.connectionState==="connected").length;
-  statusLine.textContent=count?"In huddle · "+(count+1)+" people":"Waiting for others…";
+  statusLine.textContent=count?`In huddle · ${count+1} people`:"Waiting for others…";
 }
 function remove(id){
   if(typeof id!=="string"||!id)return;
@@ -44,8 +45,8 @@ function finish(){
   const connections=[...peers.values()];
   for(const id of [...peers.keys()])remove(id);
   waiting.clear();
-  local?.getTracks().forEach(track=>track.stop());
-  try{cleanup()}catch{}
+  for(const track of local?.getTracks()??[])track.stop();
+  media.cleanup?.();
   mute.disabled=true;
   statusLine.textContent="Huddle ended";
   report({type:"ended",clean:connections.every(p=>p.pc.signalingState==="closed")&&(!local||local.getTracks().every(t=>t.readyState==="ended"))});
@@ -53,19 +54,19 @@ function finish(){
 function setMute(value){
   if(ended)return;
   muted=Boolean(value);
-  local?.getAudioTracks().forEach(t=>t.enabled=!muted);
+  for(const t of local?.getAudioTracks()??[])t.enabled=!muted;
   mute.textContent=muted?"Unmute":"Mute";
 }
 mute.onclick=()=>setMute(!muted);
 document.querySelector("#leave").onclick=finish;
 window.addEventListener("pagehide",finish);
 function makePeer(id){
-  const pc=new RTCPeerConnection(config), p={pc,pendingTrack:null};
-  local.getAudioTracks().forEach(track=>pc.addTrack(track,local));
+  const pc=new RTCPeerConnection(media.config), p={pc,pendingTrack:null};
+  for(const track of local.getAudioTracks())pc.addTrack(track,local);
   pc.onconnectionstatechange=update;
   pc.ontrack=e=>{
     if(e.track.kind!=="audio")return;
-    if(peers.get(id)===p){p.stop?.();p.stop=play(new MediaStream([e.track]))}
+    if(peers.get(id)===p){p.stop?.();p.stop=media.play(new MediaStream([e.track]))}
     else p.pendingTrack=e.track;
   };
   pc.onicecandidate=e=>{
@@ -78,7 +79,7 @@ async function flushCandidates(id,pc){
   waiting.delete(id);
   for(const c of queued){
     if(ended||peers.get(id)?.pc!==pc)return;
-    await pc.addIceCandidate(c).catch(()=>{});
+    await pc.addIceCandidate(c).catch(()=>undefined);
   }
 }
 async function signal(cmd){
@@ -105,7 +106,7 @@ async function signal(cmd){
   if(op!=="signal"||!data||typeof data!=="object")return;
   if(data.type==="candidate"){
     if(typeof data.candidate?.candidate!=="string"||!data.candidate.candidate)return;
-    if(pc?.remoteDescription)await pc.addIceCandidate(data.candidate).catch(()=>{});
+    if(pc?.remoteDescription)await pc.addIceCandidate(data.candidate).catch(()=>undefined);
     else{
       const q=waiting.get(id)||[];
       if(q.length<128)q.push(data.candidate);
@@ -127,7 +128,7 @@ async function signal(cmd){
     if(prev){prev.stop?.();prev.pc.close()}
     peers.set(id,next);
     if(next.pendingTrack){
-      next.stop=play(new MediaStream([next.pendingTrack]));
+      next.stop=media.play(new MediaStream([next.pendingTrack]));
       next.pendingTrack=null;
     }
     await flushCandidates(id,next.pc);
@@ -154,12 +155,12 @@ window.dispatchCall=function dispatchCall(cmd){
   if(!cmd||typeof cmd!=="object")return;
   if(cmd.op==="end")return finish();
   if(cmd.op==="mute")return setMute(cmd.muted);
-  sequence=sequence.then(()=>cmd.op==="remove"?remove(cmd.peer):signal(cmd)).catch(()=>{});
+  sequence=sequence.then(()=>cmd.op==="remove"?remove(cmd.peer):signal(cmd)).catch(()=>undefined);
 };
-sequence=Promise.resolve().then(capture).then(stream=>{
-  if(ended){stream.getTracks().forEach(t=>t.stop());return}
+sequence=Promise.resolve().then(media.capture).then(stream=>{
+  if(ended){for(const t of stream.getTracks())t.stop();return}
   local=stream;
-  if(muted)local.getAudioTracks().forEach(t=>t.enabled=false);
+  if(muted)for(const t of local.getAudioTracks())t.enabled=false;
   mute.disabled=false;
   update();
   report({type:"ready"});
