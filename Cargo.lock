@@ -996,10 +996,12 @@ dependencies = [
 name = "hyperidle-native"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "hyperidle-connect",
  "hyperidle-profile",
  "hyperidle-viewer",
  "native-tls",
+ "percent-encoding",
  "rcgen",
  "rune",
  "rune-http",

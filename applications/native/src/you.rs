@@ -29,6 +29,8 @@ type Address = (String, String);
 type Result<T> = std::result::Result<T, Problem>;
 
 const READ_ERROR: &str = "Could not load request. Reload to try again.";
+#[cfg(target_os = "macos")]
+const PREVIEW_ERROR: &str = "Couldn’t open preview.";
 
 #[derive(Debug, PartialEq)]
 pub enum Problem {
@@ -366,6 +368,9 @@ pub struct Panel {
     page: Option<Page>,
     recovery: Vec<Address>,
     card: Option<Arc<Detail>>,
+    card_owner: Option<(String, String)>,
+    #[cfg(target_os = "macos")]
+    preview: Option<hyperidle_viewer::Window>,
     resolution: Option<Resolution>,
     edit: TextEdit,
     pending: Option<Pending>,
@@ -380,12 +385,33 @@ pub struct Panel {
 }
 
 impl Panel {
+    fn replace_card(&mut self, card: Option<Detail>, owner: Option<(String, String)>) {
+        if self.card.as_deref() != card.as_ref() || self.card_owner != owner {
+            #[cfg(target_os = "macos")]
+            {
+                self.preview = None;
+            }
+            self.card = card.map(Arc::new);
+            self.card_owner = self.card.as_ref().and(owner);
+        }
+    }
     pub fn refresh_now(&mut self) {
         self.next = None;
     }
 }
 
 impl State {
+    fn set_you_card(&mut self, card: Option<Detail>) {
+        let owner = card.as_ref().and_then(|_| {
+            self.status
+                .as_ref()
+                .ok()
+                .filter(|s| !s.user.is_empty())
+                .map(|s| (s.link.workspace.clone(), s.user.clone()))
+        });
+        self.you.replace_card(card, owner);
+    }
+
     pub fn suspend_you(&mut self, next: &Status) {
         let same = match (&self.status, next) {
             (Ok(current), Ok(next)) if !next.user.is_empty() => {
@@ -618,7 +644,7 @@ impl State {
                 .unwrap_or_default();
         }
         self.you.address = Some(address.clone());
-        self.you.card = None;
+        self.set_you_card(None);
         self.you.resolution = None;
         self.you.pending = None;
         self.you.edit = TextEdit::default();
@@ -707,6 +733,21 @@ impl State {
     }
 
     pub fn poll_you(&mut self, tx: &mut Tx) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.you.preview.as_ref().is_some_and(|preview| {
+            !self.you.open
+                || !self.navigation.is_home()
+                || self.you.card.is_none()
+                || !self.status.as_ref().is_ok_and(|s| !s.user.is_empty())
+                || self
+                    .you
+                    .card_owner
+                    .as_ref()
+                    .is_some_and(|(ws, user)| !same_identity(&self.status, ws, user))
+                || preview.closed()
+        }) {
+            self.you.preview = None;
+        }
         if !self.you.open {
             return false;
         }
@@ -781,6 +822,68 @@ impl State {
             }
         }
         changed
+    }
+
+    #[cfg(target_os = "macos")]
+    fn preview_html(
+        &self,
+        source: &std::sync::Weak<Detail>,
+        workspace: &str,
+        user: &str,
+        id: &str,
+    ) -> Option<&str> {
+        let card = source.upgrade()?;
+        if !self.you.open
+            || !self.navigation.is_home()
+            || !same_identity(&self.status, workspace, user)
+            || self
+                .you
+                .card_owner
+                .as_ref()
+                .is_some_and(|(ws, u)| !same_identity(&self.status, ws, u))
+        {
+            return None;
+        }
+        let current = self
+            .you
+            .card
+            .as_ref()
+            .filter(|current| Arc::ptr_eq(current, &card))?;
+        let Content::Review(review) = &current.content else {
+            return None;
+        };
+        let ReviewMaterial::ReadOnly(parts) = &review.material else {
+            return None;
+        };
+        parts
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.page.as_deref())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_preview(
+        &mut self,
+        source: &std::sync::Weak<Detail>,
+        workspace: &str,
+        user: &str,
+        id: &str,
+    ) {
+        let Some(html) = self
+            .preview_html(source, workspace, user, id)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        self.you.preview = None;
+        self.you.preview = hyperidle_viewer::Window::open(&html);
+        if self.you.preview.is_some() {
+            if self.you.notice.as_deref() == Some(PREVIEW_ERROR) {
+                self.you.notice = None;
+            }
+        } else {
+            self.you.notice = Some(PREVIEW_ERROR.into());
+        }
     }
 
     pub fn resume_you(&mut self) {
@@ -901,7 +1004,7 @@ impl State {
                 ) {
                     self.you.newer_rounds.clear();
                 }
-                self.you.card = card.map(Arc::new);
+                self.set_you_card(card);
                 if !background {
                     self.you.blocked = false;
                 } else if self.you.card.is_some() && self.you.notice.is_none() {
@@ -956,7 +1059,7 @@ impl State {
                     .into(),
                 );
                 if problem == Problem::TooLarge {
-                    self.you.card = None;
+                    self.set_you_card(None);
                     self.you.resolution = None;
                     tx.clear_text_selection();
                 }
@@ -1189,6 +1292,30 @@ pub fn view(state: &State, mut base: El) -> El {
                             .filter(|s| !s.is_empty())
                         {
                             content = content.child(text(line.clone()).wrap());
+                        }
+                        #[cfg(target_os = "macos")]
+                        if matches!(review.material, ReviewMaterial::ReadOnly(_))
+                            && part.page.is_some()
+                            && !session.user.is_empty()
+                            && panel
+                                .card_owner
+                                .as_ref()
+                                .is_none_or(|(ws, u)| same_identity(&state.status, ws, u))
+                        {
+                            let source = Arc::downgrade(card);
+                            let workspace = session.link.workspace.clone();
+                            let user = session.user.clone();
+                            let id = part.id.clone();
+                            content = content.child(
+                                button(format!("review-preview-{id}"), "Open preview").on_press(
+                                    move |s: &mut State, _: &mut Tx| {
+                                        s.open_preview(&source, &workspace, &user, &id);
+                                    },
+                                ),
+                            );
+                        }
+                        if part.body.is_empty() {
+                            continue;
                         }
                         content = content.child(
                             text(part.body.clone())

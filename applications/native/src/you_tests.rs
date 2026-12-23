@@ -187,6 +187,7 @@ fn verdict_requires_current_readable_material_and_a_rejection_reason() {
                 review_message_id: Some("current".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                page: None,
                 id: "part".into(),
                 label: "Draft".into(),
                 title: "Copy".into(),
@@ -521,6 +522,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
                 review_message_id: Some("r1".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                page: None,
                 id: "p".into(),
                 label: "Email".into(),
                 title: "Draft".into(),
@@ -576,6 +578,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
                 review_message_id: Some("r2".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                page: None,
                 id: "p".into(),
                 label: "Email".into(),
                 title: "Draft".into(),
@@ -653,6 +656,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
                 review_message_id: Some("r3".into()),
             },
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                page: None,
                 id: "p".into(),
                 label: "Email".into(),
                 title: "Draft".into(),
@@ -707,6 +711,7 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
             task_id: None,
             task_round: TaskRound::Standalone,
             material: ReviewMaterial::ReadOnly(vec![asks::TextPart {
+                page: Some("<b>private markup</b>".into()),
                 id: "p".into(),
                 label: "Items".into(),
                 title: "Replies".into(),
@@ -732,6 +737,7 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
     for expected in [
         "Final",
         "First\nHello",
+        "Open preview",
         "Works · check · met · Test passed",
         "Flagged on Replies: Check tone",
         "Previous version",
@@ -743,11 +749,250 @@ fn native_review_displays_read_only_parts_and_earlier_round_link() {
         );
     }
     assert!(!words.iter().any(|text| text == "Approve this version"));
+    assert!(
+        !words
+            .iter()
+            .any(|text| text.contains("private markup") || text.contains("<b>"))
+    );
     assert!(!eligible(
         rt.state.you.card.as_ref().unwrap(),
         "person",
         &Decision::Approve
     ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn preview_callback_blocks_stale_account_navigation_and_revision_changes() {
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let (cmd_tx, _cmd_rx) = mpsc::channel();
+    let mut state = state_for(profile.clone(), test_session(1), cmd_tx);
+    state.you.open = true;
+
+    let make_card = |html: &str, rev: &str| Detail {
+        thread_id: "t".into(),
+        message_id: rev.into(),
+        sender_id: "author".into(),
+        author_name: "Ada".into(),
+        created_at: "now".into(),
+        resolved_at: None,
+        resolution: None,
+        content: Content::Review(asks::Review {
+            title: "Embedded".into(),
+            stage: None,
+            reasoning: vec!["Inspect".into()],
+            changed: vec![],
+            flags: vec![],
+            context: TaskContext::None,
+            previous_review_id: None,
+            reviewer: Some("person".into()),
+            task_id: None,
+            task_round: TaskRound::Standalone,
+            material: ReviewMaterial::ReadOnly(vec![asks::TextPart {
+                page: Some(html.into()),
+                id: "p".into(),
+                label: "Page".into(),
+                title: "Demo".into(),
+                subject: None,
+                to: None,
+                body: String::new(),
+            }]),
+        }),
+    };
+
+    state.set_you_card(Some(make_card("<h1>v1</h1>", "m1")));
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 1200.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+
+    // Raw HTML never leaks into the native Rune text tree.
+    let words: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.text)
+        .collect();
+    assert!(words.iter().any(|w| w == "Open preview"));
+    assert!(!words.iter().any(|w| w.contains("<h1>") || w.contains("v1")));
+
+    // Click saved button coordinates directly without re-rendering first so the stale closure
+    // captured from the previous view frame executes when the frame flushes.
+    let (px, py) = rt.find("review-preview-p").expect("preview button");
+    let click_stale_preview = |rt: &mut Runtime<State>, x: f32, y: f32| {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    };
+
+    // 1. Account user change -> stale callback must NOT fire, and re-render hides Open preview.
+    rt.state.status = Ok(Session {
+        user: "other-person".into(),
+        ..test_session(1)
+    });
+    click_stale_preview(&mut rt, px, py);
+    assert_eq!(
+        rt.state.you.notice, None,
+        "callback fired after user change"
+    );
+    rt.update(|_, _| {});
+    rt.frame(1. / 60.);
+    assert!(rt.find("review-preview-p").is_none());
+
+    // Restore valid frame before each stale-closure check.
+    let reset_live_button = |rt: &mut Runtime<State>| -> (f32, f32) {
+        rt.update(|s, _| {
+            s.status = Ok(test_session(1));
+            s.navigation.destination = crate::navigation::Destination::Home;
+        });
+        rt.frame(1. / 60.);
+        rt.find("review-preview-p").expect("preview button")
+    };
+
+    // 2. Workspace change -> stale callback must NOT fire.
+    let (px, py) = reset_live_button(&mut rt);
+    let mut other_ws = test_session(1);
+    other_ws.link.workspace = "other-ws".into();
+    rt.state.status = Ok(other_ws);
+    click_stale_preview(&mut rt, px, py);
+    assert_eq!(
+        rt.state.you.notice, None,
+        "callback fired after workspace change"
+    );
+
+    // 3. Unbound session (empty user) -> stale callback must NOT fire.
+    let (px, py) = reset_live_button(&mut rt);
+    rt.state.status = Ok(Session {
+        user: String::new(),
+        ..test_session(1)
+    });
+    click_stale_preview(&mut rt, px, py);
+    assert_eq!(
+        rt.state.you.notice, None,
+        "callback fired under unbound session"
+    );
+
+    // 4. Navigated away from Home -> stale callback must NOT fire.
+    let (px, py) = reset_live_button(&mut rt);
+    rt.state.navigation.destination = crate::navigation::Destination::Work;
+    click_stale_preview(&mut rt, px, py);
+    assert_eq!(
+        rt.state.you.notice, None,
+        "callback fired while away from Home"
+    );
+
+    // 5. Card revision change -> replaces Arc, invalidates Weak<Detail>, stale callback ignored.
+    let (px, py) = reset_live_button(&mut rt);
+    rt.state.set_you_card(Some(make_card("<h1>v2</h1>", "m1")));
+    click_stale_preview(&mut rt, px, py);
+    assert_eq!(
+        rt.state.you.notice, None,
+        "callback fired after revision change"
+    );
+
+    // 6. suspend_you on account change clears card & invalidates stale callback.
+    let (px, py) = reset_live_button(&mut rt);
+    rt.state.suspend_you(&Ok(Session {
+        user: "other-person".into(),
+        ..test_session(1)
+    }));
+    click_stale_preview(&mut rt, px, py);
+    assert!(rt.state.you.card.is_none());
+    assert_eq!(rt.state.you.notice, None);
+
+    // 7. Direct preview_html resolution succeeds only for the exact live card/session/screen.
+    rt.state.status = Ok(test_session(1));
+    rt.state.you.open = true;
+    rt.state.navigation.destination = crate::navigation::Destination::Home;
+    rt.state
+        .set_you_card(Some(make_card("<h1>live</h1>", "m2")));
+    let live_weak = Arc::downgrade(rt.state.you.card.as_ref().unwrap());
+    assert_eq!(
+        rt.state.preview_html(&live_weak, "ws", "person", "p"),
+        Some("<h1>live</h1>")
+    );
+    assert_eq!(
+        rt.state.preview_html(&live_weak, "ws", "person", "missing"),
+        None
+    );
+    assert_eq!(
+        rt.state.preview_html(&live_weak, "other-ws", "person", "p"),
+        None
+    );
+    assert_eq!(
+        rt.state.preview_html(&live_weak, "ws", "other-person", "p"),
+        None
+    );
+    rt.state.you.open = false;
+    assert_eq!(rt.state.preview_html(&live_weak, "ws", "person", "p"), None);
+    rt.state.you.open = true;
+    // Unchanged refresh preserves Arc identity; revision change replaces it and invalidates Weak.
+    rt.state
+        .set_you_card(Some(make_card("<h1>live</h1>", "m2")));
+    assert_eq!(
+        rt.state.preview_html(&live_weak, "ws", "person", "p"),
+        Some("<h1>live</h1>")
+    );
+    rt.state
+        .set_you_card(Some(make_card("<h1>revised</h1>", "m2")));
+    assert_eq!(rt.state.preview_html(&live_weak, "ws", "person", "p"), None);
+
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn embedded_preview_and_image_reviews_stay_read_only_on_send() {
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let send_count = Arc::new(Mutex::new(0usize));
+    let s_srv = send_count.clone();
+    let (port, handle) = serve(move |path, _| {
+        match path {
+        "/api/reads/read_message" => Some((
+            200,
+            r#"{"ok":true,"data":{"message":{"id":"r1","threadId":"t","senderId":"author","authorName":"Ada","createdAt":"2026-01-01T00:00:00Z","resolvedAt":null,"redactedAt":null,"truncated":false,"type":"review","payload":{"title":"Landing","reasoning":["Inspect"],"reviewer":"person","parts":[{"kind":"preview","id":"p1","label":"Page","title":"Hero","url":"data:text/html,%3Ch1%3ESecret%3C/h1%3E"},{"kind":"image","id":"i1","label":"Shot","title":"Mobile","alt":"Hero alt","url":"data:image/png;base64,iVBORw0KGgo="}]}}}}"#.into(),
+        )),
+        "/api/actions/send_message" => {
+            *s_srv.lock().unwrap() += 1;
+            Some((200, r#"{"ok":true,"data":{}}"#.into()))
+        }
+        _ => None,
+    }
+    });
+
+    let session = test_session(port);
+    let client = test_client();
+    let Output::Card {
+        card: Some(card), ..
+    } = Request::Card(("t".into(), "r1".into()), Action::Open)
+        .run(&profile, &session, &client, || true)
+        .unwrap()
+    else {
+        panic!("expected embedded review card");
+    };
+    assert!(!eligible(&card, "person", &Decision::Approve));
+    assert!(!eligible(
+        &card,
+        "person",
+        &Decision::Reject("No thanks".into())
+    ));
+    let Output::Card { outcome, .. } = Request::Card(
+        ("t".into(), "r1".into()),
+        Action::Send(Arc::new(card), Decision::Approve, false),
+    )
+    .run(&profile, &session, &client, || true)
+    .unwrap() else {
+        panic!("expected stale outcome");
+    };
+    assert_eq!(outcome, Some(Outcome::Stale));
+    assert_eq!(*send_count.lock().unwrap(), 0);
+
+    stop_server(port, handle);
+    fs::remove_dir_all(profile).unwrap();
 }
 
 #[test]
@@ -1099,6 +1344,7 @@ fn historical_navigation_blocks_standalone_earlier_round_and_returns_to_newer() 
             task_round: TaskRound::Standalone,
             context: TaskContext::None,
             material: ReviewMaterial::Text(vec![asks::TextPart {
+                page: None,
                 id: "p".into(),
                 label: "Email".into(),
                 title: "Copy".into(),

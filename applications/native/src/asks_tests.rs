@@ -520,3 +520,66 @@ fn asks_uses_tls_connector_and_refuses_redirects_under_path_prefix() {
         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
     ));
 }
+
+#[test]
+fn embedded_material_is_read_only_and_never_displays_raw_html() {
+    let raw = r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Demo","url":"data:text/html,%3Ch1%3EHello%3C/h1%3E"},{"kind":"image","id":"i","label":"Image","title":"Quick look","alt":"Sizes","url":"data:image/png;base64,iVBORw0KGgo="}]}"#;
+    let Some(ReviewMaterial::ReadOnly(parts)) = review_material(&json(raw).unwrap()) else {
+        panic!("expected embedded preview")
+    };
+    assert_eq!(parts[0].page.as_deref(), Some("<h1>Hello</h1>"));
+    assert!(parts[0].body.is_empty());
+    assert!(parts[1].page.as_deref().unwrap().contains("<img"));
+    assert_eq!(parts[1].body, "Sizes");
+
+    // Mixed text + embedded parts remain read-only, preserve valid flags, and cannot be approved.
+    let mixed = json(
+        r##"{"message":{"id":"m","threadId":"t","senderId":"a","authorName":"Ada","createdAt":"now",
+        "redactedAt":null,"resolvedAt":null,"truncated":false,"type":"review",
+        "payload":{"title":"Landing","reasoning":["Check layout"],"parts":[
+            {"kind":"text","id":"t1","label":"Copy","title":"Note","body":"Plain copy"},
+            {"kind":"preview","id":"p1","label":"Page","title":"Hero","url":"data:text/html;charset=utf-8;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="},
+            {"kind":"image","id":"i1","label":"Shot","title":"Mobile","alt":"Hero shot","url":"data:image/png;base64,iVBORw0KGgo="}
+        ],"flags":[
+            {"id":"f1","part":"p1","label":"CTA","spot":{"kind":"element","selector":"#cta"},"says":"Check contrast"},
+            {"id":"f2","part":"i1","label":"Logo","spot":{"kind":"region","x":0.1,"y":0.1,"w":0.2,"h":0.2},"says":"Check crop"}
+        ]}}}"##,
+    )
+    .unwrap();
+    let parsed = detail(&mixed, "t", "m").unwrap();
+    assert!(!parsed.has_current_review_material());
+    let Content::Review(review) = parsed.content else {
+        panic!("expected review");
+    };
+    assert_eq!(review.flags.len(), 2);
+    let ReviewMaterial::ReadOnly(parts) = review.material else {
+        panic!("expected read-only review material");
+    };
+    assert_eq!(parts[0].page, None);
+    assert_eq!(parts[0].body, "Plain copy");
+    assert_eq!(parts[1].page.as_deref(), Some("<script>alert(1)</script>"));
+    assert!(parts[1].body.is_empty());
+    assert!(parts[2].page.as_deref().unwrap().contains("<img"));
+    assert_eq!(parts[2].body, "Hero shot");
+
+    // UTF-16 length caps, disallowed keys, non-UTF-8 charsets, and remote URLs are Unsupported.
+    let long_alt = "🦀".repeat(257); // 257 chars, 514 UTF-16 code units (> 512)
+    let long_preview_url = format!("data:text/html,{}", "🦀".repeat(100_000)); // > 200_000 UTF-16 units
+    for bad in [
+        format!(
+            r#"{{"parts":[{{"kind":"image","id":"i","label":"Shot","title":"UI","alt":"{long_alt}","url":"data:image/png;base64,AA=="}}]}}"#
+        ),
+        format!(
+            r#"{{"parts":[{{"kind":"preview","id":"p","label":"Page","title":"Hero","url":"{long_preview_url}"}}]}}"#
+        ),
+        r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Hero","alt":"no","url":"data:text/html,hi"}]}"#.into(),
+        r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Hero","url":"data:text/html;charset=latin1,hi"}]}"#.into(),
+        r#"{"parts":[{"kind":"preview","id":"p","label":"Page","title":"Hero","url":"data:text/html,hi"},{"kind":"image","id":"i","label":"Shot","title":"Remote","url":"https://example.com/a.png"}]}"#.into(),
+    ] {
+        assert_eq!(
+            review_material(&json(&bad).unwrap()),
+            Some(ReviewMaterial::Unsupported),
+            "{bad}"
+        );
+    }
+}

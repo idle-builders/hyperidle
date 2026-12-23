@@ -98,6 +98,7 @@ pub enum ReviewMaterial {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TextPart {
+    pub page: Option<String>,
     pub id: String,
     pub label: String,
     pub title: String,
@@ -303,6 +304,7 @@ fn review_material(payload: &Value) -> Option<ReviewMaterial> {
             let title = non_empty(part, "title")?;
             let body = non_empty(part, "body")?;
             Some(TextPart {
+                page: None,
                 id,
                 label,
                 title,
@@ -412,6 +414,8 @@ fn rows<'a>(value: &'a Value, key: &str, max: usize) -> Option<&'a [Value]> {
 fn display_part(part: &Value) -> Option<TextPart> {
     let kind = field(part, "kind")?;
     let allowed: &[&str] = match kind.as_str() {
+        "preview" => &["id", "kind", "label", "title", "url"],
+        "image" => &["id", "kind", "label", "title", "url", "alt"],
         "text" => &["id", "kind", "label", "title", "body", "subject", "to"],
         "code" => &["id", "kind", "label", "title", "files"],
         "numbers" => &["id", "kind", "label", "title", "figures"],
@@ -425,7 +429,22 @@ fn display_part(part: &Value) -> Option<TextPart> {
     let label = non_empty(part, "label")?;
     let title = non_empty(part, "title")?;
     let mut lines = Vec::new();
+    let mut page = None;
     match kind.as_str() {
+        "preview" | "image" => {
+            let url = non_empty(part, "url")?;
+            let max = if kind == "image" { 2_000_000 } else { 200_000 };
+            if url.encode_utf16().count() > max {
+                return None;
+            }
+            page = Some(crate::inline_page::page(&kind, &url)?);
+            if let Some(alt) = optional(part, "alt")? {
+                if alt.encode_utf16().count() > 512 {
+                    return None;
+                }
+                lines.push(alt);
+            }
+        }
         "text" => lines.push(non_empty(part, "body")?),
         "items" => {
             let mut item_ids = HashSet::new();
@@ -516,6 +535,7 @@ fn display_part(part: &Value) -> Option<TextPart> {
         (None, None)
     };
     Some(TextPart {
+        page,
         id,
         label,
         title,

@@ -12,6 +12,7 @@ mod draft;
 mod find;
 mod history;
 mod inbox;
+mod inline_page;
 mod knowledge;
 mod local;
 mod messages;
