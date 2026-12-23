@@ -21,6 +21,7 @@ const WORKSPACE_CHANGED: &str = "Workspace changed. Try again.";
 const WORKSPACE_UNAVAILABLE: &str = "Workspace unavailable. Try again.";
 const INSTALL_UNKNOWN: &str =
     "Install outcome unknown. Refresh to check status before installing again.";
+const EDIT_UNKNOWN: &str = "Change outcome unknown. Refresh before trying again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Team {
@@ -53,6 +54,7 @@ pub struct Contribution {
     agent: Option<String>,
     what: Option<String>,
     edited: bool,
+    entity: Option<String>,
 }
 
 impl Contribution {
@@ -212,6 +214,7 @@ fn parse_plugins(data: &Value) -> navigation::Result<Vec<Plugin>> {
                         agent: non_empty(item, "agent").map(str::to_owned),
                         what: non_empty(item, "what").map(str::to_owned),
                         edited: false,
+                        entity: None,
                     })
                 })
                 .collect();
@@ -237,16 +240,30 @@ fn parse_plugins(data: &Value) -> navigation::Result<Vec<Plugin>> {
             let contributions = items
                 .iter()
                 .filter_map(|item| {
+                    let kind = non_empty(item, "kind")?.to_owned();
                     let agent = string(item, "agentId")
                         .and_then(|agent_id| agent_names.get(agent_id).copied())
                         .map(str::to_owned);
+                    let restorable = kind != "mcp_server";
+                    let entity = restorable
+                        .then(|| {
+                            string(item, "key")
+                                .filter(|value| !value.trim().is_empty())
+                                .or_else(|| {
+                                    string(item, "entityId")
+                                        .filter(|value| !value.trim().is_empty())
+                                })
+                                .map(str::to_owned)
+                        })
+                        .flatten();
                     Some(Contribution {
-                        kind: non_empty(item, "kind")?.to_owned(),
+                        kind,
                         label: non_empty(item, "label")?.to_owned(),
                         slot: non_empty(item, "slot").map(str::to_owned),
                         agent,
                         what: None,
-                        edited: non_empty(item, "detachedAt").is_some(),
+                        edited: restorable && non_empty(item, "detachedAt").is_some(),
+                        entity,
                     })
                 })
                 .collect();
@@ -407,10 +424,173 @@ impl Request for Install {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Change {
+    Enable,
+    Disable,
+    Remove,
+    Restore(String),
+}
+
+impl Change {
+    fn body(&self, id: &str) -> Value {
+        let (key, value) = match self {
+            Self::Enable => ("state", "enabled".into()),
+            Self::Disable => ("state", "disabled".into()),
+            Self::Remove => ("remove", true.into()),
+            Self::Restore(entity) => (
+                "restore",
+                object([("contribution", entity.as_str().into())]),
+            ),
+        };
+        object([("id", id.into()), (key, value)])
+    }
+
+    fn matches(&self, plugin: &Plugin) -> bool {
+        match self {
+            Self::Enable => plugin.state == PluginState::Enabled,
+            Self::Disable => plugin.state == PluginState::Disabled,
+            Self::Remove => matches!(plugin.state, PluginState::Enabled | PluginState::Disabled),
+            Self::Restore(entity) => plugin
+                .contributions
+                .iter()
+                .any(|c| c.entity.as_deref() == Some(entity.as_str()) && !c.edited),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EditOutcome {
+    Applied(Plugin),
+    Refused { message: &'static str, gone: bool },
+    Unknown(&'static str),
+}
+
+struct Edit {
+    plugin: Plugin,
+    change: Change,
+}
+
+impl Request for Edit {
+    type Output = EditOutcome;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
+        if self.plugin.id.trim().is_empty()
+            || matches!(&self.change, Change::Restore(key) if key.trim().is_empty())
+        {
+            return Ok(EditOutcome::Refused {
+                message: "Plugin change rejected. Refresh and try again.",
+                gone: false,
+            });
+        }
+        let request = HttpRequest::post(format!(
+            "http://127.0.0.1:{}/api/actions/edit_plugin",
+            session.link.port
+        ))
+        .header("X-API-Key", &session.link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(15))
+        .body(self.change.body(&self.plugin.id).to_string().into_bytes());
+        let Ok(response) = client.send(&request) else {
+            return Ok(EditOutcome::Unknown(EDIT_UNKNOWN));
+        };
+        let status = response.status();
+        match status {
+            401 | 403 => {
+                return Ok(EditOutcome::Refused {
+                    message: UNAVAILABLE,
+                    gone: false,
+                });
+            }
+            400 => {
+                return Ok(EditOutcome::Refused {
+                    message: "Plugin change rejected. Refresh and try again.",
+                    gone: false,
+                });
+            }
+            200 | 422 => {}
+            _ => return Ok(EditOutcome::Unknown(EDIT_UNKNOWN)),
+        }
+        let Ok(bytes) = response.read_to_end_limited(8 * 1024 * 1024) else {
+            return Ok(EditOutcome::Unknown(EDIT_UNKNOWN));
+        };
+        let Some(root) = std::str::from_utf8(&bytes).ok().and_then(json) else {
+            return Ok(EditOutcome::Unknown(EDIT_UNKNOWN));
+        };
+        match (status, root.get("ok").and_then(Value::as_bool)) {
+            (200, Some(true)) => {
+                let valid = root.get("data").and_then(|data| {
+                    let rows = Value::Array(vec![data.clone()]);
+                    let plugin = parse_plugins(&rows).ok()?.into_iter().next()?;
+                    if plugin.id != self.plugin.id
+                        || plugin.name != self.plugin.name
+                        || plugin.team_id != self.plugin.team_id
+                        || !self.change.matches(&plugin)
+                    {
+                        return None;
+                    }
+                    Some(plugin)
+                });
+                Ok(match valid {
+                    Some(plugin) => EditOutcome::Applied(plugin),
+                    None => EditOutcome::Unknown(EDIT_UNKNOWN),
+                })
+            }
+            (422, Some(false)) => {
+                let Some(problems) = root.get("problems").and_then(Value::as_array) else {
+                    return Ok(EditOutcome::Unknown(EDIT_UNKNOWN));
+                };
+                if problems.is_empty() || !problems.iter().all(|p| string(p, "code").is_some()) {
+                    return Ok(EditOutcome::Unknown(EDIT_UNKNOWN));
+                }
+                let has = |code| problems.iter().any(|p| string(p, "code") == Some(code));
+                let (message, gone) = if has("no_person") {
+                    (UNAVAILABLE, false)
+                } else if has("unknown_plugin") {
+                    ("Plugin was not found. Refresh and try again.", true)
+                } else if has("plugin_removed") {
+                    ("Plugin was already removed. Refresh and try again.", false)
+                } else if has("unknown_contribution") {
+                    ("Contribution was not found. Refresh and try again.", false)
+                } else if has("no_install_path") {
+                    (
+                        "Plugin cannot restore files. Reinstall to enable restore.",
+                        false,
+                    )
+                } else if has("source_not_found") {
+                    (
+                        "Plugin source file was not found. Reinstall to restore.",
+                        false,
+                    )
+                } else if has("restore_failed") {
+                    (
+                        "Could not restore contribution. Refresh and try again.",
+                        false,
+                    )
+                } else {
+                    ("Plugin change rejected. Refresh and try again.", false)
+                };
+                Ok(EditOutcome::Refused { message, gone })
+            }
+            _ => Ok(EditOutcome::Unknown(EDIT_UNKNOWN)),
+        }
+    }
+}
+
+struct EditTarget {
+    plugin: Plugin,
+    change: Change,
+    from_removed: bool,
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub(crate) query: TextEdit,
     pending: Option<Pending<Catalog>>,
+    editing: Option<Pending<EditOutcome>>,
+    editing_target: Option<EditTarget>,
+    removed: Option<Plugin>,
+    uncertain_edits: HashSet<(String, String)>,
     installing: Option<Pending<InstallOutcome>>,
     installing_target: Option<(String, String)>,
     uncertain: HashSet<(String, String)>,
@@ -429,8 +609,17 @@ impl Panel {
         })
     }
 
+    fn is_edit_uncertain(&self, id: &str) -> bool {
+        self.uncertain_edits
+            .iter()
+            .any(|(plugin_id, _)| plugin_id == id)
+    }
+
     fn can_install(&self, plugin: &Plugin) -> Option<&str> {
-        if plugin.state != PluginState::Available || self.installing.is_some() {
+        if plugin.state != PluginState::Available
+            || self.installing.is_some()
+            || self.editing.is_some()
+        {
             return None;
         }
         let team_id = self.selected_team.as_deref()?;
@@ -475,6 +664,7 @@ impl State {
         }
         if self.navigation.plugins.query.preedit().is_some()
             || self.navigation.plugins.installing.is_some()
+            || self.navigation.plugins.editing.is_some()
         {
             return;
         }
@@ -490,7 +680,10 @@ impl State {
             return;
         }
         let panel = &mut self.navigation.plugins;
-        if panel.installing.is_some() || !panel.teams.iter().any(|team| team.id == team_id) {
+        if panel.installing.is_some()
+            || panel.editing.is_some()
+            || !panel.teams.iter().any(|team| team.id == team_id)
+        {
             return;
         }
         panel.selected_team = Some(team_id);
@@ -538,12 +731,152 @@ impl State {
         }
     }
 
+    fn mark_edit_uncertain(&mut self, target: Option<EditTarget>, message: &'static str) {
+        let panel = &mut self.navigation.plugins;
+        if let Some(target) = target {
+            panel
+                .uncertain_edits
+                .insert((target.plugin.id.clone(), target.plugin.name.clone()));
+            if (matches!(target.change, Change::Remove) || target.from_removed)
+                && let Some(team) = target.plugin.team_id
+            {
+                panel.uncertain.insert((target.plugin.name, team));
+            }
+        }
+        panel.notice = Some(message);
+    }
+
+    fn change_plugin(&mut self, id: String, change: Change) {
+        if self.navigation.destination != Destination::Plugins {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        let panel = &self.navigation.plugins;
+        if panel.pending.is_some()
+            || panel.installing.is_some()
+            || panel.editing.is_some()
+            || panel.query.preedit().is_some()
+        {
+            return;
+        }
+        let (plugin, from_removed) = if let Some(plugin) = panel
+            .rows
+            .iter()
+            .find(|p| p.id == id && p.state != PluginState::Available)
+        {
+            (plugin, false)
+        } else if let Some(plugin) = panel
+            .removed
+            .as_ref()
+            .filter(|p| p.id == id && p.state != PluginState::Available)
+        {
+            (plugin, true)
+        } else {
+            return;
+        };
+        if panel.is_edit_uncertain(&plugin.id) {
+            return;
+        }
+        let allowed = if from_removed {
+            matches!(
+                (&change, plugin.state),
+                (Change::Enable, PluginState::Enabled) | (Change::Disable, PluginState::Disabled)
+            )
+        } else {
+            match &change {
+                Change::Enable => plugin.state == PluginState::Disabled,
+                Change::Disable => plugin.state == PluginState::Enabled,
+                Change::Remove => true,
+                Change::Restore(entity) => plugin
+                    .contributions
+                    .iter()
+                    .any(|c| c.edited && c.entity.as_deref() == Some(entity.as_str())),
+            }
+        };
+        if !allowed {
+            return;
+        }
+        let plugin = plugin.clone();
+        let pending = match (&self.status, &self.commands) {
+            (Ok(session), Some(commands)) => navigation::dispatch(
+                commands,
+                session,
+                Edit {
+                    plugin: plugin.clone(),
+                    change: change.clone(),
+                },
+            ),
+            _ => None,
+        };
+        let panel = &mut self.navigation.plugins;
+        if let Some(pending) = pending {
+            panel.pending = None;
+            panel.editing = Some(pending);
+            panel.editing_target = Some(EditTarget {
+                plugin,
+                change,
+                from_removed,
+            });
+            panel.notice = None;
+        } else {
+            panel.notice = Some(UNAVAILABLE);
+        }
+    }
+
     pub fn poll_plugins(&mut self) -> bool {
         if self.navigation.destination != Destination::Plugins {
             return false;
         }
         if !self.navigation.same_session(&self.status) {
             self.suspend_screens();
+            return true;
+        }
+        if let Some(result) = Pending::poll(&mut self.navigation.plugins.editing, EDIT_UNKNOWN) {
+            let target = self.navigation.plugins.editing_target.take();
+            match result {
+                Ok(EditOutcome::Applied(updated)) => {
+                    if let Some(target) = target {
+                        self.navigation
+                            .plugins
+                            .uncertain_edits
+                            .remove(&(target.plugin.id.clone(), target.plugin.name.clone()));
+                        if let Some(team) = &target.plugin.team_id {
+                            self.navigation
+                                .plugins
+                                .uncertain
+                                .remove(&(target.plugin.name.clone(), team.clone()));
+                        }
+                        if matches!(target.change, Change::Remove) {
+                            self.navigation.plugins.removed = Some(updated);
+                        } else if target.from_removed {
+                            self.navigation.plugins.removed = None;
+                        }
+                    }
+                    self.dispatch_plugin_search(true);
+                    if self.navigation.plugins.pending.is_none() {
+                        self.navigation.plugins.notice =
+                            Some("Plugin updated. Refresh to confirm status.");
+                    }
+                }
+                Ok(EditOutcome::Refused { message, gone }) => {
+                    if gone && target.as_ref().is_some_and(|t| t.from_removed) {
+                        self.navigation.plugins.removed = None;
+                    }
+                    self.navigation.plugins.notice = Some(message);
+                }
+                Ok(EditOutcome::Unknown(message)) => {
+                    self.mark_edit_uncertain(target, message);
+                }
+                Err(WORKSPACE_UNAVAILABLE) => {
+                    self.navigation.plugins.notice = Some(WORKSPACE_UNAVAILABLE);
+                }
+                Err(_) => {
+                    self.mark_edit_uncertain(target, EDIT_UNKNOWN);
+                }
+            }
             return true;
         }
         if let Some(result) =
@@ -597,13 +930,26 @@ impl State {
                     panel.selected_team = panel.teams.first().map(|team| team.id.clone());
                 }
                 panel.rows = catalog.plugins;
+                if panel.removed.as_ref().is_some_and(|removed| {
+                    panel
+                        .rows
+                        .iter()
+                        .any(|row| row.id == removed.id && row.state != PluginState::Available)
+                }) {
+                    panel.removed = None;
+                }
                 if catalog.query.is_empty() {
                     panel.uncertain.clear();
+                    panel.uncertain_edits.clear();
                 } else {
                     let needle = catalog.query.to_lowercase();
                     panel
                         .uncertain
                         .retain(|(name, _)| !name.to_lowercase().contains(&needle));
+                    panel.uncertain_edits.retain(|(id, name)| {
+                        !id.to_lowercase().contains(&needle)
+                            && !name.to_lowercase().contains(&needle)
+                    });
                 }
                 panel.notice = None;
             }
@@ -632,7 +978,74 @@ pub fn view(state: &State, base: El) -> El {
                     .on_press(move |s: &mut State| s.install_plugin(id.clone())),
             );
         }
+        if plugin.state != PluginState::Available
+            && panel.pending.is_none()
+            && panel.installing.is_none()
+            && panel.editing.is_none()
+            && !panel.is_edit_uncertain(&plugin.id)
+        {
+            for (label, change) in [
+                (
+                    if plugin.state == PluginState::Enabled {
+                        "Disable"
+                    } else {
+                        "Enable"
+                    },
+                    if plugin.state == PluginState::Enabled {
+                        Change::Disable
+                    } else {
+                        Change::Enable
+                    },
+                ),
+                ("Remove", Change::Remove),
+            ] {
+                let id = plugin.id.clone();
+                item = item
+                    .child(button(format!("{label}-{}", plugin.id), label).on_press(
+                        move |s: &mut State| s.change_plugin(id.clone(), change.clone()),
+                    ));
+            }
+            for contribution in &plugin.contributions {
+                if let Some(entity) = contribution.entity.as_ref().filter(|_| contribution.edited) {
+                    let id = plugin.id.clone();
+                    let entity = entity.clone();
+                    item = item.child(
+                        button(
+                            format!("restore-{}-{entity}", plugin.id),
+                            &format!("Restore {}", contribution.label),
+                        )
+                        .on_press(move |s: &mut State| {
+                            s.change_plugin(id.clone(), Change::Restore(entity.clone()))
+                        }),
+                    );
+                }
+            }
+        }
         rows = rows.child(item);
+    }
+    if let Some(plugin) = panel.removed.as_ref().filter(|removed| {
+        panel.pending.is_none()
+            && panel.installing.is_none()
+            && panel.editing.is_none()
+            && !panel.is_edit_uncertain(&removed.id)
+            && !panel
+                .rows
+                .iter()
+                .any(|row| row.id == removed.id && row.state != PluginState::Available)
+    }) {
+        let id = plugin.id.clone();
+        let undo = if plugin.state == PluginState::Disabled {
+            Change::Disable
+        } else {
+            Change::Enable
+        };
+        rows = rows.child(
+            button(
+                "plugin-undo-remove",
+                &format!("Undo remove {}", plugin.name),
+            )
+            .on_press(move |s: &mut State| s.change_plugin(id.clone(), undo.clone())),
+        );
     }
     let mut page = base
         .on_key_preview(|s: &mut State, event, tx| {
@@ -684,7 +1097,9 @@ pub fn view(state: &State, base: El) -> El {
         }
         page = page.child(picker);
     }
-    if panel.installing.is_some() {
+    if panel.editing.is_some() {
+        page = page.child(text("Updating plugin…").color(muted));
+    } else if panel.installing.is_some() {
         page = page.child(text("Installing plugin…").color(muted));
     } else if let Some(message) = panel.notice {
         page = page.child(text(message).color(muted).wrap());
@@ -867,6 +1282,424 @@ mod tests {
 
     fn open_user_body(user_id: &str, teams_json: &str) -> String {
         format!(r#"{{"ok":true,"data":{{"user":{{"id":"{user_id}","teams":{teams_json}}}}}}}"#)
+    }
+
+    #[test]
+    fn lifecycle_worker_and_controls_refresh_without_duplicate_writes() {
+        let (commands, jobs) = mpsc::channel();
+        let current = session("ws-1", "u-ada", 1);
+        let state = state_with(
+            PathBuf::new(),
+            Ok(current.clone()),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_plugins(tx));
+        let _ = jobs.try_recv().unwrap();
+
+        let enabled_edited = json(r#"[{"id":"docs@team-1","name":"Docs","version":"1","state":"enabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[{"kind":"document","label":"Guide","entityId":"doc-id","key":"doc-key","detachedAt":"today"},{"kind":"mcp_server","label":"srv","entityId":"docs/srv","key":"docs/srv","detachedAt":"today"}]}]"#).unwrap();
+        let disabled_edited = json(r#"[{"id":"docs@team-1","name":"Docs","version":"1","state":"disabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[{"kind":"document","label":"Guide","entityId":"doc-id","key":"doc-key","detachedAt":"today"}]}]"#).unwrap();
+        let enabled_clean = json(r#"[{"id":"docs@team-1","name":"Docs","version":"1","state":"enabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[{"kind":"document","label":"Guide","entityId":"doc-id","key":"doc-key","detachedAt":null}]}]"#).unwrap();
+
+        rt.state.navigation.plugins.pending = None;
+        rt.state.navigation.plugins.rows = parse_plugins(&enabled_edited).unwrap();
+        rt.frame(1. / 60.);
+        assert!(has_key(&rt, "Disable-docs@team-1"));
+        assert!(has_key(&rt, "Remove-docs@team-1"));
+        assert!(has_key(&rt, "restore-docs@team-1-doc-key"));
+        assert!(!has_key(&rt, "restore-docs@team-1-docs/srv"));
+
+        // Invalid / redundant transitions are ignored without dispatching.
+        rt.update(|s, _| s.change_plugin("missing".into(), Change::Remove));
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Enable));
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Restore("docs/srv".into())));
+        assert!(jobs.try_recv().is_err());
+
+        let run_edit = |rt: &mut Runtime<State>,
+                        change: Change,
+                        reply_row: Value,
+                        next_rows: Option<&Value>| {
+            let expected = change.body("docs@team-1");
+            rt.update(|s, _| s.change_plugin("docs@team-1".into(), change.clone()));
+            rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Remove));
+            let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(jobs.try_recv().is_err());
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(req.starts_with("POST /api/actions/edit_plugin "));
+                assert!(req.to_lowercase().contains("x-api-key: secret"));
+                assert_eq!(request_body(&req), expected);
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    &object([("ok", true.into()), ("data", reply_row)]).to_string(),
+                );
+            });
+            let client = Client::with_config(
+                rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None),
+            );
+            job(&client, &session("ws-1", "u-ada", port), &|| true);
+            server.join().unwrap();
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            assert!(rt.state.navigation.plugins.rows.is_empty());
+            let _reload = jobs.try_recv().unwrap();
+            rt.state.navigation.plugins.pending = None;
+            rt.state.navigation.plugins.rows = next_rows
+                .map(|v| parse_plugins(v).unwrap())
+                .unwrap_or_default();
+        };
+
+        // 1. Disable enabled plugin -> switches to Enable, rejects redundant Disable.
+        run_edit(
+            &mut rt,
+            Change::Disable,
+            disabled_edited.as_array().unwrap()[0].clone(),
+            Some(&disabled_edited),
+        );
+        rt.frame(1. / 60.);
+        assert!(has_key(&rt, "Enable-docs@team-1"));
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Disable));
+        assert!(jobs.try_recv().is_err());
+
+        // 2. Enable disabled plugin.
+        run_edit(
+            &mut rt,
+            Change::Enable,
+            enabled_edited.as_array().unwrap()[0].clone(),
+            Some(&enabled_edited),
+        );
+
+        // 3. Restore edited contribution using declared `key`.
+        run_edit(
+            &mut rt,
+            Change::Restore("doc-key".into()),
+            enabled_clean.as_array().unwrap()[0].clone(),
+            Some(&enabled_clean),
+        );
+        rt.frame(1. / 60.);
+        assert!(!has_key(&rt, "restore-docs@team-1-doc-key"));
+
+        // 4. Remove enabled plugin -> undo shows only after confirmation and sends state: "enabled".
+        run_edit(
+            &mut rt,
+            Change::Remove,
+            enabled_clean.as_array().unwrap()[0].clone(),
+            None,
+        );
+        rt.frame(1. / 60.);
+        assert!(has_key(&rt, "plugin-undo-remove"));
+        // Removed plugin rejects Remove/Restore/Disable; only matching Undo (Enable) runs.
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Remove));
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Disable));
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Restore("doc-key".into())));
+        assert!(jobs.try_recv().is_err());
+
+        run_edit(
+            &mut rt,
+            Change::Enable,
+            enabled_clean.as_array().unwrap()[0].clone(),
+            Some(&enabled_clean),
+        );
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.plugins.removed.is_none());
+        assert!(!has_key(&rt, "plugin-undo-remove"));
+
+        // 5. Remove disabled plugin -> undo restores it switched off (state: "disabled").
+        rt.state.navigation.plugins.rows = parse_plugins(&disabled_edited).unwrap();
+        run_edit(
+            &mut rt,
+            Change::Remove,
+            disabled_edited.as_array().unwrap()[0].clone(),
+            None,
+        );
+        rt.frame(1. / 60.);
+        assert!(has_key(&rt, "plugin-undo-remove"));
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Enable));
+        assert!(jobs.try_recv().is_err());
+        run_edit(
+            &mut rt,
+            Change::Disable,
+            disabled_edited.as_array().unwrap()[0].clone(),
+            Some(&disabled_edited),
+        );
+        assert!(rt.state.navigation.plugins.removed.is_none());
+    }
+
+    #[test]
+    fn edit_refusals_uncertain_outcomes_and_auth_guards() {
+        let plugin = parse_plugins(
+            &json(r#"[{"id":"docs@team-1","name":"Docs","version":"1","state":"enabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[{"kind":"document","label":"Guide","entityId":"doc-id","key":"doc-key","detachedAt":"today"}]}]"#).unwrap(),
+        )
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let responses = [
+                ("401 Unauthorized", r#"{"error":"Unauthorized"}"#),
+                (
+                    "403 Forbidden",
+                    r#"{"ok":false,"problems":[{"code":"no_person","message":"No one"}]}"#,
+                ),
+                (
+                    "422 Unprocessable Entity",
+                    r#"{"ok":false,"problems":[{"code":"no_install_path","message":"No path"}]}"#,
+                ),
+                (
+                    "422 Unprocessable Entity",
+                    r#"{"ok":false,"problems":[{"code":"unknown_plugin","message":"Missing"}]}"#,
+                ),
+                (
+                    "422 Unprocessable Entity",
+                    r#"{"ok":false,"problems":[{"code":"plugin_removed","message":"Removed"}]}"#,
+                ),
+                // Wrong state on 200 for Disable -> Unknown, not Applied.
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"id":"docs@team-1","name":"Docs","version":"1","state":"enabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[]}}"#,
+                ),
+                // Still detached on 200 for Restore -> Unknown, not Applied.
+                (
+                    "200 OK",
+                    r#"{"ok":true,"data":{"id":"docs@team-1","name":"Docs","version":"1","state":"enabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[{"kind":"document","label":"Guide","entityId":"doc-id","key":"doc-key","detachedAt":"today"}]}}"#,
+                ),
+                ("500 Internal Server Error", ""),
+            ];
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(&mut stream, status, body);
+            }
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let http_session = session("ws-1", "u-ada", port);
+
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Disable,
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Refused {
+                message: UNAVAILABLE,
+                gone: false,
+            })
+        );
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Disable,
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Refused {
+                message: UNAVAILABLE,
+                gone: false,
+            })
+        );
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Restore("doc-key".into()),
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Refused {
+                message: "Plugin cannot restore files. Reinstall to enable restore.",
+                gone: false,
+            })
+        );
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Enable,
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Refused {
+                message: "Plugin was not found. Refresh and try again.",
+                gone: true,
+            })
+        );
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Remove,
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Refused {
+                message: "Plugin was already removed. Refresh and try again.",
+                gone: false,
+            })
+        );
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Disable,
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Unknown(EDIT_UNKNOWN))
+        );
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Restore("doc-key".into()),
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Unknown(EDIT_UNKNOWN))
+        );
+        assert_eq!(
+            Edit {
+                plugin: plugin.clone(),
+                change: Change::Remove,
+            }
+            .run(&client, &http_session),
+            Ok(EditOutcome::Unknown(EDIT_UNKNOWN))
+        );
+        server.join().unwrap();
+
+        // State machine: failed Remove does not set `removed` or clear `rows`.
+        let (commands, jobs) = mpsc::channel();
+        let current = session("ws-1", "u-ada", 1);
+        let state = state_with(
+            PathBuf::new(),
+            Ok(current.clone()),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_plugins(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.state.navigation.plugins.pending = None;
+        rt.state.navigation.plugins.rows = vec![plugin.clone()];
+
+        // Pre-check auth failure does NOT mark uncertain or set removed.
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Remove));
+        let Command::Screen(_, pre_fail) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        pre_fail(&client, &current, &|| false);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert_eq!(
+            rt.state.navigation.plugins.notice,
+            Some(WORKSPACE_UNAVAILABLE)
+        );
+        assert!(rt.state.navigation.plugins.removed.is_none());
+        assert!(rt.state.navigation.plugins.uncertain_edits.is_empty());
+        assert_eq!(rt.state.navigation.plugins.rows.len(), 1);
+
+        // Post-check auth failure on Remove marks uncertain (both edit + install), keeps removed None.
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Remove));
+        let Command::Screen(_, post_fail) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let checks = AtomicUsize::new(0);
+        post_fail(&client, &current, &|| {
+            checks.fetch_add(1, Ordering::SeqCst) == 0
+        });
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert_eq!(rt.state.navigation.plugins.notice, Some(EDIT_UNKNOWN));
+        assert!(rt.state.navigation.plugins.removed.is_none());
+        assert!(rt.state.navigation.plugins.is_edit_uncertain("docs@team-1"));
+        assert!(
+            rt.state
+                .navigation
+                .plugins
+                .uncertain
+                .contains(&("Docs".into(), "team-1".into()))
+        );
+        rt.frame(1. / 60.);
+        assert!(!has_key(&rt, "Remove-docs@team-1"));
+        assert!(has_key(&rt, "plugins-retry"));
+
+        // Non-matching filtered search does NOT clear uncertainty for docs@team-1.
+        rt.state.navigation.plugins.query.text = "other".into();
+        rt.update(|s, _| s.refresh_plugins());
+        let Command::Screen(_, non_matching_search) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    &open_user_body("u-ada", r#"[{"id":"team-1","name":"Harbor"}]"#),
+                );
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(&mut stream, "200 OK", r#"{"ok":true,"data":[]}"#);
+            }
+        });
+        non_matching_search(&client, &session("ws-1", "u-ada", port), &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert!(rt.state.navigation.plugins.is_edit_uncertain("docs@team-1"));
+
+        // Full refresh clears uncertainty.
+        rt.state.navigation.plugins.query.text.clear();
+        rt.update(|s, _| s.refresh_plugins());
+        let Command::Screen(_, full_search) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        full_search(&client, &session("ws-1", "u-ada", port), &|| true);
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert!(!rt.state.navigation.plugins.is_edit_uncertain("docs@team-1"));
+        server.join().unwrap();
+
+        // Undo refused with unknown_plugin clears stale `removed`.
+        rt.state.navigation.plugins.removed = Some(plugin.clone());
+        rt.update(|s, _| s.change_plugin("docs@team-1".into(), Change::Enable));
+        let Command::Screen(_, undo_gone) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"unknown_plugin","message":"Missing"}]}"#,
+            );
+        });
+        undo_gone(&client, &session("ws-1", "u-ada", port), &|| true);
+        server.join().unwrap();
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        assert!(rt.state.navigation.plugins.removed.is_none());
+        assert_eq!(
+            rt.state.navigation.plugins.notice,
+            Some("Plugin was not found. Refresh and try again.")
+        );
+    }
+
+    #[test]
+    fn lifecycle_wire_uses_selected_records() {
+        assert_eq!(
+            Change::Disable.body("p"),
+            object([("id", "p".into()), ("state", "disabled".into())])
+        );
+        assert_eq!(
+            Change::Remove.body("p"),
+            object([("id", "p".into()), ("remove", true.into())])
+        );
+        assert_eq!(
+            Change::Restore("doc".into()).body("p"),
+            object([
+                ("id", "p".into()),
+                ("restore", object([("contribution", "doc".into())]))
+            ])
+        );
     }
 
     #[test]
@@ -1465,7 +2298,7 @@ mod tests {
         assert_eq!(catalog.plugins.len(), 2);
         wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
 
-        // After identity changes on the server, Install is blocked before hitting /api/actions/edit_plugin.
+        // After identity changes on the server, Install and Edit are blocked before hitting /api/actions/edit_plugin.
         *user.lock().unwrap() = "u-other".into();
         let pending = navigation::dispatch(
             &cmd_tx,
@@ -1478,6 +2311,28 @@ mod tests {
         .unwrap();
         assert_eq!(
             pending.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(WORKSPACE_UNAVAILABLE)
+        );
+        let edit_pending = navigation::dispatch(
+            &cmd_tx,
+            &s1,
+            Edit {
+                plugin: Plugin {
+                    id: "discipline-skills@team-1".into(),
+                    name: "discipline-skills".into(),
+                    version: "1.0.0".into(),
+                    description: None,
+                    state: PluginState::Enabled,
+                    team_id: Some("team-1".into()),
+                    source: None,
+                    contributions: vec![],
+                },
+                change: Change::Remove,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            edit_pending.recv_timeout(Duration::from_secs(3)).unwrap(),
             Err(WORKSPACE_UNAVAILABLE)
         );
         assert_eq!(install_hits.load(Ordering::SeqCst), 0);
