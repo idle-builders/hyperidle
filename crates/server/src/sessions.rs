@@ -3,6 +3,13 @@ use std::collections::HashSet;
 use serde_json::Value;
 use tokio_postgres::Client;
 
+pub(super) const PROJECTION: &str = "json_build_object(
+            'id', id, 'agentId', agent_id, 'taskId', task_id, 'threadId', thread_id,
+            'state', state, 'outcome', outcome, 'attempt', attempt,
+            'failureReason', failure_reason, 'handoverNotes', handover_notes,
+            'queuedAt', queued_at, 'startedAt', started_at, 'endedAt', ended_at
+         )::text";
+
 pub struct Search {
     pub task_id: Option<String>,
     pub thread_id: Option<String>,
@@ -31,13 +38,8 @@ pub async fn search(
     }
 
     let query = db
-        .prepare(
-            "SELECT thread_id, json_build_object(
-            'id', id, 'agentId', agent_id, 'taskId', task_id, 'threadId', thread_id,
-            'state', state, 'outcome', outcome, 'attempt', attempt,
-            'failureReason', failure_reason, 'handoverNotes', handover_notes,
-            'queuedAt', queued_at, 'startedAt', started_at, 'endedAt', ended_at
-         )::text
+        .prepare(&format!(
+            "SELECT thread_id, {PROJECTION}
          FROM agent_sessions
          WHERE ($1::text IS NULL OR task_id = $1)
            AND ($2::text IS NULL OR thread_id = $2)
@@ -46,8 +48,8 @@ pub async fn search(
            AND (NOT $5::boolean OR
                 (state = 'ended' AND ended_at IS NOT NULL AND handover_notes IS NOT NULL))
          ORDER BY CASE WHEN $5 THEN ended_at ELSE queued_at END DESC NULLS LAST, id DESC
-         LIMIT $6 OFFSET $7",
-        )
+         LIMIT $6 OFFSET $7"
+        ))
         .await?;
 
     let page_size = if input.thread_id.is_some() {

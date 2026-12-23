@@ -53,7 +53,7 @@ fn assert_iso_utc_ms(value: &Value) {
 }
 
 async fn connect_temp_users() -> (
-    std::sync::Arc<tokio_postgres::Client>,
+    std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
     tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
 ) {
     let (db, connection) = tokio_postgres::connect(
@@ -71,7 +71,7 @@ async fn connect_temp_users() -> (
     )
     .await
     .unwrap();
-    (std::sync::Arc::new(db), driver)
+    (std::sync::Arc::new(tokio::sync::RwLock::new(db)), driver)
 }
 
 async fn spawn_server(app: axum::Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
@@ -162,7 +162,7 @@ async fn native_health_over_tcp() {
     }
 
     // Laptop mode: when a user row holds the deployment key hash, that user is resolved instead of "".
-    db.execute(
+    db.read().await.execute(
         "insert into users values ('laptop-owner', 'human', encode(sha256('deployment-secret-key'), 'hex'))",
         &[],
     )
@@ -178,12 +178,14 @@ async fn native_health_over_tcp() {
     assert_eq!(info["userId"], "laptop-owner");
 
     // Revoking that user's key via key_hash = NULL restores deployment key fallback to "".
-    db.execute(
-        "update users set key_hash = null where id = 'laptop-owner'",
-        &[],
-    )
-    .await
-    .unwrap();
+    db.read()
+        .await
+        .execute(
+            "update users set key_hash = null where id = 'laptop-owner'",
+            &[],
+        )
+        .await
+        .unwrap();
     let (status, info) = get_json(
         addr,
         "/api/health/auth",
@@ -194,7 +196,7 @@ async fn native_health_over_tcp() {
     assert_eq!(info["userId"], "");
 
     // Key rotation: old key returns 401, new key resolves to the same user.
-    db.execute(
+    db.read().await.execute(
         "update users set key_hash = encode(sha256('human-key-rotated'), 'hex') where id = 'ada'",
         &[],
     )
@@ -213,7 +215,9 @@ async fn native_health_over_tcp() {
     assert_eq!(info["userId"], "ada");
 
     // Key revocation by clearing key_hash = NULL on AI user.
-    db.execute("update users set key_hash = null where id = 'sol'", &[])
+    db.read()
+        .await
+        .execute("update users set key_hash = null where id = 'sol'", &[])
         .await
         .unwrap();
     let (status, error) = get_json(addr, "/api/health/auth", &[("X-API-Key", "ai-key")]).await;
@@ -221,7 +225,9 @@ async fn native_health_over_tcp() {
     assert_eq!(error, unauthorized_body);
 
     // Key revocation by deleting the user row.
-    db.execute("delete from users where id = 'ada'", &[])
+    db.read()
+        .await
+        .execute("delete from users where id = 'ada'", &[])
         .await
         .unwrap();
     let (status, error) = get_json(
@@ -255,12 +261,14 @@ async fn native_health_over_tcp() {
     );
 
     // Corrupted user row with NULL id returns 503 instead of panicking/dropping the socket.
-    db.execute(
-        "insert into users values (null, 'human', encode(sha256('null-id-key'), 'hex'))",
-        &[],
-    )
-    .await
-    .unwrap();
+    db.read()
+        .await
+        .execute(
+            "insert into users values (null, 'human', encode(sha256('null-id-key'), 'hex'))",
+            &[],
+        )
+        .await
+        .unwrap();
     let (status, error) = get_json(addr, "/api/health/auth", &[("X-API-Key", "null-id-key")]).await;
     assert_eq!(status, 503);
     assert_eq!(error, json!({"error":"Workspace unavailable"}));
@@ -340,7 +348,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
  insert into documents values('doc',null,'user','ada','ordinary'),('other',null,'user','ben','ordinary'),('bot-doc',null,'user','bot','ordinary'),('art','task','user','ben','ordinary'),('skill',null,'user','ben','skill');
  create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);
  insert into threads values ('owned','document','doc','[]',null),('hidden','document','other','["ada"]',null),('bot-thr','document','bot-doc','[]',null),('dangling','document','missing','[]',null),('team','team','t','[]',null),('bad-team','team','t','not-json',null),('private','user','ben','["ada"]',null),('removed','user','ben','["ada"]','2025');"#).await.unwrap();
-    let db = std::sync::Arc::new(db);
+    let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
     let inbox = hyperidle_server::Inbox::new(db.clone());
     let app = hyperidle_server::router(inbox.clone(), "deploy", "1.0").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -432,16 +440,20 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     inbox.changed("users".to_owned());
     assert_eq!(receive!(ben_sock)["topic"], "document:other");
     assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
-    db.batch_execute("update documents set scope_id='ben' where id='doc'; update threads set participants='[]' where id='private'; update users set owner_user_id=null where id='bot'").await.unwrap();
+    db.read().await.batch_execute("update documents set scope_id='ben' where id='doc'; update threads set participants='[]' where id='private'; update users set owner_user_id=null where id='bot'").await.unwrap();
     cmd!(socket, "subscribe", "document:bot-doc", "forbidden");
-    db.batch_execute("update users set owner_user_id='ada' where id='bot'")
+    db.read()
+        .await
+        .batch_execute("update users set owner_user_id='ada' where id='bot'")
         .await
         .unwrap();
     "thread:owned document:doc document:bot-doc thread:private thread:hidden tasks"
         .split_whitespace()
         .for_each(|t| inbox.changed(t.to_owned()));
     assert_eq!(receive!(socket), json!({"type":"update","topic":"tasks"}));
-    db.batch_execute("update documents set scope_id='ada' where id='doc'")
+    db.read()
+        .await
+        .batch_execute("update documents set scope_id='ada' where id='doc'")
         .await
         .unwrap();
     inbox.changed("document:doc".to_owned());
@@ -459,7 +471,9 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     assert!(inbox.mark_read("ada", &["mine", "fail"]).await.is_err());
     assert_eq!(inbox.mark_read("ada", &["theirs"]).await.unwrap(), 0);
     let read = || async {
-        db.query_one("select count(*) from inbox where read_at=seen_at", &[])
+        db.read()
+            .await
+            .query_one("select count(*) from inbox where read_at=seen_at", &[])
             .await
             .unwrap()
             .get::<_, i64>(0)
@@ -491,12 +505,14 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     );
     assert_eq!(read().await, 3);
     let stale_ticket = token_for("ada-key").await;
-    db.execute(
-        "update users set key_hash=encode(sha256('ada-key-2'),'hex') where id='ada'",
-        &[],
-    )
-    .await
-    .unwrap();
+    db.read()
+        .await
+        .execute(
+            "update users set key_hash=encode(sha256('ada-key-2'),'hex') where id='ada'",
+            &[],
+        )
+        .await
+        .unwrap();
     assert!(connect_async(url(&stale_ticket)).await.is_err());
     send_msg!(socket, "subscribe", "user:ada");
     expect_closed!(socket);
@@ -508,13 +524,17 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     assert_eq!(read().await, 3);
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
-    db.execute("update users set key_hash=null where id='ada'", &[])
+    db.read()
+        .await
+        .execute("update users set key_hash=null where id='ada'", &[])
         .await
         .unwrap();
     inbox.mark_read("ada", &["mine"]).await.unwrap();
     expect_closed!(socket);
     cmd!(ben_sock, "unsubscribe", "user:ben", "unsubscribed");
-    db.batch_execute("update documents set scope_id='ada' where id='other'")
+    db.read()
+        .await
+        .batch_execute("update documents set scope_id='ada' where id='other'")
         .await
         .unwrap();
     cmd!(ben_sock, "subscribe", "document:other", "forbidden");

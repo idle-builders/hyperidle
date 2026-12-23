@@ -35,7 +35,7 @@ async fn only_one_stop_notification() {
     .await
     .unwrap();
     runner.batch_execute(&search_path).await.unwrap();
-    let db = std::sync::Arc::new(db);
+    let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
     let app =
         hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -136,18 +136,20 @@ async fn only_one_stop_notification() {
     let dup = post("owner", path, json!({"id":"live"})).await;
     let update = recv!(ws);
     let q_id = "select id from inbox where user_id='agent' and reason='stop' and key='stop-session:live' and object_id='live' and read_at is null";
-    let id: String = db.query_one(q_id, &[]).await.unwrap().get(0);
+    let id: String = db.read().await.query_one(q_id, &[]).await.unwrap().get(0);
     ws.send(subscribe).await.unwrap();
     let agent_barrier = recv!(ws);
     other_ws.send(other_sub).await.unwrap();
     let other_barrier = recv!(other_ws);
     let rows = db
+        .read()
+        .await
         .query("select key from inbox order by key", &[])
         .await
         .unwrap();
     let keys: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
     let drop_sql = format!("drop schema if exists {schema} cascade");
-    db.batch_execute(&drop_sql).await.unwrap();
+    db.read().await.batch_execute(&drop_sql).await.unwrap();
     server.abort();
 
     for res in [no_ws, ended_res, race_res, a, b, dup] {

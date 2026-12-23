@@ -2,7 +2,9 @@
 mod actions;
 pub mod clock;
 pub mod cron;
+mod effects;
 mod live;
+mod report;
 mod sessions;
 mod stop;
 mod tokens;
@@ -123,6 +125,10 @@ fn router_with_log(
             "/actions/stop_session",
             axum::routing::post(actions::stop_session),
         )
+        .route(
+            "/actions/edit_session",
+            axum::routing::post(actions::edit_session),
+        )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
@@ -207,6 +213,8 @@ async fn authenticate(
     let holder = ws
         .inbox
         .db
+        .read()
+        .await
         .query_opt(
             "SELECT id FROM users WHERE key_hash=$1 LIMIT 1",
             &[&format!("{digest:x}")],
@@ -294,7 +302,7 @@ mod tests {
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
         let captured = logs.clone();
         let app = router_with_log(
-            Inbox::new(Arc::new(db)),
+            Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
             "deployment-top-secret",
             "1.2.3",
             Arc::new(move |line| captured.lock().unwrap().push(line.to_owned())),

@@ -87,7 +87,7 @@ async fn workflow_search() {
     )
     .await
     .unwrap();
-    let db = std::sync::Arc::new(db);
+    let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
     let app = hyperidle_server::router(
         hyperidle_server::Inbox::new(db.clone()),
         "deployment",
@@ -280,12 +280,14 @@ async fn workflow_search() {
     );
 
     // Corrupted NULL row and DB loss return 503 instead of panicking.
-    db.execute(
-        "insert into workflows values ('w-bad','t1',null,false)",
-        &[],
-    )
-    .await
-    .unwrap();
+    db.read()
+        .await
+        .execute(
+            "insert into workflows values ('w-bad','t1',null,false)",
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(
         search(addr, "person", json!({"ids":["w-bad"]})).await,
         (503, json!({"error":"Workspace unavailable"}))

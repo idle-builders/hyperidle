@@ -98,7 +98,7 @@ pub(super) async fn search_workflows(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let search = action_input(headers, body, &actor, parse_search)?;
-    let rows = crate::workflows::search(&ws.inbox.db, &actor, search)
+    let rows = crate::workflows::search(&*ws.inbox.db.read().await, &actor, search)
         .await
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"ok":true,"data":rows})))
@@ -234,7 +234,7 @@ pub(super) async fn search_sessions(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let search = action_input(headers, body, &actor, session_input)?;
-    let rows = crate::sessions::search(&ws.inbox.db, &actor, search)
+    let rows = crate::sessions::search(&*ws.inbox.db.read().await, &actor, search)
         .await
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"ok":true,"data":rows})))
@@ -277,7 +277,7 @@ pub(super) async fn stop_session(
             Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
         )
     };
-    match crate::stop::request(&ws.inbox.db, &actor, &id, &now())
+    match crate::stop::request(&*ws.inbox.db.read().await, &actor, &id, &now())
         .await
         .map_err(|_| unavailable())?
     {
@@ -293,4 +293,125 @@ pub(super) async fn stop_session(
         }
     }
     Ok(Json(json!({"ok":true,"data":null})))
+}
+
+fn report_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+        && (matches!(b[14], b'1'..=b'8')
+            && matches!(b[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
+            || s == "00000000-0000-0000-0000-000000000000"
+            || s == "ffffffff-ffff-ffff-ffff-ffffffffffff")
+}
+
+fn report_input(input: Value) -> Result<Value, Failure> {
+    let Some(map) = input.as_object() else {
+        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    };
+    let mut issues = Vec::new();
+    for name in [
+        "id",
+        "reportId",
+        "taskId",
+        "threadId",
+        "failureReason",
+        "handoverNotes",
+        "tokensJson",
+    ] {
+        match map.get(name){
+ None if name=="id"=>issues.push(json!({"code":"invalid_type","expected":"string","path":[name],"message":"Invalid input: expected string, received undefined"})),
+ None=>{},
+ Some(Value::Null) if !matches!(name,"id"|"reportId")=>{},
+ Some(Value::String(s)) if name=="reportId" && !report_uuid(s)=>issues.push(json!({"code":"invalid_format","format":"uuid","origin":"string","path":[name],"message":"Invalid UUID"})),
+ Some(v) if !v.is_string()=>issues.push(invalid_type("string",json!([name]),v)),
+ _=>{}
+ }
+    }
+    for (name, options) in [
+        ("state", &["queued", "running", "ended"][..]),
+        ("outcome", &["completed", "failed", "stopped", "paused"][..]),
+    ] {
+        if name == "outcome" && input[name].is_null() {
+            continue;
+        }
+        if !input[name].as_str().is_some_and(|s| options.contains(&s)) {
+            let choices = options
+                .iter()
+                .map(|s| format!("{s:?}"))
+                .collect::<Vec<_>>()
+                .join("|");
+            issues.push(json!({"code":"invalid_value","values":options,"path":[name],"message":format!("Invalid option: expected one of {choices}")}));
+        }
+    }
+    if let Some(v) = map.get("attempt") {
+        match v.as_f64(){
+ None=>issues.push(invalid_type("number",json!(["attempt"]),v)),
+            Some(n) if n.fract() != 0. => {
+                let mut issue = invalid_type("int", json!(["attempt"]), v);
+                issue["format"] = json!("safeint");
+                issues.push(issue);
+            }
+ Some(n) if n<1.=>issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["attempt"],"message":"Too small: expected number to be >=1"})),
+ Some(n) if n>i32::MAX as f64=>issues.push(json!({"origin":"number","code":"too_big","maximum":i32::MAX,"inclusive":true,"path":["attempt"],"message":"Attempt exceeds database range"})),
+ _=>{}
+ }
+    }
+    check_keys(
+        map,
+        &[
+            "id",
+            "reportId",
+            "taskId",
+            "threadId",
+            "state",
+            "outcome",
+            "attempt",
+            "failureReason",
+            "handoverNotes",
+            "tokensJson",
+        ],
+        &mut issues,
+    );
+    if issues.is_empty() {
+        Ok(input)
+    } else {
+        Err(validation(issues))
+    }
+}
+
+pub(super) async fn edit_session(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let input = action_input(headers, body, &actor, report_input)?;
+    let Some((session, applied)) =
+        crate::report::record(&mut *ws.inbox.db.write().await, &actor, &input, &now())
+            .await
+            .map_err(|_| unavailable())?
+    else {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(
+                json!({"ok":false,"problems":[{"code":"forbidden","message":"You may only manage your own sessions."}]}),
+            ),
+        ));
+    };
+    if applied {
+        ws.inbox.changed("sessions:running".into());
+        for (name, kind) in [("taskId", "task"), ("threadId", "thread")] {
+            if let Some(id) = session[name].as_str().filter(|s| !s.is_empty()) {
+                ws.inbox.changed(format!("{kind}:{id}"));
+            }
+        }
+    }
+    Ok(Json(json!({"ok":true,"data":session})))
 }

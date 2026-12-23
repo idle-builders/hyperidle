@@ -15,14 +15,14 @@ struct Update(u64, String, Option<String>);
 
 #[derive(Clone)]
 pub struct Inbox {
-    pub(super) db: Arc<Client>,
+    pub(super) db: Arc<tokio::sync::RwLock<Client>>,
     updates: broadcast::Sender<Update>,
     seq: Arc<AtomicU64>,
     tickets: Arc<Mutex<Tokens>>,
 }
 
 impl Inbox {
-    pub fn new(db: Arc<Client>) -> Self {
+    pub fn new(db: Arc<tokio::sync::RwLock<Client>>) -> Self {
         let limit = |name: &str| {
             std::env::var(name)
                 .ok()
@@ -67,6 +67,8 @@ impl Inbox {
         }
         let count = self
             .db
+            .read()
+            .await
             .execute(
                 "UPDATE inbox SET read_at=$1,seen_at=$1 WHERE user_id=$2 AND id=ANY($3)",
                 &[&now(), &recipient, &ids],
@@ -180,7 +182,7 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String)
                 match msg["type"].as_str() {
                     Some("subscribe" | "unsubscribe")
                         if !actor.is_empty() && !check_access(&inbox, &actor, &hash).await.unwrap_or(false) => break,
-                    Some("subscribe") => match crate::visibility::topic(&inbox.db, &actor, requested).await {
+                    Some("subscribe") => match crate::visibility::topic(&*inbox.db.read().await, &actor, requested).await {
                         Ok(true) => {
                             events.get_or_insert_with(|| inbox.updates.subscribe());
                             subscribed.entry(requested.to_owned()).or_insert(inbox.seq.load(Ordering::Acquire));
@@ -209,7 +211,7 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String)
                 let Ok(Update(seq, topic, inbox_id)) = event else { break };
                 if subscribed.get(&topic).is_none_or(|&since| seq <= since) { continue }
                 if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) { break }
-                match crate::visibility::topic(&inbox.db, &actor, &topic).await {
+                match crate::visibility::topic(&*inbox.db.read().await, &actor, &topic).await {
                     Ok(true) => {}
                     Ok(false) => {
                         subscribed.remove(&topic);
@@ -234,6 +236,8 @@ async fn check_access(
 ) -> Result<bool, tokio_postgres::Error> {
     Ok(inbox
         .db
+        .read()
+        .await
         .query_opt(
             "SELECT 1 FROM users WHERE id=$1 AND key_hash=$2",
             &[&actor, &hash],

@@ -27,7 +27,7 @@ async fn sessions_only_visible_before_limit() {
  select 'x'||i,'denied','a','running',1,'2026' from generate_series(1,55)i;
  insert into agent_sessions(id,agent_id,state,attempt,queued_at) values('solo','b','queued',1,null);"#).await.unwrap();
     let app = hyperidle_server::router(
-        hyperidle_server::Inbox::new(std::sync::Arc::new(db)),
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db))),
         "deployment",
         "1",
     )
