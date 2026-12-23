@@ -53,6 +53,15 @@ macro_rules! visible {
 pub const COLUMNS: &str = concat!(
     project!(
         concat!(
+            "coalesce(",
+            visible!(),
+            " and m.type='plain' and p->>'format'='html',false)"
+        ),
+        "is_app"
+    ),
+    ", ",
+    project!(
+        concat!(
             "case when not (",
             visible!(),
             ") then null

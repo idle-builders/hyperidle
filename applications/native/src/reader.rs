@@ -495,8 +495,17 @@ fn folded_parent_in_page<'a>(rows: &'a [Value], target_id: &str) -> Option<&'a s
     None
 }
 
+fn app_message(row: &Value) -> bool {
+    !redacted(row)
+        && string(row, "deletedAt").is_none()
+        && string(row, "type") == Some("plain")
+        && row.get("payload").and_then(|p| string(p, "format")) == Some("html")
+}
+
 fn expandable(row: &Value) -> bool {
-    !redacted(row) && row.get("truncated").and_then(Value::as_bool) == Some(true)
+    !redacted(row)
+        && string(row, "deletedAt").is_none()
+        && (app_message(row) || row.get("truncated").and_then(Value::as_bool) == Some(true))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -669,6 +678,7 @@ pub enum Output {
     Found(Vec<crate::find::Hit>),
     Page(Page),
     Detail(String),
+    App(String),
 }
 
 impl Query {
@@ -737,8 +747,16 @@ impl Query {
                 {
                     return Err(Failure::Other);
                 }
-                if redacted(message) {
+                if redacted(message) || string(message, "deletedAt").is_some() {
                     return Err(Failure::Denied);
+                }
+                if app_message(message) {
+                    let html = message
+                        .get("payload")
+                        .and_then(|p| string(p, "text"))
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or(Failure::Other)?;
+                    return Ok(Output::App(html.into()));
                 }
                 Ok(Output::Detail(details(message)))
             }
@@ -765,11 +783,49 @@ pub struct Reader {
     pub(crate) ordering: crate::ordering::List,
     page: Option<Page>,
     detail: Option<(String, String)>,
+    #[cfg(target_os = "macos")]
+    app: Option<MessageApp>,
     pub(crate) pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
     queued: Option<Query>,
     next: Option<Instant>,
     failures: u32,
     notice: Option<&'static str>,
+}
+
+#[cfg(target_os = "macos")]
+struct MessageApp {
+    session: app::Session,
+    thread: String,
+    id: String,
+    open: Option<(String, hyperidle_viewer::Window)>,
+}
+
+#[cfg(target_os = "macos")]
+impl State {
+    fn can_view_app(&self, session: &app::Session, thread: &str, id: &str) -> bool {
+        self.status.as_ref() == Ok(session)
+            && !session.user.is_empty()
+            && self.navigation.is_home()
+            && !self.you.open
+            && !self.conversation.open
+            && !self.find.active
+            && !self.reader.controls.open
+            && !self.tasks.is_open()
+            && !self.messages.is_open()
+            && self.reader.message_row(thread, id).is_some_and(app_message)
+    }
+
+    pub(crate) fn reconcile_message_app(&mut self) -> bool {
+        if let Some(app) = &self.reader.app
+            && (!self.can_view_app(&app.session, &app.thread, &app.id)
+                || app.open.as_ref().is_some_and(|(_, window)| window.closed()))
+        {
+            self.reader.app = None;
+            self.reader.detail = None;
+            return true;
+        }
+        false
+    }
 }
 
 impl Reader {
@@ -912,6 +968,16 @@ impl State {
     }
 
     fn read(&mut self, query: Query) {
+        #[cfg(target_os = "macos")]
+        if let Query::Detail(thread, id) = &query
+            && self
+                .reader
+                .app
+                .as_ref()
+                .is_some_and(|a| a.thread != *thread || a.id != *id)
+        {
+            self.reader.app = None;
+        }
         if self.reader.pending.is_some() {
             self.reader.queued = Some(query);
             return;
@@ -962,6 +1028,10 @@ impl State {
             let (query, _) = self.reader.pending.take().unwrap();
             if matches!(result, Err(Failure::Denied | Failure::Anchor)) {
                 tx.clear_text_selection();
+            }
+            #[cfg(target_os = "macos")]
+            if result.is_err() || matches!(result, Ok(Output::Detail(_))) {
+                self.reader.app = None;
             }
             let reader = &mut self.reader;
             reader.failures = if result.is_ok() {
@@ -1052,6 +1122,39 @@ impl State {
                     }
                     self.open_composer(&thread);
                     self.finish_ask(&thread);
+                }
+                (Query::Detail(thread, id), Ok(Output::App(html))) => {
+                    #[cfg(target_os = "macos")]
+                    let mut status = "App message";
+                    #[cfg(target_os = "macos")]
+                    if let Some(app) = reader
+                        .app
+                        .as_mut()
+                        .filter(|a| a.thread == thread && a.id == id)
+                    {
+                        match &app.open {
+                            Some((previous, _)) if previous != &html => {
+                                reader.app = None;
+                                status =
+                                    "This app changed. Open it again to see the latest version.";
+                            }
+                            None => {
+                                if let Some(window) = hyperidle_viewer::Window::open(&html) {
+                                    app.open = Some((html, window));
+                                } else {
+                                    reader.app = None;
+                                    status = "Couldn’t open the app preview.";
+                                }
+                            }
+                            _ => {}
+                        }
+                        reader.detail = Some((id, status.into()));
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = (thread, html);
+                        reader.detail = Some((id, "App previews require macOS.".into()));
+                    }
                 }
                 (Query::Detail(_, id), Ok(Output::Detail(body))) => {
                     let opening = reader.detail.is_none();
@@ -1385,7 +1488,38 @@ pub fn view(state: &State, base: El) -> El {
                 }),
             );
         }
-        if expandable(message) {
+        #[cfg(target_os = "macos")]
+        if app_message(message)
+            && let Ok(session) = &state.status
+            && !session.user.is_empty()
+        {
+            let (session, thread, id) = (
+                session.clone(),
+                string(message, "threadId").unwrap().to_owned(),
+                id.to_owned(),
+            );
+            return item.child(button(format!("detail-{id}"), "Open app").on_press(
+                move |s: &mut State| {
+                    if s.can_view_app(&session, &thread, &id) {
+                        s.reader.detail = None;
+                        if matches!(s.reader.pending, Some((Query::Detail(..), _))) {
+                            s.reader.pending = None;
+                        }
+                        if matches!(s.reader.queued, Some(Query::Detail(..))) {
+                            s.reader.queued = None;
+                        }
+                        s.reader.app = Some(MessageApp {
+                            session: session.clone(),
+                            thread: thread.clone(),
+                            id: id.clone(),
+                            open: None,
+                        });
+                        s.read(Query::Detail(thread.clone(), id.clone()));
+                    }
+                },
+            ));
+        }
+        if expandable(message) && !app_message(message) {
             let query = Query::Detail(string(message, "threadId").unwrap().into(), id.into());
             item = item.child(
                 button(format!("detail-{id}"), "Read full message")
@@ -1478,6 +1612,10 @@ pub fn view(state: &State, base: El) -> El {
             .child(button("close-detail", "Close full message").on_press(
                 move |s: &mut State, tx: &mut Tx| {
                     s.reader.detail = None;
+                    #[cfg(target_os = "macos")]
+                    {
+                        s.reader.app = None;
+                    }
                     s.reader.queued = None;
                     if matches!(s.reader.pending, Some((Query::Detail(..), _))) {
                         s.reader.pending = None;
@@ -2104,4 +2242,107 @@ fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
         panic!("expected card open");
     };
     assert_eq!(addr, ("t".into(), "r1".into()));
+}
+
+#[test]
+fn app_cards_need_a_visible_html_message() {
+    let app = json(
+        r#"{"type":"plain","payload":{"text":"HTML message","format":"html"},"truncated":false}"#,
+    )
+    .unwrap();
+    assert!(expandable(&app));
+    for data in [
+        r#"{"type":"plain","payload":{"text":"HTML message"}}"#,
+        r#"{"type":"plain","redactedAt":"now","payload":{"format":"html"}}"#,
+        r#"{"type":"plain","deletedAt":"now","payload":{"format":"html"}}"#,
+        r#"{"type":"review","payload":{"format":"html"}}"#,
+    ] {
+        assert!(!expandable(&json(data).unwrap()));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn app_click_reads_fresh_and_cannot_cross_sessions() {
+    use crate::app::{Command, Session};
+    use crate::local::{Connection, Endpoint};
+    use rune::{Env, Runtime};
+
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let session = |ws: &str, user: &str| Session {
+        link: Connection {
+            workspace: ws.into(),
+            boot: "boot".into(),
+            endpoint: Endpoint::Local(1),
+            key: "k".into(),
+        },
+        user: user.into(),
+    };
+    let page = Page::parse(
+        json(r##"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"HTML message","format":"html"}}]}"##).unwrap(),
+        "t",
+    )
+    .unwrap();
+    let state = State {
+        navigation: Default::default(),
+        tasks: Default::default(),
+        you: Default::default(),
+        profile: Default::default(),
+        status: Ok(session("ws", "")),
+        notice: None,
+        pending: false,
+        name: Default::default(),
+        company: Default::default(),
+        commands: Some(cmd_tx),
+        reader: Reader {
+            thread: Some("t".into()),
+            page: Some(page),
+            ..Reader::default()
+        },
+        find: Default::default(),
+        conversation: Default::default(),
+        composer: Default::default(),
+        messages: Default::default(),
+        delivery: None,
+        updates: None,
+    };
+    let mut rt = Runtime::new(
+        state,
+        |s, _| view(s, col().w_full().h_full()),
+        (720., 600.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    assert!(rt.find("detail-m1").is_none());
+    rt.update(|s, _| s.status = Ok(session("ws", "person")));
+    rt.frame(1. / 60.);
+    // An older detail read must not satisfy the new click or discard it.
+    let (previous, response) = mpsc::channel();
+    rt.update(|s, _| {
+        s.reader.pending = Some((Query::Detail("t".into(), "m1".into()), response));
+    });
+    let (x, y) = rt.find("detail-m1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(previous.send(Ok(Output::App("stale".into()))).is_err());
+    let Command::Read(_, Query::Detail(thread, id), reply) = cmd_rx.try_recv().unwrap() else {
+        panic!("expected fresh read")
+    };
+    assert_eq!((thread, id), ("t".into(), "m1".into()));
+    assert!(rt.state.reader.app.is_some());
+    rt.update(|s, _| {
+        s.reader.detail = Some(("m1".into(), "App message".into()));
+        s.status = Ok(session("other", "person"));
+        s.reconcile_message_app();
+        assert!(s.reader.can_compose());
+    });
+    assert!(rt.state.reader.app.is_none());
+    reply
+        .send(Ok(Output::App("<script>secret()</script>".into())))
+        .unwrap();
+    rt.update(|s, tx| {
+        s.poll_reader(tx);
+    });
+    assert!(rt.state.reader.detail.is_none());
 }

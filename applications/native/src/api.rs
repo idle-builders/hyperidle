@@ -613,7 +613,7 @@ mod tests {
             (
                 "200 OK",
                 r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"plain","payload":{"format":"html","text":"<b>Secret</b>"}}}}"#,
-                Ok(Output::Detail("HTML message".into())),
+                Ok(Output::App("<b>Secret</b>".into())),
             ),
             (
                 "200 OK",

@@ -163,6 +163,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
+        changed |= state.reconcile_message_app();
         changed |= state.poll_huddle();
     }
     if state
@@ -178,6 +179,10 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         } else {
             changed |= state.poll_screen(tx);
         }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        changed |= state.reconcile_message_app();
     }
     changed |= state.poll_delivery(tx);
     changed |= state.poll_message_edit(tx);

@@ -102,7 +102,7 @@ async fn exercise(url: &str, schema: &str) {
     let newer = page(json!({"id":"t","after":data["newer"]})).await.1;
     assert_eq!(
         newer["data"]["rows"][0]["payload"],
-        json!({"text":"HTML message"})
+        json!({"text":"HTML message","format":"html"})
     );
     assert_eq!(
         page(json!({"id":"t","around":"f"})).await.1["problems"][0]["code"],
@@ -110,6 +110,9 @@ async fn exercise(url: &str, schema: &str) {
     );
     assert_eq!(page(json!({"id":"hidden"})).await.0, 422);
     assert_eq!(page(json!({"id":"t","limit":81})).await.0, 400);
+    let (_, full) = msg(json!({"threadId":"t","messageId":"e"})).await;
+    assert_eq!(full["data"]["message"]["payload"]["text"], "private body");
+    assert_eq!(full["data"]["message"]["payload"]["format"], "html");
     assert_eq!(msg(json!({"threadId":"t","messageId":"f"})).await.0, 422);
     assert_eq!(
         msg(json!({"threadId":"t","clientKey":"client-b"})).await.1["data"],
