@@ -725,6 +725,7 @@ impl State {
         if self.navigation.work.query.preedit().is_some() {
             return;
         }
+        self.find.clear_return();
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
         tx.clear_text_selection();
@@ -735,11 +736,21 @@ impl State {
         if self.navigation.work.query.preedit().is_some() {
             return;
         }
+        self.find.clear_return();
         self.navigation.work.team = team;
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
         tx.clear_text_selection();
         self.search_work();
+    }
+
+    pub fn open_find_work(&mut self, id: String, return_to: String, tx: &mut Tx) -> bool {
+        if !self.open_destination(crate::navigation::Destination::Work, "work-list", tx) {
+            return false;
+        }
+        self.find.set_return(return_to);
+        self.open_work_task(id, false, tx);
+        true
     }
 
     fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
@@ -755,6 +766,10 @@ impl State {
     }
 
     fn close_work_detail(&mut self, tx: &mut Tx) {
+        if self.find.can_go_back() {
+            self.show_find(tx);
+            return;
+        }
         let p = &mut self.navigation.work;
         p.pending = None;
         p.lifecycle = Default::default();
@@ -830,11 +845,13 @@ impl State {
                 }
             }
             Ok(Output::ItemDenied(id)) => {
-                p.detail = None;
-                p.edit = TextEdit::default();
                 p.rows.retain(|row| row.id != id);
-                p.notice = Some(ITEM_UNAVAILABLE);
-                tx.clear_text_selection();
+                if p.selected.as_deref() == Some(id.as_str()) {
+                    p.edit = TextEdit::default();
+                    p.detail = None;
+                    p.notice = Some(ITEM_UNAVAILABLE);
+                    tx.clear_text_selection();
+                }
             }
             Ok(Output::AccessDenied) => {
                 p.teams.clear();

@@ -150,7 +150,7 @@ impl Navigation {
 }
 
 impl State {
-    fn open_destination(
+    pub(crate) fn open_destination(
         &mut self,
         destination: Destination,
         focus: &'static str,
@@ -164,6 +164,7 @@ impl State {
         }
         let owner = (session.link.workspace.clone(), session.user.clone());
         self.save_edit();
+        self.find.clear_return();
         self.navigation.reset();
         self.navigation.destination = destination;
         self.navigation.owner = Some(owner);
@@ -173,6 +174,10 @@ impl State {
     }
 
     pub fn close_screen(&mut self, tx: &mut Tx) {
+        if self.find.can_go_back() {
+            self.show_find(tx);
+            return;
+        }
         let return_key = self.navigation.destination.return_key();
         self.navigation.reset();
         self.reader.refresh_now();
@@ -219,6 +224,7 @@ impl State {
     }
 
     pub fn suspend_screens(&mut self) {
+        self.find.clear_return();
         self.navigation.reset();
     }
 

@@ -348,6 +348,15 @@ pub struct Panel {
 }
 
 impl State {
+    pub fn open_find_document(&mut self, id: String, return_to: String, tx: &mut Tx) -> bool {
+        if !self.open_destination(Destination::Knowledge, "knowledge-close-doc", tx) {
+            return false;
+        }
+        self.find.set_return(return_to);
+        self.open_knowledge_document(id, tx);
+        true
+    }
+
     pub fn open_knowledge_document(&mut self, id: String, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
             return;
@@ -376,6 +385,10 @@ impl State {
 
     pub fn close_knowledge_document(&mut self, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
+            return;
+        }
+        if self.find.can_go_back() {
+            self.show_find(tx);
             return;
         }
         let p = &mut self.navigation.knowledge;
@@ -407,6 +420,7 @@ impl State {
         if self.navigation.knowledge.query.preedit().is_some() {
             return;
         }
+        self.find.clear_return();
         let p = &mut self.navigation.knowledge;
         p.opening = None;
         p.opened = None;
@@ -452,7 +466,12 @@ impl State {
                         p.rows.retain(|row| row.id != id);
                         p.doc_notice = Some(DENIED);
                         tx.clear_text_selection();
-                        tx.focus("knowledge-query", false);
+                        let focus = if self.find.can_go_back() {
+                            "knowledge-back"
+                        } else {
+                            "knowledge-query"
+                        };
+                        tx.focus(focus, false);
                     }
                 }
                 Err(message) => {
@@ -754,7 +773,7 @@ pub fn view(state: &State, base: El) -> El {
                 .key("knowledge-loading")
                 .color(muted),
         );
-    } else if panel.rows.is_empty() && !doc_open {
+    } else if panel.rows.is_empty() && !doc_open && panel.doc_notice.is_none() {
         page = page.child(
             text("No knowledge found")
                 .key("knowledge-empty")

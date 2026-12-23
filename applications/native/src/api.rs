@@ -556,7 +556,7 @@ mod tests {
 
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
         let search = Query::Find("Day 7 & %".into());
-        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7","matchedMessageId":"answer"},{"id":"s","title":"Day 7","snippet":"Day 7","matchedMessageId":null}]}"#;
+        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7","matchedMessageId":"answer"},{"id":"s","title":"Day 7","snippet":"Day 7","matchedMessageId":null}],"work":[],"documents":[],"apps":[]}"#;
         let (port, server) = serve_once("200 OK", "", body);
         let Ok(Output::Found(hits)) = search.load(&client, &link(port)) else {
             panic!("expected conversation hits");
