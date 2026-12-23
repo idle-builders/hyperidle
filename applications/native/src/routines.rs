@@ -1,3 +1,5 @@
+#[path = "authoring.rs"]
+mod authoring;
 use crate::{
     State,
     app::Session,
@@ -15,6 +17,7 @@ const ERROR: &str = "Workflows unavailable. Refresh to check current state.";
 
 #[derive(Debug, PartialEq)]
 struct Workflow {
+    raw: Value,
     id: String,
     name: String,
     paused: bool,
@@ -99,6 +102,7 @@ fn parse(value: &Value) -> navigation::Result<Vec<Workflow>> {
                 .join("\n")
         };
         workflows.push(Workflow {
+            raw: row.clone(),
             id: id.into(),
             name: name.into(),
             paused,
@@ -151,6 +155,7 @@ impl Request for Action {
 
 #[derive(Default)]
 pub struct Panel {
+    editor: authoring::Editor,
     rows: Vec<Workflow>,
     pending: Option<Pending<Vec<Workflow>>>,
     updating: bool,
@@ -160,6 +165,7 @@ pub struct Panel {
 
 impl State {
     pub fn load_routines(&mut self, tx: &mut Tx) {
+        self.navigation.routines.editor = Default::default();
         self.request_routines(Action::Load, None, tx);
     }
 
@@ -172,7 +178,11 @@ impl State {
             tx.clear_text_selection();
             return;
         }
-        if self.navigation.routines.pending.is_some() {
+        let panel = &self.navigation.routines;
+        if panel.pending.is_some()
+            || panel.editor.pending()
+            || (matches!(action, Action::Set(..)) && panel.editor.uncertain)
+        {
             return;
         }
         let updating = matches!(action, Action::Set(..));
@@ -203,16 +213,21 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
+        let author_changed = self.poll_author(tx);
         let panel = &mut self.navigation.routines;
         let Some(result) = Pending::poll(&mut panel.pending, ERROR) else {
-            return false;
+            return author_changed;
         };
+        let was_updating = panel.updating;
         panel.updating = false;
         let restore = panel.focus_after.take();
         match result {
             Ok(rows) => {
                 panel.rows = rows;
                 panel.notice = None;
+                if !was_updating {
+                    panel.editor = Default::default();
+                }
                 if let Some(target) = restore {
                     let keep = target == "workflows-refresh"
                         || panel
@@ -244,12 +259,21 @@ impl State {
 pub fn view(state: &State, base: El) -> El {
     let panel = &state.navigation.routines;
     let busy = panel.pending.is_some();
+    let author_busy = panel.editor.pending();
+    let uncertain = panel.editor.uncertain;
     let ink = Color::srgb(INK);
     let muted = Color::srgb(MUTED);
     let mut page = base
         .on_key_preview(|s: &mut State, event, tx| {
             if event.key == Key::Escape && event.mods == Mods::default() {
-                s.close_screen(tx);
+                if s.navigation.routines.editor.preediting() {
+                    return false;
+                }
+                if s.navigation.routines.editor.open {
+                    s.navigation.routines.editor.close(tx);
+                } else {
+                    s.close_screen(tx);
+                }
                 true
             } else {
                 false
@@ -261,9 +285,17 @@ pub fn view(state: &State, base: El) -> El {
                 .child(button("workflows-back", "Back").on_press(State::close_screen))
                 .child(
                     button("workflows-refresh", "Refresh")
-                        .aria_disabled(busy)
+                        .aria_disabled(busy || author_busy)
                         .on_press(|s: &mut State, tx: &mut Tx| {
-                            s.request_routines(Action::Load, Some("workflows-refresh".into()), tx);
+                            if s.navigation.routines.pending.is_none()
+                                && !s.navigation.routines.editor.pending()
+                            {
+                                s.request_routines(
+                                    Action::Load,
+                                    Some("workflows-refresh".into()),
+                                    tx,
+                                );
+                            }
                         }),
                 ),
         )
@@ -280,39 +312,56 @@ pub fn view(state: &State, base: El) -> El {
     } else if panel.rows.is_empty() {
         page = page.child(text("No workflows").key("workflows-status").color(muted));
     }
-    let mut rows = col().gap(12.).w_full();
+    let mut rows = col().gap(12.).w_full().child(authoring::view(state));
     for workflow in &panel.rows {
+        let raw = workflow.raw.clone();
+        let can_edit = authoring::editable(&raw);
         let id = workflow.id.clone();
         let key = format!("workflow-{id}");
         let paused = !workflow.paused;
         let action_label = if workflow.paused { "Resume" } else { "Pause" };
         let focus_key = key.clone();
+        let mut item = col()
+            .key(format!("workflow-row-{id}"))
+            .gap(5.)
+            .child(
+                text(format!(
+                    "{} · {}",
+                    workflow.name,
+                    if workflow.paused { "Paused" } else { "Enabled" }
+                ))
+                .color(ink)
+                .wrap(),
+            )
+            .child(text(workflow.details.clone()).color(muted).wrap());
+        item = if can_edit {
+            item.child(
+                button(format!("workflow-edit-{id}"), "Edit one-step workflow")
+                    .aria_disabled(busy || author_busy || uncertain)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.open_author(Some(raw.clone()), tx)
+                    }),
+            )
+        } else {
+            item.child(
+                text("Complex workflow (read-only here)")
+                    .key(format!("workflow-readonly-{id}"))
+                    .color(muted),
+            )
+        };
         rows = rows.child(
-            col()
-                .key(format!("workflow-row-{id}"))
-                .gap(5.)
-                .child(
-                    text(format!(
-                        "{} · {}",
-                        workflow.name,
-                        if workflow.paused { "Paused" } else { "Enabled" }
-                    ))
-                    .color(ink)
-                    .wrap(),
-                )
-                .child(text(workflow.details.clone()).color(muted).wrap())
-                .child(
-                    button(key, action_label)
-                        .label(format!("{action_label} {}", workflow.name))
-                        .aria_disabled(busy)
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            s.request_routines(
-                                Action::Set(id.clone(), paused),
-                                Some(focus_key.clone()),
-                                tx,
-                            );
-                        }),
-                ),
+            item.child(
+                button(key, action_label)
+                    .label(format!("{action_label} {}", workflow.name))
+                    .aria_disabled(busy || author_busy || uncertain)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.request_routines(
+                            Action::Set(id.clone(), paused),
+                            Some(focus_key.clone()),
+                            tx,
+                        );
+                    }),
+            ),
         );
     }
     page.child(
@@ -668,6 +717,145 @@ mod tests {
 
         server.join().unwrap();
         assert_eq!(edit_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn author_selects_team_person_creates_edits_triggers_and_preserves_complex() {
+        let multi = r#"{"id":"wf-multi","teamId":"t1","name":"Chain","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"event":"task.created","filter":null,"schedule":null,"nextRunAt":null,"prompt":"One"},{"id":"s2","who":{"type":"person","userId":"u"},"event":"task.changed","filter":{"step":"s1"},"schedule":null,"nextRunAt":null,"prompt":"Two"}]}"#;
+        let users = r#"{"ok":true,"data":[{"id":"u","name":"Ada","kind":"human","role":"founder","status":"active","teams":[{"id":"t1","name":"Core"}]},{"id":"u2","name":"Ben","kind":"human","role":"member","status":"active","teams":[{"id":"t2","name":"Other"}]},{"id":"a-off","name":"Off","kind":"ai","role":"agent","status":"inactive","teams":[{"id":"t1","name":"Core"}]}]}"#;
+        let created = r#"{"id":"wf-new","teamId":"t1","name":"Triage","paused":false,"steps":[{"id":"sn1","who":{"userId":"u","type":"person"},"event":"task.created","filter":null,"schedule":null,"nextRunAt":null,"prompt":"Check"}]}"#;
+        let edited = r#"{"id":"wf-new","teamId":"t1","name":"Triage","paused":false,"steps":[{"id":"sn1","who":{"type":"person","userId":"u"},"event":null,"filter":null,"schedule":"0 9 * * 1","nextRunAt":"2026-12-28T09:00:00.000Z","prompt":"Check"}]}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let serve = |ep, body, st, resp: &str| {
+                let (mut s, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut s);
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{ep} ")) && req.ends_with(body),
+                    "{req}"
+                );
+                write_http(&mut s, st, resp);
+            };
+            let ok = |d: &str| format!(r#"{{"ok":true,"data":[{d}]}}"#);
+            serve("search_workflows", "{}", "200 OK", &ok(multi));
+            serve("search_users", "{}", "200 OK", users);
+            serve(
+                "edit_workflow",
+                r#"{"add":[{"name":"Triage","steps":[{"who":{"type":"person","userId":"u"},"prompt":"Check","event":"task.created"}],"teamId":"t1"}]}"#,
+                "200 OK",
+                &ok(created),
+            );
+            serve("search_users", "{}", "200 OK", users);
+            serve(
+                "edit_workflow",
+                r#"{"change":[{"name":"Triage","steps":[{"who":{"type":"person","userId":"u"},"prompt":"Check","id":"sn1","schedule":"0 9 * * 1"}],"id":"wf-new"}]}"#,
+                "200 OK",
+                &ok(edited),
+            );
+            serve("search_users", "{}", "200 OK", users);
+            serve("edit_workflow", "", "500 Internal Server Error", "");
+            serve(
+                "search_workflows",
+                "{}",
+                "200 OK",
+                &ok(&format!("{multi},{edited}")),
+            );
+        });
+        let (commands, jobs) = mpsc::channel();
+        let session = session("ws", "u", port);
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let mut rt = Runtime::new(
+            state_with(Ok(session.clone()), commands),
+            crate::view,
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        let next = |rt: &mut Runtime<State>| {
+            let Command::Screen(_, job) = jobs.recv_timeout(Duration::from_secs(2)).unwrap() else {
+                panic!()
+            };
+            job(&client, &session, &|| true);
+            rt.update(|s, tx| {
+                s.poll_routines(tx);
+            });
+            rt.frame(1. / 60.);
+        };
+        let act = |rt: &mut Runtime<State>, k: Option<&str>, key: Key| {
+            if let Some(k) = k {
+                rt.update(|_, tx| tx.focus(k, false));
+                rt.frame(1. / 60.);
+            }
+            let ev = KeyEvent {
+                key,
+                mods: Mods::default(),
+            };
+            rt.key(ev.clone());
+            rt.key_up(ev);
+            rt.frame(1. / 60.);
+        };
+        let has = |rt: &Runtime<State>, k: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
+        };
+
+        rt.update(|s, tx| s.open_routines(tx));
+        next(&mut rt);
+        assert!(has(&rt, "workflow-readonly-wf-multi") && !has(&rt, "workflow-edit-wf-multi"));
+        act(&mut rt, Some("workflow-new"), Key::Text(" ".into()));
+        next(&mut rt);
+        assert!(
+            has(&rt, "author-team-t1")
+                && !has(&rt, "author-team-t2")
+                && has(&rt, "author-who-u")
+                && !has(&rt, "author-who-a-off")
+        );
+        for (k, v) in [
+            ("workflow-name", "Triage"),
+            ("workflow-prompt", "Check"),
+            ("trigger-1", " "),
+            ("author-team-t1", " "),
+            ("author-who-u", " "),
+            ("workflow-save", " "),
+        ] {
+            act(&mut rt, Some(k), Key::Text(v.into()));
+        }
+        next(&mut rt);
+        assert_eq!(rt.state.navigation.routines.rows.len(), 2);
+        assert!(has(&rt, "workflow-readonly-wf-multi") && has(&rt, "workflow-edit-wf-new"));
+
+        act(&mut rt, Some("workflow-edit-wf-new"), Key::Text(" ".into()));
+        next(&mut rt);
+        assert!(has(&rt, "author-team-readonly") && !has(&rt, "author-team-t1"));
+        for (k, v) in [
+            ("trigger-3", " "),
+            ("workflow-schedule", "0 9 * * 1"),
+            ("workflow-save", " "),
+        ] {
+            act(&mut rt, Some(k), Key::Text(v.into()));
+        }
+        next(&mut rt);
+        assert_eq!(rt.state.navigation.routines.rows.len(), 2);
+        assert!(
+            rt.state.navigation.routines.rows[1]
+                .details
+                .contains("Schedule: 0 9 * * 1")
+        );
+
+        act(&mut rt, Some("workflow-edit-wf-new"), Key::Text(" ".into()));
+        next(&mut rt);
+        act(&mut rt, Some("workflow-save"), Key::Text(" ".into()));
+        next(&mut rt);
+        act(&mut rt, None, Key::Escape);
+        assert_eq!(rt.state.navigation.destination, Destination::Workflows);
+        act(&mut rt, Some("workflow-new"), Key::Text(" ".into()));
+        assert!(rt.state.navigation.routines.editor.uncertain && jobs.try_recv().is_err());
+        act(&mut rt, Some("workflows-refresh"), Key::Text(" ".into()));
+        next(&mut rt);
+        assert!(!rt.state.navigation.routines.editor.uncertain && jobs.try_recv().is_err());
+        server.join().unwrap();
     }
 
     #[test]
