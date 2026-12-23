@@ -1,0 +1,41 @@
+#!/bin/bash
+# Host architecture only. Ad hoc signing is for local development.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export MACOSX_DEPLOYMENT_TARGET=14.0
+pg=${1:?Pass an absolute PostgreSQL runtime directory}
+[[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl ]]
+cargo build --locked --release -p hyperidle -p hyperidle-host -p hyperidle-server -p hyperidle-runner -p hyperidle-native
+out=${CARGO_TARGET_DIR:-target}
+app="$out/HyperIdle Development.app"
+[[ ! -e $app && ! -L $app ]] || { echo "Choose an empty target or move $app first" >&2; exit 1; }
+temp=$(mktemp -d "$out/mac.XXXXXXXX")
+trap 'rm -rf "$temp"' EXIT
+contents="$temp/HyperIdle Development.app/Contents"
+bin="$contents/MacOS"
+resources="$contents/Resources"
+mkdir -p "$bin" "$resources"
+cp tools/app-mac/Info.plist "$contents/"
+for program in hyperidle hyperidle-{native,host,server,runner}; do
+    install -m 755 "$out/release/$program" "$bin/"
+done
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" applications/desktop/native/speech/main.swift -o "$bin/speech-helper"
+cp -RH "$pg" "$resources/postgres"
+# Never sign through a link into the source runtime.
+links=$(find "$resources/postgres" -type l -print)
+[[ -z $links ]] || { echo "PostgreSQL runtime contains symbolic links: $links" >&2; exit 1; }
+cp -R plugins "$resources/"
+for journal in framework/*/drizzle/meta/_journal.json; do
+    [[ -f $journal ]]
+    dir=${journal%/meta/*}
+    mkdir -p "$resources/$dir/meta"
+    cp "$journal" "$resources/$journal"
+    cp "$dir"/*.sql "$resources/$dir/"
+done
+for item in "$bin"/* "$resources"/postgres/bin/* "$resources"/postgres/lib/*.dylib; do
+    codesign --force --sign - "$item"
+done
+codesign --force --sign - "$temp/HyperIdle Development.app"
+codesign --verify --deep --strict "$temp/HyperIdle Development.app"
+mv "$temp/HyperIdle Development.app" "$app"
+echo "$app"

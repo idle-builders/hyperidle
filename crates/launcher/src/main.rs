@@ -48,7 +48,31 @@ fn normalize_profile(raw: &Path) -> Result<PathBuf> {
     Ok(normalized)
 }
 
+fn bundle_resources() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let contents = dir.parent()?;
+    (dir.ends_with("MacOS")
+        && contents.ends_with("Contents")
+        && contents.join("Info.plist").is_file())
+    .then(|| contents.join("Resources"))
+}
+
+fn host_command() -> Result<Command> {
+    let mut host = Command::new(binary("hyperidle-host")?);
+    if let Some(resources) = bundle_resources() {
+        host.env("HYPERIDLE_RESOURCES", resources)
+            .env("HYPERIDLE_VERSION", "1.0.0")
+            .env_remove("HYPERIDLE_PG_BIN")
+            .env_remove("HYPERIDLE_BIN_DIR");
+    }
+    Ok(host)
+}
+
 fn binary(name: &str) -> Result<PathBuf> {
+    if let Some(resources) = bundle_resources() {
+        return Ok(resources.with_file_name("MacOS").join(name));
+    }
     let bin = match env::var_os("HYPERIDLE_BIN_DIR").filter(|s| !s.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => env::current_exe()?
@@ -220,7 +244,7 @@ fn ensure(path: &Path) -> Result<()> {
     if probe(path).is_ok() {
         return Ok(());
     }
-    let mut command = Command::new(binary("hyperidle-host")?);
+    let mut command = host_command()?;
     command
         .arg(path)
         .stdin(Stdio::null())
@@ -323,7 +347,13 @@ fn stop(path: &Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if args.is_empty() && bundle_resources().is_some() {
+        let profile = env::home_dir()
+            .ok_or("Missing home folder")?
+            .join("Library/Application Support/HyperIdle Development");
+        args.extend(["open".into(), profile.into_os_string()]);
+    }
     let [op, dir, extra @ ..] = args.as_slice() else {
         return Err(USAGE.into());
     };
@@ -402,7 +432,7 @@ fn main() -> Result<()> {
         if !joined_ok && fs::read_dir(&path)?.next().is_some() {
             return Err("Choose a new profile to join a workspace".into());
         }
-        let status = Command::new(binary("hyperidle-host")?)
+        let status = host_command()?
             .arg(&path)
             .arg("--join")
             .args(extra)
