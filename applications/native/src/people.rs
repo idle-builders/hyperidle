@@ -258,6 +258,7 @@ impl Request for Inspect {
 
 #[derive(Default)]
 pub struct Panel {
+    pub(crate) settings: crate::settings::Panel,
     pub(crate) query: TextEdit,
     browse: Option<Pending<(Vec<Person>, Vec<Team>)>>,
     inspecting: Option<Pending<String>>,
@@ -360,7 +361,7 @@ impl State {
             self.suspend_screens();
             return true;
         }
-        let mut changed = false;
+        let mut changed = self.poll_settings();
         if let Some(result) = Pending::poll(&mut self.navigation.people.browse, UNAVAILABLE) {
             changed = true;
             match result {
@@ -397,7 +398,18 @@ pub fn view(state: &State, base: El) -> El {
     let panel = &state.navigation.people;
     let ink = Color::srgb(INK);
     let muted = Color::srgb(MUTED);
-    let mut rows = col().gap(7.).w_full();
+    let mut rows = col().gap(7.).w_full().child(crate::settings::view(state));
+    rows = rows.child(button("people-own-profile", "Edit your profile").on_press(
+        |s: &mut State, _: &mut Tx| {
+            if let Ok(session) = &s.status {
+                s.edit_profile(Some(session.user.clone()), false);
+            }
+        },
+    ));
+    rows = rows.child(
+        button("people-create-agent", "Create agent")
+            .on_press(|s: &mut State, _: &mut Tx| s.edit_profile(None, true)),
+    );
     if panel.has_detail() {
         let mut detail_box = col()
             .gap(6.)
@@ -432,6 +444,18 @@ pub fn view(state: &State, base: El) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| s.inspect_person(id.clone(), tx)),
         );
     }
+    for person in &panel.rows {
+        if person.agent {
+            let id = person.id.clone();
+            rows = rows.child(
+                button(
+                    format!("edit-agent-{}", person.id),
+                    &format!("Edit {}", person.name),
+                )
+                .on_press(move |s: &mut State, _: &mut Tx| s.edit_profile(Some(id.clone()), true)),
+            );
+        }
+    }
     for team in &panel.teams {
         rows = rows.child(
             text(format!(
@@ -449,8 +473,11 @@ pub fn view(state: &State, base: El) -> El {
             if matches!(event.key, Key::Escape)
                 && event.mods == Mods::default()
                 && s.navigation.people.query.preedit().is_none()
+                && !s.navigation.people.settings.has_preedit()
             {
-                if s.navigation.people.has_detail() {
+                if s.navigation.people.settings.is_open() {
+                    s.close_settings();
+                } else if s.navigation.people.has_detail() {
                     s.close_detail(tx);
                 } else {
                     s.close_screen(tx);
@@ -506,7 +533,7 @@ pub fn view(state: &State, base: El) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         app::{Command, IDENTITY_CHANGED, Status, run},
@@ -528,6 +555,181 @@ mod tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn settings_failed_load_hides_fields_and_escape_respects_ime_and_editor() {
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("ws-1", "u-ada", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 900.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt.update(|state, tx| state.open_people(tx));
+        let _ = jobs.try_recv().unwrap();
+
+        // Failed profile load must not render editable form inputs.
+        rt.update(|state, _| state.edit_profile(Some("other-agent".into()), true));
+        let Command::Screen(_, load_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        load_job(&client, &s1, &|| false);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("settings-name"))
+        );
+
+        // Open new-agent editor: IME preedit in settings-name must block Escape,
+        // and plain Escape must close the settings editor without closing People.
+        rt.update(|state, _| state.edit_profile(None, true));
+        rt.frame(1. / 60.);
+        rt.update(|_, tx| tx.focus("settings-name", false));
+        rt.frame(1. / 60.);
+        rt.ime(Ime::Preedit("mi".into(), None, Vec::new()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::People);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("settings-name"))
+        );
+
+        rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::People);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("settings-name"))
+        );
+
+        // Definite refusal (422) unlocks editor for retry; unknown write (500) keeps draft & lock.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s_http = session("ws-1", "u-ada", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            for (status, body) in [
+                (
+                    "422 Unprocessable Content",
+                    r#"{"ok":false,"problems":[{"code":"own_profile_only"}]}"#,
+                ),
+                ("500 Internal Server Error", ""),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(&mut stream, status, body);
+            }
+        });
+        while jobs.try_recv().is_ok() {}
+        rt.state.status = Ok(s_http.clone());
+        rt.update(|state, tx| state.open_people(tx));
+        let _browse = jobs.try_recv().unwrap();
+        rt.state.navigation.people.settings = crate::settings::Panel::new_agent();
+        rt.state.navigation.people.settings.name.text = "Mira".into();
+        // Edit existing agent path by setting loaded via edit_profile + save via mock edit:
+        rt.update(|state, _| state.edit_profile(Some("u-ada".into()), false));
+        let Command::Screen(_, stale_load) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        rt.update(|state, _| state.edit_profile(Some("agent-1".into()), true));
+        let Command::Screen(_, agent_load) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        // Stale load is discarded without touching the active editor.
+        stale_load(&client, &s_http, &|| false);
+        rt.update(|state, tx| assert!(!state.poll_screen(tx)));
+
+        // Load a paused agent, then test 422 refusal vs 500 unknown save.
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s_load = session("ws-1", "u-ada", l2.local_addr().unwrap().port());
+        let srv_load = thread::spawn(move || {
+            let (mut stream, _) = l2.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"agent-1","kind":"ai","name":"Mira","role":"Writer","status":"inactive","what":"Drafts","discipline":"writing"}}}"#,
+            );
+        });
+        agent_load(&client, &s_load, &|| true);
+        srv_load.join().unwrap();
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("settings-save"))
+        );
+
+        rt.update(|state, _| state.save_settings_for_test(Some("active")));
+        let Command::Screen(_, refused_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        refused_job(&client, &s_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("settings-save"))
+        );
+
+        rt.update(|state, _| state.save_settings_for_test(Some("active")));
+        let Command::Screen(_, unknown_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        unknown_job(&client, &s_http, &|| true);
+        server.join().unwrap();
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.people.settings.name.text, "Mira");
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("settings-save"))
+        );
+    }
+
+    #[test]
+    fn agent_editor_renders_name_and_save_controls() {
+        let mut state = state_with(
+            PathBuf::new(),
+            Ok(session("w", "u", 1)),
+            mpsc::channel().0,
+            Default::default(),
+        );
+        state.navigation.people.settings = crate::settings::Panel::new_agent();
+        state.navigation.people.settings.name.text = "Mira".into();
+        let mut rt = Runtime::new(
+            state,
+            |s, _| view(s, col()),
+            (720., 900.),
+            Env::new(false, 2.),
+        );
+        rt.frame(1. / 60.);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("settings-save"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("settings-name"))
+        );
+    }
 
     #[test]
     fn teams_and_supported_details_are_visible() {
@@ -742,7 +944,7 @@ mod tests {
         server.join().unwrap();
     }
 
-    fn session(workspace: &str, user: &str, port: u16) -> Session {
+    pub(crate) fn session(workspace: &str, user: &str, port: u16) -> Session {
         Session {
             link: Connection {
                 workspace: workspace.into(),
@@ -788,7 +990,7 @@ mod tests {
             .and_then(|el| el.key)
     }
 
-    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         let mut bytes = Vec::new();
         let mut buf = [0; 4096];
         loop {
@@ -815,7 +1017,7 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
-    fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+    pub(crate) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
         let _ = write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

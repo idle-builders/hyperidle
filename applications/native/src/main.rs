@@ -18,6 +18,7 @@ mod plugins;
 mod reader;
 mod routines;
 mod send;
+mod settings;
 mod task;
 mod task_api;
 mod threads;
