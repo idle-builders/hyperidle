@@ -11,6 +11,7 @@ mod local;
 mod messages;
 mod navigation;
 mod people;
+mod plugins;
 mod reader;
 mod send;
 mod task;

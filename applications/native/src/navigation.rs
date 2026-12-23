@@ -97,6 +97,7 @@ pub enum Destination {
     #[default]
     Home,
     People,
+    Plugins,
 }
 
 impl Destination {
@@ -104,6 +105,7 @@ impl Destination {
         match self {
             Self::Home => None,
             Self::People => Some("home-people"),
+            Self::Plugins => Some("home-plugins"),
         }
     }
 }
@@ -113,6 +115,7 @@ pub struct Navigation {
     pub destination: Destination,
     owner: Option<(String, String)>,
     pub(crate) people: crate::people::Panel,
+    pub(crate) plugins: crate::plugins::Panel,
 }
 
 impl Navigation {
@@ -167,6 +170,12 @@ impl State {
         }
     }
 
+    pub fn open_plugins(&mut self, tx: &mut Tx) {
+        if self.open_destination(Destination::Plugins, "plugins-query", tx) {
+            self.refresh_plugins();
+        }
+    }
+
     pub fn open_people(&mut self, tx: &mut Tx) {
         if self.open_destination(Destination::People, "people-query", tx) {
             self.search_people();
@@ -189,6 +198,7 @@ impl State {
         match self.navigation.destination {
             Destination::Home => false,
             Destination::People => self.poll_people(),
+            Destination::Plugins => self.poll_plugins(),
         }
     }
 }
@@ -197,6 +207,7 @@ pub fn view(state: &State, base: El) -> El {
     match state.navigation.destination {
         Destination::Home => base,
         Destination::People => crate::people::view(state, base),
+        Destination::Plugins => crate::plugins::view(state, base),
     }
 }
 
@@ -204,6 +215,7 @@ pub fn home(base: El) -> El {
     base.child(
         row()
             .gap(7.)
-            .child(button("home-people", "People").on_press(State::open_people)),
+            .child(button("home-people", "People").on_press(State::open_people))
+            .child(button("home-plugins", "Plugins").on_press(State::open_plugins)),
     )
 }

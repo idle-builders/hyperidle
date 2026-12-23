@@ -1,0 +1,1589 @@
+use crate::{
+    State,
+    app::Session,
+    field,
+    local::json,
+    navigation::{self, Destination, Pending, Request},
+    reader::{button, object, post, string},
+};
+use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
+use rune_http::{Client, Request as HttpRequest};
+use rune_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+const INK: u32 = 0x282622;
+const MUTED: u32 = 0x655e53;
+const UNAVAILABLE: &str = "Plugins unavailable. Try again.";
+const WORKSPACE_CHANGED: &str = "Workspace changed. Try again.";
+const WORKSPACE_UNAVAILABLE: &str = "Workspace unavailable. Try again.";
+const INSTALL_UNKNOWN: &str =
+    "Install outcome unknown. Refresh to check status before installing again.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginState {
+    Available,
+    Enabled,
+    Disabled,
+}
+
+impl PluginState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contribution {
+    kind: String,
+    label: String,
+    slot: Option<String>,
+    agent: Option<String>,
+    what: Option<String>,
+    edited: bool,
+}
+
+impl Contribution {
+    fn line(&self) -> String {
+        let mut line = match (self.kind.as_str(), self.slot.as_deref()) {
+            ("document", Some(slot)) => format!("document ({slot}) · {}", self.label),
+            _ => format!("{} · {}", self.kind, self.label),
+        };
+        if let Some(agent) = &self.agent {
+            line.push_str(&format!(" · {agent}"));
+        }
+        if let Some(what) = &self.what {
+            line.push_str(&format!(" · {what}"));
+        }
+        if self.edited {
+            line.push_str(" · edited");
+        }
+        line
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plugin {
+    id: String,
+    name: String,
+    version: String,
+    description: Option<String>,
+    state: PluginState,
+    team_id: Option<String>,
+    source: Option<String>,
+    contributions: Vec<Contribution>,
+}
+
+impl Plugin {
+    fn display(&self, teams: &[Team]) -> String {
+        let mut meta = Vec::new();
+        if !self.version.is_empty() {
+            meta.push(self.version.as_str());
+        }
+        meta.push(self.state.label());
+        let team_label = self.team_id.as_deref().map(|id| {
+            teams
+                .iter()
+                .find(|team| team.id == id)
+                .map(|team| team.name.as_str())
+                .unwrap_or(id)
+        });
+        if let Some(team) = team_label {
+            meta.push(team);
+        }
+        if let Some(source) = self.source.as_deref() {
+            meta.push(source);
+        }
+        let mut out = format!("{}\n{}", self.name, meta.join(" · "));
+        if let Some(description) = &self.description {
+            out.push('\n');
+            out.push_str(description);
+        }
+        for contribution in &self.contributions {
+            out.push('\n');
+            out.push_str(&contribution.line());
+        }
+        out
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Catalog {
+    query: String,
+    teams: Vec<Team>,
+    plugins: Vec<Plugin>,
+}
+
+fn non_empty<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    string(value, field)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_teams(data: &Value, expected_user: &str) -> navigation::Result<Vec<Team>> {
+    let user = data.get("user").ok_or("Unexpected plugins response.")?;
+    if string(user, "id") != Some(expected_user) {
+        return Err(WORKSPACE_CHANGED);
+    }
+    let rows = user
+        .get("teams")
+        .and_then(Value::as_array)
+        .ok_or("Unexpected plugins response.")?;
+    let mut seen = HashSet::new();
+    let mut teams = Vec::new();
+    for row in rows {
+        let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        let Some(name) = non_empty(row, "name") else {
+            continue;
+        };
+        if seen.insert(id) {
+            teams.push(Team {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(teams)
+}
+
+fn parse_source(value: &Value) -> Option<String> {
+    let source = value.get("source")?;
+    let kind = non_empty(source, "kind")?;
+    if kind == "bundled" {
+        return Some("bundled".into());
+    }
+    let address = non_empty(source, "address")?;
+    let missing = matches!(kind, "folder" | "zip")
+        && source.get("found").and_then(Value::as_bool) == Some(false);
+    Some(if missing {
+        format!("{kind}: {address} (missing)")
+    } else {
+        format!("{kind}: {address}")
+    })
+}
+
+fn parse_plugins(data: &Value) -> navigation::Result<Vec<Plugin>> {
+    let rows = data.as_array().ok_or("Unexpected plugins response.")?;
+    let mut seen = HashSet::new();
+    let mut plugins = Vec::new();
+    for row in rows {
+        let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        let Some(name) = non_empty(row, "name") else {
+            continue;
+        };
+        let state = match string(row, "state") {
+            Some("available") => PluginState::Available,
+            Some("enabled") => PluginState::Enabled,
+            Some("disabled") => PluginState::Disabled,
+            _ => continue,
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let version = non_empty(row, "version").unwrap_or("").to_owned();
+        let description = non_empty(row, "description").map(str::to_owned);
+        let (team_id, source, contributions) = if state == PluginState::Available {
+            let Some(adds) = row.get("adds").and_then(Value::as_array) else {
+                continue;
+            };
+            let contributions = adds
+                .iter()
+                .filter_map(|item| {
+                    Some(Contribution {
+                        kind: non_empty(item, "kind")?.to_owned(),
+                        label: non_empty(item, "label")?.to_owned(),
+                        slot: non_empty(item, "slot").map(str::to_owned),
+                        agent: non_empty(item, "agent").map(str::to_owned),
+                        what: non_empty(item, "what").map(str::to_owned),
+                        edited: false,
+                    })
+                })
+                .collect();
+            (None, None, contributions)
+        } else {
+            let Some(scope) = row.get("scope") else {
+                continue;
+            };
+            if string(scope, "kind") != Some("team") {
+                continue;
+            }
+            let Some(team_id) = string(scope, "teamId").filter(|id| !id.trim().is_empty()) else {
+                continue;
+            };
+            let Some(items) = row.get("contributions").and_then(Value::as_array) else {
+                continue;
+            };
+            let agent_names: HashMap<&str, &str> = items
+                .iter()
+                .filter(|item| string(item, "kind") == Some("agent"))
+                .filter_map(|item| Some((non_empty(item, "entityId")?, non_empty(item, "label")?)))
+                .collect();
+            let contributions = items
+                .iter()
+                .filter_map(|item| {
+                    let agent = string(item, "agentId")
+                        .and_then(|agent_id| agent_names.get(agent_id).copied())
+                        .map(str::to_owned);
+                    Some(Contribution {
+                        kind: non_empty(item, "kind")?.to_owned(),
+                        label: non_empty(item, "label")?.to_owned(),
+                        slot: non_empty(item, "slot").map(str::to_owned),
+                        agent,
+                        what: None,
+                        edited: non_empty(item, "detachedAt").is_some(),
+                    })
+                })
+                .collect();
+            (Some(team_id.to_owned()), parse_source(row), contributions)
+        };
+        plugins.push(Plugin {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            version,
+            description,
+            state,
+            team_id,
+            source,
+            contributions,
+        });
+    }
+    Ok(plugins)
+}
+
+pub struct Search(pub String);
+
+impl Request for Search {
+    type Output = Catalog;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
+        let user_data = post(client, &session.link, "/api/actions/open_user", object([]))
+            .map_err(|_| UNAVAILABLE)?;
+        let teams = parse_teams(&user_data, &session.user)?;
+        let query = self.0.trim();
+        let body = if query.is_empty() {
+            object([])
+        } else {
+            object([("text", query.into())])
+        };
+        let plugin_data = post(client, &session.link, "/api/actions/search_plugins", body)
+            .map_err(|_| UNAVAILABLE)?;
+        let plugins = parse_plugins(&plugin_data)?;
+        Ok(Catalog {
+            query: query.to_owned(),
+            teams,
+            plugins,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InstallOutcome {
+    Installed { id: String },
+    Refused(&'static str),
+    Unknown(&'static str),
+}
+
+struct Install {
+    name: String,
+    team: String,
+}
+
+impl Request for Install {
+    type Output = InstallOutcome;
+
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
+        let name = self.name.trim();
+        let team = self.team.trim();
+        if name.is_empty() || team.is_empty() {
+            return Ok(InstallOutcome::Refused(
+                "Choose a plugin and team before installing.",
+            ));
+        }
+        let body = object([(
+            "source",
+            object([
+                ("kind", "bundled".into()),
+                ("name", name.into()),
+                (
+                    "scope",
+                    object([("kind", "team".into()), ("teamId", team.into())]),
+                ),
+            ]),
+        )]);
+        let request = HttpRequest::post(format!(
+            "http://127.0.0.1:{}/api/actions/edit_plugin",
+            session.link.port
+        ))
+        .header("X-API-Key", &session.link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(15))
+        .body(body.to_string().into_bytes());
+        let Ok(response) = client.send(&request) else {
+            return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN));
+        };
+        let status = response.status();
+        match status {
+            401 | 403 => return Ok(InstallOutcome::Refused(UNAVAILABLE)),
+            400 => {
+                return Ok(InstallOutcome::Refused(
+                    "Install rejected. Check the plugin and team, then try again.",
+                ));
+            }
+            200 | 422 => {}
+            _ => return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN)),
+        }
+        let Ok(bytes) = response.read_to_end_limited(8 * 1024 * 1024) else {
+            return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN));
+        };
+        let Some(root) = std::str::from_utf8(&bytes).ok().and_then(json) else {
+            return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN));
+        };
+        match (status, root.get("ok").and_then(Value::as_bool)) {
+            (200, Some(true)) => {
+                let valid = root.get("data").and_then(|data| {
+                    let id = string(data, "id").filter(|id| !id.trim().is_empty())?;
+                    let installed_name = non_empty(data, "name")?;
+                    let state = string(data, "state")?;
+                    let scope = data.get("scope")?;
+                    if installed_name != name
+                        || !matches!(state, "enabled" | "disabled")
+                        || string(scope, "kind") != Some("team")
+                        || string(scope, "teamId") != Some(team)
+                    {
+                        return None;
+                    }
+                    Some(id.to_owned())
+                });
+                Ok(match valid {
+                    Some(id) => InstallOutcome::Installed { id },
+                    None => InstallOutcome::Unknown(INSTALL_UNKNOWN),
+                })
+            }
+            (422, Some(false)) => {
+                let Some(problems) = root.get("problems").and_then(Value::as_array) else {
+                    return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN));
+                };
+                if problems.is_empty() || !problems.iter().all(|p| string(p, "code").is_some()) {
+                    return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN));
+                }
+                let message = if problems
+                    .iter()
+                    .any(|p| string(p, "code") == Some("no_person"))
+                {
+                    UNAVAILABLE
+                } else if problems
+                    .iter()
+                    .any(|p| string(p, "code") == Some("unknown_team"))
+                {
+                    "Selected team was not found. Refresh and try again."
+                } else if problems
+                    .iter()
+                    .any(|p| string(p, "code") == Some("install_failed"))
+                {
+                    "Could not install bundled plugin. Refresh and try again."
+                } else {
+                    "Install rejected. Refresh and try again."
+                };
+                Ok(InstallOutcome::Refused(message))
+            }
+            _ => Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pub(crate) query: TextEdit,
+    pending: Option<Pending<Catalog>>,
+    installing: Option<Pending<InstallOutcome>>,
+    installing_target: Option<(String, String)>,
+    uncertain: HashSet<(String, String)>,
+    teams: Vec<Team>,
+    selected_team: Option<String>,
+    rows: Vec<Plugin>,
+    notice: Option<&'static str>,
+}
+
+impl Panel {
+    fn is_installed_for(&self, name: &str, team_id: &str) -> bool {
+        self.rows.iter().any(|plugin| {
+            plugin.state != PluginState::Available
+                && plugin.name == name
+                && plugin.team_id.as_deref() == Some(team_id)
+        })
+    }
+
+    fn can_install(&self, plugin: &Plugin) -> Option<&str> {
+        if plugin.state != PluginState::Available || self.installing.is_some() {
+            return None;
+        }
+        let team_id = self.selected_team.as_deref()?;
+        if !self.teams.iter().any(|team| team.id == team_id)
+            || self.is_installed_for(&plugin.id, team_id)
+            || self
+                .uncertain
+                .contains(&(plugin.id.clone(), team_id.to_owned()))
+        {
+            return None;
+        }
+        Some(team_id)
+    }
+}
+
+impl State {
+    fn dispatch_plugin_search(&mut self, clear_rows: bool) {
+        self.navigation.plugins.pending = None;
+        if clear_rows {
+            self.navigation.plugins.rows.clear();
+        }
+        self.navigation.plugins.notice = None;
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+            self.navigation.plugins.pending = navigation::dispatch(
+                commands,
+                session,
+                Search(self.navigation.plugins.query.text.clone()),
+            );
+        }
+        if self.navigation.plugins.pending.is_none() {
+            self.navigation.plugins.notice = Some(UNAVAILABLE);
+        }
+    }
+
+    pub fn refresh_plugins(&mut self) {
+        if self.navigation.destination != Destination::Plugins {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        if self.navigation.plugins.query.preedit().is_some()
+            || self.navigation.plugins.installing.is_some()
+        {
+            return;
+        }
+        self.dispatch_plugin_search(true);
+    }
+
+    pub fn select_plugin_team(&mut self, team_id: String) {
+        if self.navigation.destination != Destination::Plugins {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        let panel = &mut self.navigation.plugins;
+        if panel.installing.is_some() || !panel.teams.iter().any(|team| team.id == team_id) {
+            return;
+        }
+        panel.selected_team = Some(team_id);
+    }
+
+    pub fn install_plugin(&mut self, id: String) {
+        if self.navigation.destination != Destination::Plugins {
+            return;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return;
+        }
+        if self.navigation.plugins.query.preedit().is_some() {
+            return;
+        }
+        let team = {
+            let panel = &self.navigation.plugins;
+            let Some(plugin) = panel.rows.iter().find(|plugin| plugin.id == id) else {
+                return;
+            };
+            let Some(team_id) = panel.can_install(plugin) else {
+                return;
+            };
+            team_id.to_owned()
+        };
+        let pending = match (&self.status, &self.commands) {
+            (Ok(session), Some(commands)) => navigation::dispatch(
+                commands,
+                session,
+                Install {
+                    name: id.clone(),
+                    team: team.clone(),
+                },
+            ),
+            _ => None,
+        };
+        let panel = &mut self.navigation.plugins;
+        if let Some(pending) = pending {
+            panel.installing = Some(pending);
+            panel.installing_target = Some((id, team));
+            panel.notice = None;
+        } else {
+            panel.notice = Some(UNAVAILABLE);
+        }
+    }
+
+    pub fn poll_plugins(&mut self) -> bool {
+        if self.navigation.destination != Destination::Plugins {
+            return false;
+        }
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return true;
+        }
+        if let Some(result) =
+            Pending::poll(&mut self.navigation.plugins.installing, INSTALL_UNKNOWN)
+        {
+            let target = self.navigation.plugins.installing_target.take();
+            match result {
+                Ok(InstallOutcome::Installed { .. }) => {
+                    if let Some(key) = &target {
+                        self.navigation.plugins.uncertain.remove(key);
+                    }
+                    self.dispatch_plugin_search(false);
+                    if self.navigation.plugins.pending.is_none() {
+                        self.navigation.plugins.notice =
+                            Some("Plugin installed. Refresh to confirm status.");
+                    }
+                }
+                Ok(InstallOutcome::Refused(message)) => {
+                    self.navigation.plugins.notice = Some(message);
+                }
+                Ok(InstallOutcome::Unknown(message)) => {
+                    if let Some(key) = target {
+                        self.navigation.plugins.uncertain.insert(key);
+                    }
+                    self.navigation.plugins.notice = Some(message);
+                }
+                Err(WORKSPACE_UNAVAILABLE) => {
+                    self.navigation.plugins.notice = Some(WORKSPACE_UNAVAILABLE);
+                }
+                Err(_) => {
+                    if let Some(key) = target {
+                        self.navigation.plugins.uncertain.insert(key);
+                    }
+                    self.navigation.plugins.notice = Some(INSTALL_UNKNOWN);
+                }
+            }
+            return true;
+        }
+        let Some(result) = Pending::poll(&mut self.navigation.plugins.pending, UNAVAILABLE) else {
+            return false;
+        };
+        match result {
+            Ok(catalog) => {
+                let panel = &mut self.navigation.plugins;
+                panel.teams = catalog.teams;
+                let keep_selected = panel
+                    .selected_team
+                    .as_deref()
+                    .is_some_and(|id| panel.teams.iter().any(|team| team.id == id));
+                if !keep_selected {
+                    panel.selected_team = panel.teams.first().map(|team| team.id.clone());
+                }
+                panel.rows = catalog.plugins;
+                if catalog.query.is_empty() {
+                    panel.uncertain.clear();
+                } else {
+                    let needle = catalog.query.to_lowercase();
+                    panel
+                        .uncertain
+                        .retain(|(name, _)| !name.to_lowercase().contains(&needle));
+                }
+                panel.notice = None;
+            }
+            Err(message) => self.navigation.plugins.notice = Some(message),
+        }
+        true
+    }
+}
+
+pub fn view(state: &State, base: El) -> El {
+    let panel = &state.navigation.plugins;
+    let ink = Color::srgb(INK);
+    let muted = Color::srgb(MUTED);
+    let mut rows = col().gap(7.).w_full();
+    for plugin in &panel.rows {
+        let mut item = col().gap(4.).w_full().child(
+            text(plugin.display(&panel.teams))
+                .key(format!("plugin-{}", plugin.id))
+                .color(ink)
+                .wrap(),
+        );
+        if panel.can_install(plugin).is_some() {
+            let id = plugin.id.clone();
+            item = item.child(
+                button(format!("install-{}", plugin.id), "Install bundled")
+                    .on_press(move |s: &mut State| s.install_plugin(id.clone())),
+            );
+        }
+        rows = rows.child(item);
+    }
+    let mut page = base
+        .on_key_preview(|s: &mut State, event, tx| {
+            if matches!(event.key, Key::Escape)
+                && event.mods == Mods::default()
+                && s.navigation.plugins.query.preedit().is_none()
+            {
+                s.close_screen(tx);
+                true
+            } else {
+                false
+            }
+        })
+        .child(button("plugins-back", "Back").on_press(State::close_screen))
+        .child(text("Plugins").font(TextStyle::new(19., 650.)).color(ink))
+        .child(
+            row()
+                .gap(8.)
+                .child(
+                    field(&panel.query, "plugins-query", "Search plugins")
+                        .on_edit(|s: &mut State| &mut s.navigation.plugins.query)
+                        .on_submit(|s: &mut State, _: &mut Tx| s.refresh_plugins()),
+                )
+                .child(
+                    button("plugins-search", "Search")
+                        .on_press(|s: &mut State| s.refresh_plugins()),
+                ),
+        );
+    if panel.teams.len() == 1 {
+        page = page.child(
+            text(format!("Team: {}", panel.teams[0].name))
+                .key("plugins-team-active")
+                .color(muted),
+        );
+    } else if panel.teams.len() > 1 {
+        let mut picker = row().gap(6.).child(text("Team:").color(muted));
+        for team in &panel.teams {
+            let selected = panel.selected_team.as_deref() == Some(team.id.as_str());
+            let label = if selected {
+                format!("{} (selected)", team.name)
+            } else {
+                team.name.clone()
+            };
+            let team_id = team.id.clone();
+            picker = picker.child(
+                button(format!("plugins-team-{}", team.id), &label)
+                    .on_press(move |s: &mut State| s.select_plugin_team(team_id.clone())),
+            );
+        }
+        page = page.child(picker);
+    }
+    if panel.installing.is_some() {
+        page = page.child(text("Installing plugin…").color(muted));
+    } else if let Some(message) = panel.notice {
+        page = page.child(text(message).color(muted).wrap());
+        if panel.pending.is_none() {
+            page = page.child(
+                button("plugins-retry", "Retry").on_press(|s: &mut State| s.refresh_plugins()),
+            );
+        }
+    } else if panel.pending.is_some() {
+        page = page.child(text("Loading plugins…").color(muted));
+    } else if panel.rows.is_empty() {
+        page = page.child(text("No plugins found").color(muted));
+    }
+    page.child(
+        col()
+            .grow(1.)
+            .shrink()
+            .w_full()
+            .scroll(ScrollSpec::default())
+            .child(rows),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{Command, IDENTITY_CHANGED, Status, run},
+        draft::{Record, new_key},
+        local::Connection,
+    };
+    use rune::{Env, Ime, KeyEvent, Runtime};
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::TcpListener,
+        os::unix::{fs::DirBuilderExt, net::UnixListener},
+        path::PathBuf,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc::{self, Sender},
+        },
+        thread,
+        time::Duration,
+    };
+
+    const REAL_SEARCH_PLUGINS: &str = r#"{
+  "ok": true,
+  "data": [
+    {
+      "id": "discipline-skills",
+      "name": "discipline-skills",
+      "version": "1.0.0",
+      "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+      "state": "available",
+      "adds": [
+        {"kind": "document", "label": "builder", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "designer", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "facilitator", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "growth", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "ops", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "product-manager", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "qa-engineer", "slot": "skill", "agent": null, "what": null}
+      ]
+    },
+    {
+      "id": "document-management",
+      "name": "document-management",
+      "version": "1.0.0",
+      "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+      "state": "available",
+      "adds": [
+        {"kind": "agent", "label": "Document Librarian", "slot": null, "agent": null, "what": null},
+        {"kind": "document", "label": "document-decay", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "document-triage", "slot": "skill", "agent": null, "what": null},
+        {"kind": "document", "label": "post-task-retro", "slot": "skill", "agent": null, "what": null},
+        {"kind": "workflow", "label": "Document Decay Sweep", "slot": null, "agent": "Document Librarian", "what": null},
+        {"kind": "document", "label": "Document Decay Sweep", "slot": "prompt", "agent": "Document Librarian", "what": null},
+        {"kind": "workflow", "label": "Document Triage", "slot": null, "agent": "Document Librarian", "what": null},
+        {"kind": "document", "label": "Document Triage", "slot": "prompt", "agent": "Document Librarian", "what": null},
+        {"kind": "workflow", "label": "Post-Task Retro", "slot": null, "agent": "Document Librarian", "what": null},
+        {"kind": "document", "label": "Post-Task Retro", "slot": "prompt", "agent": "Document Librarian", "what": null}
+      ]
+    }
+  ]
+}"#;
+
+    fn session(workspace: &str, user: &str, port: u16) -> Session {
+        Session {
+            link: Connection {
+                workspace: workspace.into(),
+                boot: "b".into(),
+                port,
+                key: "secret".into(),
+            },
+            user: user.into(),
+        }
+    }
+
+    fn state_with(
+        profile: PathBuf,
+        status: Status,
+        commands: Sender<Command>,
+        reader: crate::reader::Reader,
+    ) -> State {
+        State {
+            navigation: Default::default(),
+            messages: Default::default(),
+            profile,
+            status,
+            notice: None,
+            pending: false,
+            name: Default::default(),
+            company: Default::default(),
+            commands: Some(commands),
+            reader,
+            find: Default::default(),
+            conversation: Default::default(),
+            tasks: Default::default(),
+            you: Default::default(),
+            composer: Default::default(),
+            delivery: None,
+            updates: None,
+        }
+    }
+
+    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.focused && !el.exiting)
+            .and_then(|el| el.key)
+    }
+
+    fn has_key(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|el| !el.exiting && el.key.as_deref() == Some(key))
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn request_body(raw: &str) -> Value {
+        let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+        json(body).unwrap()
+    }
+
+    fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    fn open_user_body(user_id: &str, teams_json: &str) -> String {
+        format!(r#"{{"ok":true,"data":{{"user":{{"id":"{user_id}","teams":{teams_json}}}}}}}"#)
+    }
+
+    #[test]
+    fn real_search_contract_contributions_and_actual_install_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = session("w", "u-ada", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            // 1. Search with real search_plugins.json payload.
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/open_user "));
+            assert!(req.to_lowercase().contains("x-api-key: secret"));
+            assert_eq!(request_body(&req), object([]));
+            write_http(
+                &mut stream,
+                "200 OK",
+                &open_user_body(
+                    "u-ada",
+                    r#"[{"id":"team-7111fa87","name":"Harbor Studio"}]"#,
+                ),
+            );
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/search_plugins "));
+            assert!(req.to_lowercase().contains("x-api-key: secret"));
+            assert_eq!(request_body(&req), object([]));
+            write_http(&mut stream, "200 OK", REAL_SEARCH_PLUGINS);
+
+            // 2. Filtered search with installed enabled/disabled + contributions + null description + duplicate.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                &open_user_body(
+                    "u-ada",
+                    r#"[{"id":"team-1","name":"Harbor Studio"},{"id":"team-2","name":"Ops"}]"#,
+                ),
+            );
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/search_plugins "));
+            assert_eq!(request_body(&req), object([("text", "doc".into())]));
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[
+                    {"id":"document-management@team-1","name":"document-management","version":"1.0.0","description":null,"state":"disabled","scope":{"kind":"team","teamId":"team-1"},"source":{"kind":"bundled","address":"document-management","found":true},"contributions":[
+                        {"kind":"agent","entityId":"pa_lib","label":"Document Librarian","key":"pa_lib","manifestKey":"pa_lib","slot":null,"agentId":null,"detachedAt":"2026-12-23T00:00:00Z","detachedBy":"u-ada"},
+                        {"kind":"workflow","entityId":"wf_1","label":"Document Triage","key":"wf_1","manifestKey":"wf_1","slot":null,"agentId":"pa_lib","detachedAt":null,"detachedBy":null},
+                        {"kind":"document","entityId":"ki_1","label":"Document Triage","key":"ki_1","manifestKey":"ki_1","slot":"prompt","agentId":"pa_lib","detachedAt":null,"detachedBy":null},
+                        {"kind":"mcp_server","entityId":"doc/srv","label":"docs-mcp","key":"doc/srv","manifestKey":"docs-mcp","slot":null,"agentId":null,"detachedAt":null,"detachedBy":null}
+                    ]},
+                    {"id":"document-management@team-1","name":"Duplicate","version":"9","description":"dup","state":"enabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[]},
+                    {"id":"removed@team-1","name":"Removed","version":"1","description":null,"state":"removed","scope":{"kind":"team","teamId":"team-1"},"contributions":[]}
+                ]}"#,
+            );
+
+            // 3. Mismatched open_user identity is rejected before touching search_plugins.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                &open_user_body("u-other", r#"[{"id":"team-9","name":"Wrong"}]"#),
+            );
+
+            // 4. Actual edit_plugin bundled install body + validated 200 PluginView.
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/edit_plugin "));
+            assert!(req.to_lowercase().contains("x-api-key: secret"));
+            assert_eq!(
+                request_body(&req),
+                object([(
+                    "source",
+                    object([
+                        ("kind", "bundled".into()),
+                        ("name", "discipline-skills".into()),
+                        (
+                            "scope",
+                            object([("kind", "team".into()), ("teamId", "team-7111fa87".into())]),
+                        ),
+                    ]),
+                )])
+            );
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"id":"discipline-skills@team-7111fa87","name":"discipline-skills","version":"1.0.0","description":null,"state":"enabled","scope":{"kind":"team","teamId":"team-7111fa87"},"source":{"kind":"bundled","address":"discipline-skills","found":true},"contributions":[]}}"#,
+            );
+
+            // 5. Definite 422 unknown_team refusal.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"unknown_team","message":"No team"}]}"#,
+            );
+
+            // 6. Malformed 200 payload is treated as unknown outcome, not confirmed.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(&mut stream, "200 OK", r#"{"ok":true,"data":{}}"#);
+        });
+
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+
+        // 1. Real contract decode
+        let catalog = Search(String::new()).run(&client, &session).unwrap();
+        assert_eq!(
+            catalog.teams,
+            vec![Team {
+                id: "team-7111fa87".into(),
+                name: "Harbor Studio".into(),
+            }]
+        );
+        assert_eq!(catalog.plugins.len(), 2);
+        let skills_text = catalog.plugins[0].display(&catalog.teams);
+        assert!(skills_text.contains("discipline-skills"));
+        assert!(skills_text.contains("1.0.0 · available"));
+        assert!(skills_text.contains("document (skill) · builder"));
+        assert!(skills_text.contains("document (skill) · qa-engineer"));
+        let docs_text = catalog.plugins[1].display(&catalog.teams);
+        assert!(docs_text.contains("agent · Document Librarian"));
+        assert!(docs_text.contains("document (skill) · document-decay"));
+        assert!(docs_text.contains("workflow · Document Decay Sweep · Document Librarian"));
+        assert!(
+            docs_text.contains("document (prompt) · Document Decay Sweep · Document Librarian")
+        );
+
+        // 2. Installed contributions, slot, resolved agent, detachedAt, team name, deduplication
+        let filtered = Search(" doc ".into()).run(&client, &session).unwrap();
+        assert_eq!(filtered.plugins.len(), 1);
+        let installed_text = filtered.plugins[0].display(&filtered.teams);
+        assert!(installed_text.contains("1.0.0 · disabled · Harbor Studio · bundled"));
+        assert!(!installed_text.contains(" · \n"));
+        assert!(installed_text.contains("agent · Document Librarian · edited"));
+        assert!(installed_text.contains("workflow · Document Triage · Document Librarian"));
+        assert!(
+            installed_text.contains("document (prompt) · Document Triage · Document Librarian")
+        );
+        assert!(installed_text.contains("mcp_server · docs-mcp"));
+
+        // 3. Mismatched open_user identity
+        assert_eq!(
+            Search(String::new()).run(&client, &session),
+            Err(WORKSPACE_CHANGED)
+        );
+
+        // 4. Actual install body + valid 200
+        assert_eq!(
+            Install {
+                name: "discipline-skills".into(),
+                team: "team-7111fa87".into(),
+            }
+            .run(&client, &session),
+            Ok(InstallOutcome::Installed {
+                id: "discipline-skills@team-7111fa87".into(),
+            })
+        );
+
+        // 5. Definite refusal
+        assert_eq!(
+            Install {
+                name: "discipline-skills".into(),
+                team: "missing".into(),
+            }
+            .run(&client, &session),
+            Ok(InstallOutcome::Refused(
+                "Selected team was not found. Refresh and try again."
+            ))
+        );
+
+        // 6. Malformed 200 -> unknown outcome
+        assert_eq!(
+            Install {
+                name: "discipline-skills".into(),
+                team: "team-7111fa87".into(),
+            }
+            .run(&client, &session),
+            Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN))
+        );
+
+        server.join().unwrap();
+
+        let (commands, _) = mpsc::channel();
+        let mut unbound = session;
+        unbound.user.clear();
+        assert!(navigation::dispatch(&commands, &unbound, Search(String::new())).is_none());
+    }
+
+    #[test]
+    fn install_failure_unknown_retry_and_multi_team_flows() {
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("ws-1", "u-ada", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+
+        rt.update(|state, tx| state.open_plugins(tx));
+        rt.frame(1. / 60.);
+        let Command::Screen(_, initial_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            // 1. Initial load: two teams, discipline-skills already installed for team-a, still available for team-b.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                &open_user_body(
+                    "u-ada",
+                    r#"[{"id":"team-a","name":"Team A"},{"id":"team-b","name":"Team B"}]"#,
+                ),
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[
+                    {"id":"discipline-skills@team-a","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"enabled","scope":{"kind":"team","teamId":"team-a"},"source":{"kind":"bundled","address":"discipline-skills","found":true},"contributions":[]},
+                    {"id":"discipline-skills","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"available","adds":[{"kind":"document","label":"builder","slot":"skill","agent":null,"what":null}]}
+                ]}"#,
+            );
+
+            // 2. Install on team-b returns definite 422 install_failed.
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/edit_plugin "));
+            assert_eq!(
+                request_body(&req),
+                object([(
+                    "source",
+                    object([
+                        ("kind", "bundled".into()),
+                        ("name", "discipline-skills".into()),
+                        (
+                            "scope",
+                            object([("kind", "team".into()), ("teamId", "team-b".into())]),
+                        ),
+                    ]),
+                )])
+            );
+            write_http(
+                &mut stream,
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"install_failed","message":"Disk error"}]}"#,
+            );
+
+            // 3. Retry install on team-b returns 500 -> unknown outcome.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(&mut stream, "500 Internal Server Error", "");
+
+            // 4. Refresh after unknown outcome confirms still not installed on team-b.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                &open_user_body(
+                    "u-ada",
+                    r#"[{"id":"team-a","name":"Team A"},{"id":"team-b","name":"Team B"}]"#,
+                ),
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[
+                    {"id":"discipline-skills@team-a","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"enabled","scope":{"kind":"team","teamId":"team-a"},"source":{"kind":"bundled","address":"discipline-skills","found":true},"contributions":[]},
+                    {"id":"discipline-skills","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"available","adds":[{"kind":"document","label":"builder","slot":"skill","agent":null,"what":null}]}
+                ]}"#,
+            );
+
+            // 5. Retry install on team-b succeeds -> triggers automatic reload.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"id":"discipline-skills@team-b","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"enabled","scope":{"kind":"team","teamId":"team-b"},"source":{"kind":"bundled","address":"discipline-skills","found":true},"contributions":[]}}"#,
+            );
+
+            // 6. Automatic reload after install shows both team installs and no available row.
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                &open_user_body(
+                    "u-ada",
+                    r#"[{"id":"team-a","name":"Team A"},{"id":"team-b","name":"Team B"}]"#,
+                ),
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[
+                    {"id":"discipline-skills@team-a","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"enabled","scope":{"kind":"team","teamId":"team-a"},"source":{"kind":"bundled","address":"discipline-skills","found":true},"contributions":[]},
+                    {"id":"discipline-skills@team-b","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"enabled","scope":{"kind":"team","teamId":"team-b"},"source":{"kind":"bundled","address":"discipline-skills","found":true},"contributions":[]}
+                ]}"#,
+            );
+        });
+
+        let s1_http = session("ws-1", "u-ada", port);
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        initial_job(&client, &s1_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+
+        // Default team-a already has discipline-skills installed -> install button hidden.
+        assert_eq!(
+            rt.state.navigation.plugins.selected_team.as_deref(),
+            Some("team-a")
+        );
+        assert!(!has_key(&rt, "install-discipline-skills"));
+
+        // Switch to team-b -> install button appears.
+        rt.update(|state, _| state.select_plugin_team("team-b".into()));
+        rt.frame(1. / 60.);
+        assert!(has_key(&rt, "install-discipline-skills"));
+
+        // Trigger install -> definite 422 refusal keeps error + rows visible AND allows retry.
+        rt.update(|state, _| state.install_plugin("discipline-skills".into()));
+        rt.frame(1. / 60.);
+        assert!(!has_key(&rt, "install-discipline-skills"));
+        let Command::Screen(_, refuse_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        refuse_job(&client, &s1_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(
+            rt.state.navigation.plugins.notice,
+            Some("Could not install bundled plugin. Refresh and try again.")
+        );
+        assert_eq!(rt.state.navigation.plugins.rows.len(), 2);
+        assert!(jobs.try_recv().is_err());
+        assert!(has_key(&rt, "install-discipline-skills"));
+
+        // Retry install -> 500 unknown outcome keeps error, blocks blind re-install, shows Retry.
+        rt.update(|state, _| state.install_plugin("discipline-skills".into()));
+        let Command::Screen(_, unknown_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        unknown_job(&client, &s1_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.plugins.notice, Some(INSTALL_UNKNOWN));
+        assert!(has_key(&rt, "plugins-retry"));
+        assert!(!has_key(&rt, "install-discipline-skills"));
+        rt.update(|state, _| state.install_plugin("discipline-skills".into()));
+        assert!(jobs.try_recv().is_err());
+
+        // Refresh checks ground-truth status and re-enables install when still absent on team-b.
+        rt.update(|state, _| state.refresh_plugins());
+        let Command::Screen(_, refresh_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        refresh_job(&client, &s1_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.plugins.notice.is_none());
+        assert!(has_key(&rt, "install-discipline-skills"));
+
+        // Final install succeeds and triggers reload.
+        rt.update(|state, _| state.install_plugin("discipline-skills".into()));
+        let Command::Screen(_, ok_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        ok_job(&client, &s1_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        let Command::Screen(_, reload_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        reload_job(&client, &s1_http, &|| true);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.plugins.notice.is_none());
+        assert_eq!(rt.state.navigation.plugins.rows.len(), 2);
+        assert!(has_key(&rt, "plugin-discipline-skills@team-b"));
+        assert!(!has_key(&rt, "install-discipline-skills"));
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn navigation_focus_ime_retry_stale_reply_and_background_polling() {
+        let (commands, jobs) = mpsc::channel();
+        let s1 = session("ws-1", "u-ada", 1);
+        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+
+        // Open Plugins from Home (Recent conversations).
+        rt.update(|state, tx| state.open_plugins(tx));
+        rt.frame(1. / 60.);
+        assert_eq!(focused_key(&rt).as_deref(), Some("plugins-query"));
+
+        // Verify search input and Search button fit inside viewport.
+        let elements = rt.elements();
+        let rect = |key| {
+            elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let input_rect = rect("plugins-query");
+        let btn_rect = rect("plugins-search");
+        assert!(
+            input_rect[2] >= 200. && btn_rect[2] >= 40. && btn_rect[0] + btn_rect[2] <= 720.,
+            "plugins search row layout broken: input={input_rect:?} btn={btn_rect:?}"
+        );
+
+        let Command::Screen(_, initial_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+
+        // While Plugins is active, main::poll does NOT dispatch background reader queries.
+        rt.update(|state, tx| {
+            crate::poll(state, 1. / 60., tx);
+        });
+        assert!(jobs.try_recv().is_err());
+
+        // Typing and pressing Enter submits a new search and discards the old receiver.
+        rt.paste("discipline-skills");
+        let enter = KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        };
+        rt.key(enter.clone());
+        rt.key_up(enter);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.plugins.query.text, "discipline-skills");
+        let Command::Screen(_, search_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+
+        // Late initial job cannot reach the screen or even execute.
+        initial_job(&Client::new(), &s1, &|| false);
+        rt.update(|state, tx| assert!(!state.poll_screen(tx)));
+
+        // A failure renders Retry; retrying dispatches a fresh request and recovers on success.
+        search_job(&Client::new(), &s1, &|| false);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(has_key(&rt, "plugins-retry"));
+        rt.update(|state, _| state.refresh_plugins());
+        let Command::Screen(_, retry_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_http(
+                &mut stream,
+                "200 OK",
+                &open_user_body("u-ada", r#"[{"id":"team-1","name":"Harbor Studio"}]"#),
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert_eq!(
+                request_body(&req),
+                object([("text", "discipline-skills".into())])
+            );
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":[{"id":"discipline-skills","name":"discipline-skills","version":"1.0.0","description":"Skills","state":"available","adds":[]},{"id":"docs@team-1","name":"Docs","version":"1","description":null,"state":"enabled","scope":{"kind":"team","teamId":"team-1"},"contributions":[]}]}"#,
+            );
+        });
+        let s1_http = session("ws-1", "u-ada", port);
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        retry_job(&client, &s1_http, &|| true);
+        server.join().unwrap();
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.plugins.notice.is_none());
+        assert_eq!(rt.state.navigation.plugins.rows.len(), 2);
+        assert!(!has_key(&rt, "plugins-retry"));
+        assert!(has_key(&rt, "plugin-discipline-skills"));
+        assert!(has_key(&rt, "plugin-docs@team-1"));
+        assert!(has_key(&rt, "install-discipline-skills"));
+
+        // Active IME preedit blocks Escape, Search submission, and Install.
+        rt.update(|_, tx| tx.focus("plugins-query", false));
+        rt.frame(1. / 60.);
+        rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.plugins.query.preedit().is_some());
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Plugins);
+        rt.update(|state, _| state.refresh_plugins());
+        rt.update(|state, _| state.install_plugin("discipline-skills".into()));
+        assert!(jobs.try_recv().is_err());
+
+        // Ending IME preedit lets Escape close Plugins and restore focus to home-plugins.
+        rt.ime(Ime::Commit("あ".into()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.plugins.pending.is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("home-plugins"));
+    }
+
+    #[test]
+    fn worker_blocks_plugin_actions_after_identity_change_and_resets_screen() {
+        const ID: &str = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+        let profile = PathBuf::from(format!("/tmp/hi-plg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&profile);
+        fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        fs::write(profile.join("workspace-id"), ID).unwrap();
+        fs::write(profile.join("key"), "worker-key").unwrap();
+        let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fs::write(
+            profile.join("connection.json"),
+            format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":{port}}}"#),
+        )
+        .unwrap();
+
+        let user = Arc::new(Mutex::new("u-ada".to_owned()));
+        let install_hits = Arc::new(AtomicUsize::new(0));
+        let (u_srv, hits_srv) = (user.clone(), install_hits.clone());
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let req = read_http_request(&mut stream);
+                if req.starts_with("GET /api/health/auth") {
+                    let body =
+                        format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
+                    write_http(&mut stream, "200 OK", &body);
+                } else if req.starts_with("POST /api/actions/open_user") {
+                    write_http(
+                        &mut stream,
+                        "200 OK",
+                        &open_user_body("u-ada", r#"[{"id":"team-1","name":"Harbor Studio"}]"#),
+                    );
+                } else if req.starts_with("POST /api/actions/search_plugins") {
+                    write_http(&mut stream, "200 OK", REAL_SEARCH_PLUGINS);
+                } else if req.starts_with("POST /api/actions/edit_plugin") {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    write_http(&mut stream, "200 OK", r#"{"ok":true,"data":{}}"#);
+                }
+            }
+        });
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (upd_tx, upd_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let worker = {
+            let p = profile.clone();
+            thread::spawn(move || {
+                run(p, cmd_rx, upd_tx, move || {
+                    let _ = wake_tx.send(());
+                })
+            })
+        };
+
+        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let s1 = status.expect("connected session");
+        while wake_rx.try_recv().is_ok() {}
+        let pending = navigation::dispatch(&cmd_tx, &s1, Search(String::new())).unwrap();
+        let catalog = pending
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+        assert_eq!(catalog.plugins.len(), 2);
+        wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        // After identity changes on the server, Install is blocked before hitting /api/actions/edit_plugin.
+        *user.lock().unwrap() = "u-other".into();
+        let pending = navigation::dispatch(
+            &cmd_tx,
+            &s1,
+            Install {
+                name: "discipline-skills".into(),
+                team: "team-1".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            pending.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(WORKSPACE_UNAVAILABLE)
+        );
+        assert_eq!(install_hits.load(Ordering::SeqCst), 0);
+        loop {
+            let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            if status.is_err() {
+                assert_eq!(status.err(), Some(IDENTITY_CHANGED));
+                break;
+            }
+        }
+
+        drop(cmd_tx);
+        drop(upd_rx);
+        worker.join().unwrap();
+        let _ = fs::remove_dir_all(&profile);
+
+        // Verify draft preservation and screen reset on identity change.
+        let draft_profile =
+            std::env::temp_dir().join(format!("hi-plugins-draft-{}", new_key().unwrap()));
+        fs::create_dir(&draft_profile).unwrap();
+        let s1 = session("ws-1", "u-ada", 1);
+        let s2 = session("ws-1", "u-other", 1);
+        let scope = s1.scope("thread");
+        let saved = Record {
+            text: "Unsaved draft".into(),
+            key: None,
+        };
+        scope.save(&draft_profile, &saved).unwrap();
+
+        let (commands, jobs) = mpsc::channel();
+        let mut state = state_with(
+            draft_profile.clone(),
+            Ok(s1.clone()),
+            commands,
+            crate::reader::Reader::test_thread(),
+        );
+        state.open_composer("thread");
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+
+        rt.update(|state, tx| state.open_plugins(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.reader.is_thread("thread"));
+        assert_eq!(rt.state.composer.draft_text(), "Unsaved draft");
+
+        // Post-check identity change on an in-flight install marks uncertain and blocks retry.
+        rt.update(|state, tx| state.open_plugins(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.state.navigation.plugins.teams = vec![Team {
+            id: "team-1".into(),
+            name: "Harbor Studio".into(),
+        }];
+        rt.state.navigation.plugins.selected_team = Some("team-1".into());
+        rt.state.navigation.plugins.rows = vec![Plugin {
+            id: "discipline-skills".into(),
+            name: "discipline-skills".into(),
+            version: "1.0.0".into(),
+            description: None,
+            state: PluginState::Available,
+            team_id: None,
+            source: None,
+            contributions: vec![],
+        }];
+        rt.update(|state, _| state.install_plugin("discipline-skills".into()));
+        let Command::Screen(_, post_check_job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let calls = AtomicUsize::new(0);
+        post_check_job(&Client::new(), &s1, &|| {
+            calls.fetch_add(1, Ordering::SeqCst) == 0
+        });
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        assert_eq!(rt.state.navigation.plugins.notice, Some(INSTALL_UNKNOWN));
+        assert!(
+            rt.state
+                .navigation
+                .plugins
+                .uncertain
+                .contains(&("discipline-skills".into(), "team-1".into()))
+        );
+
+        // Session identity switch via poll_screen wipes Plugins state.
+        rt.state.status = Ok(s2);
+        rt.update(|state, tx| assert!(state.poll_screen(tx)));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.plugins.rows.is_empty());
+        assert!(rt.state.navigation.plugins.uncertain.is_empty());
+
+        // main::poll IDENTITY_CHANGED also suspends Plugins and wipes state.
+        let (upd_tx, upd_rx) = mpsc::channel();
+        rt.state.status = Ok(s1);
+        rt.state.updates = Some(upd_rx);
+        rt.update(|state, tx| state.open_plugins(tx));
+        rt.paste("doc");
+        upd_tx.send((Err(IDENTITY_CHANGED), None, false)).unwrap();
+        rt.update(|state, tx| assert!(crate::poll(state, 1. / 60., tx)));
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.plugins.query.text.is_empty());
+        assert!(rt.state.navigation.plugins.pending.is_none());
+
+        let _ = fs::remove_dir_all(draft_profile);
+    }
+}
