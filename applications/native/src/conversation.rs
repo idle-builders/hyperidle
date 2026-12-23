@@ -762,6 +762,40 @@ impl State {
         }
     }
 
+    pub fn start_conversation_with(&mut self, people: Vec<(String, String, bool)>, tx: &mut Tx) {
+        if self.conversation.creating || self.conversation.unknown {
+            return;
+        }
+        if !self.navigation.is_home() && !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return tx.clear_text_selection();
+        }
+        let Ok(session) = &self.status else {
+            return;
+        };
+        if session.user.is_empty() {
+            return;
+        }
+        let user = session.user.clone();
+        self.navigation.reset();
+        self.you.open = false;
+        self.open_conversation(tx);
+        if self.conversation.open && !self.conversation.creating && !self.conversation.unknown {
+            for (id, name, agent) in people {
+                let (id, name) = (id.trim(), name.trim());
+                if !id.is_empty() && !name.is_empty() && id != user {
+                    self.conversation.add(Member {
+                        id: id.into(),
+                        name: name.into(),
+                        handle: id.into(),
+                        agent,
+                        program: None,
+                    });
+                }
+            }
+        }
+    }
+
     pub(crate) fn open_panel(&mut self, question: Option<TextEdit>, tx: &mut Tx) {
         if self.conversation.creating {
             return;

@@ -1,3 +1,5 @@
+#[path = "profiles.rs"]
+mod profiles;
 use crate::{
     State,
     app::Session,
@@ -31,6 +33,7 @@ pub struct Team {
     members: Vec<String>,
     current: bool,
     default_runner_id: Option<String>,
+    member_ids: Vec<(String, String, bool)>,
 }
 
 pub struct Browse(pub String);
@@ -99,6 +102,8 @@ impl Request for Browse {
                         team.members.push(name.to_owned());
                         team.current |= id == session.user;
                         team.default_runner_id = team.default_runner_id.take().or(runner);
+                        team.member_ids
+                            .push((id.to_owned(), name.to_owned(), agent));
                     } else {
                         teams.push(Team {
                             id: tid.to_owned(),
@@ -106,6 +111,7 @@ impl Request for Browse {
                             members: vec![name.to_owned()],
                             current: id == session.user,
                             default_runner_id: runner,
+                            member_ids: vec![(id.to_owned(), name.to_owned(), agent)],
                         });
                     }
                 }
@@ -177,9 +183,9 @@ fn load_agent_file(
 }
 
 impl Request for Inspect {
-    type Output = String;
+    type Output = (String, Vec<(String, &'static str)>);
 
-    fn run(self, client: &Client, session: &Session) -> navigation::Result<String> {
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
         let target_id = self.0.trim();
         if target_id.is_empty() {
             return Err(PERSON_UNAVAILABLE);
@@ -264,7 +270,39 @@ impl Request for Inspect {
         } else if let Some(body) = instructions {
             lines.push(format!("About: {body}"));
         }
-        Ok(lines.join("\n"))
+        let filter = if agent { "ownerAgentId" } else { "startedBy" };
+        let body = object([(filter, target_id.into()), ("limit", 101u64.into())]);
+        let work = post(client, &session.link, "/api/actions/search_tasks", body);
+        lines.push("Work".into());
+        if let Some(rows) = work.as_ref().ok().and_then(Value::as_array) {
+            let before = lines.len();
+            for task in rows.iter().take(100) {
+                if let Some(t) = string(task, "title")
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    let st = string(task, "state").map(str::trim).unwrap_or("");
+                    lines.push(if st.is_empty() {
+                        t.into()
+                    } else {
+                        format!("{t} · {st}")
+                    });
+                }
+            }
+            if lines.len() == before {
+                let none = if agent {
+                    "No assigned work"
+                } else {
+                    "No started work"
+                };
+                lines.push(none.into());
+            } else if rows.len() > 100 {
+                lines.push("Showing first 100 items".into());
+            }
+        } else {
+            lines.push("Work unavailable. Try again.".into());
+        }
+        Ok((lines.join("\n"), profiles::documents(&data, agent)))
     }
 }
 
@@ -276,7 +314,8 @@ pub struct Panel {
     team_notice: Option<&'static str>,
     saving_team: Option<Pending<crate::teams::Outcome>>,
     browse: Option<Pending<(Vec<Person>, Vec<Team>)>>,
-    inspecting: Option<Pending<String>>,
+    inspecting: Option<Pending<(String, Vec<(String, &'static str)>)>>,
+    documents: Vec<(String, &'static str)>,
     selected: Option<String>,
     teams: Vec<Team>,
     detail: Option<String>,
@@ -366,6 +405,7 @@ impl State {
         self.navigation.people.selected = None;
         self.navigation.people.teams.clear();
         self.navigation.people.detail = None;
+        self.navigation.people.documents.clear();
         self.navigation.people.detail_notice = None;
         self.navigation.people.rows.clear();
         self.navigation.people.notice = None;
@@ -398,6 +438,7 @@ impl State {
         self.navigation.people.clear_routines();
         self.navigation.people.selected = Some(id.clone());
         self.navigation.people.detail = None;
+        self.navigation.people.documents.clear();
         self.navigation.people.detail_notice = None;
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
             self.navigation.people.inspecting =
@@ -457,6 +498,7 @@ impl State {
         self.navigation.people.inspecting = None;
         self.navigation.people.clear_routines();
         self.navigation.people.detail = None;
+        self.navigation.people.documents.clear();
         self.navigation.people.detail_notice = None;
         tx.clear_text_selection();
         let target = selected
@@ -556,12 +598,14 @@ impl State {
         if let Some(result) = Pending::poll(&mut self.navigation.people.inspecting, UNAVAILABLE) {
             changed = true;
             match result {
-                Ok(detail) => {
+                Ok((detail, documents)) => {
+                    self.navigation.people.documents = documents;
                     self.navigation.people.detail = Some(detail);
                     self.navigation.people.detail_notice = None;
                 }
                 Err(e) => {
                     self.navigation.people.detail = None;
+                    self.navigation.people.documents.clear();
                     self.navigation.people.detail_notice = Some(e);
                 }
             }
@@ -631,6 +675,32 @@ pub fn view(state: &State, base: El) -> El {
                         .child(text(r).key("people-agent-routines-list").color(ink).wrap());
                 }
             }
+        }
+        if panel.detail.is_some()
+            && let Some(id) = &panel.selected
+            && let Some(p) = panel.rows.iter().find(|p| &p.id == id)
+            && state.status.as_ref().is_ok_and(|s| s.user != p.id)
+        {
+            let m = vec![(p.id.clone(), p.name.clone(), p.agent)];
+            detail_box = detail_box.child(
+                button("person-conversation", "Start conversation").on_press(
+                    move |s: &mut State, tx: &mut Tx| s.start_conversation_with(m.clone(), tx),
+                ),
+            );
+        }
+        for (id, label) in &panel.documents {
+            let id = id.clone();
+            detail_box =
+                detail_box.child(button(format!("profile-document-{id}"), label).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        if !s.navigation.same_session(&s.status) {
+                            s.suspend_screens();
+                            return tx.clear_text_selection();
+                        }
+                        s.open_knowledge(tx);
+                        s.open_knowledge_document(id.clone(), tx);
+                    },
+                ));
         }
         rows = rows.child(detail_box);
     }
@@ -725,6 +795,16 @@ pub fn view(state: &State, base: El) -> El {
                 .unwrap_or(rid);
             label.push_str(&format!("\nDefault runner: {name}"));
         }
+        let members = team.member_ids.clone();
+        rows = rows.child(
+            button(
+                format!("team-conversation-{}", team.id),
+                "Start team conversation",
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.start_conversation_with(members.clone(), tx)
+            }),
+        );
         rows = rows.child(
             text(label)
                 .key(format!("team-{}", team.id))
@@ -1259,41 +1339,99 @@ pub(crate) mod tests {
 
     #[test]
     fn teams_and_supported_details_are_visible() {
-        let mut state = state_with(
+        let (commands, jobs) = mpsc::channel();
+        let st = state_with(
             PathBuf::new(),
-            Ok(session("w", "u", 1)),
-            mpsc::channel().0,
+            Ok(session("w", "ada", 1)),
+            commands,
             Default::default(),
         );
-        state.navigation.people.teams.push(Team {
-            id: "t".into(),
-            name: "Harbor Studio".into(),
-            members: vec!["Ada".into()],
-            current: false,
-            default_runner_id: None,
-        });
-        state.navigation.people.detail = Some("Name: Ada\nStatus: active".into());
-        let mut rt = Runtime::new(
-            state,
-            |s, _| view(s, col()),
-            (720., 580.),
-            Env::new(false, 2.),
+        let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
+        let has = |rt: &Runtime<State>, k| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
+        };
+        let (ada, mira) = (
+            ("ada".into(), "Ada".into(), false),
+            ("mira".into(), "Mira".into(), true),
         );
+        rt.update(|s, tx| s.open_people(tx));
+        let _ = jobs.try_recv().unwrap();
+        rt.update(|s, _| {
+            let p = &mut s.navigation.people;
+            p.browse = None;
+            p.rows = [("ada", "Ada", false), ("mira", "Mira", true)]
+                .map(|(i, n, a)| Person {
+                    teams: Default::default(),
+                    id: i.into(),
+                    name: n.into(),
+                    agent: a,
+                })
+                .into();
+            let team = Team {
+                id: "t".into(),
+                name: "Harbor Studio".into(),
+                members: vec!["Ada".into(), "Mira".into()],
+                current: true,
+                default_runner_id: None,
+                member_ids: vec![ada.clone(), mira.clone()],
+            };
+            p.teams.push(team);
+            (p.selected, p.detail) = (
+                Some("mira".into()),
+                Some("Name: Mira\nStatus: active".into()),
+            );
+            p.documents = vec![
+                ("identity".into(), "Identity"),
+                ("skill".into(), "Skill"),
+                ("rule".into(), "Rule"),
+            ];
+        });
+        rt.frame(1. / 60.);
+        let keys = [
+            "profile-document-identity",
+            "profile-document-skill",
+            "profile-document-rule",
+            "person-conversation",
+            "team-conversation-t",
+            "team-t",
+            "people-detail",
+            "people-close-detail",
+        ];
+        assert!(keys.iter().all(|&k| has(&rt, k)));
+        rt.update(|s, _| s.navigation.people.selected = Some("ada".into()));
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "person-conversation"));
+        rt.update(|s, tx| s.start_conversation_with(vec![mira.clone()], tx));
         rt.frame(1. / 60.);
         assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("team-t"))
+            rt.state.navigation.is_home()
+                && rt.state.conversation.open
+                && has(&rt, "remove-member-mira")
         );
+        assert_eq!(focused_key(&rt).as_deref(), Some("conversation-search"));
+        rt.update(|s, tx| {
+            s.cancel_conversation(tx);
+            s.open_people(tx);
+            s.start_conversation_with(vec![ada.clone(), mira.clone()], tx);
+        });
+        rt.frame(1. / 60.);
         assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("people-detail"))
+            rt.state.navigation.is_home()
+                && has(&rt, "remove-member-mira")
+                && !has(&rt, "remove-member-ada")
         );
+        rt.update(|s, tx| {
+            s.cancel_conversation(tx);
+            s.open_people(tx);
+            s.open_knowledge(tx);
+            s.open_knowledge_document("identity".into(), tx);
+        });
+        rt.frame(1. / 60.);
         assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("people-close-detail"))
+            rt.state.navigation.destination == Destination::Knowledge
+                && focused_key(&rt).as_deref() == Some("knowledge-close-doc")
         );
     }
 
@@ -1345,6 +1483,7 @@ pub(crate) mod tests {
                 ]}"#,
             );
 
+            serve_work(&listener, "ownerAgentId", "mira");
             // 2. Human with no agent_file and private inbox/follows (matches proof open_user.json).
             let (mut stream, _) = listener.accept().unwrap();
             let request = read_http_request(&mut stream);
@@ -1365,6 +1504,7 @@ pub(crate) mod tests {
                 }}"#,
             );
 
+            serve_work(&listener, "startedBy", "ada");
             // 3. Agent with no agent_file shows Not written yet without hitting search_documents.
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_http_request(&mut stream);
@@ -1377,6 +1517,7 @@ pub(crate) mod tests {
                 }}"#,
             );
 
+            serve_work(&listener, "ownerAgentId", "rowan");
             // 4. Rejects non-agent_file / html / mismatched-parent / archived docs cleanly.
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_http_request(&mut stream);
@@ -1401,6 +1542,8 @@ pub(crate) mod tests {
             );
 
             // 5. Rejects retired, mismatched id, null user, and 422 not_found.
+            serve_work(&listener, "ownerAgentId", "rowan");
+
             for (status, body) in [
                 (
                     "200 OK",
@@ -1424,10 +1567,10 @@ pub(crate) mod tests {
 
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        let mira = Inspect("mira".into()).run(&client, &session).unwrap();
+        let mira = Inspect("mira".into()).run(&client, &session).unwrap().0;
         assert_eq!(
             mira,
-            "Name: Mira\nKind: Agent\nRole: Writer\nStatus: active\nDiscipline: writing\nWhat it does: Drafts release notes\nTeam: Harbor Studio\nInstructions: Write clearly and concisely."
+            "Name: Mira\nKind: Agent\nRole: Writer\nStatus: active\nDiscipline: writing\nWhat it does: Drafts release notes\nTeam: Harbor Studio\nInstructions: Write clearly and concisely.\nWork\nNo assigned work"
         );
         for forbidden in [
             "hidden",
@@ -1440,21 +1583,21 @@ pub(crate) mod tests {
             assert!(!mira.contains(forbidden), "leaked {forbidden} in {mira}");
         }
 
-        let ada = Inspect("ada".into()).run(&client, &session).unwrap();
+        let ada = Inspect("ada".into()).run(&client, &session).unwrap().0;
         assert_eq!(
             ada,
-            "Name: Ada\nKind: Person\nRole: founder\nStatus: active\nTeam: Harbor Studio"
+            "Name: Ada\nKind: Person\nRole: founder\nStatus: active\nTeam: Harbor Studio\nWork\nNo started work"
         );
         assert!(!ada.contains("review.raised_for_me") && !ada.contains("follow"));
 
-        let rowan = Inspect("rowan".into()).run(&client, &session).unwrap();
+        let rowan = Inspect("rowan".into()).run(&client, &session).unwrap().0;
         assert_eq!(
             rowan,
-            "Name: Rowan\nKind: Agent\nRole: Researcher\nStatus: active\nWhat it does: Finds sources\nInstructions: Not written yet"
+            "Name: Rowan\nKind: Agent\nRole: Researcher\nStatus: active\nWhat it does: Finds sources\nInstructions: Not written yet\nWork\nNo assigned work"
         );
 
-        let rejected_docs = Inspect("rowan".into()).run(&client, &session).unwrap();
-        assert!(rejected_docs.ends_with("Instructions: Not written yet"));
+        let rejected_docs = Inspect("rowan".into()).run(&client, &session).unwrap().0;
+        assert!(rejected_docs.ends_with("Instructions: Not written yet\nWork\nNo assigned work"));
         assert!(!rejected_docs.contains("private memory"));
         assert!(!rejected_docs.contains("<script>"));
         assert!(!rejected_docs.contains("wrong owner"));
@@ -1516,6 +1659,18 @@ pub(crate) mod tests {
             .into_iter()
             .find(|el| el.focused && !el.exiting)
             .and_then(|el| el.key)
+    }
+
+    fn serve_work(listener: &TcpListener, field: &str, owner: &str) {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_http_request(&mut stream);
+        assert!(request.starts_with("POST /api/actions/search_tasks "));
+        assert!(
+            request.contains(&format!("\"{field}\":\"{owner}\"")),
+            "{request}"
+        );
+        assert!(request.contains(r#""limit":101"#), "{request}");
+        write_http(&mut stream, "200 OK", r#"{"ok":true,"data":[]}"#);
     }
 
     pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
@@ -1635,6 +1790,10 @@ pub(crate) mod tests {
                     members: vec!["Ada".into(), "Mira".into()],
                     current: true,
                     default_runner_id: None,
+                    member_ids: vec![
+                        ("ada".into(), "Ada".into(), false),
+                        ("mira".into(), "Mira".into(), true)
+                    ],
                 },
                 Team {
                     id: "t-z".into(),
@@ -1642,6 +1801,7 @@ pub(crate) mod tests {
                     members: vec!["Ada".into()],
                     current: true,
                     default_runner_id: None,
+                    member_ids: vec![("ada".into(), "Ada".into(), false)],
                 },
             ]
         );
@@ -1663,6 +1823,10 @@ pub(crate) mod tests {
                 members: vec!["Ada".into(), "Mira".into()],
                 current: true,
                 default_runner_id: None,
+                member_ids: vec![
+                    ("ada".into(), "Ada".into(), false),
+                    ("mira".into(), "Mira".into(), true)
+                ],
             }]
         );
 
@@ -1869,6 +2033,7 @@ pub(crate) mod tests {
                 "200 OK",
                 r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","name":"Mira","role":"Writer","status":"active","teams":[]},"documentIds":[]}}"#,
             );
+            serve_work(&listener, "ownerAgentId", "mira");
         });
         let s1_http = session("ws-1", "u-ada", port);
         let client =
