@@ -6,7 +6,7 @@
 
 ## Delivery order
 
-Each wave starts with the lead proving the difficult foundation. Discuss product trade-offs before committing to them. Sol takes isolated ports with known behavior. Neon independently reviews and fixes each change. The lead replays failures, compares outputs, drives the integrated path locally and merges into `rust`. Remove each task worktree once merged or dropped. Keep real agents and device tests local.
+Each wave starts with the lead proving the difficult foundation. Discuss product trade-offs before committing to them. Sol takes isolated ports with known behavior. Claude Opus 5.6 independently reviews and fixes each change. The lead replays failures, compares outputs, drives the integrated path locally and merges into `rust`. Remove each task worktree once merged or dropped. Keep real agents and device tests local.
 
 | Wave and Idle task | Lead decisions and proof | Independent ports after proof |
 | --- | --- | --- |
@@ -116,7 +116,7 @@ Start A and B after the local stack. C joins them. Start the identity and storag
 
 ## 3. Replace the installed app
 
-- **Package early.** Once the local stack works, build a development app that starts without a terminal or a globally installed Node. Include host, runner, both migration sets, PGlite assets, bundled plugins and speech helper. Check tray, login, power, appearance, notifications, URLs, offline launch, Quit versus Stop and crash recovery. Keep shared scheduling on the server.
+- **Package early.** Once the local stack works, build a development app that starts without a terminal or a globally installed Node. Include host, runner, both migration sets, the private PostgreSQL runtime, bundled plugins and speech helper. Check tray, login, power, appearance, notifications, URLs, offline launch, Quit versus Stop and crash recovery. Keep shared scheduling on the server.
 - **Map the installed profile before writing an importer.** Use the [installed paths](../../applications/desktop/src/main.ts) on copies. Retain the local database in `userData/hyperidle-pg` and verify the existing local identity from `secrets.json`. Read the current runner store rooted at `userData`, configured space roots (default `~/.hyperidle/spaces`), folder links and settings. Record the destination for each under its verified workspace and person. Never infer ownership from matching filenames. Preserve ambiguous stores for recovery. The scratch `key`, `runner/` and `spaces/` layout is not an upgrade format.
 - **Rejoin shared accounts.** The old [credential reader](../../applications/desktop/src/safe-credentials.ts) uses Electron safeStorage. Ask for browser sign-in once on migration, store the new credential in Keychain and match workspace and person before unlocking any parked work. Test cancellation and a different account. Do not export decrypted keys or silently start a new local workspace.
 - **Rehearse on copies.** Inventory the installed local database, shared server identity, credentials, settings, drafts, runner database, pending reports, spaces, folder links and installed plugins. Assign each an owner and destination. Reuse unchanged stores. Stop writers, back up and verify restore first. Reconcile in-flight work before allowing pickup. Restore keeps workspace identity. An independent clone receives a new one. Never import a disposable profile into production.
