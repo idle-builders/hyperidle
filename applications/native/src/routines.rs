@@ -1088,7 +1088,8 @@ mod tests {
         for (k, v) in [
             ("workflow-name", "!"),
             ("author-who-u", " "),
-            ("chain-after-0-s1-review", " "),
+            ("chain-after-0-s1", " "),
+            ("chain-state-0-review", " "),
             ("workflow-chain-prompt-0", "Check"),
             ("workflow-save", " "),
         ] {

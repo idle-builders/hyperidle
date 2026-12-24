@@ -3,7 +3,30 @@ use rune::TextEdit;
 
 const CHOICES_ERR: &str = "Teams and people unavailable. Close and reopen to try again.";
 const UNKNOWN: &str = "Outcome unknown. Refresh workflows before saving again.";
-const TRIGGERS: [&str; 4] = ["Manual", "Task created", "Task changed", "Schedule"];
+const TRIGGERS: &[(&str, &str)] = &[
+    ("Manual", ""),
+    ("Task created", "task.created"),
+    ("Task changed", "task.changed"),
+    ("Schedule", ""),
+    ("Conversation created", "thread.created"),
+    ("Message posted", "thread.message"),
+    ("Conversation changed", "thread.changed"),
+    ("Document created", "document.created"),
+    ("Document changed", "document.changed"),
+    ("Person added", "user.created"),
+    ("Person changed", "user.changed"),
+];
+const PROGRAMS: [&str; 2] = ["claude", "codex"];
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Actor {
+    Member(bool, String),
+    Program(String),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Filter {
+    step: Option<String>,
+    state: Option<String>,
+}
 const STATES: &str = "proposed accepted hold in_progress blocked review done killed";
 
 type Teams = Vec<(String, String)>;
@@ -13,11 +36,14 @@ fn id_of<'a>(v: &'a Value, f: &str) -> Option<&'a str> {
     string(v, f).filter(|s| !s.trim().is_empty())
 }
 
-fn parse_who(v: &Value) -> Option<(bool, String)> {
+fn parse_who(v: &Value) -> Option<Actor> {
     (v.as_object()?.len() == 2).then_some(())?;
     match string(v, "type") {
-        Some("person") => Some((false, id_of(v, "userId")?.into())),
-        Some("agent") => Some((true, id_of(v, "agentId")?.into())),
+        Some("program") => Some(Actor::Program(
+            id_of(v, "program").filter(|p| PROGRAMS.contains(p))?.into(),
+        )),
+        Some("person") => Some(Actor::Member(false, id_of(v, "userId")?.into())),
+        Some("agent") => Some(Actor::Member(true, id_of(v, "agentId")?.into())),
         _ => None,
     }
 }
@@ -29,10 +55,10 @@ struct Spec {
     prompt: String,
     trigger: usize,
     schedule: String,
-    who: (bool, String),
+    who: Actor,
     existing: Option<(String, String, bool)>,
     tail: Vec<Spec>,
-    filter: Option<(String, Option<String>)>,
+    filter: Option<Filter>,
 }
 
 fn parse_editable(row: &Value) -> Option<Spec> {
@@ -41,30 +67,31 @@ fn parse_editable(row: &Value) -> Option<Spec> {
         return None;
     }
     let (mut ids, mut specs) = (HashSet::new(), Vec::with_capacity(steps.len()));
-    for (i, step) in steps.iter().enumerate() {
+    for step in steps {
         if !ids.insert(id_of(step, "id")?) {
             return None;
         }
         let filter = match step.get("filter").filter(|v| !v.is_null()) {
-            Some(f) if i > 0 && string(step, "event") == Some("task.changed") => {
-                let (obj, dep) = (f.as_object()?, id_of(f, "step")?);
-                let st = match f.get("state") {
-                    Some(v) => Some(
-                        v.as_str()
-                            .filter(|s| STATES.split(' ').any(|x| x == *s))?
-                            .into(),
-                    ),
-                    None => None,
-                };
-                if obj.len() != 1 + usize::from(st.is_some())
-                    || obj.iter().any(|(k, _)| k != "step" && k != "state")
-                    || !steps[..i].iter().any(|s| id_of(s, "id") == Some(dep))
+            Some(f) if matches!(string(step, "event"), Some("task.changed" | "task.created")) => {
+                let obj = f.as_object()?;
+                let dep = string(f, "step");
+                let state = string(f, "state");
+                if obj.len() != usize::from(dep.is_some()) + usize::from(state.is_some())
+                    || state.is_some_and(|v| !STATES.split_whitespace().any(|x| x == v))
+                    || (dep.is_some() && string(step, "event") != Some("task.changed"))
+                    || dep.is_some_and(|id| {
+                        id_of(step, "id") == Some(id)
+                            || !steps.iter().any(|s| id_of(s, "id") == Some(id))
+                    })
                 {
                     return None;
                 }
-                Some((dep.into(), st))
+                Some(Filter {
+                    step: dep.map(str::to_owned),
+                    state: state.map(str::to_owned),
+                })
             }
-            None if i == 0 => None,
+            None => None,
             _ => return None,
         };
         let (mut single, mut clean) = (row.clone(), step.clone());
@@ -92,8 +119,12 @@ fn parse_single(row: &Value) -> Option<Spec> {
     let ev = step.get("event").filter(|v| !v.is_null());
     let sc = step.get("schedule").filter(|v| !v.is_null());
     let (trigger, schedule) = match (ev, sc) {
-        (Some(v), None) if v.as_str() == Some("task.created") => (1, String::new()),
-        (Some(v), None) if v.as_str() == Some("task.changed") => (2, String::new()),
+        (Some(v), None) => (
+            TRIGGERS
+                .iter()
+                .position(|(_, key)| !key.is_empty() && Some(*key) == v.as_str())?,
+            String::new(),
+        ),
         (None, Some(v)) => (3, v.as_str()?.trim().to_owned()),
         (None, None) => (0, String::new()),
         _ => return None,
@@ -124,31 +155,30 @@ pub(super) fn editable(row: &Value) -> bool {
 
 impl Spec {
     fn step_payload(&self) -> Value {
-        let (t, k) = if self.who.0 {
-            ("agent", "agentId")
-        } else {
-            ("person", "userId")
+        let (t, k, id) = match &self.who {
+            Actor::Member(true, id) => ("agent", "agentId", id),
+            Actor::Member(false, id) => ("person", "userId", id),
+            Actor::Program(id) => ("program", "program", id),
         };
         let mut step = vec![
-            (
-                "who",
-                object([("type", t.into()), (k, self.who.1.as_str().into())]),
-            ),
+            ("who", object([("type", t.into()), (k, id.as_str().into())])),
             ("prompt", self.prompt.as_str().into()),
         ];
         if let Some((_, sid, _)) = &self.existing {
             step.push(("id", sid.as_str().into()));
         }
-        match self.trigger {
-            1 => step.push(("event", "task.created".into())),
-            2 => step.push(("event", "task.changed".into())),
-            3 => step.push(("schedule", self.schedule.as_str().into())),
-            _ => {}
+        if self.trigger == 3 {
+            step.push(("schedule", self.schedule.as_str().into()));
+        } else if self.trigger != 0 {
+            step.push(("event", TRIGGERS[self.trigger].1.into()));
         }
-        if let Some((sid, st)) = &self.filter {
-            let mut f = vec![("step", sid.as_str().into())];
-            if let Some(st) = st {
-                f.push(("state", st.as_str().into()));
+        if let Some(filter) = &self.filter {
+            let mut f = Vec::new();
+            if let Some(id) = &filter.step {
+                f.push(("step", id.as_str().into()));
+            }
+            if let Some(state) = &filter.state {
+                f.push(("state", state.as_str().into()));
             }
             step.push(("filter", dict(f)));
         }
@@ -296,11 +326,12 @@ pub(super) struct Editor {
     schedule: TextEdit,
     trigger: usize,
     team: String,
-    who: Option<(bool, String)>,
+    who: Option<Actor>,
     existing: Option<(String, String, bool)>,
     tail: Vec<Spec>,
     chain_prompts: Vec<TextEdit>,
-    filter: Option<(String, Option<String>)>,
+    schedules: Vec<TextEdit>,
+    filter: Option<Filter>,
     teams: Teams,
     actors: Actors,
     choices_failed: bool,
@@ -317,12 +348,20 @@ impl Editor {
             && ([&self.name, &self.prompt, &self.schedule]
                 .iter()
                 .any(|f| f.preedit().is_some())
-                || self.chain_prompts.iter().any(|f| f.preedit().is_some()))
+                || self
+                    .chain_prompts
+                    .iter()
+                    .chain(&self.schedules)
+                    .any(|f| f.preedit().is_some()))
     }
-    fn is_eligible(&self, w: &(bool, String)) -> bool {
-        self.actors
-            .iter()
-            .any(|(id, _, ai)| *ai == w.0 && *id == w.1)
+    fn is_eligible(&self, w: &Actor) -> bool {
+        match w {
+            Actor::Program(program) => PROGRAMS.contains(&program.as_str()),
+            Actor::Member(ai, id) => self
+                .actors
+                .iter()
+                .any(|(key, _, kind)| kind == ai && key == id),
+        }
     }
     fn last_saved(&self) -> Option<&(String, String, bool)> {
         self.tail
@@ -337,9 +376,14 @@ impl Editor {
             .get(i)
             .and_then(|s| s.existing.as_ref())
             .is_some_and(|(_, sid, _)| {
-                self.tail[i + 1..]
-                    .iter()
-                    .any(|s| s.filter.as_ref().is_some_and(|(f, _)| f == sid))
+                self.filter
+                    .as_ref()
+                    .is_some_and(|f| f.step.as_ref() == Some(sid))
+                    || self.tail.iter().any(|s| {
+                        s.filter
+                            .as_ref()
+                            .is_some_and(|f| f.step.as_ref() == Some(sid))
+                    })
             })
     }
     pub(super) fn close(&mut self, tx: &mut Tx) {
@@ -380,12 +424,19 @@ impl Editor {
                 .tail
                 .iter()
                 .zip(&self.chain_prompts)
-                .map(|(s, p)| {
+                .enumerate()
+                .map(|(i, (s, p))| {
                     let mut s = s.clone();
                     s.prompt = p.text.clone();
-                    s
+                    if s.trigger == 3 {
+                        s.schedule = self.schedules.get(i)?.text.trim().to_owned();
+                        if s.schedule.is_empty() {
+                            return None;
+                        }
+                    }
+                    Some(s)
                 })
-                .collect(),
+                .collect::<Option<_>>()?,
             filter: self.filter.clone(),
             team: self.team.clone(),
             name: name.into(),
@@ -434,6 +485,7 @@ impl State {
                 TextEdit::new(&p.schedule),
             );
             ed.chain_prompts = p.tail.iter().map(|p| TextEdit::new(&p.prompt)).collect();
+            ed.schedules = p.tail.iter().map(|s| TextEdit::new(&s.schedule)).collect();
             ed.tail = p.tail;
             ed.filter = p.filter;
             (ed.trigger, ed.team, ed.who, ed.existing) =
@@ -526,6 +578,34 @@ fn pick(key: String, label: &str, disabled: bool, f: impl Fn(&mut Editor) + 'sta
         })
 }
 
+fn set_dependency(filter: &mut Option<Filter>, step: Option<String>) {
+    let state = filter.take().and_then(|f| f.state);
+    *filter = (state.is_some() || step.is_some()).then_some(Filter { step, state });
+}
+fn set_state(filter: &mut Option<Filter>, want: &Option<Filter>) {
+    let step = filter.take().and_then(|f| f.step);
+    *filter = want.clone();
+    set_dependency(filter, step);
+}
+fn same_state(filter: &Option<Filter>, want: &Option<Filter>) -> bool {
+    filter.as_ref().and_then(|f| f.state.as_ref()) == want.as_ref().and_then(|f| f.state.as_ref())
+}
+
+/// Each task state a step can wait for on any task: its key, words and filter.
+fn state_choices() -> impl Iterator<Item = (&'static str, String, Option<Filter>)> {
+    std::iter::once(("", "Any task state".into(), None)).chain(STATES.split(' ').map(|state| {
+        let filter = Filter {
+            step: None,
+            state: Some(state.into()),
+        };
+        (
+            state,
+            format!("Task is {}", state.replace('_', " ")),
+            Some(filter),
+        )
+    }))
+}
+
 pub(super) fn view(state: &State) -> El {
     let e = &state.navigation.routines.editor;
     let (locked, muted, mark) = (!can_edit(state), Color::srgb(MUTED), |on| {
@@ -571,7 +651,7 @@ pub(super) fn view(state: &State) -> El {
     if e.can_append() {
         form = form.child(
             button("workflow-append", "Add later step")
-                .aria_disabled(locked || e.choices_failed || e.actors.is_empty())
+                .aria_disabled(locked || e.choices_failed)
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     if !can_edit(s) || s.ed().choices_failed || !s.ed().can_append() {
                         return;
@@ -580,15 +660,17 @@ pub(super) fn view(state: &State) -> El {
                     let Some((_, id, _)) = ed.last_saved().cloned() else {
                         return;
                     };
-                    let Some(who) = ed
+                    let who = ed
                         .who
                         .as_ref()
                         .filter(|w| ed.is_eligible(w))
                         .cloned()
-                        .or_else(|| ed.actors.first().map(|(id, _, ai)| (*ai, id.clone())))
-                    else {
-                        return;
-                    };
+                        .or_else(|| {
+                            ed.actors
+                                .first()
+                                .map(|(id, _, ai)| Actor::Member(*ai, id.clone()))
+                        })
+                        .unwrap_or_else(|| Actor::Program(PROGRAMS[0].into()));
                     let idx = ed.tail.len();
                     ed.tail.push(Spec {
                         team: ed.team.clone(),
@@ -599,16 +681,91 @@ pub(super) fn view(state: &State) -> El {
                         who,
                         existing: None,
                         tail: vec![],
-                        filter: Some((id, Some("done".into()))),
+                        filter: Some(Filter {
+                            step: Some(id),
+                            state: Some("done".into()),
+                        }),
                     });
                     ed.chain_prompts.push(TextEdit::new(""));
+                    ed.schedules.push(TextEdit::default());
                     tx.focus(format!("workflow-chain-prompt-{idx}"), false);
                 }),
         );
     }
     for (i, step) in e.tail.iter().enumerate() {
+        for program in PROGRAMS {
+            let actor = Actor::Program(program.into());
+            form = form.child(pick(
+                format!("chain-program-{i}-{program}"),
+                &format!(
+                    "Step {} program: {}{program}",
+                    i + 2,
+                    mark(step.who == actor)
+                ),
+                locked,
+                move |ed| {
+                    if let Some(s) = ed.tail.get_mut(i) {
+                        s.who = actor.clone()
+                    }
+                },
+            ));
+        }
+        if step.trigger == 3 {
+            form = form.child(
+                rune::text_input(&e.schedules[i], TextStyle::new(15., 400.))
+                    .key(format!("chain-schedule-{i}"))
+                    .label(format!("Step {} schedule (cron)", i + 2))
+                    .on_edit_opt(move |s: &mut State| {
+                        if !can_edit(s) {
+                            return None;
+                        }
+                        s.ed().schedules.get_mut(i)
+                    }),
+            );
+        }
+        let after_step = step.filter.as_ref().is_some_and(|f| f.step.is_some());
+        for (trigger, (label, _)) in TRIGGERS.iter().enumerate() {
+            form = form.child(pick(
+                format!("chain-trigger-{i}-{trigger}"),
+                &format!(
+                    "Step {}: {}{label}",
+                    i + 2,
+                    mark(step.trigger == trigger && !after_step)
+                ),
+                locked,
+                move |ed| {
+                    if let Some(s) = ed.tail.get_mut(i) {
+                        if s.trigger != trigger {
+                            s.filter = None;
+                        } else if trigger == 2 {
+                            set_dependency(&mut s.filter, None);
+                        }
+                        s.trigger = trigger;
+                        s.schedule.clear();
+                    }
+                },
+            ));
+        }
+        if matches!(step.trigger, 1 | 2) {
+            for (state, label, want) in state_choices() {
+                form = form.child(pick(
+                    format!("chain-state-{i}-{state}"),
+                    &format!(
+                        "Step {}: {}{label}",
+                        i + 2,
+                        mark(same_state(&step.filter, &want))
+                    ),
+                    locked,
+                    move |ed| {
+                        if let Some(s) = ed.tail.get_mut(i) {
+                            set_state(&mut s.filter, &want);
+                        }
+                    },
+                ));
+            }
+        }
         for (id, name, ai) in &e.actors {
-            let who = (*ai, id.clone());
+            let who = Actor::Member(*ai, id.clone());
             form = form.child(pick(
                 format!("chain-who-{i}-{id}"),
                 &format!("Step {} actor: {}{name}", i + 2, mark(step.who == who)),
@@ -618,29 +775,26 @@ pub(super) fn view(state: &State) -> El {
                 },
             ));
         }
-        let preceding = e
-            .existing
-            .iter()
-            .chain(e.tail[..i].iter().filter_map(|s| s.existing.as_ref()));
-        for (_, id, _) in preceding {
-            for state in [""].into_iter().chain(STATES.split(' ')) {
-                let id = id.clone();
-                let want = Some((id.clone(), (!state.is_empty()).then(|| state.into())));
-                let selected = step.filter == want;
+        if step.trigger == 2 {
+            for (j, prior) in e
+                .existing
+                .iter()
+                .chain(e.tail.iter().filter_map(|s| s.existing.as_ref()))
+                .enumerate()
+            {
+                if j == i + 1 {
+                    continue;
+                }
+                let id = prior.1.clone();
+                let selected = step.filter.as_ref().and_then(|f| f.step.as_ref()) == Some(&id);
                 form = form.child(pick(
-                    format!("chain-after-{i}-{id}-{state}"),
-                    &format!(
-                        "{}After {id}: {}",
-                        mark(selected),
-                        if state.is_empty() {
-                            "any change"
-                        } else {
-                            state
-                        }
-                    ),
+                    format!("chain-after-{i}-{id}"),
+                    &format!("{}After step {}", mark(selected), j + 1),
                     locked,
                     move |ed| {
-                        ed.tail[i].filter = want.clone();
+                        if let Some(s) = ed.tail.get_mut(i) {
+                            set_dependency(&mut s.filter, Some(id.clone()));
+                        }
                     },
                 ));
             }
@@ -659,6 +813,7 @@ pub(super) fn view(state: &State) -> El {
                     let ed = s.ed();
                     ed.tail.remove(i);
                     ed.chain_prompts.remove(i);
+                    ed.schedules.remove(i);
                     let target = if ed.can_append() {
                         "workflow-append"
                     } else {
@@ -680,11 +835,53 @@ pub(super) fn view(state: &State) -> El {
                 }),
         );
     }
-    for (i, label) in TRIGGERS.iter().enumerate() {
-        let lbl = format!("{}{label}", mark(e.trigger == i));
+    for (i, (label, _)) in TRIGGERS.iter().enumerate() {
+        let lbl = format!(
+            "{}{label}",
+            mark(e.trigger == i && e.filter.as_ref().is_none_or(|f| f.step.is_none()))
+        );
         form = form.child(pick(format!("trigger-{i}"), &lbl, locked, move |ed| {
+            if ed.trigger != i {
+                ed.filter = None;
+            } else if i == 2 {
+                set_dependency(&mut ed.filter, None);
+            }
             ed.trigger = i
         }));
+    }
+    if e.trigger == 2 {
+        for (i, step) in e.tail.iter().enumerate() {
+            let Some((_, id, _)) = &step.existing else {
+                continue;
+            };
+            let id = id.clone();
+            let selected = e.filter.as_ref().and_then(|f| f.step.as_ref()) == Some(&id);
+            form = form.child(pick(
+                format!("author-after-{id}"),
+                &format!("{}After step {}", mark(selected), i + 2),
+                locked,
+                move |ed| set_dependency(&mut ed.filter, Some(id.clone())),
+            ));
+        }
+    }
+    if matches!(e.trigger, 1 | 2) {
+        for (state, label, want) in state_choices() {
+            form = form.child(pick(
+                format!("author-state-{state}"),
+                &format!("{}{label}", mark(same_state(&e.filter, &want))),
+                locked,
+                move |ed| set_state(&mut ed.filter, &want),
+            ));
+        }
+    }
+    for program in PROGRAMS {
+        let actor = Actor::Program(program.into());
+        form = form.child(pick(
+            format!("author-program-{program}"),
+            &format!("Program: {}{program}", mark(e.who.as_ref() == Some(&actor))),
+            locked,
+            move |ed| ed.who = Some(actor.clone()),
+        ));
     }
     if e.trigger == 3 {
         form = form.child(field(
@@ -716,7 +913,7 @@ pub(super) fn view(state: &State) -> El {
         }
     }
     for (id, name, ai) in &e.actors {
-        let who = (*ai, id.clone());
+        let who = Actor::Member(*ai, id.clone());
         let kind = if *ai { "Agent" } else { "Person" };
         let lbl = format!("{kind}: {}{name}", mark(e.who.as_ref() == Some(&who)));
         form = form.child(pick(format!("author-who-{id}"), &lbl, locked, move |ed| {
@@ -742,7 +939,404 @@ fn dict(fields: Vec<(&str, Value)>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Command;
     use crate::local::json;
+    use rune::{Env, KeyEvent, Runtime};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc::{self, Receiver},
+        thread::{self, JoinHandle},
+        time::Duration,
+    };
+
+    // Team choices only: nobody here can be picked as an actor.
+    const TEAM_ONLY: &str = r#"[{"id":"u","name":"Ada","kind":"human","role":"member","status":"invited","teams":[{"id":"t","name":"Core"}]}]"#;
+
+    struct Screen {
+        rt: Runtime<State>,
+        jobs: Receiver<Command>,
+        session: Session,
+        client: Client,
+        server: JoinHandle<()>,
+    }
+
+    impl Screen {
+        /// Serves `replies` in order: action, end of the expected request, data sent back.
+        fn new(row: Option<&str>, replies: Vec<(&'static str, String, String)>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || {
+                for (action, body, data) in replies {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let (mut req, mut buf) = (String::new(), [0; 4096]);
+                    while !req.ends_with(&body) {
+                        let n = stream
+                            .read(&mut buf)
+                            .unwrap_or_else(|_| panic!("wanted {body}, got {req}"));
+                        assert!(n > 0, "wanted {body}, got {req}");
+                        req.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+                    }
+                    assert!(
+                        req.starts_with(&format!("POST /api/actions/{action} ")),
+                        "{req}"
+                    );
+                    let reply = format!(r#"{{"ok":true,"data":{data}}}"#);
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .unwrap();
+                }
+            });
+            let session = Session {
+                link: crate::local::Connection {
+                    workspace: "ws".into(),
+                    boot: "b".into(),
+                    endpoint: crate::local::Endpoint::Local(port),
+                    key: "secret".into(),
+                },
+                user: "u".into(),
+            };
+            let (commands, jobs) = mpsc::channel();
+            let state = State {
+                navigation: Default::default(),
+                messages: Default::default(),
+                profile: Default::default(),
+                status: Ok(session.clone()),
+                notice: None,
+                pending: false,
+                name: Default::default(),
+                company: Default::default(),
+                commands: Some(commands),
+                reader: Default::default(),
+                find: Default::default(),
+                conversation: Default::default(),
+                tasks: Default::default(),
+                you: Default::default(),
+                composer: Default::default(),
+                delivery: None,
+                updates: None,
+            };
+            let mut screen = Self {
+                rt: Runtime::new(state, crate::view, (720., 8000.), Env::new(false, 2.)),
+                jobs,
+                session,
+                client: Client::with_config(
+                    rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None),
+                ),
+                server,
+            };
+            let rows = format!("[{}]", row.unwrap_or_default());
+            screen.rt.update(|s, tx| {
+                s.open_destination(Destination::Workflows, "workflows-refresh", tx);
+                s.navigation.routines.pending = None;
+                s.navigation.routines.rows = parse(&json(&rows).unwrap()).unwrap();
+            });
+            screen.rt.frame(1. / 60.);
+            while screen.jobs.try_recv().is_ok() {}
+            screen
+        }
+        fn label(&self, key: &str) -> Option<String> {
+            self.rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .and_then(|e| e.label)
+        }
+        fn click(&mut self, key: &str) {
+            // Rows slide to their new place after a change; a click needs their final position.
+            self.rt.frame(1.);
+            let [x, y, w, h] = self
+                .rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} is not on screen"))
+                .rect;
+            self.rt.pointer_down(x + w / 2., y + h / 2.);
+            self.rt.pointer_up(x + w / 2., y + h / 2.);
+            self.rt.frame(1. / 60.);
+        }
+        fn type_in(&mut self, key: &str, words: &str) {
+            self.click(key);
+            let ev = KeyEvent {
+                key: Key::Text(words.into()),
+                mods: rune::Mods::default(),
+            };
+            self.rt.key(ev.clone());
+            self.rt.key_up(ev);
+            self.rt.frame(1. / 60.);
+        }
+        fn load(&mut self) {
+            let Command::Screen(_, job) = self
+                .jobs
+                .recv_timeout(Duration::from_secs(2))
+                .expect("nothing was sent")
+            else {
+                panic!("wrong command")
+            };
+            job(&self.client, &self.session, &|| true);
+            self.rt.update(|s, tx| {
+                s.poll_routines(tx);
+            });
+            self.rt.frame(1. / 60.);
+        }
+        fn click_and_load(&mut self, key: &str) {
+            self.click(key);
+            self.load();
+        }
+    }
+
+    #[test]
+    fn clicked_programs_and_events_save_and_survive_reopening() {
+        for (program, other) in [("claude", "codex"), ("codex", "claude")] {
+            let first = format!(r#""who":{{"type":"program","program":"{program}"}},"prompt":"","#);
+            let trigger = r#""event":"task.changed","filter":{"state":"done"}"#;
+            let second = format!(
+                r#"{{"who":{{"type":"program","program":"{other}"}},"prompt":"","event":"thread.message"}}"#
+            );
+            let created = format!(
+                r#"{{"id":"w","teamId":"t","name":"Plan","paused":false,"steps":[{{{first}"id":"one",{trigger}}}]}}"#
+            );
+            let chained = format!(
+                r#"{{"id":"w","teamId":"t","name":"Plan","paused":false,"steps":[{{{first}"id":"one",{trigger}}},{}]}}"#,
+                second.replacen('{', r#"{"id":"two","#, 1)
+            );
+            let users = || ("search_users", "{}".to_owned(), TEAM_ONLY.to_owned());
+            let mut ui = Screen::new(
+                None,
+                vec![
+                    users(),
+                    (
+                        "edit_workflow",
+                        format!(
+                            r#"{{"add":[{{"name":"Plan","steps":[{{{first}{trigger}}}],"teamId":"t"}}]}}"#
+                        ),
+                        format!("[{created}]"),
+                    ),
+                    users(),
+                    (
+                        "edit_workflow",
+                        format!(
+                            r#"{{"change":[{{"name":"Plan","steps":[{{{first}"id":"one",{trigger}}},{second}],"id":"w"}}]}}"#
+                        ),
+                        format!("[{chained}]"),
+                    ),
+                    users(),
+                ],
+            );
+            ui.click_and_load("workflow-new");
+            ui.type_in("workflow-name", "Plan");
+            for key in ["author-team-t", "trigger-2", "author-state-done"] {
+                ui.click(key);
+            }
+            ui.click(&format!("author-program-{program}"));
+            ui.click_and_load("workflow-save");
+
+            ui.click_and_load("workflow-edit-w");
+            assert_eq!(
+                ui.label(&format!("author-program-{program}")),
+                Some(format!("Program: ✓ {program}"))
+            );
+            assert_eq!(
+                ui.label("author-state-done").as_deref(),
+                Some("✓ Task is done")
+            );
+            ui.click("workflow-append");
+            ui.click("chain-trigger-0-5");
+            ui.click(&format!("chain-program-0-{other}"));
+            ui.click_and_load("workflow-save");
+
+            ui.click_and_load("workflow-edit-w");
+            assert_eq!(
+                ui.label("chain-trigger-0-5").as_deref(),
+                Some("Step 2: ✓ Message posted")
+            );
+            assert_eq!(
+                ui.label(&format!("chain-program-0-{other}")),
+                Some(format!("Step 2 program: ✓ {other}"))
+            );
+            ui.server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn later_step_shows_and_changes_its_own_task_state() {
+        let row = |state: &str| {
+            format!(
+                r#"{{"id":"w","teamId":"t","name":"Plan","paused":false,"steps":[{{"who":{{"type":"program","program":"claude"}},"prompt":"Do","id":"one"}},{{"who":{{"type":"program","program":"codex"}},"prompt":"Check","id":"two","event":"task.changed","filter":{{"state":"{state}"}}}}]}}"#
+            )
+        };
+        let steps = row("review");
+        let steps = &steps[steps.find(r#""steps""#).unwrap()..steps.len() - 1];
+        let mut ui = Screen::new(
+            Some(&row("done")),
+            vec![
+                ("search_users", "{}".into(), TEAM_ONLY.into()),
+                (
+                    "edit_workflow",
+                    format!(r#"{{"change":[{{"name":"Plan",{steps},"id":"w"}}]}}"#),
+                    format!("[{}]", row("review")),
+                ),
+            ],
+        );
+        ui.click_and_load("workflow-edit-w");
+        assert_eq!(
+            ui.label("chain-trigger-0-2").as_deref(),
+            Some("Step 2: ✓ Task changed")
+        );
+        assert_eq!(
+            ui.label("chain-state-0-done").as_deref(),
+            Some("Step 2: ✓ Task is done")
+        );
+        ui.click("chain-state-0-review");
+        ui.click_and_load("workflow-save");
+        ui.server.join().unwrap();
+    }
+
+    #[test]
+    fn ship_a_change_preserves_loop_and_protects_referenced_step() {
+        let raw = r#"{"id":"w","teamId":"t","name":"Ship","paused":false,"steps":[{"id":"build","who":{"type":"program","program":"claude"},"event":"task.changed","filter":{"step":"check","state":"killed"},"prompt":"Build"},{"id":"check","who":{"type":"program","program":"codex"},"event":"task.changed","filter":{"step":"build","state":"done"},"prompt":"Review"}]}"#;
+        let row = json(raw).unwrap();
+        let spec = parse_editable(&row).unwrap();
+        assert!(spec.confirms(&row));
+        let mut ui = Screen::new(
+            Some(raw),
+            vec![("search_users", "{}".into(), TEAM_ONLY.into())],
+        );
+        ui.click_and_load("workflow-edit-w");
+        assert!(ui.label("chain-remove-0").is_none());
+        assert!(ui.label("author-after-check").unwrap().contains("✓"));
+        ui.click("author-state-review");
+        let spec = ui.rt.state.navigation.routines.editor.spec().unwrap();
+        let filter = spec.filter.unwrap();
+        assert_eq!(filter.step.as_deref(), Some("check"));
+        assert_eq!(filter.state.as_deref(), Some("review"));
+        ui.server.join().unwrap();
+    }
+
+    #[test]
+    fn dropping_a_step_dependency_keeps_the_task_state() {
+        let raw = r#"{"id":"w","teamId":"t","name":"Ship","paused":false,"steps":[{"id":"build","who":{"type":"program","program":"claude"},"event":"task.changed","filter":{"step":"check","state":"killed"},"prompt":"Build"},{"id":"check","who":{"type":"program","program":"codex"},"event":"task.changed","filter":{"step":"build","state":"done"},"prompt":"Review"}]}"#;
+        let mut ui = Screen::new(
+            Some(raw),
+            vec![("search_users", "{}".into(), TEAM_ONLY.into())],
+        );
+        ui.click_and_load("workflow-edit-w");
+        ui.click("trigger-2");
+        ui.click("chain-trigger-0-2");
+        let spec = ui.rt.state.navigation.routines.editor.spec().unwrap();
+        let only = |state: &str| {
+            Some(Filter {
+                step: None,
+                state: Some(state.into()),
+            })
+        };
+        assert_eq!(spec.filter, only("killed"));
+        assert_eq!(spec.tail[0].filter, only("done"));
+        ui.server.join().unwrap();
+    }
+
+    #[test]
+    fn later_schedules_stay_with_their_steps_through_edits_and_removal() {
+        let raw = r#"{"id":"w","teamId":"t","name":"Plan","paused":false,"steps":[{"id":"one","who":{"type":"program","program":"claude"},"prompt":"A"},{"id":"two","who":{"type":"program","program":"codex"},"prompt":"B","schedule":"0 9 * * 1"},{"id":"three","who":{"type":"program","program":"codex"},"prompt":"C","schedule":"0 9 * * 2"},{"id":"four","who":{"type":"program","program":"claude"},"prompt":"D","schedule":"0 9 * * 3"}]}"#;
+        let steps = r#""steps":[{"who":{"type":"program","program":"claude"},"prompt":"A","id":"one"},{"who":{"type":"program","program":"codex"},"prompt":"C","id":"three","schedule":"0 9 * * 2,5"},{"who":{"type":"program","program":"claude"},"prompt":"D","id":"four","event":"document.changed"}]"#;
+        let mut ui = Screen::new(
+            Some(raw),
+            vec![
+                ("search_users", "{}".into(), TEAM_ONLY.into()),
+                (
+                    "edit_workflow",
+                    format!(r#"{{"change":[{{"name":"Plan",{steps},"id":"w"}}]}}"#),
+                    format!(r#"[{{"id":"w","teamId":"t","name":"Plan","paused":false,{steps}}}]"#),
+                ),
+            ],
+        );
+        ui.click_and_load("workflow-edit-w");
+        ui.rt.update(|s, _| {
+            s.ed().schedules[1] = TextEdit::new("0 9 * * 2,5");
+        });
+        ui.click("chain-remove-0");
+        ui.click("chain-trigger-1-8");
+        ui.click_and_load("workflow-save");
+        let editor = &ui.rt.state.navigation.routines.editor;
+        assert!(!editor.open && !editor.uncertain);
+        ui.server.join().unwrap();
+    }
+
+    #[test]
+    fn later_schedule_is_shown_and_added_step_works_without_people() {
+        let row = r#"{"id":"w","teamId":"t","name":"Plan","paused":false,"steps":[{"id":"one","who":{"type":"agent","agentId":"gone"},"prompt":"Do"},{"id":"two","who":{"type":"program","program":"codex"},"prompt":"Check","schedule":"0 9 * * 1"}]}"#;
+        let mut ui = Screen::new(
+            Some(row),
+            vec![("search_users", "{}".into(), TEAM_ONLY.into())],
+        );
+        ui.click_and_load("workflow-edit-w");
+        assert!(
+            ui.rt
+                .elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("chain-schedule-0"))
+        );
+        ui.click("chain-trigger-0-0");
+        ui.click("chain-trigger-0-3");
+        assert!(ui.label("chain-trigger-0-3").unwrap().contains("✓"));
+        ui.click("workflow-append");
+        assert_eq!(
+            ui.label("chain-program-1-claude").as_deref(),
+            Some("Step 3 program: ✓ claude")
+        );
+        ui.server.join().unwrap();
+    }
+
+    #[test]
+    fn refuses_a_step_filter_on_task_created() {
+        let row = r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s1","who":{"type":"program","program":"claude"},"prompt":""},{"id":"s2","who":{"type":"program","program":"codex"},"prompt":"","event":"task.changed","filter":{"step":"s1"}}]}"#;
+        assert!(editable(&json(row).unwrap()));
+        let created = row.replace("task.changed", "task.created");
+        assert!(!editable(&json(&created).unwrap()));
+    }
+
+    #[test]
+    fn programs_and_independent_events_roundtrip() {
+        for program in ["claude", "codex"] {
+            for event in [
+                "thread.message",
+                "thread.created",
+                "thread.changed",
+                "document.changed",
+                "document.created",
+                "user.changed",
+                "user.created",
+            ] {
+                let raw = format!(
+                    r#"{{"id":"w","teamId":"t","name":"Plan","paused":false,"steps":[{{"id":"one","who":{{"type":"program","program":"{program}"}},"prompt":"Do","event":"task.changed","filter":{{"state":"done"}}}},{{"id":"two","who":{{"type":"program","program":"{program}"}},"prompt":"Check","event":"{event}"}}]}}"#
+                );
+                let row = json(&raw).unwrap();
+                let spec = parse_editable(&row).unwrap();
+                assert!(spec.confirms(&row));
+                let payload = spec.payload();
+                let mut saved = row.clone();
+                let outgoing = payload.get("change").unwrap().as_array().unwrap()[0]
+                    .get("steps")
+                    .unwrap();
+                saved
+                    .as_object_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|(k, _)| k == "steps")
+                    .unwrap()
+                    .1 = outgoing.clone();
+                assert_eq!(parse_editable(&saved).unwrap(), spec);
+                assert!(!editable(&json(&raw.replace("state", "objectId")).unwrap()));
+            }
+        }
+    }
 
     #[test]
     fn appended_step_confirmation_accepts_server_id_but_checks_actor() {
@@ -758,7 +1352,7 @@ mod tests {
         assert_eq!(string(&steps[0], "id"), Some("first"));
         assert!(steps[1].get("id").is_none());
         assert!(spec.confirms(&row));
-        spec.tail[0].who = (true, "other".into());
+        spec.tail[0].who = Actor::Member(true, "other".into());
         assert!(!spec.confirms(&row));
     }
 
@@ -774,7 +1368,6 @@ mod tests {
             r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"prompt":""},{"id":"s2","who":{"type":"person","userId":"u"},"prompt":"","event":"task.changed","filter":{"step":"s1","state":"active"}}]}"#,
             r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"prompt":""},{"id":"s2","who":{"type":"person","userId":"u"},"prompt":"","event":"task.changed","filter":{"step":"s1","objectId":"t1"}}]}"#,
             r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"prompt":""},{"id":"s2","who":{"type":"person","userId":"u"},"prompt":"","event":"task.changed","filter":{"step":"s2","state":"done"}}]}"#,
-            r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"prompt":""},{"id":"s2","who":{"type":"person","userId":"u"},"prompt":""}]}"#,
         ] {
             assert!(!editable(&json(bad).unwrap()), "{bad}");
         }
@@ -813,7 +1406,7 @@ mod tests {
             prompt: "Hi".into(),
             trigger: 0,
             schedule: String::new(),
-            who: (false, "u".into()),
+            who: Actor::Member(false, "u".into()),
             existing: Some(("w".into(), "s".into(), false)),
         };
         assert!(spec.confirms(&base));
@@ -826,9 +1419,6 @@ mod tests {
         for complex in [
             r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{},{}]}"#,
             r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[]}"#,
-            r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s","who":{"type":"person","userId":"u"},"prompt":"Hi","event":"task.created","filter":{"state":"done"},"schedule":null}]}"#,
-            r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s","who":{"type":"person","userId":"u"},"prompt":"Hi","event":"thread.message","filter":null,"schedule":null}]}"#,
-            r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"s","who":{"type":"program","program":"claude"},"prompt":"Hi","event":null,"filter":null,"schedule":null}]}"#,
             r#"{"id":"w","teamId":"t","name":"A","paused":false,"steps":[{"id":"","who":{"type":"person","userId":"u"},"prompt":"Hi","event":null,"filter":null,"schedule":null}]}"#,
         ] {
             assert!(!editable(&json(complex).unwrap()), "{complex}");
