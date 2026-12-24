@@ -939,3 +939,7 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         assert_eq!(sockets::next_ws(&mut agent_ws).await["type"], "subscribed");
     });
 }
+
+#[cfg(target_os = "macos")]
+#[path = "support/shared_https.rs"]
+mod shared_https;
