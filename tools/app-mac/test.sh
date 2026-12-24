@@ -58,7 +58,7 @@ ps -ww -p "$pid" -o command= | grep -F "hyperidle-native --welcome $support" >/d
 [[ ! -e $support ]] || fail "Welcome started a workspace before selection"
 stop_window
 launch(){
-    env -i HOME="$root" PATH="$PATH" "$bin" open "$profile" &
+    env -i HOME="$root" PATH="$PATH" "$bin" "$@" &
     pid=$!
     for ((i=0;i<300;i++));do
         kill -0 "$pid"
@@ -74,7 +74,7 @@ launch(){
     sleep 1
     kill -0 "$pid"
 }
-launch
+launch open "$profile"
 # Bind only the disposable profile. Read the key through stdin, away from process arguments.
 action(){
     printf 'X-API-Key: %s\n' "$(cat "$profile/key")" |
@@ -89,6 +89,11 @@ for manifest in "$moved"/Contents/Resources/plugins/*/plugin.json; do
 done
 cp "$profile/connection.json" "$root/before"
 stop_window
+# Finder should resume the selected profile even after the app bundle moves.
+cp "$profile/workspace-id" "$support/last-workspace"
+mv "$moved" "$root/Updated HyperIdle.app"
+moved="$root/Updated HyperIdle.app"
+bin="$moved/Contents/MacOS/hyperidle"
 launch
 cmp "$profile/connection.json" "$root/before"
 stop_window

@@ -8,7 +8,7 @@ Download **HyperIdle-Native-arm64.dmg** from the [native pre-release](https://gi
 
 ## First start
 
-In the current source build, choose an existing workspace to open it directly. To start fresh, choose **Create a workspace**. The first pre-release opens local setup directly.
+On first launch in the current source build, choose an existing workspace to open it directly. Later launches reopen your last workspace, including after an app update. To start fresh, choose **Create a workspace**. The first pre-release opens local setup directly.
 
 Enter your name and company and press Return. HyperIdle creates your account and company team on this Mac. Open **Getting started** in Conversations. Command-Return sends a message. Return adds a line break.
 

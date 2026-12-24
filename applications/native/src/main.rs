@@ -117,6 +117,7 @@ fn setup(state: &mut State, wake: rune::Waker) {
     #[cfg(target_os = "macos")]
     if let Some(welcome) = &mut state.navigation.welcome {
         welcome.wake = wake;
+        onboarding::resume(state);
         return;
     }
     connect(state, wake, None);

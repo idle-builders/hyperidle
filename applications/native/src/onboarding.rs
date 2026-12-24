@@ -85,6 +85,31 @@ enum Choice {
     Existing(PathBuf),
     Shared(Account),
 }
+pub fn resume(s: &mut State) {
+    let last = s.profile.join("last-workspace");
+    if !last
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == 36)
+    {
+        return;
+    }
+    let Ok(id) = fs::read_to_string(last) else {
+        return;
+    };
+    let Some(w) = &s.navigation.welcome else {
+        return;
+    };
+    let mut matches = w
+        .list
+        .iter()
+        .filter(|(_, path)| crate::local::marker(path).as_ref() == Some(&id));
+    if let Some((_, path)) = matches.next()
+        && matches.next().is_none()
+    {
+        open(s, Choice::Existing(path.clone()));
+    }
+}
+
 fn open(s: &mut State, choice: Choice) {
     let Some(w) = s.navigation.welcome.as_mut() else {
         return;
@@ -128,6 +153,18 @@ fn open(s: &mut State, choice: Choice) {
             return Err(OPEN);
         }
         let lock = WindowLock::acquire(&path)?;
+        let id = crate::local::marker(&path).ok_or(OPEN)?;
+        let tmp = root.join(format!(".last-{}", std::process::id()));
+        let save = || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = fs::File::create_new(&tmp)?;
+            file.write_all(id.as_bytes())?;
+            fs::rename(&tmp, root.join("last-workspace"))
+        };
+        if save().is_err() {
+            let _ = fs::remove_file(tmp);
+            return Err("Couldn’t remember this workspace. Check storage and try again.");
+        }
         Ok(Update::Opened(path, lock))
     });
 }
@@ -455,4 +492,30 @@ mod tests {
         assert_eq!(a, root.path().join("Local"));
         assert_eq!(b, root.path().join("Local2"));
     }
+}
+
+#[test]
+fn finder_resumes_only_the_last_known_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let dir = root.join("Local");
+    fs::create_dir(&dir).unwrap();
+    let id = "550e8400-e29b-41d4-a716-446655440000";
+    fs::write(dir.join("workspace-id"), id).unwrap();
+    fs::write(dir.join("key"), "demo").unwrap();
+    let launch = || {
+        let mut state = crate::initial(root.to_owned());
+        state.navigation.welcome = Some(Welcome::new(root));
+        crate::setup(&mut state, std::sync::Arc::new(|| {}));
+        state.navigation.welcome.unwrap().step
+    };
+    assert!(matches!(launch(), Step::Choose));
+    fs::write(root.join("last-workspace"), id).unwrap();
+    assert!(matches!(launch(), Step::Opening));
+    fs::write(
+        dir.join("workspace-id"),
+        "550e8400-e29b-41d4-a716-446655440001",
+    )
+    .unwrap();
+    assert!(matches!(launch(), Step::Choose));
 }

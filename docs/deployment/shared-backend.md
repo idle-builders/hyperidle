@@ -18,7 +18,7 @@ The default address is 127.0.0.1 on port 3001. Check `/api/health` and `/api/joi
 
 ## Join from a Mac
 
-In the current source build, open HyperIdle and choose **Join a shared workspace**. Enter your server address and complete sign-in in your browser. If you are the first person, enter a company name when prompted. Open the workspace from the list on your next launch.
+In the current source build, open HyperIdle and choose **Join a shared workspace**. Enter your server address and complete sign-in in your browser. If you are the first person, enter a company name when prompted. The app remembers this workspace for your next launch.
 
 For the first pre-release or an explicit command-line profile, choose a new profile directory. Substitute the actual server address below.
 
