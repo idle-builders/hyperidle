@@ -1345,15 +1345,26 @@ async fn finder_path() {
             ("local", SYSTEM.to_owned()),
             ("inherited", format!("{}:{SYSTEM}", home.path().display())),
         ] {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let done = home.path().join(format!("{source}.done"));
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", std::thread::current().name().unwrap()])
                 .env_clear()
                 .env("HOME", home.path())
                 .env("PATH", path)
                 .env("FINDER_PATH_TEST", source)
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success());
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "child test {source} failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status
+            );
+            assert!(
+                stdout.contains("1 passed;") && done.exists(),
+                "child test {source} did not run:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
         }
         return;
     }
@@ -1380,10 +1391,16 @@ async fn finder_path() {
             .output()
             .await
             .unwrap();
+        assert!(
+            output.status.success(),
+            "{name} failed: {:?}",
+            output.status
+        );
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             format!("{source}\n{path}:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin\n")
         );
     }
     bridge.stop().await;
+    std::fs::write(Path::new(&home).join(format!("{source}.done")), "ok").unwrap();
 }
