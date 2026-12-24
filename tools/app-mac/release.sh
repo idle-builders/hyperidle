@@ -4,20 +4,24 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${SIGN_IDENTITY:?}" "${NOTARY_PROFILE:?}"
 notarize(){
-    local response status id
+    local response status id rc=0
     response=$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" \
-        --output-format json --no-progress --wait)
-    status=$(plutil -extract status raw - <<<"$response")
-    if [[ $status != Accepted ]]; then
-        echo "Notarization status: $status" >&2
-        id=$(plutil -extract id raw - <<<"$response")
-        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2
+        --output-format json --no-progress --wait) || rc=$?
+    status=$(plutil -extract status raw - <<<"$response" 2>/dev/null) || status=
+    if [[ $rc -ne 0 || $status != Accepted ]]; then
+        echo "Notarization status: ${status:-unknown} (exit $rc)" >&2
+        if [[ -n $response ]]; then printf '%s\n' "$response" >&2; fi
+        id=$(plutil -extract id raw - <<<"$response" 2>/dev/null) || id=
+        if [[ -n $id ]]; then
+            xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || :
+        fi
         return 1
     fi
     xcrun stapler staple "${2:-$1}"
     xcrun stapler validate "${2:-$1}"
 }
 out=${1:?Pass a new absolute output folder}
+pg=${2:?Pass an absolute PostgreSQL runtime directory}
 [[ $out == /* ]] || exit 1
 mkdir "$out"
 cleanup(){
@@ -27,7 +31,7 @@ cleanup(){
 work=
 trap cleanup EXIT
 work=$(mktemp -d "$out/build.XXXXXXXX")
-APP_OUTPUT_DIR="$work" tools/app-mac/build.sh "${2:?Pass an absolute PostgreSQL runtime directory}"
+APP_OUTPUT_DIR="$work" tools/app-mac/build.sh "$pg"
 MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked -p hyperidle --features distribution
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 mkdir "$work/volume"
