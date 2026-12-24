@@ -1735,6 +1735,33 @@ fn pin_view_and_reload_preserve_uncertain_notice_and_block_stale_callbacks() {
         Some(pin1.key.as_str())
     );
 
+    // A restart can happen before the worker reports delivery.
+    let restore = |session, card| {
+        let (tx, rx) = mpsc::channel();
+        let mut fresh = state_for(profile.clone(), session, tx);
+        fresh.you.open = true;
+        fresh.you.address = Some(("t".into(), "r1".into()));
+        fresh.set_you_card(Some(card));
+        assert!(rx.try_recv().is_err());
+        fresh.you.annotations.pending_key().map(str::to_owned)
+    };
+    assert_eq!(
+        restore(test_session(1), make_card(None)),
+        Some(pin1.key.clone())
+    );
+    let mut changed = make_card(None);
+    if let Content::Review(review) = &mut changed.content {
+        review.evidence = "new".into();
+    }
+    assert_eq!(restore(test_session(1), changed), None);
+    assert_eq!(restore(test_session(1), make_card(Some("now"))), None);
+    let mut other = test_session(1);
+    other.user = "another".into();
+    assert_eq!(restore(other, make_card(None)), None);
+    let mut other = test_session(1);
+    other.link.workspace = "another".into();
+    assert_eq!(restore(other, make_card(None)), None);
+
     // Drop delivery -> Unknown.
     reply1
         .send(Ok(Output::Comment {
@@ -1804,6 +1831,8 @@ fn pin_view_and_reload_preserve_uncertain_notice_and_block_stale_callbacks() {
         rt.state.you.notice.as_deref(),
         Some("Comment canceled. An earlier attempt may already have arrived.")
     );
+
+    assert_eq!(restore(test_session(1), make_card(None)), None);
 
     // Background refresh replacing card while a comment is pending updates notice instead of leaving stale retry notice.
     rt.update(|s, _| {
@@ -2349,14 +2378,30 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
     click(&mut rt, "flag-reply-f1");
     assert_eq!(focused(&rt).as_deref(), Some("pin-text"));
     write(&mut rt, "Why?");
+    rt.update(|s, tx| s.close_you(tx));
+    rt.update(|s, tx| s.open_card(("t".into(), "r".into()), tx));
+    work(&mut rt);
+    assert!(rt.find("pin-text").is_some());
+    assert!(posts.lock().unwrap().is_empty());
     click(&mut rt, "review-conversation");
+    assert!(!rt.state.you.open);
+    work(&mut rt);
+    click(&mut rt, "open-request-r");
+    work(&mut rt);
     assert!(rt.state.you.open);
     click(&mut rt, "pin-send");
     work(&mut rt);
     let key = rt.state.you.annotations.pending_key().unwrap().to_owned();
 
-    // Leaving now would drop the key, and a second send could post the comment twice.
+    rt.update(|s, tx| s.close_you(tx));
+    rt.update(|s, tx| s.open_card(("t".into(), "r".into()), tx));
+    work(&mut rt);
+    assert_eq!(posts.lock().unwrap().len(), 1);
     click(&mut rt, "review-conversation");
+    assert!(!rt.state.you.open);
+    work(&mut rt);
+    click(&mut rt, "open-request-r");
+    work(&mut rt);
     assert!(rt.state.you.open);
     assert_eq!(rt.state.you.annotations.pending_key(), Some(key.as_str()));
     click(&mut rt, "pin-send");
@@ -2366,6 +2411,7 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0], sent[1]);
     let body = json(&sent[0]).unwrap();
+    assert_eq!(body.get("text").and_then(Value::as_str), Some("Why?"));
     assert!(body.get("verdict").is_none());
     assert_eq!(
         body.get("clientKey").and_then(Value::as_str),
@@ -2378,6 +2424,190 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
         )
     );
     assert_eq!(rt.state.you.edit.text, "Needs work");
+    rt.update(|s, tx| s.received_pin(Some(crate::send::Receipt::Sent), None, None, tx));
+    rt.update(|s, tx| s.close_you(tx));
+    rt.update(|s, tx| s.open_card(("t".into(), "r".into()), tx));
+    work(&mut rt);
+    assert!(rt.find("pin-text").is_none());
+    assert_eq!(rt.state.you.edit.text, "Needs work");
     drop(sent);
     stop_server(port, handle);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saved_comment_survives_reload_but_not_denial_and_never_loses_its_key() {
+    use crate::send::Receipt;
+    let profile = tempfile::tempdir().unwrap();
+    let make_card = |author: &str| Detail {
+        thread_id: "t".into(),
+        message_id: "r".into(),
+        sender_id: "author".into(),
+        author_name: author.into(),
+        created_at: "now".into(),
+        resolved_at: None,
+        resolution: None,
+        content: Content::Review(asks::Review {
+            evidence: "same".into(),
+            title: "Embedded".into(),
+            stage: None,
+            reasoning: vec![],
+            changed: vec![],
+            flags: vec![],
+            context: TaskContext::None,
+            previous_review_id: None,
+            reviewer: None,
+            task_id: None,
+            task_round: TaskRound::Standalone,
+            material: ReviewMaterial::Parts(vec![asks::TextPart {
+                interactive: true,
+                page: Some("<button>First</button>".into()),
+                id: "p".into(),
+                label: "Page".into(),
+                title: "Demo".into(),
+                subject: None,
+                to: None,
+                body: String::new(),
+            }]),
+        }),
+    };
+    let loaded = |author: &str| {
+        Ok(Output::Card {
+            card: Some(make_card(author)),
+            record: None,
+            resolution: None,
+            outcome: None,
+        })
+    };
+    // Each app stands for a restart on the same profile.
+    let app = || {
+        let (tx, rx) = mpsc::channel();
+        let mut state = state_for(profile.path().into(), test_session(1), tx);
+        state.you.open = true;
+        state.you.address = Some(("t".into(), "r".into()));
+        let mut rt = Box::new(Runtime::new(
+            state,
+            |s: &State, _: &mut _| view(s, col().w_full().h_full()),
+            (720., 1200.),
+            Env::new(false, 2.),
+        ));
+        rt.frame(1. / 60.);
+        (rt, rx)
+    };
+    let send = |rt: &mut Runtime<State>, rx: &Receiver<Command>| {
+        rt.frame(1. / 60.);
+        let (x, y) = rt.find("pin-send").expect("send");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        loop {
+            match rx.try_recv().expect("comment request") {
+                Command::You(_, Request::Card(_, Action::Comment(_, pin, retry, _)), reply) => {
+                    break (pin, retry, reply);
+                }
+                _ => continue,
+            }
+        }
+    };
+    let answer = |rt: &mut Runtime<State>, reply: Reply, receipt, card| {
+        reply
+            .send(Ok(Output::Comment {
+                receipt,
+                card,
+                resolution: None,
+            }))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_you(tx)));
+        rt.frame(1. / 60.);
+    };
+    let type_comment = |rt: &mut Runtime<State>, text: &str| {
+        rt.update(|s, tx| {
+            s.you
+                .annotations
+                .set_test_selection("p", "button", "First", text);
+            s.poll_you(tx);
+        });
+    };
+    let shown = |rt: &mut Runtime<State>| {
+        rt.frame(1. / 60.);
+        rt.find("pin-text").is_some()
+    };
+
+    // Deleting all the text forgets the saved comment.
+    let (mut rt, _rx) = app();
+    rt.update(|s, tx| s.accept_you(loaded("Ada"), false, tx));
+    type_comment(&mut rt, "Draft");
+    let (mut again, _rx2) = app();
+    again.update(|s, tx| s.accept_you(loaded("Ada"), false, tx));
+    assert!(shown(&mut again));
+    assert!(again.state.you.annotations.pending_key().is_none());
+    again.update(|s, _| s.you.annotations.clear_test_text());
+    again.update(|s, tx| {
+        s.poll_you(tx);
+    });
+    let (mut rt, rx) = app();
+    rt.update(|s, tx| s.accept_you(loaded("Ada"), false, tx));
+    assert!(!shown(&mut rt));
+
+    // The card moved on around identical evidence: the uncertain comment stays, with its key.
+    type_comment(&mut rt, "Fix label");
+    let (first, retry, reply) = send(&mut rt, &rx);
+    assert!(!retry);
+    answer(&mut rt, reply, Some(Receipt::Unknown), None);
+    let (_, retry, reply) = send(&mut rt, &rx);
+    assert!(retry);
+    answer(&mut rt, reply, None, Some(make_card("Ada Renamed")));
+    assert_eq!(
+        rt.state.you.annotations.pending_key(),
+        Some(first.key.as_str())
+    );
+
+    // First load after a restart fails, then a background read succeeds: retry must be usable.
+    let (mut rt, rx) = app();
+    rt.update(|s, tx| {
+        s.accept_you(Err(Problem::Read), false, tx);
+        s.accept_you(loaded("Ada"), true, tx);
+    });
+    let (again, retry, reply) = send(&mut rt, &rx);
+    assert!(retry);
+    assert_eq!(again, first);
+
+    // The server denies the comment: it is gone after reopening too.
+    answer(&mut rt, reply, Some(Receipt::Denied), None);
+    assert!(!shown(&mut rt));
+    let (mut rt, _rx) = app();
+    rt.update(|s, tx| s.accept_you(loaded("Ada"), false, tx));
+    assert!(!shown(&mut rt));
+
+    // The review is denied, with the comment on screen or before it was ever shown again.
+    for on_screen in [true, false] {
+        let (mut rt, _rx) = app();
+        rt.update(|s, tx| s.accept_you(loaded("Ada"), false, tx));
+        type_comment(&mut rt, "Secret");
+        let (mut denied, _rx2) = app();
+        let target = if on_screen { &mut rt } else { &mut denied };
+        target.update(|s, tx| {
+            s.accept_you(Ok(Output::Denied(("t".into(), "r".into()))), true, tx);
+        });
+        let (mut rt, _rx) = app();
+        rt.update(|s, tx| s.accept_you(loaded("Ada"), false, tx));
+        assert!(!shown(&mut rt), "denied comment restored ({on_screen})");
+    }
+
+    // A save failure is shown, then goes away once saving works.
+    let (mut rt, _rx) = app();
+    rt.update(|s, tx| s.accept_you(loaded("Ada"), false, tx));
+    let dir = profile.path().join("review-comments");
+    fs::remove_dir_all(&dir).unwrap();
+    fs::write(&dir, b"file").unwrap();
+    type_comment(&mut rt, "Keep");
+    assert_eq!(
+        rt.state.you.notice.as_deref(),
+        Some("Couldn’t save comment.")
+    );
+    fs::remove_file(&dir).unwrap();
+    rt.update(|s, tx| {
+        s.poll_you(tx);
+    });
+    assert_eq!(rt.state.you.notice, None);
 }

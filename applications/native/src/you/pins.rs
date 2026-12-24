@@ -17,11 +17,12 @@ pub(super) struct Annotations {
     selected: Option<(String, Point)>,
     input: TextEdit,
     pending: Option<Pin>,
+    saved: Option<(String, Option<String>)>,
 }
 
 impl Annotations {
-    pub(super) fn has_draft(&self) -> bool {
-        self.has_pending() || !self.input.text.is_empty() || self.input.preedit().is_some()
+    pub(super) fn composing(&self) -> bool {
+        self.input.preedit().is_some()
     }
     pub(super) fn has_pending(&self) -> bool {
         self.pending.is_some()
@@ -52,7 +53,173 @@ pub(super) fn allowed_point(card: &Detail, part: &str, point: Option<&Point>) ->
     matches!(&review.material,ReviewMaterial::Parts(parts) if parts.iter().any(|p| p.id==part && p.interactive && p.page.is_some()))
 }
 
+fn review_scope(workspace: &str, user: &str, thread: &str, message: &str) -> crate::draft::Scope {
+    crate::draft::Scope {
+        workspace: workspace.into(),
+        user: user.into(),
+        thread: format!("{}:{thread}{message}", thread.len()),
+    }
+}
+
 impl State {
+    // Evidence lives in the record, so a denied review can be forgotten without its card.
+    fn comment_scope(&self) -> Option<(crate::draft::Scope, String)> {
+        use sha2::{Digest, Sha256};
+        let card = self.you.card.as_ref()?;
+        let (workspace, user) = self.you.card_owner.as_ref()?;
+        let Content::Review(review) = &card.content else {
+            return None;
+        };
+        let evidence = format!("{:x}", Sha256::digest(review.evidence.as_bytes()));
+        Some((
+            review_scope(workspace, user, &card.thread_id, &card.message_id),
+            evidence,
+        ))
+    }
+
+    pub(super) fn forget_denied_comment(&mut self, (thread, message): &Address) {
+        self.you.annotations = Annotations::default();
+        if let Ok(session) = &self.status {
+            let _ = review_scope(&session.link.workspace, &session.user, thread, message)
+                .clear(&self.profile.join("review-comments"));
+        }
+    }
+
+    pub(super) fn restore_comment(&mut self) {
+        if self.is_historical() {
+            return;
+        }
+        let Some((scope, evidence)) = self.comment_scope() else {
+            return;
+        };
+        let record = match scope.load(&self.profile.join("review-comments")) {
+            Ok(Some(record)) => record,
+            Ok(None) => return,
+            Err(_) => {
+                self.you.notice = Some("Couldn’t read saved comment.".into());
+                return;
+            }
+        };
+        let Some(card) = self
+            .you
+            .card
+            .as_ref()
+            .filter(|c| c.has_current_review_material())
+        else {
+            return;
+        };
+        let Content::Review(review) = &card.content else {
+            return;
+        };
+        type Saved = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+        );
+        let Ok((saved, part, flag, selector, label, text)) =
+            serde_json::from_str::<Saved>(&record.text)
+        else {
+            return;
+        };
+        if saved != evidence {
+            return;
+        }
+        let point = match (flag, selector) {
+            (Some(id), None) => {
+                let Some(flag) = review.flags.iter().find(|f| f.id == id && f.part == part) else {
+                    return;
+                };
+                Point::Flag(flag.clone())
+            }
+            (None, Some(selector))
+                if !selector.is_empty() && selector.encode_utf16().count() <= 512 =>
+            {
+                Point::Element { label, selector }
+            }
+            _ => return,
+        };
+        if !allowed_point(card, &part, Some(&point)) {
+            return;
+        }
+        let draft = &mut self.you.annotations;
+        if let Some(key) = record.key.clone() {
+            draft.pending = Some(Pin {
+                key,
+                review: card.message_id.clone(),
+                part: part.clone(),
+                point: point.clone(),
+                text: text.clone(),
+            });
+            self.you.notice = Some(UNCERTAIN_NOTICE.into());
+        }
+        draft.selected = Some((part, point));
+        draft.input = TextEdit::new(&text);
+        draft.saved = Some((text, record.key));
+    }
+
+    pub(super) fn save_comment(&mut self) -> io::Result<()> {
+        let draft = &self.you.annotations;
+        let Some((part, point)) = &draft.selected else {
+            return Ok(());
+        };
+        let key = draft.pending.as_ref().map(|p| &p.key);
+        if draft.input.preedit().is_some()
+            || draft
+                .saved
+                .as_ref()
+                .is_some_and(|(text, k)| text == &draft.input.text && k.as_ref() == key)
+            || (draft.saved.is_none() && draft.input.text.is_empty())
+        {
+            return Ok(());
+        }
+        let (scope, evidence) = self.comment_scope().ok_or(ErrorKind::InvalidInput)?;
+        let dir = self.profile.join("review-comments");
+        if draft.input.text.is_empty() {
+            if draft.saved.is_some() {
+                scope.clear(&dir)?;
+            }
+            self.you.annotations.saved = None;
+        } else {
+            match DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => File::open(&self.profile)?.sync_all()?,
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            let (flag, selector) = match point {
+                Point::Flag(f) => (Some(&f.id), None),
+                Point::Element { selector, .. } => (None, Some(selector)),
+            };
+            let record = Record {
+                key: key.cloned(),
+                text: serde_json::to_string(&(
+                    evidence,
+                    part,
+                    flag,
+                    selector,
+                    point.label(),
+                    &draft.input.text,
+                ))?,
+            };
+            scope.save(&dir, &record)?;
+            self.you.annotations.saved = Some((draft.input.text.clone(), record.key));
+        }
+        Ok(())
+    }
+
+    fn clear_comment(&mut self) -> bool {
+        if let Some((scope, _)) = self.comment_scope()
+            && scope.clear(&self.profile.join("review-comments")).is_err()
+        {
+            self.you.notice = Some("Couldn’t remove saved comment.".into());
+            return false;
+        }
+        self.you.annotations = Annotations::default();
+        true
+    }
+
     pub(super) fn collect_point(&mut self) -> bool {
         let panel = &mut self.you;
         let Some(view) = panel.preview.as_ref() else {
@@ -138,6 +305,13 @@ impl State {
             });
         }
         let pin = draft.pending.clone().unwrap();
+        if self.save_comment().is_err() {
+            if !retry {
+                self.you.annotations.pending = None;
+            }
+            self.you.notice = Some("Couldn’t save comment for retry. Nothing sent.".into());
+            return;
+        }
         self.act_you(Action::Comment(card, pin, retry, historical));
         if self.you.reply.is_none() {
             if !retry {
@@ -156,6 +330,9 @@ impl State {
         resolution: Option<Resolution>,
         tx: &mut Tx,
     ) {
+        if matches!(result, Some(Receipt::Sent)) && !self.clear_comment() {
+            return;
+        }
         if card.is_some() {
             self.you.resolution = resolution;
             self.set_you_card(card);
@@ -174,6 +351,7 @@ impl State {
                 reason.into()
             }
             Some(Receipt::Denied) => {
+                self.clear_comment();
                 self.you.annotations = Annotations::default();
                 if let Some((thread, _)) = self.you.address.clone() {
                     self.refresh_after_send(&thread, false, tx)
@@ -182,7 +360,6 @@ impl State {
                 "Comment unavailable.".into()
             }
             None => {
-                self.you.annotations = Annotations::default();
                 if self
                     .you
                     .card
@@ -442,7 +619,9 @@ fn editor(panel: &Panel, session: &Session, card: &Arc<Detail>, mut content: El)
                         return;
                     }
                     let had_pending = s.you.annotations.pending.is_some();
-                    s.you.annotations = Annotations::default();
+                    if !s.clear_comment() {
+                        return;
+                    }
                     s.you.preview = None;
                     if had_pending {
                         s.you.notice = Some(
@@ -548,6 +727,9 @@ impl Annotations {
             },
         ));
         self.input = TextEdit::new(text);
+    }
+    pub(crate) fn clear_test_text(&mut self) {
+        self.input = TextEdit::default();
     }
     pub(crate) fn pending_key(&self) -> Option<&str> {
         self.pending.as_ref().map(|p| p.key.as_str())

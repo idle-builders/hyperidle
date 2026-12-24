@@ -455,10 +455,9 @@ impl Panel {
         self.next = None;
     }
 
-    // Leaving drops an uncertain comment's key, so a later send could post it twice.
     fn can_open_conversation(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if self.annotations.has_draft() {
+        if self.annotations.composing() {
             return false;
         }
         self.reply.is_none() && !self.blocked
@@ -474,10 +473,18 @@ impl State {
                 .filter(|s| !s.user.is_empty())
                 .map(|s| (s.link.workspace.clone(), s.user.clone()))
         });
+        #[cfg(target_os = "macos")]
+        let changed = self.you.card.as_deref() != card.as_ref() || self.you.card_owner != owner;
         self.you.replace_card(card, owner);
+        #[cfg(target_os = "macos")]
+        if changed {
+            self.restore_comment();
+        }
     }
 
     pub fn suspend_you(&mut self, next: &Status) {
+        #[cfg(target_os = "macos")]
+        let _ = self.save_comment();
         let same = match (&self.status, next) {
             (Ok(current), Ok(next)) if !next.user.is_empty() => {
                 current.link.workspace == next.link.workspace && current.user == next.user
@@ -604,6 +611,8 @@ impl State {
     }
 
     fn flush_you_draft(&mut self) {
+        #[cfg(target_os = "macos")]
+        let _ = self.save_comment();
         if self.you.card.is_some()
             && self.you.pending.is_none()
             && self.you.edit.preedit().is_none()
@@ -835,6 +844,25 @@ impl State {
         }
         if !self.you.open {
             return changed;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            const FAILED: &str = "Couldn’t save comment";
+            let shown = self
+                .you
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with(FAILED));
+            let failed = self.save_comment().is_err();
+            if failed != shown {
+                self.you.notice = if failed {
+                    Some(format!("{FAILED}."))
+                } else {
+                    (self.you.annotations.has_pending() && self.you.reply.is_none())
+                        .then(|| pins::UNCERTAIN_NOTICE.into())
+                };
+                changed = true;
+            }
         }
         if let Some((generation, result)) = received(&mut self.you.save) {
             changed = true;
@@ -1095,6 +1123,8 @@ impl State {
                 ) {
                     self.you.newer_rounds.clear();
                 }
+                // Restoring a comment sets its own notice, which must not keep a readable card blocked.
+                let readable = self.you.notice.is_none();
                 #[cfg(target_os = "macos")]
                 let had_pending_pin = self.you.annotations.has_pending();
                 self.set_you_card(card);
@@ -1116,7 +1146,7 @@ impl State {
                 }
                 if !background {
                     self.you.blocked = false;
-                } else if self.you.card.is_some() && self.you.notice.is_none() {
+                } else if self.you.card.is_some() && readable {
                     self.you.blocked = false;
                 }
                 if matches!(outcome, Some(Outcome::Sent { .. } | Outcome::Stale)) {
@@ -1140,6 +1170,8 @@ impl State {
             Ok(Output::Denied(address)) => {
                 let (thread, _) = address.clone();
                 if self.you.address.as_ref() == Some(&address) || !background {
+                    #[cfg(target_os = "macos")]
+                    self.forget_denied_comment(&address);
                     self.suspend_you(&self.status.clone());
                     self.you.address = None;
                     self.you.newer_rounds.clear();
@@ -1380,6 +1412,11 @@ pub fn view(state: &State, mut base: El) -> El {
                                         .as_ref()
                                         .is_some_and(|current| Arc::ptr_eq(current, &c))
                                 {
+                                    return;
+                                }
+                                #[cfg(target_os = "macos")]
+                                if s.save_comment().is_err() {
+                                    s.you.notice = Some("Couldn’t save comment.".into());
                                     return;
                                 }
                                 s.close_you(tx);

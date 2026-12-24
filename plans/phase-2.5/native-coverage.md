@@ -109,10 +109,10 @@ These checks cover HTTP responses, database state and controls rendered in Rune 
 | Reviews | Current, supported multipart evidence permits decisions. Invalid targets and changed evidence block the write. The viewer supports element pins and inline images. | Recheck superseded cards and exact external artifact versions. |
 | People | `6a841576e` checks team and owner choices when creating an agent. | Native starts with team ownership. It refuses ambiguous team names. |
 | Task origins | `35816b32c` opens the originating workflow and scrolls to its step even with duplicate titles. | Back goes home. Unsaved task drafts block this jump. |
-| Inbox sources | `0c662fa0e` resolves titles by kind and ID. `583be5259` marks matching unread notifications after the source loads in a visible window. | A slow title lookup delays the list. A failed automatic mark leaves Mark seen available. |
+| Inbox sources | `0c662fa0e` resolves titles by kind and ID. `583be5259` marks matching unread notifications after the source loads in a visible window. | The packaged Inbox displayed “Winter launch plan” for a 9 MiB document using the title query in `ef5ddf927`. A slow title lookup still delays the list. A failed automatic mark leaves Mark seen available. |
 | Background updates | `0a536190c` refreshes visible Work and Inbox views after five seconds, backing off to 30 seconds after failures. Tests cover focus, typing, in-flight writes and account changes. | People, Knowledge, Workflows and Plugins still require manual refresh. Hiding the window discards results. Reads already in progress can finish. |
 | Child documents | `2f90c5aa2` creates a team document under its parent in one request and separates its draft from other edits. | Search again to refresh the tree. Leaving Knowledge clears parked drafts. |
-| Review comments | `7d612c059` targets the author’s flag, retries a lost reply with the same key and opens the conversation at that review. The timeline returns to the saved verdict note. | Unsent comments and retry keys can be lost on reconnect or version changes. |
+| Review comments | `7d612c059` targets the author’s flag, retries a lost reply with the same key and opens the conversation at that review. The timeline returns to the saved verdict note. | T-59d62h restores a draft and its retry key only for the same account, workspace, review and evidence. A send interrupted before acknowledgement can still show as uncertain. Retry is explicit. |
 
 ### Document decisions and release checks
 
@@ -127,6 +127,8 @@ At `2c6801627`, 301 native tests passed with one Keychain test skipped. All 18 P
 The relocated bundle test also checks the catalog against bundled plugins, compares manifests with the checkout and inspects library references in the app and PostgreSQL. The checkout remained present. The test checks speech helper packaging without recording audio. See [offline copy inventory](storage.md#inventory-an-offline-electron-copy--t-cfvhtm) before any import.
 
 In the T-zmbtqw development window, selecting “Friday” in “😀 Friday” opened the comment form. Sending a replacement opened the document conversation. Reading and applying that proposal produced one message with UTF-16 offsets 3–9, recorded as applied, and “😀 Monday” at revision 3. Tests cover preserving the retry key on a lost reply and reselecting after a revision change. A single comment draft stays in memory while using Knowledge. A concurrent edit can still land after the last read and before posting. Apply independently verifies the saved text.
+
+On Apple Silicon, a clean source archive at `37faf5f97` built the release workspace with cached Rust dependencies, no installed JavaScript packages and only Cargo and system tools on PATH. The generator wrote 26 pages. PostgreSQL 18.6 built from pinned source. The relocated app opened twice on one host and stopped. The [archive rehearsal](../../tools/app-mac/archives.sh) repeated that check with the extracted ZIP and read-only DMG. These checks used disposable profiles and ad hoc signatures. They do not cover an upgrade or a download through Gatekeeper.
 
 ### Remaining platform and contract checks
 
