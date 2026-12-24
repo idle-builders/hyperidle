@@ -27,8 +27,27 @@ enum CompareOutcome {
     AccessDenied(String),
 }
 
+#[derive(Hash, PartialEq, Eq)]
+pub(super) enum DraftKey {
+    New,
+    Child(String),
+    Edit(String),
+}
+
+pub(super) fn child_team(doc: &DocumentView) -> Option<&str> {
+    if doc.scope_kind != "team"
+        || doc.slot != "ordinary"
+        || doc.status.as_deref() == Some("archived")
+        || !matches!(doc.parent_kind.as_deref(), None | Some("document"))
+    {
+        return None;
+    }
+    doc.scope_id.as_deref().filter(|id| !id.is_empty())
+}
+
 #[derive(Default)]
 pub struct Editor {
+    parent: Option<String>,
     pub(super) active: bool,
     title: TextEdit,
     body: TextEdit,
@@ -70,8 +89,14 @@ impl Panel {
         if e.compare == Some(CompareReason::Conflict) {
             e.notice = Some(CONFLICT);
         }
-        self.drafts
-            .insert(e.target.as_ref().map(|(id, _)| id.clone()), e);
+        self.drafts.insert(
+            match (&e.target, &e.parent) {
+                (Some((id, _)), _) => DraftKey::Edit(id.clone()),
+                (_, Some(id)) => DraftKey::Child(id.clone()),
+                _ => DraftKey::New,
+            },
+            e,
+        );
     }
 }
 
@@ -119,10 +144,12 @@ fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Res
                 .any(|p| string(p, "code") == Some("status_from_archived"))
             {
                 Err(ARCHIVED)
-            } else if problems
-                .iter()
-                .any(|p| string(p, "code") == Some("not_found"))
-            {
+            } else if problems.iter().any(|p| {
+                matches!(
+                    string(p, "code"),
+                    Some("not_found" | "parent_not_found" | "forbidden_parent")
+                )
+            }) {
                 Err(NOT_FOUND)
             } else {
                 Err(REFUSED)
@@ -133,6 +160,7 @@ fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Res
 }
 
 pub struct Save {
+    parent: Option<String>,
     target: Option<(String, u64)>,
     title: String,
     body: String,
@@ -161,6 +189,15 @@ impl Save {
         } else if doc.version != 1 {
             return Err(UNEXPECTED);
         }
+        if let Some(parent) = &self.parent
+            && (doc.parent_kind.as_deref() != Some("document")
+                || doc.parent_id.as_ref() != Some(parent)
+                || doc.scope_kind != "team"
+                || doc.scope_id != self.team
+                || doc.id == *parent)
+        {
+            return Err(UNEXPECTED);
+        }
         Ok(doc)
     }
 
@@ -183,6 +220,12 @@ impl Save {
             fields.push(("format".into(), "markdown".into()));
             fields.push(("scopeKind".into(), "team".into()));
             fields.push(("scopeId".into(), team.into()));
+            if let Some(id) = &self.parent {
+                fields.push((
+                    "parent".into(),
+                    object([("kind", "document".into()), ("id", id.as_str().into())]),
+                ));
+            }
         }
         Ok(Value::Object(fields.into_iter().collect()))
     }
@@ -280,7 +323,9 @@ impl Editor {
     }
 
     pub(super) fn deny(&mut self, id: &str) {
-        if self.target.as_ref().is_some_and(|(doc_id, _)| doc_id == id) {
+        if self.parent.as_deref() == Some(id)
+            || self.target.as_ref().is_some_and(|(doc_id, _)| doc_id == id)
+        {
             self.comparing = None;
             self.saving = None;
             self.latest = None;
@@ -355,6 +400,41 @@ impl State {
         tx.focus("document-edit-body", false);
     }
 
+    pub(super) fn new_child_document(&mut self, id: &str, version: u64, tx: &mut Tx) {
+        if self.navigation.destination != Destination::Knowledge
+            || !self.navigation.same_session(&self.status)
+        {
+            return;
+        }
+        let p = &mut self.navigation.knowledge;
+        if p.editor.active || p.opening.is_some() || p.selected.as_deref() != Some(id) {
+            return;
+        }
+        let Some(team) = p
+            .opened
+            .as_ref()
+            .filter(|d| d.id == id && d.version == version)
+            .and_then(child_team)
+        else {
+            return;
+        };
+        let mut e = p
+            .drafts
+            .remove(&DraftKey::Child(id.into()))
+            .unwrap_or_else(|| Editor {
+                active: true,
+                parent: Some(id.into()),
+                team: Some(team.into()),
+                ..Default::default()
+            });
+        if e.team.as_deref() != Some(team) {
+            e.blocked = true;
+            e.notice =
+                Some("The parent moved to another team. Copy your draft before starting again.");
+        }
+        p.editor = e;
+        tx.focus("document-edit-title", false);
+    }
     pub fn edit_knowledge(&mut self, create: bool, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
             return;
@@ -379,7 +459,7 @@ impl State {
             if doc.format != Format::Markdown {
                 return;
             }
-            if let Some(mut draft) = p.drafts.remove(&Some(doc.id.clone())) {
+            if let Some(mut draft) = p.drafts.remove(&DraftKey::Edit(doc.id.clone())) {
                 if draft.target.as_ref().is_some_and(|(_, v)| *v < doc.version) {
                     draft.compare = Some(CompareReason::Conflict);
                     draft.blocked = true;
@@ -393,7 +473,7 @@ impl State {
             editor.body.text = doc.body.clone();
             editor.target = Some((doc.id.clone(), doc.version));
         } else if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            if let Some(draft) = p.drafts.remove(&None) {
+            if let Some(draft) = p.drafts.remove(&DraftKey::New) {
                 editor = draft;
             }
             editor.loading = navigation::dispatch(commands, session, Teams);
@@ -410,7 +490,8 @@ impl State {
             tx.clear_text_selection();
             return;
         }
-        let e = &mut self.navigation.knowledge.editor;
+        let p = &mut self.navigation.knowledge;
+        let e = &mut p.editor;
         if !e.active
             || e.blocked
             || e.saving.is_some()
@@ -419,7 +500,19 @@ impl State {
         {
             return;
         }
+        if let Some(id) = &e.parent
+            && (p.selected.as_ref() != Some(id)
+                || p.opening.is_some()
+                || !p
+                    .opened
+                    .as_ref()
+                    .is_some_and(|doc| &doc.id == id && child_team(doc) == e.team.as_deref()))
+        {
+            e.notice = Some("Parent unavailable. Draft kept.");
+            return;
+        }
         let request = Save {
+            parent: e.parent.clone(),
             target: e.target.clone(),
             title: e.title.text.clone(),
             body: e.body.text.clone(),
@@ -514,6 +607,11 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                 preserve_names(&mut doc, p.opened.as_ref());
                 p.sync_saved_document(&doc);
                 let created = p.editor.target.is_none();
+                if created {
+                    p.discussion = Default::default();
+                    p.seen = None;
+                    p.seen_notice = None;
+                }
                 if created || p.selected.as_deref() == Some(doc.id.as_str()) {
                     p.selected = Some(doc.id.clone());
                     p.sharing.opened(&doc);
@@ -534,7 +632,12 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                     _ => None,
                 };
                 if message == NOT_FOUND
-                    && let Some((id, _)) = p.editor.target.clone()
+                    && let Some(id) = p
+                        .editor
+                        .target
+                        .as_ref()
+                        .map(|(id, _)| id.clone())
+                        .or_else(|| p.editor.parent.clone())
                 {
                     if p.selected.as_deref() == Some(id.as_str()) {
                         p.drop_denied_document(&id, tx);
@@ -578,7 +681,9 @@ pub fn view(panel: &Panel) -> El {
                 .h(160.)
                 .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.body),
         );
-    if e.target.is_none() {
+    if e.parent.is_some() {
+        page = page.child(text("This document will use the parent’s team.").wrap());
+    } else if e.target.is_none() {
         page = page.child(text("Team"));
         if e.loading.is_some() {
             page = page.child(text("Loading teams…"));
@@ -673,6 +778,7 @@ mod tests {
     #[test]
     fn edit_payload_and_ack_require_the_opened_version() {
         let save = Save {
+            parent: None,
             target: Some(("d".into(), 4)),
             title: "Title".into(),
             body: "# Draft".into(),
@@ -703,6 +809,7 @@ mod tests {
                 .is_err()
         );
         let create = Save {
+            parent: None,
             target: None,
             title: "New".into(),
             body: "body".into(),
@@ -715,6 +822,30 @@ mod tests {
             string(&create.payload().unwrap(), "format"),
             Some("markdown")
         );
+        let child = Save {
+            parent: Some("parent".into()),
+            ..create
+        };
+        let body = child.payload().unwrap();
+        let parent = body.get("parent").unwrap();
+        assert_eq!(string(parent, "id"), Some("parent"));
+        assert_eq!(string(parent, "kind"), Some("document"));
+        assert_eq!(string(&body, "scopeId"), Some("team"));
+        assert!(child.ack(&doc_view("child", "markdown", 1)).is_err());
+        let nested = |id: &str, parent: &str, team: &str| {
+            json(&format!(
+                r#"{{"document":{{"id":"{id}","title":"New","body":"body","format":"markdown","version":1,"updatedBy":"u","scopeKind":"team","scopeId":"{team}","parentKind":"document","parentId":"{parent}"}}}}"#
+            ))
+            .unwrap()
+        };
+        for (id, parent, team, ok) in [
+            ("child", "parent", "team", true),
+            ("child", "other", "team", false),
+            ("child", "parent", "other", false),
+            ("parent", "parent", "team", false),
+        ] {
+            assert_eq!(child.ack(&nested(id, parent, team)).is_ok(), ok);
+        }
         // Ack must reject HTML document responses.
         assert!(save.ack(&doc_view("d", "html", 5)).is_err());
     }
@@ -806,6 +937,7 @@ mod behavior {
         assert!(jobs.try_recv().is_err());
 
         let uncertain = Save {
+            parent: None,
             target: Some(("doc".into(), 4)),
             title: "Title".into(),
             body: "# My draft".into(),
@@ -1455,5 +1587,302 @@ mod behavior {
         let opened = rt.state.navigation.knowledge.opened.as_ref().unwrap();
         assert_eq!((opened.version, opened.body.as_str()), (2, "Step 2"));
         server.join().unwrap();
+    }
+
+    const PARENT: (&str, &str) = (
+        r#""parentKind":null,"parentId":null"#,
+        r#""parentKind":"document","parentId":"parent""#,
+    );
+
+    fn parsed(raw: &str, id: &str) -> DocumentView {
+        DocumentView::parse(json(raw).unwrap().get("data").unwrap(), id).unwrap()
+    }
+
+    fn select(rt: &mut Runtime<State>, doc: DocumentView) {
+        rt.update(|s, _| {
+            let p = &mut s.navigation.knowledge;
+            p.park_draft();
+            p.selected = Some(doc.id.clone());
+            p.opened = Some(doc);
+        });
+        rt.frame(1.);
+    }
+
+    fn shown(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        rt.frame(1.);
+        let [x, y, w, h] = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} is not on screen"))
+            .rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(1.);
+    }
+
+    fn type_in(rt: &mut Runtime<State>, key: &str, words: &str) {
+        click(rt, key);
+        let event = KeyEvent {
+            key: Key::Text(words.into()),
+            mods: Mods::default(),
+        };
+        rt.key(event.clone());
+        rt.key_up(event);
+        rt.frame(1.);
+    }
+
+    fn knowledge(session: &Session) -> (Runtime<State>, mpsc::Receiver<Command>) {
+        let (commands, jobs) = mpsc::channel();
+        let state = state_with(
+            Default::default(),
+            Ok(session.clone()),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (900., 1800.), Env::new(false, 2.));
+        rt.update(|s, tx| s.open_knowledge(tx));
+        let _ = jobs.recv().unwrap();
+        rt.state.navigation.knowledge.pending = None;
+        (rt, jobs)
+    }
+
+    fn finish(rt: &mut Runtime<State>, jobs: &mpsc::Receiver<Command>, session: &Session) {
+        run_job(jobs, session);
+        rt.update(|s, tx| assert!(s.poll_knowledge(tx)));
+        rt.frame(1.);
+    }
+
+    #[test]
+    fn clicked_child_is_created_in_one_request_and_opens_without_parent_state() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = session("w", "u", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            for (path, body, response) in [
+                ("search_documents", None, r#"{"ok":true,"data":[{"id":"parent"}]}"#.to_owned()),
+                (
+                    "open_user",
+                    None,
+                    r#"{"ok":true,"data":{"user":{"id":"u","kind":"human"},"follows":[{"id":"f","event":"document.changed","objectId":"parent","paused":false}]}}"#.into(),
+                ),
+                (
+                    "edit_document",
+                    Some(object([
+                        ("title", "Runbook".into()),
+                        ("body", "Step 1".into()),
+                        ("format", "markdown".into()),
+                        ("scopeKind", "team".into()),
+                        ("scopeId", "team-1".into()),
+                        (
+                            "parent",
+                            object([("kind", "document".into()), ("id", "parent".into())]),
+                        ),
+                    ])),
+                    doc_view("child", "Runbook", "Step 1", "markdown", 1)
+                        .replace(PARENT.0, PARENT.1),
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(req.starts_with(&format!("POST /api/actions/{path} ")), "{req}");
+                if let Some(expected) = body {
+                    let sent = json(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+                    assert_eq!(sent, expected);
+                }
+                write_http(&mut stream, "200 OK", &response);
+            }
+        });
+        let (mut rt, jobs) = knowledge(&session);
+        select(
+            &mut rt,
+            parsed(&doc_view("parent", "Plan", "Body", "markdown", 3), "parent"),
+        );
+        click(&mut rt, "document-follow-load");
+        finish(&mut rt, &jobs, &session);
+        assert!(shown(&rt, "document-follow"));
+
+        click(&mut rt, "document-create-child");
+        assert!(!shown(&rt, "document-create-child"));
+        type_in(&mut rt, "document-edit-title", "Runbook");
+        type_in(&mut rt, "document-edit-body", "Step 1");
+        click(&mut rt, "document-save");
+        finish(&mut rt, &jobs, &session);
+        server.join().unwrap();
+
+        assert!(jobs.try_recv().is_err());
+        let p = &rt.state.navigation.knowledge;
+        assert_eq!(p.selected.as_deref(), Some("child"));
+        assert_eq!(
+            p.opened.as_ref().unwrap().parent_id.as_deref(),
+            Some("parent")
+        );
+        assert!(!p.editor.active);
+        // The parent's follow state must not appear as the child's.
+        assert!(!shown(&rt, "document-follow"));
+        assert!(shown(&rt, "document-follow-load"));
+    }
+
+    #[test]
+    fn child_save_refused_for_parent_access_drops_parent_and_keeps_draft() {
+        for code in ["forbidden_parent", "parent_not_found"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let session = session("w", "u", listener.local_addr().unwrap().port());
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut stream);
+                write_http(
+                    &mut stream,
+                    "422 Unprocessable Entity",
+                    &format!(r#"{{"ok":false,"problems":[{{"code":"{code}","path":"parent"}}]}}"#),
+                );
+            });
+            let (mut rt, jobs) = knowledge(&session);
+            select(
+                &mut rt,
+                parsed(
+                    &doc_view("parent", "Plan", "Secret", "markdown", 3),
+                    "parent",
+                ),
+            );
+            click(&mut rt, "document-create-child");
+            type_in(&mut rt, "document-edit-title", "Mine");
+            click(&mut rt, "document-save");
+            finish(&mut rt, &jobs, &session);
+            server.join().unwrap();
+
+            let p = &rt.state.navigation.knowledge;
+            assert!(p.selected.is_none() && p.opened.is_none(), "{code}");
+            assert!(p.editor.active && p.editor.blocked);
+            assert_eq!(p.editor.title.text, "Mine");
+            assert_eq!(p.editor.notice, Some(NOT_FOUND));
+
+            // Opening another document cannot adopt the denied parent's draft.
+            select(
+                &mut rt,
+                parsed(&doc_view("other", "Other", "Body", "markdown", 1), "other"),
+            );
+            click(&mut rt, "document-create-child");
+            let e = &rt.state.navigation.knowledge.editor;
+            assert_eq!(e.parent.as_deref(), Some("other"));
+            assert!(e.title.text.is_empty() && !e.blocked);
+            assert!(jobs.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn child_creation_is_offered_only_inside_ordinary_team_tree_documents() {
+        let session = session("w", "u", 1);
+        let (mut rt, _jobs) = knowledge(&session);
+        let base = doc_view("parent", "Plan", "Body", "markdown", 3);
+        let team = r#""scopeKind":"team","scopeId":"team-1""#;
+        for (raw, offered) in [
+            (base.clone(), true),
+            (base.replace("markdown", "html"), true),
+            (
+                base.replace(PARENT.0, r#""parentKind":"document","parentId":"top""#),
+                true,
+            ),
+            (
+                base.replace(PARENT.0, r#""parentKind":"task","parentId":"t""#),
+                false,
+            ),
+            (
+                base.replace(PARENT.0, r#""parentKind":"thread","parentId":"t""#),
+                false,
+            ),
+            (base.replace("ordinary", "brief"), false),
+            (base.replace("proposed", "archived"), false),
+            (
+                base.replace(team, r#""scopeKind":"factory","scopeId":null"#),
+                false,
+            ),
+            (
+                base.replace(team, r#""scopeKind":"user","scopeId":"u""#),
+                false,
+            ),
+        ] {
+            select(&mut rt, parsed(&raw, "parent"));
+            assert_eq!(shown(&rt, "document-create-child"), offered, "{raw}");
+        }
+    }
+
+    #[test]
+    fn drafts_stay_separate_and_stale_selection_never_sends_a_child() {
+        let session = session("w", "u", 1);
+        let (mut rt, jobs) = knowledge(&session);
+        let doc =
+            |id: &str, version| parsed(&doc_view(id, "Plan", "Body", "markdown", version), id);
+        for id in ["a", "b"] {
+            select(&mut rt, doc(id, 1));
+            click(&mut rt, "document-create-child");
+            type_in(&mut rt, "document-edit-title", &format!("Child of {id}"));
+        }
+        select(&mut rt, doc("a", 1));
+        click(&mut rt, "document-edit");
+        type_in(&mut rt, "document-edit-body", "changed ");
+        select(&mut rt, doc("a", 1));
+        click(&mut rt, "document-create");
+        let _ = jobs.recv().unwrap();
+        type_in(&mut rt, "document-edit-title", "Top level");
+
+        for id in ["a", "b"] {
+            select(&mut rt, doc(id, 1));
+            click(&mut rt, "document-create-child");
+            let e = &rt.state.navigation.knowledge.editor;
+            assert_eq!(e.title.text, format!("Child of {id}"));
+            assert_eq!(e.parent.as_deref(), Some(id));
+        }
+        select(&mut rt, doc("a", 1));
+        click(&mut rt, "document-edit");
+        let e = &rt.state.navigation.knowledge.editor;
+        assert!(e.target.is_some() && e.parent.is_none());
+        assert!(e.body.text.contains("changed"));
+        select(&mut rt, doc("a", 1));
+        click(&mut rt, "document-create");
+        let _ = jobs.recv().unwrap();
+        let e = &rt.state.navigation.knowledge.editor;
+        assert_eq!(e.title.text, "Top level");
+        assert!(e.parent.is_none() && e.target.is_none());
+
+        // A press for an earlier selection or revision opens nothing.
+        select(&mut rt, doc("a", 2));
+        rt.update(|s, tx| {
+            s.new_child_document("b", 1, tx);
+            s.new_child_document("a", 1, tx);
+        });
+        assert!(!rt.state.navigation.knowledge.editor.active);
+
+        // Save refuses once the parent is another document, moved team, or is reloading.
+        click(&mut rt, "document-create-child");
+        for (id, team) in [("b", "team-1"), ("a", "team-2")] {
+            rt.update(|s, tx| {
+                let p = &mut s.navigation.knowledge;
+                let mut other = doc(id, 2);
+                other.scope_id = Some(team.into());
+                p.selected = Some(id.into());
+                p.opened = Some(other);
+                s.save_knowledge(tx);
+            });
+            assert!(rt.state.navigation.knowledge.editor.saving.is_none());
+        }
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(
+            rt.state.navigation.knowledge.editor.title.text,
+            "Child of a"
+        );
+
+        // A workspace switch leaves the screen without sending the draft.
+        rt.update(|s, tx| {
+            s.status = Ok(super::super::tests::session("other", "u", 1));
+            s.save_knowledge(tx);
+        });
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(jobs.try_recv().is_err());
     }
 }

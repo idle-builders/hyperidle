@@ -411,7 +411,7 @@ type PreviewOpener = Box<dyn FnMut(&str) -> Option<PreviewWindow>>;
 #[derive(Default)]
 pub struct Panel {
     editor: documents::Editor,
-    drafts: std::collections::HashMap<Option<String>, documents::Editor>,
+    drafts: std::collections::HashMap<documents::DraftKey, documents::Editor>,
     #[cfg(target_os = "macos")]
     preview: Option<Preview>,
     #[cfg(target_os = "macos")]
@@ -1039,6 +1039,24 @@ pub fn view(state: &State, base: El) -> El {
         page = page.child(
             button("document-edit", "Edit Markdown")
                 .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(false, tx)),
+        );
+    }
+    if let Some(doc) = &panel.opened
+        && documents::child_team(doc).is_some()
+        && !panel.editor.active
+        && panel.opening.is_none()
+    {
+        let session = state.status.clone();
+        let id = doc.id.clone();
+        let version = doc.version;
+        page = page.child(
+            button("document-create-child", "New document inside this one").on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    if s.status == session {
+                        s.new_child_document(&id, version, tx);
+                    }
+                },
+            ),
         );
     }
     page = page.child(documents::view(panel));
