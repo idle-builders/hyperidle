@@ -2,13 +2,13 @@
 
 Run from the checkout root.
 
-```sh
-cargo fmt --all --check
-cargo check --locked --workspace --all-targets
-cargo test --locked --workspace
-cargo build --locked --workspace --release
-target/release/hyperidle-website "$PWD/target/site"
-```
+| Goal | Command |
+| --- | --- |
+| Check formatting | `cargo fmt --all --check` |
+| Check all targets | `cargo check --locked --workspace --all-targets` |
+| Run the default tests | `cargo test --locked --workspace` |
+| Build optimized binaries | `cargo build --locked --workspace --release` |
+| Generate the site after building | `target/release/hyperidle-website "$PWD/target/site"` |
 
 The website generator replaces its output directory. Set `HYPERIDLE_SITE_BASE=/studio/` to serve under a path prefix.
 

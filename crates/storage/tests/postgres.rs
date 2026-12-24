@@ -21,7 +21,14 @@ fn migrate_real_stores() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework");
     let workspace_path = root.join("db/drizzle");
     let runner_path = root.join("runner-db/drizzle");
-    let sqlite_archive_path = root.join("db/drizzle-sqlite-archive");
+    let wrong_dialect = tempfile::tempdir().unwrap();
+    let meta = wrong_dialect.path().join("meta");
+    std::fs::create_dir(&meta).unwrap();
+    std::fs::write(
+        meta.join("_journal.json"),
+        br#"{"dialect":"sqlite","entries":[]}"#,
+    )
+    .unwrap();
 
     for (mode, path, wrong_path, table, history, conflict_table, conflict_tag, expected_absent) in [
         (
@@ -106,7 +113,7 @@ fn migrate_real_stores() {
                     .contains("expected")
             );
             assert!(
-                migrate(&mut db, mode, &sqlite_archive_path)
+                migrate(&mut db, mode, wrong_dialect.path())
                     .unwrap_err()
                     .to_string()
                     .contains("postgresql")

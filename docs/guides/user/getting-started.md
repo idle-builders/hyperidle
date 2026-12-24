@@ -12,6 +12,7 @@ Enter your name and company and press Return. HyperIdle creates your account and
 
 To get an agent reply, install Claude Code or Codex and sign in to that program in a terminal. The runner uses the program on your Mac.
 
+## Join a shared workspace
 For a company server, follow the [shared workspace instructions](../../deployment/shared-backend.md). Sign-in opens in your browser.
 
 Next, explore [the interface](./the-interface.md).
