@@ -18,6 +18,7 @@ const RUN_MS: i64 = 5 * 60_000;
 const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const INVALID: &str = "Unexpected workspace response.";
+const ARCHIVE_UNCONFIRMED: &str = "Conversation change unconfirmed. Refresh to check.";
 const POSITION_UNCONFIRMED: &str = "Position change unconfirmed. Refresh to inspect current order.";
 
 pub(crate) fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
@@ -655,6 +656,7 @@ pub enum Window {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
     Recent,
+    Archive(String, bool),
     Position(Vec<(String, u32)>),
     Find(String),
     Window(String, Window),
@@ -746,6 +748,21 @@ impl Query {
     pub fn load(&self, client: &Client, link: &Connection) -> Result<Output, Failure> {
         match self {
             Self::Find(query) => crate::find::load(client, link, query).map(Output::Found),
+            Self::Archive(id, resolved) => {
+                let body = object([("id", id.as_str().into()), ("resolved", (*resolved).into())]);
+                let data = crate::threads::call_action(client, link, "adjust_thread", body, true)?;
+                let thread = data.get("thread").ok_or(Failure::Other)?;
+                if string(thread, "id") != Some(id.as_str())
+                    || !match thread.get("resolvedAt") {
+                        Some(Value::Null) => !resolved,
+                        Some(Value::String(at)) => *resolved && !at.is_empty(),
+                        _ => false,
+                    }
+                {
+                    return Err(Failure::Other);
+                }
+                Self::Recent.load(client, link)
+            }
             Self::Position(changes) => {
                 crate::ordering::apply_positions(client, link, changes)?;
                 Self::Recent.load(client, link)
@@ -1047,6 +1064,16 @@ impl State {
         }
     }
 
+    pub(crate) fn read_archive(&mut self, id: String, resolved: bool) {
+        // A list refresh is replaceable; the archive reply brings a newer list.
+        if matches!(self.reader.pending, Some((Query::Recent, _))) && self.reader.queued.is_none() {
+            self.reader.pending = None;
+        }
+        if self.reader.pending.is_none() {
+            self.read(Query::Archive(id, resolved));
+        }
+    }
+
     fn read(&mut self, query: Query) {
         #[cfg(target_os = "macos")]
         if let Query::Detail(thread, id) = &query
@@ -1147,7 +1174,12 @@ impl State {
             if result.is_ok()
                 && matches!(
                     reader.notice,
-                    Some(INVALID | POSITION_UNCONFIRMED | "Workspace access unavailable.")
+                    Some(
+                        INVALID
+                            | ARCHIVE_UNCONFIRMED
+                            | POSITION_UNCONFIRMED
+                            | "Workspace access unavailable."
+                    )
                 )
             {
                 reader.notice = None;
@@ -1161,7 +1193,22 @@ impl State {
                     }),
                     tx,
                 ),
-                (_, Ok(Output::Recent(recent))) => {
+                (Query::Archive(..), Err(_)) => reader.notice = Some(ARCHIVE_UNCONFIRMED),
+                (query, Ok(Output::Recent(recent))) => {
+                    if let Query::Archive(id, _) = query
+                        && tx
+                            .focused()
+                            .is_none_or(|key| key == format!("archive-{id}"))
+                    {
+                        tx.focus(
+                            if reader.ordering.archived {
+                                "order-archived"
+                            } else {
+                                "order-inbox"
+                            },
+                            true,
+                        );
+                    }
                     reader.recent = recent;
                 }
                 (Query::Window(_, mode), Ok(Output::Page(page))) => {
@@ -1444,6 +1491,7 @@ pub fn view(state: &State, base: El) -> El {
             )
             .child(
                 col()
+                    .key("conversation-list")
                     .grow(1.)
                     .shrink()
                     .scroll(ScrollSpec::default())

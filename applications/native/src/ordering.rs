@@ -15,7 +15,7 @@ pub struct Item {
     pinned: bool,
     archived: bool,
     at: String,
-    need: bool,
+    need: Option<&'static str>,
 }
 
 pub fn apply_positions(
@@ -62,8 +62,13 @@ pub fn parse(data: Value) -> Result<Vec<Item>, Failure> {
             _ => return Err(Failure::Other),
         };
         let need = match r.get("need") {
-            None | Some(Value::Null) => false,
-            Some(Value::String(s)) if matches!(s.as_str(), "stuck" | "input" | "review") => true,
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(match s.as_str() {
+                "stuck" => "Stuck",
+                "input" => "Needs input",
+                "review" => "Needs review",
+                _ => return Err(Failure::Other),
+            }),
             _ => return Err(Failure::Other),
         };
         let title = string(r, "computedTitle").filter(|s| !s.is_empty());
@@ -85,7 +90,7 @@ pub fn parse(data: Value) -> Result<Vec<Item>, Failure> {
 pub fn ordered(rows: &[Item], mine: bool, archived: bool) -> Vec<&Item> {
     let mut out: Vec<_> = rows
         .iter()
-        .filter(|r| mine || (r.archived && !r.need) == archived)
+        .filter(|r| mine || (r.archived && r.need.is_none()) == archived)
         .collect();
     out.sort_by(|a, b| {
         let primary = if mine {
@@ -96,7 +101,7 @@ pub fn ordered(rows: &[Item], mine: bool, archived: bool) -> Vec<&Item> {
                     _ => std::cmp::Ordering::Equal,
                 })
         } else {
-            b.need.cmp(&a.need)
+            b.need.is_some().cmp(&a.need.is_some())
         };
         primary
             .then_with(|| b.at.cmp(&a.at))
@@ -174,6 +179,7 @@ pub fn view(state: &crate::State, rows: &[Item]) -> rune::El {
     };
     let pinned = &items[..n_pin];
     let pages = items.len().div_ceil(PAGE).max(1);
+    let requested_page = list.page;
     let page = list.page.min(pages - 1);
     let b_in = tab("order-inbox", "Inbox", !list.mine && !list.archived)
         .on_press(|s: &mut State| s.reader.ordering = List::default());
@@ -200,7 +206,43 @@ pub fn view(state: &crate::State, rows: &[Item]) -> rune::El {
             s.find.clear_return();
             s.navigate(Query::Window(id.clone(), Window::Latest));
         });
-        let mut line = row().gap(8.).child(open);
+        let mut line = row().key(format!("row-{}", item.id)).gap(8.).child(open);
+        if let Some(label) = item.need {
+            line = line.child(text(label).wrap());
+        } else if !list.mine
+            && let Ok(session) = &state.status
+            && !session.user.is_empty()
+        {
+            let session = session.clone();
+            let archived = item.archived;
+            let id = item.id.clone();
+            line = line.child(
+                button(
+                    format!("archive-{id}"),
+                    if archived { "Reopen" } else { "Archive" },
+                )
+                .on_press(move |s: &mut State| {
+                    let list = &s.reader.ordering;
+                    if s.status.as_ref() == Ok(&session)
+                        && s.navigation.is_home()
+                        && !s.you.open
+                        && !s.conversation.open
+                        && !s.find.active
+                        && !s.tasks.is_open()
+                        && !s.reader.controls.open
+                        && s.reader.thread_id().is_none()
+                        && !list.mine
+                        && list.archived == archived
+                        && ordered(&s.reader.recent, false, archived)
+                            .get(index)
+                            .is_some_and(|row| row.id == id && row.need.is_none())
+                        && list.page == requested_page
+                    {
+                        s.read_archive(id.clone(), !archived);
+                    }
+                }),
+            );
+        }
         if list.mine && item.pinned {
             let moves = [
                 ("move-up", "Move up", index.checked_sub(1)),
@@ -259,6 +301,28 @@ mod tests {
         sync::mpsc,
         thread,
     };
+
+    fn state() -> State {
+        State {
+            navigation: Default::default(),
+            profile: Default::default(),
+            status: Err(""),
+            notice: None,
+            pending: false,
+            name: Default::default(),
+            company: Default::default(),
+            commands: None,
+            reader: Default::default(),
+            find: Default::default(),
+            conversation: Default::default(),
+            tasks: Default::default(),
+            you: Default::default(),
+            composer: Default::default(),
+            messages: Default::default(),
+            delivery: None,
+            updates: None,
+        }
+    }
 
     #[test]
     fn order_wire_and_ui_use_integer_contract_and_preserve_error_state() {
@@ -363,25 +427,29 @@ mod tests {
             Err(Failure::Denied)
         );
         assert_eq!(h.join().unwrap().len(), 1);
-        let mut st = State {
-            navigation: Default::default(),
-            profile: Default::default(),
-            status: Err(""),
-            notice: None,
-            pending: false,
-            name: Default::default(),
-            company: Default::default(),
-            commands: None,
-            reader: Default::default(),
-            find: Default::default(),
-            conversation: Default::default(),
-            tasks: Default::default(),
-            you: Default::default(),
-            composer: Default::default(),
-            messages: Default::default(),
-            delivery: None,
-            updates: None,
-        };
+        for resolved in [false, true] {
+            let response = if resolved {
+                r#"{"ok":true,"data":{"thread":{"id":"b","resolvedAt":"now"}}}"#
+            } else {
+                r#"{"ok":true,"data":{"thread":{"id":"b","resolvedAt":null}}}"#
+            };
+            let (link, h) = serve(vec![
+                ("200 OK", response),
+                ("200 OK", r#"{"ok":true,"data":[]}"#),
+            ]);
+            assert!(matches!(
+                Query::Archive("b".into(), resolved).load(&client, &link),
+                Ok(Output::Recent(_))
+            ));
+            let reqs = h.join().unwrap();
+            assert!(
+                reqs[0]
+                    .to_ascii_lowercase()
+                    .contains("x-hyperidle-thread-view: metadata")
+                    && reqs[0].ends_with(&format!(r#"{{"id":"b","resolved":{resolved}}}"#))
+            );
+        }
+        let mut st = state();
         st.reader.recent = (0..25)
             .map(|i| Item {
                 id: format!("t{i}"),
@@ -390,7 +458,7 @@ mod tests {
                 pinned: i < 2,
                 archived: i >= 2,
                 at: format!("{i:02}"),
-                need: false,
+                need: None,
             })
             .collect();
         let mut rt = rune::Runtime::new(
@@ -406,10 +474,25 @@ mod tests {
             rt.pointer_up(x, y);
             rt.frame(0.);
         };
+        rt.update(|s, _| {
+            s.status = Ok(crate::app::Session {
+                link: link.clone(),
+                user: "me".into(),
+            });
+            s.reader.recent[1].need = Some("Needs review");
+        });
+        rt.frame(1.);
+        assert!(rt.find("archive-t0").is_some() && rt.find("archive-t1").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Needs review"))
+        );
         click(&mut rt, "order-archived");
         assert!(
             rt.state.reader.ordering.archived
                 && rt.find("thread-t24").is_some()
+                && rt.find("archive-t24").is_some()
                 && rt.find("thread-t0").is_none()
         );
         click(&mut rt, "order-next");
@@ -436,5 +519,182 @@ mod tests {
             assert!(s.poll_reader(tx));
         });
         assert!(rt.state.reader.ordering.mine && !rt.state.reader.has_notice());
+    }
+
+    fn row(id: &str, archived: bool, need: Option<&'static str>) -> Item {
+        Item {
+            id: id.into(),
+            title: id.into(),
+            position: 0,
+            pinned: false,
+            archived,
+            at: id.into(),
+            need,
+        }
+    }
+
+    type Rt = rune::Runtime<State>;
+
+    fn press(rt: &mut Rt, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} not shown"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+    }
+
+    fn focus(rt: &Rt) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused)?.key
+    }
+
+    fn home(rows: Vec<Item>, user: &str) -> (Rt, mpsc::Receiver<crate::app::Command>) {
+        let (commands, sent) = mpsc::channel();
+        let mut st = state();
+        st.status = Ok(crate::app::Session {
+            link: Connection {
+                workspace: "w".into(),
+                boot: "b".into(),
+                endpoint: crate::local::Endpoint::Local(1),
+                key: "k".into(),
+            },
+            user: user.into(),
+        });
+        st.commands = Some(commands);
+        st.reader.recent = rows;
+        let mut rt = rune::Runtime::new(st, crate::view, (900., 900.), rune::Env::new(false, 2.));
+        rt.frame(0.);
+        (rt, sent)
+    }
+
+    fn sent_archive(
+        sent: &mpsc::Receiver<crate::app::Command>,
+    ) -> Option<(String, bool, crate::reader::Reply)> {
+        sent.try_iter().find_map(|command| match command {
+            crate::app::Command::Read(_, Query::Archive(id, resolved), reply) => {
+                Some((id, resolved, reply))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn list_clicks_archive_and_reopen_then_show_the_confirmed_rows() {
+        let (mut rt, sent) = home(
+            vec![
+                row("a", false, None),
+                row("b", true, Some("Needs input")),
+                row("c", true, None),
+            ],
+            "me",
+        );
+        assert!(rt.find("archive-b").is_none() && rt.find("archive-c").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Needs input"))
+        );
+        press(&mut rt, "archive-a");
+        let (id, resolved, reply) = sent_archive(&sent).expect("archive sent");
+        assert_eq!((id.as_str(), resolved), ("a", true));
+        press(&mut rt, "archive-a");
+        assert!(sent_archive(&sent).is_none(), "one change at a time");
+        reply
+            .send(Ok(Output::Recent(vec![
+                row("a", true, None),
+                row("c", true, None),
+            ])))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_reader(tx)));
+        rt.frame(0.);
+        assert!(rt.find("thread-a").is_none());
+        assert_eq!(focus(&rt).as_deref(), Some("order-inbox"));
+
+        press(&mut rt, "order-archived");
+        press(&mut rt, "archive-a");
+        let (id, resolved, reply) = sent_archive(&sent).expect("reopen sent");
+        assert_eq!((id.as_str(), resolved), ("a", false));
+        // Moving on while the change is in flight keeps the new focus.
+        rt.update(|_, tx| tx.focus("open-find", false));
+        rt.frame(0.);
+        reply
+            .send(Ok(Output::Recent(vec![
+                row("a", false, None),
+                row("c", true, None),
+            ])))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_reader(tx)));
+        rt.frame(0.);
+        assert!(rt.find("thread-a").is_none() && rt.find("thread-c").is_some());
+        assert_eq!(focus(&rt).as_deref(), Some("open-find"));
+
+        press(&mut rt, "archive-c");
+        let (.., reply) = sent_archive(&sent).expect("reopen sent");
+        reply.send(Err(Failure::Denied)).unwrap();
+        rt.update(|s, tx| assert!(s.poll_reader(tx)));
+        rt.frame(0.);
+        assert!(rt.find("thread-c").is_some() && rt.state.reader.has_notice());
+        assert_eq!(focus(&rt).as_deref(), Some("archive-c"));
+        assert!(sent_archive(&sent).is_none(), "no blind retry");
+    }
+
+    #[test]
+    fn background_refresh_keeps_the_archive_button_usable() {
+        let (mut rt, sent) = home(vec![row("a", false, None)], "me");
+        rt.update(|_, tx| tx.focus("archive-a", true));
+        rt.frame(0.);
+        assert_eq!(focus(&rt).as_deref(), Some("archive-a"));
+        rt.update(|s, tx| {
+            s.poll_reader(tx);
+            assert!(matches!(s.reader.pending, Some((Query::Recent, _))));
+        });
+        rt.frame(0.);
+        assert_eq!(focus(&rt).as_deref(), Some("archive-a"));
+        press(&mut rt, "archive-a");
+        assert!(sent_archive(&sent).is_some());
+        assert!(matches!(
+            rt.state.reader.pending,
+            Some((Query::Archive(..), _))
+        ));
+    }
+
+    #[test]
+    fn refresh_that_reorders_rows_keeps_focus() {
+        let (mut rt, _sent) = home(vec![row("a", false, None)], "me");
+        rt.update(|_, tx| tx.focus("archive-a", true));
+        rt.frame(0.);
+        rt.update(|s, _| s.reader.recent.push(row("b", false, None)));
+        rt.frame(0.);
+        rt.frame(1.);
+        assert!(rt.find("thread-b").unwrap().1 < rt.find("thread-a").unwrap().1);
+        assert_eq!(focus(&rt).as_deref(), Some("archive-a"));
+    }
+
+    #[test]
+    fn stale_or_unbound_clicks_do_not_archive() {
+        let (rt, _) = home(vec![row("a", false, None)], "");
+        assert!(rt.find("archive-a").is_none());
+        let changes: [(&str, fn(&mut State)); 8] = [
+            ("need appeared", |s| s.reader.recent[0].need = Some("Stuck")),
+            ("row moved", |s| {
+                s.reader.recent.insert(0, row("z", false, None))
+            }),
+            ("already archived", |s| s.reader.recent[0].archived = true),
+            ("other tab", |s| s.reader.ordering.archived = true),
+            ("other page", |s| s.reader.ordering.page = 1),
+            ("other account", |s| {
+                s.status.as_mut().ok().unwrap().user = "other".into()
+            }),
+            ("offline", |s| s.status = Err("")),
+            ("other screen", |s| s.you.open = true),
+        ];
+        for (name, change) in changes {
+            let (mut rt, sent) = home(vec![row("a", false, None)], "me");
+            let (x, y) = rt.find("archive-a").unwrap();
+            // State moves on, but the painted button is still the old one.
+            change(&mut rt.state);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.);
+            assert!(sent_archive(&sent).is_none(), "{name}");
+        }
     }
 }

@@ -604,7 +604,7 @@ mod tests {
             assert!(raw.contains("X-API-Key: k\r\n"));
             assert!(raw.contains(payload), "{raw}");
             match query {
-                Query::Find(..) | Query::Position(..) => unreachable!(),
+                Query::Archive(..) | Query::Find(..) | Query::Position(..) => unreachable!(),
                 Query::Recent => assert_eq!(
                     result,
                     crate::ordering::parse(crate::local::json(r#"[{"id":"t","computedTitle":"Title","pinned":false,"position":0,"resolvedAt":null,"lastActiveAt":"now"}]"#).unwrap()).map(Output::Recent)
