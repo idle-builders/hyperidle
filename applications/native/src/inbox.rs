@@ -13,6 +13,38 @@ const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const ERROR: &str = "Inbox unavailable. Refresh to check current state.";
 
+const EVENTS: &[(&str, &str)] = &[
+    ("task.created", "A task is created"),
+    ("task.changed", "A task changes"),
+    ("thread.created", "A conversation starts"),
+    ("thread.message", "A message is posted"),
+    ("thread.changed", "A conversation changes"),
+    ("document.created", "A document is created"),
+    ("document.changed", "A document changes"),
+    ("user.created", "Someone joins"),
+    ("user.changed", "A profile changes"),
+    ("review.raised_for_me", "Someone asks for my review"),
+    ("mention.of_me", "Someone mentions me"),
+    (
+        "started.done_or_stuck",
+        "Work I started finishes or gets stuck",
+    ),
+    ("followed.changed", "Something I follow changes"),
+];
+fn event_label(event: &str) -> &str {
+    EVENTS
+        .iter()
+        .find_map(|(key, label)| (*key == event).then_some(*label))
+        .unwrap_or(event)
+}
+impl InboxData {
+    fn general(&self, event: &str) -> Option<&Follow> {
+        self.follows
+            .iter()
+            .find(|f| f.object_id.is_none() && f.event.as_deref() == Some(event))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Thread {
@@ -206,6 +238,7 @@ impl Request for Load {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mutation {
     MarkRead(Vec<String>),
+    AddFollow(&'static str),
     SetFollowPaused { id: String, paused: bool },
 }
 
@@ -215,7 +248,35 @@ impl Request for Update {
     type Output = InboxData;
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<InboxData> {
+        self.run_verified(client, session, &|| true)
+    }
+
+    fn run_verified(
+        self,
+        client: &Client,
+        session: &Session,
+        verified: &dyn Fn() -> bool,
+    ) -> navigation::Result<InboxData> {
+        let mut added = None;
         let body = match self.0 {
+            Mutation::AddFollow(event) => {
+                // The server accepts duplicates, and this follow may have been added elsewhere.
+                let current = Load.run(client, session)?;
+                if current.general(event).is_some() {
+                    return Ok(current);
+                }
+                if !verified() {
+                    return Err(ERROR);
+                }
+                added = Some(event);
+                object([
+                    ("id", session.user.clone().into()),
+                    (
+                        "follows",
+                        object([("add", Value::Array(vec![object([("event", event.into())])]))]),
+                    ),
+                ])
+            }
             Mutation::MarkRead(ids) => {
                 if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
                     return Err(ERROR);
@@ -251,7 +312,11 @@ impl Request for Update {
             }
         };
         post(client, &session.link, "/api/actions/edit_user", body).map_err(|_| ERROR)?;
-        Load.run(client, session)
+        let data = Load.run(client, session)?;
+        if added.is_some_and(|event| data.general(event).is_none()) {
+            return Err(ERROR);
+        }
+        Ok(data)
     }
 }
 
@@ -383,6 +448,12 @@ impl State {
         let restore = self.navigation.inbox.restore_focus.take();
         match result {
             Ok(data) => {
+                let restore = restore.map(|key| {
+                    key.strip_prefix("follow-add-")
+                        .and_then(|event| data.general(event))
+                        .map(|f| format!("follow-{}", f.id))
+                        .unwrap_or(key)
+                });
                 let focus_target = restore.filter(|key| {
                     data.notifications.iter().any(|item| {
                         !matches!(item.source, None | Some(Source::Unsupported { .. }))
@@ -536,7 +607,7 @@ pub fn view(state: &State, base: El) -> El {
             content = content.child(
                 text(format!(
                     "{} · {} · {}",
-                    follow.event.as_deref().unwrap_or("Follow"),
+                    follow.event.as_deref().map(event_label).unwrap_or("Follow"),
                     follow.object_id.as_deref().unwrap_or("All"),
                     if paused { "Paused" } else { "Active" }
                 ))
@@ -557,6 +628,24 @@ pub fn view(state: &State, base: El) -> El {
                                 paused: !paused,
                             }),
                             Some(focus_key.clone()),
+                            Some(tx),
+                        );
+                    }),
+            );
+        }
+        for &(event, label) in EVENTS {
+            if data.general(event).is_some() {
+                continue;
+            }
+            let key = format!("follow-add-{event}");
+            content = content.child(
+                button(key.clone(), &format!("Notify me: {label}"))
+                    .disabled(busy)
+                    .focusable(!busy)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.inbox_request(
+                            Some(Mutation::AddFollow(event)),
+                            Some(key.clone()),
                             Some(tx),
                         );
                     }),
@@ -1071,6 +1160,151 @@ pub(crate) mod tests {
         );
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn add_general_preference_once_even_with_scoped_follow() {
+        let (commands, jobs) = mpsc::channel();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = session("ws", "me", listener.local_addr().unwrap().port());
+        let state = state_with(
+            PathBuf::new(),
+            Ok(session.clone()),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (850., 1300.), Env::new(false, 2.));
+        let server = thread::spawn(move || {
+            for (path, expected, response) in [
+                (
+                    "open_user",
+                    r#"{"id":"me"}"#,
+                    r#"{"ok":true,"data":{"user":{"id":"me"},"inbox":[],"follows":[{"id":"scoped","event":"document.created","objectId":"d","paused":false}]}}"#,
+                ),
+                (
+                    "open_user",
+                    r#"{"id":"me"}"#,
+                    r#"{"ok":true,"data":{"user":{"id":"me"},"inbox":[],"follows":[{"id":"scoped","event":"document.created","objectId":"d","paused":false}]}}"#,
+                ),
+                (
+                    "edit_user",
+                    r#"{"id":"me","follows":{"add":[{"event":"document.created"}]}}"#,
+                    r#"{"ok":true,"data":{}}"#,
+                ),
+                (
+                    "open_user",
+                    r#"{"id":"me"}"#,
+                    r#"{"ok":true,"data":{"user":{"id":"me"},"inbox":[],"follows":[{"id":"scoped","event":"document.created","objectId":"d","paused":false},{"id":"all","event":"document.created","objectId":null,"paused":true}]}}"#,
+                ),
+            ] {
+                let (mut sock, _) = listener.accept().unwrap();
+                let req = read_http(&mut sock);
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{path} "))
+                        && req.ends_with(expected),
+                    "{req}"
+                );
+                write_http(&mut sock, "200 OK", response);
+            }
+        });
+        let step = |rt: &mut Runtime<State>| {
+            let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            job(&client(), &session, &|| true);
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            rt.frame(1.);
+        };
+        rt.update(|s, tx| s.open_inbox(tx));
+        step(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Notify me: A document is created"))
+        );
+        let (x, y) = rt.find("follow-add-document.created").unwrap();
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 60.);
+        }
+        step(&mut rt);
+        server.join().unwrap();
+        assert!(jobs.try_recv().is_err());
+        assert!(rt.find("follow-add-document.created").is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("follow-all"));
+        for row in [
+            "A document is created · All · Paused",
+            "A document is created · d · Active",
+        ] {
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(row)));
+        }
+
+        // Pressing an add button after the account changed closes Inbox without a request.
+        rt.update(|_, tx| tx.focus("follow-add-document.changed", false));
+        rt.frame(1. / 60.);
+        rt.state.status = Ok(self::session("ws", "other", 1));
+        let space = KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        };
+        rt.key(space.clone());
+        rt.key_up(space);
+        rt.frame(1. / 60.);
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(rt.state.navigation.inbox.data.is_none());
+    }
+
+    #[test]
+    fn add_follow_rechecks_follows_and_identity_and_requires_confirmation() {
+        let follows = |rows: &str| {
+            format!(
+                r#"{{"ok":true,"data":{{"user":{{"id":"me"}},"inbox":[],"follows":[{rows}]}}}}"#
+            )
+        };
+        let general = r#"{"id":"all","event":"document.created","objectId":null,"paused":true}"#;
+        let open = r#"{"id":"me"}"#;
+        let add = r#"{"id":"me","follows":{"add":[{"event":"document.created"}]}}"#;
+        let request = |verified: &dyn Fn() -> bool, replies: Vec<(&'static str, String)>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let session = session("ws", "me", listener.local_addr().unwrap().port());
+            let server = thread::spawn(move || {
+                for (expected, response) in replies {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let request = read_http(&mut socket);
+                    assert!(request.ends_with(expected), "{request}");
+                    write_http(&mut socket, "200 OK", &response);
+                }
+            });
+            let result = Update(Mutation::AddFollow("document.created")).run_verified(
+                &client(),
+                &session,
+                verified,
+            );
+            server.join().unwrap();
+            result
+        };
+
+        // Added elsewhere since this Inbox loaded: show it, never write a second one.
+        let existing = request(&|| true, vec![(open, follows(general))]).unwrap();
+        assert!(existing.general("document.created").unwrap().paused);
+
+        // Account changed during the check: nothing is written.
+        assert_eq!(request(&|| false, vec![(open, follows(""))]), Err(ERROR));
+
+        // Accepted write that the reload does not show is not reported as added.
+        assert_eq!(
+            request(
+                &|| true,
+                vec![
+                    (open, follows("")),
+                    (add, r#"{"ok":true,"data":{}}"#.into()),
+                    (open, follows("")),
+                ],
+            ),
+            Err(ERROR)
+        );
     }
 
     #[test]
