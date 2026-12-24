@@ -6,6 +6,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, error::Error, fs, path::Path};
 
+/// Runner exit status that tells the host to retire this sign-in instead of restarting.
+pub const REVOKED_EXIT: i32 = 77;
+
 const MIGRATION_LOCK_NAMESPACE: i32 = 104_729;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

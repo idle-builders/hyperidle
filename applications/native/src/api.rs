@@ -3,6 +3,7 @@ use rune_http::{Client, Request};
 use rune_json::Value;
 use std::time::Duration;
 
+pub const SIGNED_OUT: &str = "Signed out. Open Workspaces to sign in again.";
 pub const OFFLINE: &str = "Workspace unavailable. Reconnecting…";
 pub const BAD_START: &str = "Check your name and company name, then try again.";
 const INVALID: &str = "Unexpected workspace response. Checking again…";
@@ -39,6 +40,7 @@ pub fn request(
     match response.status() {
         200 => {}
         400 if start.is_some() => return Err(BAD_START),
+        401 if matches!(base, crate::local::Endpoint::Joined { .. }) => return Err(SIGNED_OUT),
         401 | 403 => return Err("Workspace access denied. Checking again…"),
         _ => return Err(OFFLINE),
     }
@@ -175,6 +177,18 @@ mod tests {
         assert_eq!(
             request(&client, &c, None),
             Err("Workspace identity changed. Sign in again.")
+        );
+        server.join().unwrap();
+
+        let (port, server) = serve_once("401 Unauthorized", "", "{}");
+        let mut denied = link(port);
+        denied.endpoint = crate::local::Endpoint::Joined {
+            base: format!("http://127.0.0.1:{port}"),
+            person: "ada".into(),
+        };
+        assert_eq!(
+            request(&client, &denied, None),
+            Err("Signed out. Open Workspaces to sign in again.")
         );
         server.join().unwrap();
 

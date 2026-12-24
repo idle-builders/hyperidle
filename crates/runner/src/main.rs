@@ -180,6 +180,10 @@ fn main() -> Result<(), &'static str> {
         }
         match worker.tick() {
             Ok(()) | Err(Error::Unavailable) => {}
+            Err(Error::Revoked) => {
+                let _ = worker.shutdown();
+                std::process::exit(hyperidle_storage::REVOKED_EXIT);
+            }
             Err(_) => {
                 let _ = worker.shutdown();
                 return Err("Runner stopped unexpectedly");

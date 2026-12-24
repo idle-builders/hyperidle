@@ -105,6 +105,11 @@ fn joined_discovery(
 }
 
 pub fn connection(profile: &Path) -> Result<Connection, &'static str> {
+    if profile.join("signed-out").symlink_metadata().is_ok()
+        && profile.join("joined.json").is_file()
+    {
+        return Err(crate::api::SIGNED_OUT);
+    }
     let offline = crate::api::OFFLINE;
     UnixStream::connect(profile.join("host.sock")).map_err(|_| offline)?;
     let workspace = marker(profile).ok_or(PROFILE)?;

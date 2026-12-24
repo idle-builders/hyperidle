@@ -858,7 +858,7 @@ pub(super) async fn search_tasks(
 
 pub(super) async fn edit_user(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
@@ -874,27 +874,47 @@ pub(super) async fn edit_user(
             json!({"code":"system_actor","message":"HyperIdle's own voice cannot be edited."}),
         ]));
     }
-    save_user(ws, actor, input, false).await
+    save_user(ws, actor, hash, input, false).await
 }
 
 pub(super) async fn claim_agent(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
-    save_user(ws, actor, json!({"id":id,"key":"new"}), true).await
+    save_user(ws, actor, hash, json!({"id":id,"key":"new"}), true).await
 }
 
 async fn save_user(
     ws: Workspace,
     actor: String,
+    hash: String,
     input: Value,
     automatic: bool,
 ) -> Result<Json<Value>, Failure> {
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let device = if ws.shared && input["key"] == "new" {
+        // Take the same table lock order as logout, then hold the session until commit.
+        tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
+            .await
+            .map_err(|_| unavailable())?;
+        let row = tx
+            .query_opt(
+                "SELECT key_hash FROM device_sessions WHERE key_hash=$1 OR key_hash=(
+            SELECT runner_device_hash FROM users WHERE id=$2 AND key_hash=$1 AND kind='ai'
+        ) FOR KEY SHARE",
+                &[&hash, &actor],
+            )
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unauthorized)?;
+        Some(row.get::<_, String>(0))
+    } else {
+        None
+    };
     if automatic {
         // Lock before checking for an existing key. Only an explicit move can replace one.
         let id = input["id"].as_str().ok_or_else(unavailable)?;
@@ -926,6 +946,15 @@ async fn save_user(
             });
         }
     };
+    if let Some(device) = device {
+        let id = input["id"].as_str().ok_or_else(unavailable)?;
+        tx.execute(
+            "UPDATE users SET runner_device_hash=$2 WHERE id=$1",
+            &[&id, &device],
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    }
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for (person, id) in saved.notices {

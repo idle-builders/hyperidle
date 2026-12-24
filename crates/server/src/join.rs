@@ -325,11 +325,34 @@ async fn provider_logout(
         )
         .await
         .map_err(|_| unavailable())?;
-    tx.commit().await.map_err(|_| unavailable())?;
-    for row in rows {
-        ws.inbox.revoke(row.get(0));
-    }
+    let hashes = rows.into_iter().map(|r| r.get(0)).collect();
+    finish_logout(tx, &ws, hashes).await?;
     Ok(StatusCode::OK)
+}
+
+async fn finish_logout(
+    tx: tokio_postgres::Transaction<'_>,
+    ws: &Workspace,
+    mut hashes: Vec<String>,
+) -> Result<(), Failure> {
+    let agents = tx
+        .query(
+            "UPDATE users SET key_hash=NULL,runner_device_hash=NULL
+        WHERE kind='ai' AND runner_device_hash=ANY($1) RETURNING old.key_hash",
+            &[&hashes],
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    hashes.extend(
+        agents
+            .into_iter()
+            .filter_map(|r| r.get::<_, Option<String>>(0)),
+    );
+    tx.commit().await.map_err(|_| unavailable())?;
+    for hash in hashes {
+        ws.inbox.revoke(&hash);
+    }
+    Ok(())
 }
 
 async fn join_tx(
@@ -427,11 +450,12 @@ pub(super) async fn sign_out(
             Json(json!({"error":"A shared sign-in is required"})),
         ));
     }
-    if ws
-        .inbox
-        .db
-        .read()
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
         .await
+        .map_err(|_| unavailable())?;
+    if tx
         .execute(
             "DELETE FROM device_sessions WHERE user_id=$1 AND key_hash=$2",
             &[&id, &hash],
@@ -442,7 +466,7 @@ pub(super) async fn sign_out(
     {
         return Err(unauthorized());
     }
-    ws.inbox.revoke(&hash);
+    finish_logout(tx, &ws, vec![hash]).await?;
     Ok(Json(json!({"ok":true})))
 }
 

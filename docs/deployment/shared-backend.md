@@ -32,7 +32,9 @@ The server checks the provider’s signature and matches its session ID or, for 
 
 In our Keycloak 26.4.7 rehearsal, turning **Backchannel logout session required** off sent an account-wide notice when an administrator signed a user out everywhere. With it on, Keycloak sent only one session ID. Choose the account-wide setting if provider logout should disconnect every Mac. The in-app **Sign out this Mac** action stays device-specific.
 
-If the provider cannot deliver a notice, existing workspace keys remain valid. Use **Sign out this Mac** on each affected Mac. Agent keys are separate. The first upgrade to migration 0133 requires each shared Mac to sign in again because earlier sessions lack provider identifiers.
+If the provider cannot deliver a notice, existing workspace keys remain valid. Use **Sign out this Mac** on each affected Mac. When a notice arrives, the server revokes the agent keys held by those sessions. Each affected Mac cancels running turns and stops its workspace once it detects the revocation. A disconnected Mac can only detect logout when it reconnects. Pending reports stay on disk until the agent is reclaimed. Switching workspaces does not sign out or stop agents.
+
+The first upgrade to migration 0133 requires each shared Mac to sign in again because earlier sessions lack provider identifiers. Migration 0134 clears older shared agent keys so runners can reclaim agents with a known session.
 
 ## Reconnect or join from Terminal
 

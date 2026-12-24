@@ -934,17 +934,14 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         }
         assert_eq!(logout(shared, &shared_key).await, (200, json!({"ok":true})));
         assert_eq!(auth(shared, &shared_key).await.0, 401);
-        assert_eq!(auth(shared, &agent_key).await.0, 200);
+        assert_eq!(auth(shared, &agent_key).await.0, 401);
         assert_eq!(auth(private, "local-human-key").await.0, 200);
-        agent_ws
-            .send(Message::Text(
-                json!({"type": "subscribe", "topic": "users"})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(sockets::next_ws(&mut agent_ws).await["type"], "subscribed");
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), agent_ws.next())
+                .await
+                .unwrap(),
+            None | Some(Ok(Message::Close(_)))
+        ));
     });
 }
 
@@ -987,6 +984,26 @@ fn provider_logout() {
         let a = key("a", "ada").await;
         let b = key("b", "ada").await;
         let c = key("c", "bob").await;
+        let create = async |name: &str| {
+            let res = support::action(
+                addr,
+                "edit_user",
+                Some(&a),
+                json!({"kind":"ai","name":name,"teams":["Studio"]}),
+            )
+            .await;
+            res.1["data"]["user"]["id"].as_str().unwrap().to_owned()
+        };
+        let take = async |key: &str, id: &str| {
+            let res =
+                support::action(addr, "edit_user", Some(key), json!({"id":id,"key":"new"})).await;
+            res.1["data"]["key"].as_str().unwrap().to_owned()
+        };
+        let bot = create("Helper").await;
+        let held = take(&a, &bot).await;
+        let moved = create("Moved").await;
+        let _old = take(&a, &moved).await;
+        let on_b = take(&b, &moved).await;
         let mut socket = sockets::ws_connect(addr, &a, &[]).await;
         let auth = async |k: &str| {
             raw_path(addr, "GET", "/api/health/auth", &[("X-API-Key", k)], "")
@@ -1044,7 +1061,9 @@ fn provider_logout() {
             assert_eq!(logout(bad).await, 400);
         }
         assert_eq!(auth(&a).await, 200);
+        assert_eq!(auth(&held).await, 200);
         assert_eq!(logout(json!({"sid":"a"})).await, 200);
+        assert_eq!((auth(&held).await, auth(&on_b).await), (401, 200));
         assert_eq!(
             (auth(&a).await, auth(&b).await, auth(&c).await),
             (401, 200, 200)
@@ -1064,6 +1083,7 @@ fn provider_logout() {
         assert_eq!(login("a", "ada", now - 2).await.0, 401);
         assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
         assert_eq!((auth(&b).await, auth(&c).await), (401, 200));
+        assert_eq!(auth(&on_b).await, 401);
         let fresh = login("new", "ada", now + 1).await.1;
         assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
         assert_eq!(auth(fresh["key"].as_str().unwrap()).await, 200);

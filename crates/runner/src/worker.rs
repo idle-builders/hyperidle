@@ -40,6 +40,7 @@ enum Executor {
 #[derive(Debug)]
 pub enum Error {
     Busy,
+    Revoked,
     Database,
     Unavailable,
     Runtime,
@@ -676,6 +677,18 @@ impl Worker {
             return Err(map_owner_error(err));
         }
         if let Err(err) = self.owner.discover() {
+            if matches!(err, ownership::Error::Revoked) {
+                for active in &self.active {
+                    active.cancel.cancel();
+                }
+                // Quarantine pending reports until the same profile signs in and reclaims the agent.
+                if let Ok(keys) = load_held_agent_runner_keys(&mut self.db) {
+                    for key in keys {
+                        let _ = self.owner.rejected(&key.agent_id, &key.agent_key);
+                    }
+                }
+                return Err(Error::Revoked);
+            }
             let _ = self.sync_live();
             let _ = self.collect(false);
             let _ = self.flush();
@@ -691,7 +704,7 @@ impl Worker {
                     let _ = self.collect(false);
                     return Err(err.into());
                 }
-                Err(ownership::Error::Refused) => {
+                Err(ownership::Error::Refused | ownership::Error::Revoked) => {
                     if let Err(err) = self.owner.check() {
                         pickup_err.get_or_insert_with(|| map_owner_error(err));
                     }

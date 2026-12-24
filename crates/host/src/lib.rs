@@ -1057,6 +1057,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let boot = Uuid::new_v4().to_string();
     profile.publish(addr, &boot)?;
 
+    let mut revoked = false;
     let mut last_restart = None;
     let mut run_err: Option<Box<dyn std::error::Error>> = None;
     while !stopping() {
@@ -1067,10 +1068,14 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             run_err = Some("Workspace server stopped".into());
             break;
         }
-        if runner.child.try_wait()?.is_some() {
+        if let Some(status) = runner.child.try_wait()? {
             runner.parent.take();
             runner.control.take();
             runner.stopped = true;
+            if profile.remote.is_some() && status.code() == Some(hyperidle_storage::REVOKED_EXIT) {
+                revoked = true;
+                break;
+            }
             if last_restart.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(5)) {
                 run_err = Some("Worker repeatedly stopped".into());
                 break;
@@ -1128,7 +1133,18 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let runner_err = runner.stop().err();
     let server_err = server.map(Service::stop).transpose().err();
     let cluster_err = cluster.stop().err();
-    drop(profile);
+    if revoked && let Some(who) = profile.remote.clone() {
+        let (path, id, old) = (
+            profile.path.clone(),
+            profile.id.clone(),
+            profile.key.clone(),
+        );
+        drop(profile);
+        // sign_out reacquires host.lock. Never erase a newer login in between.
+        hyperidle_profile::sign_out(&path, &id, &who, |current| current == old)?;
+    } else {
+        drop(profile);
+    }
 
     if let Some(err) = run_err
         .or(withdraw_err)

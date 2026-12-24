@@ -345,6 +345,93 @@ fn no_launch_after_ownership_lost() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+fn revoked_person_stops_turn() {
+    let h = Harness::new("person_lost");
+    h.seed_basic_workspace();
+    let launches = Arc::new(AtomicUsize::new(0));
+    let gate_entered = Arc::new(AtomicBool::new(false));
+    let gate_cancelled = Arc::new(AtomicBool::new(false));
+
+    let launches_run = launches.clone();
+    let entered_run = gate_entered.clone();
+    let cancelled_run = gate_cancelled.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let launches = launches_run.clone();
+            let entered = entered_run.clone();
+            let cancelled = cancelled_run.clone();
+            async move {
+                launches.fetch_add(1, Ordering::SeqCst);
+                entered.store(true, Ordering::SeqCst);
+                req.cancel.cancelled().await;
+                cancelled.store(true, Ordering::SeqCst);
+                Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+            }
+        },
+    )
+    .unwrap();
+
+    // Launch an active turn for bot.
+    let mut db = h.local();
+    let req1 = enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "run-1",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(3), || {
+        gate_entered.load(Ordering::SeqCst)
+    });
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+
+    hyperidle_storage::reports::persist_pending_report(
+        &mut db,
+        "queued-before-logout",
+        "bot",
+        r#"{"state":"running","taskId":"task-1"}"#,
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    h.ws()
+        .execute("UPDATE users SET key_hash=NULL WHERE id='person'", &[])
+        .unwrap();
+    assert!(matches!(worker.tick(), Err(Error::Revoked)));
+    worker.shutdown().unwrap();
+    assert!(load_held_agent_runner_keys(&mut db).unwrap().is_empty());
+    assert!(db.query_one("SELECT EXISTS(SELECT FROM pending_session_reports WHERE session_id='queued-before-logout' AND attempt_count=0)",&[]).unwrap().get::<_,bool>(0));
+    assert!(
+        h.ws()
+            .query_opt(
+                "SELECT FROM agent_sessions WHERE id='queued-before-logout'",
+                &[]
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(gate_cancelled.load(Ordering::SeqCst));
+    assert_eq!(
+        db.query_one(
+            "SELECT status FROM agent_session_requests WHERE id=$1",
+            &[&req1]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "cancelled"
+    );
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn prompt_contains_task_context() {
     let h = Harness::new("prompt");
     h.seed_basic_workspace();
@@ -2317,7 +2404,7 @@ fn fallback_timer_respects_head_of_line_reports_and_claimed_streams() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn key_movement_drops_presence_even_when_discover_fails_and_reclaims_cleanly() {
+fn agent_move_then_account_logout_drops_presence_and_reclaims_cleanly() {
     let h = Harness::new("key_move_live");
     h.seed_basic_workspace();
     // Add a second human so we can query presence even while person's key is temporarily broken.
@@ -2344,17 +2431,27 @@ fn key_movement_drops_presence_even_when_discover_fails_and_reclaims_cleanly() {
     worker.tick().unwrap();
     wait_until(Duration::from_secs(3), || online("bot") && online("bot2"));
 
-    // Rotate bot's key AND temporarily invalidate person's key so owner.check() marks bot moved_away=1
-    // and owner.discover() fails with Unavailable. bot's live socket must still be dropped immediately!
+    // A transfer only retires the moved agent.
     h.ws()
-        .batch_execute(
-            "UPDATE users SET key_hash=encode(sha256('bot-moved'),'hex') WHERE id='bot';
-             UPDATE users SET key_hash=encode(sha256('person-broken'),'hex') WHERE id='person';",
+        .execute(
+            "UPDATE users SET key_hash=encode(sha256('bot-moved'),'hex') WHERE id='bot'",
+            &[],
         )
         .unwrap();
-    assert!(matches!(worker.tick(), Err(Error::Unavailable)));
+    worker.tick().unwrap();
     wait_until(Duration::from_secs(2), || !online("bot"));
     assert!(online("bot2"), "unrelated held agent should remain online");
+
+    // Revoking the person also stops the remaining agent.
+    h.ws()
+        .execute(
+            "UPDATE users SET key_hash=encode(sha256('person-broken'),'hex') WHERE id='person'",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(worker.tick(), Err(Error::Revoked)));
+    worker.shutdown().unwrap();
+    wait_until(Duration::from_secs(2), || !online("bot2"));
 
     // Restore person's key, reclaim bot with a new key, and verify bot comes back online.
     h.ws()
@@ -2374,6 +2471,7 @@ fn key_movement_drops_presence_even_when_discover_fails_and_reclaims_cleanly() {
     let new_key = rotated["key"].as_str().unwrap();
     let mut local = h.local();
     persist_agent_runner_key(&mut local, "bot", new_key, "2026-01-01T00:05:00.000Z").unwrap();
+    let mut worker = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
     worker.tick().unwrap();
     wait_until(Duration::from_secs(3), || online("bot"));
 

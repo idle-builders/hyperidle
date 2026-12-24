@@ -761,6 +761,29 @@ fn joined_hosts() {
     check(&a, &new, "state", false);
     check(&b, &two, "state", true);
     drop(again);
+    let bin = temp.path().join("exit-bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(
+        &bin.join("hyperidle-runner"),
+        "#!/bin/sh\necho ready\nsleep 1\nexit 77\n",
+    );
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "joined_host_child", "--ignored", "--nocapture"])
+        .env("HI_TEST_CHILD", &a)
+        .env("HYPERIDLE_BIN_DIR", &bin);
+    let (mut signed_out, _) = start_cmd(cmd, &a);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while signed_out.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(a.join("signed-out").exists());
+    assert!(!a.join("connection.json").exists());
+    assert!(hyperidle_profile::load(&a).is_err());
+    check(&b, &two, "state", true);
+    save(&a, &identity, &key).unwrap();
+    let (renewed, _) = launch(&a);
+    drop(renewed);
     drop(second);
     assert_eq!(
         api(&p, &v, "actions/open_user", json!({}))["data"]["user"]["id"],
