@@ -55,6 +55,19 @@ pub const COLUMNS: &str = concat!(
         concat!(
             "case when ",
             visible!(),
+            " and m.type='plain' and coalesce(p->>'format','markdown')='markdown'
+    and jsonb_typeof(p->'refs')='array' then array(select distinct ref->>'sourceText'
+    from jsonb_array_elements(p->'refs') ref where ref->>'kind'='mention'
+    and jsonb_typeof(ref->'sourceText')='string' and left(ref->>'sourceText',1)='@'
+    and octet_length(ref->>'sourceText')<=512 limit 64) end"
+        ),
+        "mention_names"
+    ),
+    ", ",
+    project!(
+        concat!(
+            "case when ",
+            visible!(),
             " and m.type='verdict' and p->>'decision' in ('approve','reject') then p->>'decision' end"
         ),
         "decision"

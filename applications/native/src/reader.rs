@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod huddle;
+mod rich;
 use crate::{
     State, app,
     local::{Connection, json},
@@ -1604,7 +1605,7 @@ pub fn view(state: &State, base: El) -> El {
             );
         }
         item = item.child(
-            text(details(message))
+            rich::render(state, message)
                 .key(format!("body-{id}"))
                 .selectable(true)
                 .w_full()
@@ -2566,7 +2567,13 @@ fn detail_fixture(
     };
     let mut rt = Runtime::new(
         state,
-        |s, _| view(s, col().w_full().h_full()),
+        |s, env| {
+            if s.navigation.is_home() {
+                view(s, col().w_full().h_full())
+            } else {
+                crate::view(s, env)
+            }
+        },
         (720., 600.),
         Env::new(false, 2.),
     );
@@ -2908,4 +2915,121 @@ fn proposal_click_decides_once_and_late_sessions_see_nothing() {
     rt.state.status = Ok(session("other", "me"));
     click(&mut rt, "apply-change");
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn rich_message_opens_task_and_preserves_reading_position() {
+    for exit in 0..3 {
+        let (mut rt, rx, session) = detail_fixture(
+            r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"[Ship](/work/task-1) **today**"}}"#,
+        );
+        rt.update(|s, _| s.status = Ok(session("ws", "me")));
+        for _ in 0..3 {
+            rt.frame(0.02);
+        }
+        let body = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("body-m1"))
+            .unwrap();
+        assert_eq!(body.text.as_deref(), Some("Ship today"));
+        let (x, y) = rt.find("body-m1").unwrap();
+        let x = x - body.rect[2] / 2. + 10.;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+        assert_eq!(
+            rt.state.navigation.destination,
+            crate::navigation::Destination::Work
+        );
+        assert!(matches!(rx.try_recv(), Ok(app::Command::Screen(..))));
+        match exit {
+            0 => rt.update(|s, tx| s.close_screen(tx)),
+            1 => {
+                rt.key(rune::KeyEvent {
+                    key: rune::Key::Escape,
+                    mods: Default::default(),
+                });
+            }
+            _ => {
+                let (x, y) = rt.find("work-list").unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            }
+        }
+        rt.frame(0.02);
+        assert!(rt.state.navigation.is_home(), "exit {exit}");
+        assert_eq!(rt.state.reader.thread_id(), Some("t"));
+        assert!(rt.state.reader.message_row("t", "m1").is_some());
+    }
+}
+
+#[test]
+fn rich_message_links_follow_only_the_message_and_session_they_were_drawn_for() {
+    use crate::navigation::Destination;
+    type Change = fn(&mut State);
+    let row = |text: &str, extra: &str| {
+        format!(
+            r#"{{"id":"m1","threadId":"t","createdAt":"now","type":"plain"{extra},"payload":{{"text":"{text}"}}}}"#
+        )
+    };
+    let click = |href: &str, change: Change| {
+        let message = row(&format!("[Open]({href})"), "");
+        let (mut rt, _rx, session) = detail_fixture(&message);
+        rt.update(|s, _| s.status = Ok(session("ws", "me")));
+        for _ in 0..3 {
+            rt.frame(0.02);
+        }
+        let body = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("body-m1"))
+            .unwrap();
+        let (x, y) = rt.find("body-m1").unwrap();
+        let x = x - body.rect[2] / 2. + 10.;
+        // The change lands after the last drawn frame, as a poll between frames does.
+        rt.pointer_down(x, y);
+        change(&mut rt.state);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+        let urls = rt.take_url_requests();
+        (rt.state.navigation.destination, urls)
+    };
+    let same: Change = |_| {};
+    assert_eq!(
+        click("https://x.co/p", same),
+        (Destination::Home, vec!["https://x.co/p".to_owned()])
+    );
+    assert_eq!(click("/people/me", same), (Destination::People, vec![]));
+    assert_eq!(click("/settings", same), (Destination::Home, vec![]));
+    let changes: [Change; 4] = [
+        |s| s.status.as_mut().unwrap().user = "other".into(),
+        |s| s.status.as_mut().unwrap().link.workspace = "other".into(),
+        |s| s.reader.page.as_mut().unwrap().rows.clear(),
+        |s| {
+            s.reader.page.as_mut().unwrap().rows[0] = json(
+                r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","redactedAt":"now","payload":{"text":"[Open](/work/a)"}}"#,
+            )
+            .unwrap()
+        },
+    ];
+    for change in changes {
+        for href in ["/work/a", "/people/me", "https://x.co/p"] {
+            assert_eq!(click(href, change), (Destination::Home, vec![]), "{href}");
+        }
+    }
+    let removed = row("**secret** [Open](/work/a)", r#","redactedAt":"now""#);
+    let (mut rt, _rx, session) = detail_fixture(&removed);
+    rt.update(|s, _| s.status = Ok(session("ws", "me")));
+    rt.frame(0.02);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Message removed"))
+    );
+    assert!(rt.elements().iter().all(|e| {
+        e.text
+            .as_deref()
+            .is_none_or(|t| !t.contains("secret") && !t.contains("Open"))
+    }));
 }

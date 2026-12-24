@@ -79,7 +79,7 @@ async fn exercise(url: &str, schema: &str) {
         &[],
     ).await.unwrap();
     let msg = async |input: Value| call("read_message", input).await;
-    db.read().await.execute(r#"UPDATE messages SET payload=(payload::jsonb || '{"change":{"from":"Old","to":"New"}}'::jsonb)::text WHERE id IN ('a','b')"#, &[]).await.unwrap();
+    db.read().await.execute(r#"UPDATE messages SET payload=(payload::jsonb || '{"change":{"from":"Old","to":"New"},"refs":[{"kind":"mention","sourceText":"@Maya","id":"hidden"},{"kind":"document","sourceText":"@Doc"}]}'::jsonb)::text WHERE id IN ('a','b','e')"#, &[]).await.unwrap();
     let (st, v) = page(json!({"id":"t","around":"c","limit":3})).await;
     assert_eq!(st, 200, "{v}");
     let data = &v["data"];
@@ -96,6 +96,10 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap()
             .len(),
         2047
+    );
+    assert_eq!(
+        older["data"]["rows"][0]["payload"]["refs"],
+        json!([{"kind":"mention","sourceText":"@Maya"}])
     );
     assert_eq!(older["data"]["rows"][0]["payload"]["anchor"], anchor);
     assert_eq!(older["data"]["rows"][0]["payload"]["huddle"], "h");

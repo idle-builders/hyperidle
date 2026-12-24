@@ -46,6 +46,16 @@ fn display(row: &Row, actor: &str, preview: bool) -> Result<Value, Error> {
             .unwrap_or(raw.len());
         msg["payload"] = json!({"text":&raw[..end]});
         msg["truncated"] = json!(end < raw.len());
+        if let Some(names) = row.try_get::<_, Option<Vec<String>>>("mention_names")?
+            && !names.is_empty()
+        {
+            msg["payload"]["refs"] = Value::Array(
+                names
+                    .into_iter()
+                    .map(|name| json!({"kind":"mention","sourceText":name}))
+                    .collect(),
+            );
+        }
         if row.try_get::<_, bool>("has_change")? {
             msg["hasChange"] = json!(true);
         }

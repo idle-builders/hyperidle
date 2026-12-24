@@ -684,6 +684,7 @@ pub struct Panel {
     selected: Option<String>,
     return_task: Option<String>,
     reload_return_list: bool,
+    pub(crate) from_message: bool,
     detail: Option<TaskDetail>,
     pending: Option<Pending<Output>>,
     notice: Option<&'static str>,
@@ -765,6 +766,7 @@ impl Panel {
         self.capped_before_team = false;
         self.selected = None;
         self.return_task = None;
+        self.from_message = false;
         self.reload_return_list = false;
         self.close_brief_preview();
         self.detail = None;
@@ -988,6 +990,7 @@ impl State {
         p.detail = None;
         p.clear_follow();
         if p.selected.is_none() {
+            p.from_message = false;
             p.rows.clear();
             p.capped = false;
             p.capped_before_team = false;
@@ -1147,6 +1150,10 @@ impl State {
         }
         if self.find.can_go_back() {
             self.show_find(tx);
+            return;
+        }
+        if self.navigation.work.from_message {
+            self.close_screen(tx);
             return;
         }
         let p = &mut self.navigation.work;
@@ -1648,10 +1655,17 @@ pub fn view(state: &State, base: El) -> El {
     let mut body = col().gap(8.).w_full();
     if p.selected.is_some() {
         body = body.child(
-            button("work-list", "Back to results")
-                .disabled(p.writing())
-                .focusable(!p.writing())
-                .on_press(|s: &mut State, tx: &mut Tx| s.close_work_detail(tx)),
+            button(
+                "work-list",
+                if p.from_message {
+                    "Back to conversation"
+                } else {
+                    "Back to results"
+                },
+            )
+            .disabled(p.writing())
+            .focusable(!p.writing())
+            .on_press(|s: &mut State, tx: &mut Tx| s.close_work_detail(tx)),
         );
         if let Some(detail) = &p.detail {
             if !detail.ancestors.is_empty() {
