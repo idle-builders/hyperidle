@@ -9,7 +9,7 @@ dest=$1
 version=18.6
 archive="postgresql-$version.tar.bz2"
 digest=555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin MACOSX_DEPLOYMENT_TARGET=14.0
 unset CDPATH CC CXX CFLAGS CPPFLAGS CXXFLAGS LDFLAGS LIBS \
     CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH \
     PKG_CONFIG PKG_CONFIG_PATH PKG_CONFIG_LIBDIR CONFIG_SITE \

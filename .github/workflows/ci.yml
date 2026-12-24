@@ -14,69 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Job name is the required status context in the `main-protection` ruleset.
-  # Renaming it un-gates main.
-  #
-  # For main, runs the AFFECTED slice (`--changed`), not the full suite. Affected used to
-  # select 563 of 563 files in CI while selecting ~30 locally on the same commit:
-  # vitest's default forceRerunTriggers are globs that picomatch cannot match
-  # across a dot-free checkout path, so any package.json edit force-reruns
-  # everything. That is fixed with absolute-literal triggers in vitest.config.ts
-  # (@lore affected-determinism), so the slice is deterministic and matches
-  # local. Base per event: pull_request → origin/main; push → the previous tip
-  # (github.event.before). An unresolvable base (first/force push) falls back to
-  # the full suite. Pushes and pull requests targeting rust always run
-  # the full suites.
-  verify:
-    name: npm run verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0 # `--changed=<base>` needs the base commit in history
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run verify
-
-      - name: Resolve affected base
-        id: affected
-        if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="origin/main"
-          else
-            BASE="${{ github.event.before }}"
-          fi
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            BASE=""
-          fi
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          echo "affected base: ${BASE:-<none — full-suite fallback>}"
-
-      - name: Unit + component tests
-        env:
-          BASE: ${{ steps.affected.outputs.base }}
-        run: |
-          if [ -n "$BASE" ]; then
-            npx vitest run --changed="$BASE" --passWithNoTests
-          else
-            npm run test:full
-          fi
-
-      - name: Service integration tests
-        env:
-          BASE: ${{ steps.affected.outputs.base }}
-        run: |
-          if [ -n "$BASE" ]; then
-            npx vitest run --config vitest.integration.config.ts --project service --changed="$BASE" --passWithNoTests
-          else
-            npm run test:integration:service
-          fi
-
   native:
     name: Native macOS
     runs-on: macos-latest

@@ -1,45 +1,23 @@
 # HyperIdle
 
-An operating system for AI-first companies. Agents do the work, people check it, knowledge builds up. HyperIdle handles teams, work, and knowledge around the agent programs you already use (`claude`, `codex`). Those programs keep their own logins; HyperIdle needs no API key.
+People and AI agents share conversations, tasks and documents in a native Mac workspace. This is a pre-alpha for fresh installs on Apple silicon running macOS 14 or later.
 
-## Install the desktop app
+[Install the native pre-alpha](docs/guides/user/getting-started.md) or [build the Mac app](tools/app-mac/README.md). The app bundles PostgreSQL, a local service, the agent runner and the native window. To run agents, install Claude Code or Codex separately and sign in.
 
-Open [GitHub Releases](https://github.com/idle-builders/hyperidle/releases) and choose the newest version, including pre-releases. Under Assets, download the `arm64.dmg` for Apple Silicon or the `x64.dmg` for Intel. Open the DMG and drag HyperIdle to Applications.
+## Develop
 
-`brew tap idle-builders/tap && brew install --cask hyperidle` installs the latest stable release on Apple Silicon.
+With Rust 1.100.1 and Xcode Command Line Tools installed, run these commands from the repository root.
 
-## Run from source
-
-Needs Node.js 24 or newer and Git.
-
-```bash
-git clone git@github.com:idle-builders/hyperidle.git
-cd hyperidle
-npm install
-npm run setup          # local database + migrations
-npm run dev            # server :3001 + web :5173
+```sh
+export MACOSX_DEPLOYMENT_TARGET=14.0
+cargo fmt --all --check
+cargo check --workspace --all-targets --locked
+cargo test --workspace --locked
+cargo run --locked -p hyperidle-website -- "$PWD/target/site"
 ```
 
-Open <http://localhost:5173>. Do not set `HYPERIDLE_API_KEY`: the dev server and web app share a default key, and a custom one gets every request refused with 401.
+- [Native app](applications/native/README.md) and [Mac packaging](tools/app-mac/README.md)
+- [Shared server](docs/deployment/shared-backend.md) and [PostgreSQL runtime](tools/postgres-mac/README.md)
+- [Tests](docs/guides/developer/testing.md) and [contributor guide](docs/guides/developer/index.md)
 
-`npm run dev` runs no agents. To run agents from source, use `npm run dev:desktop` (desktop shell + web dev server).
-
-## Docs
-
-Start at [`docs/index.md`](docs/index.md): product, user guide, developer guide, deployment, architecture, agent layer, objects, interface.
-
-## Report a problem
-
-In the desktop app, choose **Help → Report a problem**, or open your person page at the bottom of the sidebar and choose **Report a problem** under **This app**. GitHub opens a draft issue with your version and OS filled in. Use **Help → Open Logs Folder** to find logs to attach.
-
-You can also [open an issue directly](https://github.com/idle-builders/hyperidle/issues/new?title=Bug+report).
-
-## Contributing
-
-- [`CLAUDE.md`](CLAUDE.md) — rules for working in this repo
-- [`ETHOS.md`](ETHOS.md) — builder philosophy
-- [`docs/guides/developer/`](docs/guides/developer/index.md) — getting started, commands, testing, linting
-
-## License
-
-Apache 2.0 — see [LICENSE](LICENSE).
+The Cargo workspace contains the apps in `applications/` and the services and libraries in `crates/`. Database changes live in `framework/*/drizzle/`. The host applies those SQL files to each new workspace. Plans and reviews record historical decisions and may describe retired designs.

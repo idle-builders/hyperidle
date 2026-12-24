@@ -351,7 +351,12 @@ fn main() -> Result<()> {
     if args.is_empty() && bundle_resources().is_some() {
         let profile = env::home_dir()
             .ok_or("Missing home folder")?
-            .join("Library/Application Support/HyperIdle Development");
+            .join("Library/Application Support")
+            .join(if cfg!(feature = "distribution") {
+                "HyperIdle Native"
+            } else {
+                "HyperIdle Development"
+            });
         args.extend(["open".into(), profile.into_os_string()]);
     }
     let [op, dir, extra @ ..] = args.as_slice() else {

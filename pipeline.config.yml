@@ -1,78 +1,18 @@
-# pipeline.config.yml — the repo-specific bindings the pipeline skills read.
-# The skills (installed via the `pipeline@agent-pipeline` plugin) reference these
-# values as {{verify}}, {{paths.docs}}, … instead of hardcoding anything
-# HyperIdle-specific.
-
-# The single command that must pass before an item can ship.
-verify: "npm run verify"
-
-# The customer this product is built for, and therefore how good the code must
-# be. Global: it describes the product, not the individual item.
+verify: "cargo fmt --all --check && cargo check --workspace --locked --all-targets && cargo test --workspace --locked"
 engineering:
   tier: mvp
-
-# Where the code lives. Monorepo: source + tests live under the role roots
-# (layers/, framework/, applications/, tools/). Run `ls` on those roots for the
-# live package set — never work from a remembered list.
 paths:
-  source:
-    - "layers/*/src/**"
-    - "layers/*/*/src/**"
-    - "framework/*/src/**"
-    - "applications/*/src/**"
-    - "tools/*/src/**"
-  tests: ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts"]
+  source: ["crates/*/src/**", "applications/*/src/**", "tools/**", "framework/*/drizzle/**"]
+  tests: ["**/tests/**/*.rs", "**/*tests.rs"]
   docs: ["docs/**"]
-
-# The design system /design and /visual-polish render and score against.
-# AU44 dissolved framework/design-system into layers/core-ui/src.
 designSystem:
-  path: "layers/core-ui/src"
-  tokens: "layers/core-ui/src/tokens.css"
-
-# Version control + where /ship opens PRs and waits for CI.
+  path: "applications/native/src"
 vcs: github
-
-# Run once before a reviewer or builder spawn; the result is injected into the
-# brief so agents judge it instead of re-running it. Deliberately NOT `verify`
-# (the default when this is absent): verify adds knip, the dependency manifest
-# lint, the mock inventory and two full builds, which is minutes of work per
-# spawn. check + lint is the pair that names a real error fast.
 checks:
-  preSpawn: "npm run check && npm run lint"
-
-# Worktree lifecycle. `bootstrap` is deliberately unset — this repo pins Node 24
-# (.node-version) while the default shell node is older, so there is no install
-# command that is correct on every machine. Reinstall by hand after a rebase
-# before trusting check or test.
+  preSpawn: "cargo fmt --all --check && cargo check --workspace --locked --all-targets"
 worktree:
-  forbiddenArtifacts:
-    - "core"
-    - "**/*.tsbuildinfo"
-    - "**/*.node"
-    - "layers/**/src/**/*.js"
-    - "layers/**/src/**/*.d.ts"
-    - "framework/**/src/**/*.js"
-    - "framework/**/src/**/*.d.ts"
-    - "applications/**/src/**/*.js"
-    - "applications/**/src/**/*.d.ts"
-    - "viewer/**"
-
-# Project rules — repo-specific guidance the generic plugin skills read as
-# BINDING (a project rule overrides the skill's generic advice on conflict).
-#
-# Where the files live is not cosmetic. `.claude/rules/*.md` is Claude Code's own
-# path-scoped loader: a file there with `paths:` frontmatter is injected whenever
-# a matching file is touched, in any session, pipeline or not. It does NOT follow
-# symlinks — a symlinked rules dir, or a symlinked file inside it, is silently
-# skipped. So:
-#   - a rule that is file-scoped is a REAL file in .claude/rules/ with `paths:`
-#     frontmatter, symlinked into .pipeline/rules/ for the slot below;
-#   - a rule that is not file-scoped (a policy, a posture) is a REAL file in
-#     .pipeline/rules/ and nothing else.
-# Either way there is exactly one copy, and .pipeline/rules/ lists them all.
+  forbiddenArtifacts: ["core", "node_modules/**"]
 rules:
-  code: .pipeline/rules/typescript.md              # → write-code, architecture, review
   testing: .pipeline/rules/testing.md              # → write-tests, review
   comments: .pipeline/rules/comments.md            # → write-code, write-tests, review
   architecture: .pipeline/rules/architecture.md    # → architecture, architecture-critique, review

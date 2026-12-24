@@ -13,19 +13,13 @@ TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 # Classify command into a category for rollup reporting
 CMD_FIRST=$(echo "$COMMAND" | head -1 | awk '{print $1}')
 case "$CMD_FIRST" in
-  tsc|npm|npx)
-    CMD_SECOND=$(echo "$COMMAND" | head -1 | awk '{print $2" "$3}')
-    case "$CMD_SECOND" in
-      "run check"*) CATEGORY="typecheck" ;;
-      "run lint"*) CATEGORY="lint" ;;
-      "run test"*) CATEGORY="test" ;;
-      "run verify"*) CATEGORY="verify" ;;
-      "run dev"*) CATEGORY="dev-server" ;;
-      "run build"*) CATEGORY="build" ;;
-      "run db"*) CATEGORY="database" ;;
-      "install"*) CATEGORY="install" ;;
-      "tsx tools/"*) CATEGORY="script" ;;
-      *) CATEGORY="npm-other" ;;
+  cargo)
+    case "$COMMAND" in
+      *" check "*) CATEGORY="typecheck" ;;
+      *" fmt "*|*" clippy "*) CATEGORY="lint" ;;
+      *" test "*) CATEGORY="test" ;;
+      *" build "*) CATEGORY="build" ;;
+      *) CATEGORY="cargo-other" ;;
     esac
     ;;
   git) CATEGORY="git" ;;

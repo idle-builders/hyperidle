@@ -7,7 +7,7 @@ pg=${1:?Pass an absolute PostgreSQL runtime directory}
 [[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl ]] || { echo "Invalid PostgreSQL runtime" >&2; exit 1; }
 cargo build --locked --release -p hyperidle -p hyperidle-host -p hyperidle-server -p hyperidle-runner -p hyperidle-native
 out=${CARGO_TARGET_DIR:-target}
-app="$out/HyperIdle Development.app"
+app="${APP_OUTPUT_DIR:-$out}/HyperIdle Development.app"
 [[ ! -e $app && ! -L $app ]] || { echo "Choose an empty target or move $app first" >&2; exit 1; }
 temp=$(mktemp -d "$out/mac.XXXXXXXX")
 trap 'rm -rf "$temp"' EXIT
@@ -19,7 +19,8 @@ cp tools/app-mac/Info.plist "$contents/"
 for program in hyperidle hyperidle-{native,host,server,runner}; do
     install -m 755 "$out/release/$program" "$bin/"
 done
-swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" applications/desktop/native/speech/main.swift -o "$bin/speech-helper"
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" applications/native/speech/main.swift -o "$bin/speech-helper"
+cp tools/app-mac/icon.icns "$resources/"
 cp -RH "$pg" "$resources/postgres"
 # Never sign through a link into the source runtime.
 links=$(find "$resources/postgres" -type l -print)

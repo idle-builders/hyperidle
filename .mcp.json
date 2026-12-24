@@ -1,8 +1,0 @@
-{
-	"mcpServers": {
-		"hyperidle-trace": {
-			"command": "npx",
-			"args": ["tsx", "tools/trace/mcp-server.ts"]
-		}
-	}
-}

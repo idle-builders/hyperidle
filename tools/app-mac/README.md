@@ -9,13 +9,13 @@ tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
 open "$PWD/target/HyperIdle Development.app"
 ```
 
-Finder opens a private workspace in `~/Library/Application Support/HyperIdle Development`. Existing Electron profiles stay separate. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running. Stop it before moving or replacing the bundle.
+Finder opens a private workspace in `~/Library/Application Support/HyperIdle Development`. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running. Stop it before moving or replacing the bundle.
 
 ```sh
 "target/HyperIdle Development.app/Contents/MacOS/hyperidle" stop "$HOME/Library/Application Support/HyperIdle Development"
 ```
 
-The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Distribution still requires release signing, notarization and upgrade testing.
+The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Use the release script below for distribution.
 
 ## Rehearse local archives
 
@@ -27,3 +27,13 @@ tools/app-mac/archives.sh "$PWD/target/HyperIdle Development.app" "$PWD/target/T
 ```
 
 Keep these files local. The app has the development bundle identifier and an ad hoc signature. This checks archive integrity and startup. It does not exercise Gatekeeper on a download, notarization or an installed app upgrade.
+
+## Sign a fresh pre-alpha
+
+Build the PostgreSQL runtime from a clean checkout first. Supply SIGN_IDENTITY, APPLE_ID, APPLE_TEAM_ID and APPLE_APP_SPECIFIC_PASSWORD from a private environment. Run the following on an Apple silicon Mac.
+
+```sh
+tools/app-mac/release.sh "$PWD/target/signed" "$PWD/target/PostgreSQL runtime"
+```
+
+This signs the native launcher, helpers and bundled database with Developer ID. It submits the app and disk image to Apple, staples their tickets and checks Gatekeeper. Publish the DMG and SHA256SUMS together after checking the mounted copy. The release app uses its own HyperIdle Native profile.

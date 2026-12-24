@@ -7,7 +7,7 @@ fail(){ echo "$1" >&2; exit 1; }
 root=$(mktemp -d /tmp/hi-app.XXXXXXXX)
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 moved="$root/Moved HyperIdle.app"
-profile="$root/Library/Application Support/HyperIdle Development"
+profile="$root/Library/Application Support/${2:-HyperIdle Development}"
 bin="$moved/Contents/MacOS/hyperidle"
 pid=
 stop_window(){
