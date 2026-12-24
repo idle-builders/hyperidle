@@ -74,3 +74,9 @@ The report describes files and directories. A database marker alone proves neith
 | Window, login and Chromium state | Keep settings, Local Storage and IndexedDB in the backup. Check drafts and user preferences against the original before discarding any source data. |
 
 Rehearse rollback on an isolated copy. Stop the destination, restore the backup to a separate directory, verify the same account and record counts, and check a representative draft, attachment and queued report. Never run two owners against live work during rehearsal. Inventory performs no import, credential conversion or restore.
+
+## Packaged backup rehearsal · T-rx3hsk
+
+Run the [Mac PostgreSQL tests](../../tools/postgres-mac/README.md) against the bundled binaries. On Apple Silicon the rehearsal restored the two migrated stores into a new private cluster, restarted it and compared full logical dumps plus generated search data. The first restore attempt for each store used a truncated archive and rolled back. The source stayed unchanged. Two reports retained their order and IDs. Deleting the third before backup still left sequence 4 for the next report.
+
+This uses small synthetic fixtures. Quiesce both writers before taking sequential dumps. Separate dumps cannot give a shared snapshot while writes continue. Keep independent checksums for both archives. Truncation checks alone cannot detect every changed byte. Back up account metadata, credentials, plugins, attachments, agent spaces and drafts separately. This rehearsal covers native database recovery only.

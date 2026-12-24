@@ -103,7 +103,7 @@ jobs:
       - name: Check private database startup and recovery
         run: |
           export HI_POSTGRES_BIN="$RUNNER_TEMP/PostgreSQL runtime/bin"
-          cargo +1.100.1 test --locked -p hyperidle-storage --test cluster --test restart -- --ignored
+          cargo +1.100.1 test --locked -p hyperidle-storage --test cluster --test restart --test restore -- --ignored
           export HYPERIDLE_PG_BIN="$HI_POSTGRES_BIN" HYPERIDLE_BIN_DIR="$PWD/target/release" HYPERIDLE_RESOURCES="$PWD"
           cargo +1.100.1 test --locked -p hyperidle-host -- --ignored --test-threads=2
           cargo +1.100.1 test --locked -p hyperidle --test control -- --ignored --test-threads=2

@@ -5,7 +5,7 @@ With Apple Command Line Tools installed, run from the repository root. Choose a 
 ```sh
 tools/postgres-mac/build.sh "$PWD/target/PostgreSQL runtime"
 export HI_POSTGRES_BIN="$PWD/target/PostgreSQL runtime/bin"
-cargo test --locked -p hyperidle-storage --test cluster --test restart -- --ignored
+cargo test --locked -p hyperidle-storage --test cluster --test restart --test restore -- --ignored
 ```
 
 The script downloads the pinned source, verifies its SHA-256 digest, builds with system tools and moves the runtime out of its temporary build directory. The runtime includes the upstream copyright notice. The tests use private profiles and need no Homebrew server or agent credentials.
