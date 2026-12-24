@@ -68,6 +68,10 @@ struct State {
 
 impl State {
     fn visibility(&mut self, visible: bool) {
+        if !visible {
+            self.navigation.work.cancel_refresh();
+            self.navigation.inbox.cancel_refresh();
+        }
         if visible && self.navigation.is_home() {
             self.you.refresh_now();
             if !self.you.open {
@@ -178,6 +182,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             changed |= state.poll_reader(tx);
         } else {
             changed |= state.poll_screen(tx);
+            changed |= state.poll_visible_lists(tx);
         }
     }
     #[cfg(target_os = "macos")]

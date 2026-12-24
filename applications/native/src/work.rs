@@ -661,6 +661,7 @@ type PreviewOpener = Box<dyn FnMut(&str) -> Option<PreviewWindow>>;
 
 #[derive(Default)]
 pub struct Panel {
+    quiet: navigation::Quiet<Output>,
     #[cfg(target_os = "macos")]
     brief_preview: Option<BriefPreview>,
     #[cfg(target_os = "macos")]
@@ -697,6 +698,18 @@ impl Panel {
         self.detail.as_ref().filter(|d| d.task.id == id).map(|_| id)
     }
 
+    pub(crate) fn cancel_refresh(&mut self) {
+        self.quiet = Default::default();
+    }
+    fn refresh_blocked(&self) -> bool {
+        self.pending.is_some()
+            || self.writing()
+            || self.planning.is_some()
+            || self.order.uncertain
+            || self.follow_pending.is_some()
+            || self.notice.is_some()
+            || (self.selected.is_some() && self.detail.is_none())
+    }
     fn writing(&self) -> bool {
         self.saving || self.lifecycle.writing()
     }
@@ -965,6 +978,7 @@ impl State {
             return;
         }
         self.navigation.marked_open = None;
+        p.cancel_refresh();
         p.references = Default::default();
         p.pending = None;
         p.lifecycle = Default::default();
@@ -1136,6 +1150,7 @@ impl State {
             return;
         }
         let p = &mut self.navigation.work;
+        p.cancel_refresh();
         p.planning = None;
         p.pending = None;
         p.lifecycle = Default::default();
@@ -1224,6 +1239,97 @@ impl State {
         }
     }
 
+    pub(crate) fn refresh_visible_work(&mut self, tx: &mut Tx) -> bool {
+        let p = &mut self.navigation.work;
+        if p.refresh_blocked() {
+            p.cancel_refresh();
+            return false;
+        }
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return false;
+        };
+        let Some(Ok(output)) = p.quiet.poll(
+            std::time::Instant::now(),
+            commands,
+            session,
+            || Load {
+                query: p.order.loaded_query.clone(),
+                team: p.team.clone(),
+                id: p.selected.clone(),
+            },
+            |d| tx.wake_after(d),
+        ) else {
+            return false;
+        };
+        match output {
+            Output::List {
+                teams,
+                team,
+                rows,
+                capped,
+                capped_before_team,
+                query,
+            } if p.selected.is_none() && p.order.loaded_query == query => {
+                if p.teams == teams
+                    && p.team == team
+                    && p.rows == rows
+                    && p.capped == capped
+                    && p.capped_before_team == capped_before_team
+                {
+                    return false;
+                }
+                p.teams = teams;
+                p.team = team;
+                p.rows = rows;
+                p.capped = capped;
+                p.capped_before_team = capped_before_team;
+            }
+            Output::Detail(mut detail) if p.selected.as_deref() == Some(&detail.task.id) => {
+                if let Some(old) = &p.detail {
+                    if detail.owner_name.is_none() && detail.task.owner_id == old.task.owner_id {
+                        detail.owner_name = old.owner_name.clone();
+                    }
+                    // Reloading documents would close the one being read; pick them up after.
+                    // The same reload would move focus off a document button.
+                    if p.references.selected.is_some()
+                        || tx.focused().is_some_and(|k| k.starts_with("reference-"))
+                    {
+                        detail.attachments = old.attachments.clone();
+                        detail.source_document = old.source_document.clone();
+                    }
+                }
+                if p.detail.as_ref() == Some(&detail) {
+                    return false;
+                }
+                let ids =
+                    crate::references::ids(&detail.attachments, detail.source_document.as_deref());
+                let refs_changed = p.detail.as_ref().is_some_and(|d| {
+                    d.attachments != detail.attachments
+                        || d.source_document != detail.source_document
+                });
+                if let Some(row) = p.rows.iter_mut().find(|r| r.id == detail.task.id) {
+                    *row = detail.task.clone();
+                }
+                p.detail = Some(detail);
+                p.reconcile_brief_preview(true);
+                if refs_changed {
+                    self.load_references(ids);
+                }
+            }
+            Output::ItemDenied(id) if p.selected.as_deref() == Some(&id) => {
+                p.rows.retain(|row| row.id != id);
+                p.detail = None;
+                p.clear_follow();
+                p.close_brief_preview();
+                p.notice = Some(ITEM_UNAVAILABLE);
+                tx.clear_text_selection();
+            }
+            Output::AccessDenied => p.deny_access(tx),
+            _ => return false,
+        }
+        true
+    }
+
     pub fn poll_work(&mut self, tx: &mut Tx) -> bool {
         if self.navigation.destination != Destination::Work {
             return self.navigation.work.reconcile_brief_preview(false);
@@ -1232,6 +1338,11 @@ impl State {
             self.suspend_screens();
             tx.clear_text_selection();
             return true;
+        }
+        // Before any reply is taken: a refresh read before a change must not replace its result.
+        let p = &mut self.navigation.work;
+        if p.refresh_blocked() {
+            p.cancel_refresh();
         }
         let mut changed = self.poll_references() | lifecycle::poll(self) | planning::poll(self);
         changed |= requests::poll(&mut self.navigation.work);
@@ -2110,6 +2221,205 @@ pub(crate) mod tests {
             body.len()
         )
         .unwrap();
+    }
+
+    fn listed(id: &str, title: &str, position: u32) -> String {
+        format!(
+            r#"{{"id":"{id}","teamId":"team","title":"{title}","state":"accepted","position":{position}}}"#
+        )
+    }
+    fn opened(title: &str, paused: &str, attachments: &str) -> String {
+        format!(
+            r#"{{"task":{{"id":"a","teamId":"team","ownerAgentId":"owner","title":"{title}","doneWhen":[],"state":"accepted","threadId":"th","reasons":[],"paused":{paused},"updatedAt":"{title}"}},"ancestors":[],"children":[],"openBelow":{{"input":0,"review":0}},"attachments":{attachments}}}"#
+        )
+    }
+    fn live() -> navigation::refresh_tests::Live {
+        let mut live = navigation::refresh_tests::Live::new();
+        live.answer(
+            "open_user",
+            r#"{"user":{"id":"u","teams":[{"id":"team","name":"Studio"}]},"follows":[]}"#,
+        );
+        live.answer(
+            "search_tasks",
+            &format!("[{},{}]", listed("a", "A", 1), listed("b", "B", 2)),
+        );
+        live.answer("open_task", &opened("A", "null", "[]"));
+        live.answer("search_users", r#"[{"id":"owner","name":"Ada"}]"#);
+        live.rt.update(|s, tx| s.open_work(tx));
+        live.settle();
+        assert!(live.shows("A · Accepted"), "{:?}", live.shown());
+        live
+    }
+    fn due(live: &mut navigation::refresh_tests::Live) {
+        live.rt.update(|s, _| s.navigation.work.quiet.make_due());
+        live.poll();
+    }
+
+    #[test]
+    fn visible_list_refreshes_quietly_and_keeps_order_focus_and_typing() {
+        let mut live = live();
+        live.rt.update(|s, _| {
+            s.navigation.work.order.custom = true;
+            s.navigation.work.query = TextEdit::new("half typed");
+        });
+        live.focus("work-query");
+        live.asked();
+        live.answer(
+            "search_tasks",
+            &format!(
+                "[{},{},{}]",
+                listed("a", "A", 3),
+                listed("c", "C", 2),
+                listed("b", "B renamed", 1)
+            ),
+        );
+        live.poll();
+        assert_eq!(live.work(), 0, "too early");
+        due(&mut live);
+        live.poll();
+        assert!(live.shows("A · Accepted") && !live.shows("Loading work…"));
+        assert_eq!(live.work(), 1, "one request at a time");
+        assert!(live.poll());
+        assert_eq!(live.asked(), ["open_user", "search_tasks"]);
+        let rows: Vec<_> = live
+            .shown()
+            .into_iter()
+            .filter(|t| t.ends_with("Accepted"))
+            .collect();
+        assert_eq!(
+            rows,
+            ["B renamed · Accepted", "C · Accepted", "A · Accepted"]
+        );
+        assert_eq!(live.focused().as_deref(), Some("work-query"));
+        assert_eq!(live.rt.state.navigation.work.query.text, "half typed");
+
+        // The same answer again does not redraw.
+        due(&mut live);
+        assert_eq!(live.work(), 1);
+        assert!(!live.poll());
+
+        // A failure keeps the list.
+        live.fail("search_tasks");
+        due(&mut live);
+        assert_eq!(live.work(), 1);
+        assert!(!live.poll());
+        assert!(live.shows("C · Accepted") && !live.shows(UNAVAILABLE));
+
+        // Hiding drops a refresh before it is sent, and none starts while hidden.
+        live.asked();
+        due(&mut live);
+        live.rt.update(|s, _| s.visibility(false));
+        live.rt.update(|s, _| s.navigation.work.quiet.make_due());
+        live.poll_hidden();
+        live.work();
+        assert!(live.asked().is_empty());
+
+        // The filtered team is gone: its old rows must not stay.
+        live.rt
+            .update(|s, _| s.navigation.work.team = Some("team".into()));
+        live.answer(
+            "open_user",
+            r#"{"user":{"id":"u","teams":[{"id":"other","name":"Other"}]}}"#,
+        );
+        live.answer(
+            "search_tasks",
+            r#"[{"id":"z","teamId":"other","title":"Z","state":"accepted"}]"#,
+        );
+        due(&mut live);
+        live.work();
+        live.poll();
+        assert!(
+            live.shows("Z · Accepted") && !live.shows("C · Accepted"),
+            "{:?}",
+            live.shown()
+        );
+        assert!(live.rt.state.navigation.work.team.is_none());
+    }
+
+    #[test]
+    fn open_task_refreshes_quietly_and_keeps_draft_owner_and_open_document() {
+        let mut live = live();
+        live.answer("search_documents", r#"[{"id":"d1","title":"Plan"}]"#);
+        live.answer("open_document", r#"{"document":{"id":"d1","title":"Plan","body":"Body","format":"markdown","version":1,"updatedBy":"owner","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#);
+        live.answer("open_task", &opened("A", "null", r#"["d1"]"#));
+        live.click("work-task-a");
+        live.settle();
+        assert!(live.shows("Owner: Ada"), "{:?}", live.shown());
+        live.rt
+            .update(|s, _| s.navigation.work.edit = TextEdit::new("My draft"));
+        live.focus("work-edit");
+
+        live.answer("open_task", &opened("A2", "null", r#"["d1"]"#));
+        live.fail("search_users");
+        due(&mut live);
+        assert_eq!(live.work(), 1);
+        assert!(live.poll());
+        assert!(live.shows("A2") && !live.shows("Loading task…"));
+        assert!(live.shows("Owner: Ada"), "{:?}", live.shown());
+        assert_eq!(live.focused().as_deref(), Some("work-edit"));
+        assert_eq!(live.rt.state.navigation.work.edit.text, "My draft");
+
+        // A document being read stays open when the task's documents change.
+        live.answer("search_users", r#"[{"id":"owner","name":"Ada"}]"#);
+        live.click("reference-d1");
+        live.settle();
+        assert!(live.shows("Body"), "{:?}", live.shown());
+        live.answer(
+            "search_documents",
+            r#"[{"id":"d1","title":"Plan"},{"id":"d2","title":"Notes"}]"#,
+        );
+        live.answer("open_task", &opened("A3", "null", r#"["d1","d2"]"#));
+        due(&mut live);
+        live.settle();
+        assert!(live.shows("A3") && live.shows("Body"), "{:?}", live.shown());
+        assert_eq!(live.focused().as_deref(), Some("reference-back"));
+        // Nor does the list reload under a focused document button.
+        live.click("reference-back");
+        live.focus("reference-d1");
+        due(&mut live);
+        live.settle();
+        assert_eq!(live.focused().as_deref(), Some("reference-d1"));
+        live.focus("work-edit");
+        due(&mut live);
+        live.settle();
+        assert!(live.rt.find("reference-d2").is_some());
+
+        // Leaving the task drops its refresh.
+        due(&mut live);
+        live.asked();
+        live.click("work-list");
+        live.work();
+        assert!(live.asked().is_empty());
+    }
+
+    #[test]
+    fn a_refresh_read_before_a_change_never_replaces_its_result() {
+        let mut live = live();
+        live.click("work-task-a");
+        live.settle();
+        due(&mut live);
+        live.asked();
+        // Both answers arrive before the next poll.
+        live.answer("edit_task", &opened("A", r#""hold""#, "[]"));
+        live.click("lifecycle-pause");
+        live.work();
+        assert_eq!(live.asked(), ["open_task", "search_users", "edit_task"]);
+        live.poll();
+        assert!(
+            live.rt.find("lifecycle-resume").is_some(),
+            "{:?}",
+            live.shown()
+        );
+
+        // Nothing is refreshed while a change is being saved.
+        live.answer("open_task", &opened("A", r#""hold""#, "[]"));
+        live.click("lifecycle-resume");
+        due(&mut live);
+        assert!(!live.rt.state.navigation.work.quiet.in_flight());
+        live.answer("edit_task", &opened("A", "null", "[]"));
+        assert_eq!(live.work(), 1);
+        live.poll();
+        assert!(live.rt.find("lifecycle-pause").is_some());
     }
 
     #[test]

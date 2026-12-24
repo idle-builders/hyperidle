@@ -312,3 +312,260 @@ pub fn home(base: El) -> El {
             .child(button("home-knowledge", "Knowledge").on_press(State::open_knowledge)),
     )
 }
+
+use std::time::{Duration, Instant};
+pub(crate) struct Quiet<T> {
+    next: Option<Instant>,
+    failures: u32,
+    pending: Option<Pending<T>>,
+}
+impl<T> Default for Quiet<T> {
+    fn default() -> Self {
+        Self {
+            next: None,
+            failures: 0,
+            pending: None,
+        }
+    }
+}
+impl<T: Send + 'static> Quiet<T> {
+    pub(crate) fn poll<R: Request<Output = T>>(
+        &mut self,
+        now: Instant,
+        commands: &Sender<Command>,
+        session: &Session,
+        request: impl FnOnce() -> R,
+        mut wake: impl FnMut(Duration),
+    ) -> Option<Result<T>> {
+        let next = *self.next.get_or_insert(now + Duration::from_secs(5));
+        if self.pending.is_none() {
+            if now < next {
+                wake(next - now);
+                return None;
+            }
+            self.pending = dispatch(commands, session, request());
+        }
+        let reply = if self.pending.is_none() {
+            Err("Workspace unavailable.")
+        } else {
+            Pending::poll(&mut self.pending, "Workspace unavailable.")?
+        };
+        self.failures = if reply.is_err() {
+            (self.failures + 1).min(3)
+        } else {
+            0
+        };
+        let delay = Duration::from_secs((5 << self.failures).min(30));
+        self.next = Some(now + delay);
+        wake(delay);
+        Some(reply)
+    }
+}
+
+impl State {
+    pub(crate) fn poll_visible_lists(&mut self, tx: &mut Tx) -> bool {
+        if !tx.window_visible() || !self.navigation.same_session(&self.status) {
+            self.navigation.work.cancel_refresh();
+            self.navigation.inbox.cancel_refresh();
+            return false;
+        }
+        match self.navigation.destination {
+            Destination::Work => self.refresh_visible_work(tx),
+            Destination::Inbox => self.refresh_visible_inbox(tx),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T> Quiet<T> {
+    pub(crate) fn make_due(&mut self) {
+        self.next = Some(Instant::now());
+    }
+    pub(crate) fn in_flight(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod refresh_tests {
+    use super::*;
+    use crate::work::tests::{read_http, write_http};
+    use std::{
+        collections::HashMap,
+        net::TcpListener,
+        sync::Mutex,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    // One screen against a real HTTP server whose answers a test can change.
+    // An action without an answer fails with a 500.
+    pub(crate) struct Live {
+        pub(crate) rt: rune::Runtime<State>,
+        jobs: Receiver<Command>,
+        answers: Arc<Mutex<HashMap<String, String>>>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+    impl Live {
+        pub(crate) fn new() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let (mut state, jobs) = crate::work::tests::state();
+            state.status.as_mut().unwrap().link.endpoint =
+                crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
+            let answers = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let (replies, log) = (answers.clone(), asked.clone());
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let request = read_http(&mut stream);
+                    let path = request.split(' ').nth(1).unwrap();
+                    let name = path.rsplit('/').next().unwrap().to_owned();
+                    let answer = replies.lock().unwrap().get(&name).cloned();
+                    log.lock().unwrap().push(name);
+                    match answer {
+                        Some(data) => write_http(
+                            &mut stream,
+                            "200 OK",
+                            &format!(r#"{{"ok":true,"data":{data}}}"#),
+                        ),
+                        None => write_http(&mut stream, "500 Error", "{}"),
+                    }
+                }
+            });
+            let mut rt =
+                rune::Runtime::new(state, crate::view, (900., 1600.), rune::Env::new(false, 2.));
+            rt.frame(1.);
+            Self {
+                rt,
+                jobs,
+                answers,
+                asked,
+            }
+        }
+        pub(crate) fn answer(&self, action: &str, data: &str) {
+            self.answers
+                .lock()
+                .unwrap()
+                .insert(action.into(), data.into());
+        }
+        pub(crate) fn fail(&self, action: &str) {
+            self.answers.lock().unwrap().remove(action);
+        }
+        pub(crate) fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut *self.asked.lock().unwrap())
+        }
+        // The app's own poll hook, then a drawn frame.
+        pub(crate) fn poll(&mut self) -> bool {
+            let mut changed = false;
+            self.rt.update(|s, tx| changed = crate::poll(s, 0., tx));
+            self.rt.frame(1.);
+            changed
+        }
+        pub(crate) fn poll_hidden(&mut self) {
+            self.rt.update(|s, tx| {
+                tx.window_hidden = true;
+                crate::poll(s, 0., tx);
+            });
+        }
+        // Answer every queued request without polling, as the worker thread does.
+        pub(crate) fn work(&self) -> usize {
+            let client = Client::with_config(
+                rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None),
+            );
+            let mut count = 0;
+            for command in self.jobs.try_iter() {
+                let Command::Screen(session, job) = command else {
+                    continue;
+                };
+                job(&client, &session, &|| true);
+                count += 1;
+            }
+            count
+        }
+        pub(crate) fn settle(&mut self) {
+            while self.work() > 0 {
+                self.poll();
+            }
+        }
+        pub(crate) fn click(&mut self, key: &str) {
+            let (x, y) = self.rt.find(key).expect(key);
+            self.rt.pointer_down(x, y);
+            self.rt.pointer_up(x, y);
+            self.rt.frame(1.);
+        }
+        pub(crate) fn focus(&mut self, key: &'static str) {
+            self.rt.update(move |_, tx| tx.focus(key, false));
+            self.rt.frame(1.);
+        }
+        pub(crate) fn focused(&self) -> Option<String> {
+            crate::work::tests::focused_key(&self.rt)
+        }
+        // Painted text and button labels, top to bottom.
+        pub(crate) fn shown(&self) -> Vec<String> {
+            let mut out: Vec<_> = self
+                .rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.rect[2] > 0. && e.rect[3] > 0.)
+                .filter_map(|e| Some((e.rect[1], e.text?)))
+                .collect();
+            out.sort_by(|a, b| a.0.total_cmp(&b.0));
+            out.into_iter().map(|(_, text)| text).collect()
+        }
+        pub(crate) fn shows(&self, text: &str) -> bool {
+            self.shown().iter().any(|t| t == text)
+        }
+    }
+
+    struct RequestNumber(u32);
+    impl Request for RequestNumber {
+        type Output = u32;
+        fn run(self, _: &Client, _: &Session) -> Result<u32> {
+            Ok(self.0)
+        }
+    }
+    #[test]
+    fn refresh_waits_backs_off_and_can_drop_a_late_response() {
+        let (state, jobs) = crate::work::tests::state();
+        let session = state.status.unwrap();
+        let commands = state.commands.unwrap();
+        let mut quiet = Quiet::default();
+        let start = Instant::now();
+        let run = |quiet: &mut Quiet<u32>, seconds| {
+            quiet.poll(
+                start + Duration::from_secs(seconds),
+                &commands,
+                &session,
+                || RequestNumber(7),
+                |_| {},
+            )
+        };
+        assert_eq!(run(&mut quiet, 0), None);
+        assert!(jobs.try_recv().is_err());
+        run(&mut quiet, 5);
+        let Command::Screen(s, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        run(&mut quiet, 6);
+        assert!(jobs.try_recv().is_err());
+        drop(job);
+        assert!(matches!(run(&mut quiet, 7), Some(Err(_))));
+        run(&mut quiet, 12);
+        assert!(jobs.try_recv().is_err());
+        run(&mut quiet, 17);
+        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        job(&Client::new(), &s, &|| true);
+        assert_eq!(run(&mut quiet, 18), Some(Ok(7)));
+        run(&mut quiet, 23);
+        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        quiet = Quiet::default();
+        job(&Client::new(), &s, &|| panic!("stale request sent"));
+        assert_eq!(run(&mut quiet, 24), None);
+    }
+}

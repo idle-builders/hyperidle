@@ -129,7 +129,9 @@ fn notification_summary(change: &Value, object_kind: &str, kind: &str) -> String
 }
 
 impl InboxData {
-    fn load_titles(&mut self, c: &Client, s: &Session) {
+    // Returns the notifications whose titles could not be read.
+    fn load_titles(&mut self, c: &Client, s: &Session) -> HashSet<String> {
+        let mut unread = HashSet::new();
         for (path, key, missing) in [
             ("search_tasks", "title", "Task unavailable"),
             ("search_documents", "title", "Document unavailable"),
@@ -160,8 +162,9 @@ impl InboxData {
                     &s.link,
                     &format!("/api/actions/{path}"),
                     object([("ids", Value::Array(chunk.to_vec()))]),
-                )
-                .ok();
+                );
+                let failed = matches!(data, Err(crate::reader::Failure::Other));
+                let data = data.ok();
                 for id in chunk {
                     let Some(id) = id.as_str() else { continue };
                     let title = data
@@ -178,10 +181,14 @@ impl InboxData {
                     for &i in &grouped[id] {
                         let row = &mut self.notifications[i];
                         row.summary = format!("{title} · {}", row.summary);
+                        if failed {
+                            unread.insert(row.id.clone());
+                        }
                     }
                 }
             }
         }
+        unread
     }
     fn parse(data: &Value, expected_user: &str) -> navigation::Result<Self> {
         if data.get("user").and_then(|u| string(u, "id")) != Some(expected_user) {
@@ -266,6 +273,7 @@ impl InboxData {
 
 #[derive(Default)]
 pub struct Panel {
+    quiet: navigation::Quiet<(InboxData, HashSet<String>)>,
     pending: Option<Pending<InboxData>>,
     data: Option<InboxData>,
     notice: Option<&'static str>,
@@ -395,6 +403,67 @@ impl Request for DisplayInbox {
     }
 }
 
+struct Refresh;
+impl Request for Refresh {
+    type Output = (InboxData, HashSet<String>);
+    fn run(self, c: &Client, s: &Session) -> navigation::Result<Self::Output> {
+        let mut data = Load.run(c, s)?;
+        let unread = data.load_titles(c, s);
+        Ok((data, unread))
+    }
+}
+
+impl Panel {
+    pub(crate) fn cancel_refresh(&mut self) {
+        self.quiet = Default::default();
+    }
+}
+impl State {
+    pub(crate) fn refresh_visible_inbox(&mut self, tx: &mut Tx) -> bool {
+        let p = &mut self.navigation.inbox;
+        if p.pending.is_some() || p.data.is_none() {
+            p.cancel_refresh();
+            return false;
+        }
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return false;
+        };
+        let Some(Ok((mut data, unread))) = p.quiet.poll(
+            std::time::Instant::now(),
+            commands,
+            session,
+            || Refresh,
+            |d| tx.wake_after(d),
+        ) else {
+            return false;
+        };
+        // A title that could not be read keeps the one already shown.
+        for row in data.notifications.iter_mut() {
+            if unread.contains(&row.id)
+                && let Some(old) = p.data.as_ref().and_then(|d| {
+                    d.notifications
+                        .iter()
+                        .find(|o| o.id == row.id && o.source == row.source)
+                })
+            {
+                row.summary.clone_from(&old.summary);
+            }
+        }
+        if p.data.as_ref() == Some(&data) {
+            return false;
+        }
+        if tx.focused().is_some_and(|key| {
+            data.notifications
+                .iter()
+                .any(|row| row.read && key.strip_prefix("read-") == Some(row.id.as_str()))
+        }) {
+            tx.focus("inbox-back", false);
+        }
+        p.data = Some(data);
+        true
+    }
+}
+
 impl State {
     pub fn refresh_inbox(&mut self) {
         self.inbox_request(None, None, None);
@@ -424,6 +493,7 @@ impl State {
         if panel.pending.is_some() {
             return;
         }
+        panel.cancel_refresh();
         panel.data = None;
         panel.notice = None;
         panel.restore_focus = restore_focus;
@@ -1143,6 +1213,122 @@ pub(crate) mod tests {
         assert!(rows(&rt).is_empty());
         assert!(rt.state.navigation.inbox.data.is_none());
         assert!(rt.find("inbox-notice").is_some());
+    }
+
+    #[test]
+    fn visible_inbox_refreshes_quietly_and_keeps_focus_and_known_titles() {
+        let mut live = navigation::refresh_tests::Live::new();
+        let row = |id: &str, read: &str| {
+            format!(
+                r#"{{"id":"{id}","reason":"follow","change":{{"object":"task","objectId":"task-{id}","kind":"changed","after":{{}}}},"createdAt":"{id}","readAt":{read}}}"#
+            )
+        };
+        let inbox = |rows: &[String]| {
+            format!(
+                r#"{{"user":{{"id":"u"}},"inbox":[{}],"follows":[]}}"#,
+                rows.join(",")
+            )
+        };
+        let due = |live: &mut navigation::refresh_tests::Live| {
+            live.rt.update(|s, _| s.navigation.inbox.quiet.make_due());
+        };
+        live.answer("open_user", &inbox(&[row("n1", "null")]));
+        live.answer("search_tasks", r#"[{"id":"task-n1","title":"Ship"}]"#);
+        live.rt.update(|s, tx| s.open_inbox(tx));
+        live.settle();
+        assert!(live.shows("Ship · Task updated · n1"));
+        live.focus("source-n1");
+        live.asked();
+
+        // A new item arrives and an old one is renamed. One request, however many frames.
+        live.answer(
+            "open_user",
+            &inbox(&[row("n2", "null"), row("n1", r#""read""#)]),
+        );
+        live.answer(
+            "search_tasks",
+            r#"[{"id":"task-n1","title":"Ship it"},{"id":"task-n2","title":"New"}]"#,
+        );
+        live.poll();
+        assert_eq!(live.work(), 0, "too early");
+        due(&mut live);
+        live.poll();
+        live.poll();
+        assert!(!live.shows("Loading inbox…") && live.shows("Ship · Task updated · n1"));
+        assert_eq!(live.work(), 1);
+        assert!(live.poll());
+        assert_eq!(live.asked(), ["open_user", "search_tasks"]);
+        let rows: Vec<_> = live
+            .shown()
+            .into_iter()
+            .filter(|t| t.contains("Task updated"))
+            .collect();
+        assert_eq!(
+            rows,
+            ["New · Task updated · n2", "Ship it · Task updated · n1"]
+        );
+        assert!(live.rt.find("read-n1").is_none() && live.rt.find("read-n2").is_some());
+        assert_eq!(live.focused().as_deref(), Some("source-n1"));
+
+        // Titles that fail to load do not replace the ones already shown.
+        live.fail("search_tasks");
+        due(&mut live);
+        live.poll();
+        live.work();
+        assert!(!live.poll());
+        assert!(live.shows("New · Task updated · n2"), "{:?}", live.shown());
+
+        // Read elsewhere: focus must not slide onto a neighbouring action.
+        live.focus("read-n2");
+        live.answer(
+            "open_user",
+            &inbox(&[row("n2", r#""read""#), row("n1", r#""read""#)]),
+        );
+        due(&mut live);
+        live.poll();
+        live.work();
+        live.poll();
+        assert_eq!(live.focused().as_deref(), Some("inbox-back"));
+        live.answer(
+            "open_user",
+            &inbox(&[row("n2", "null"), row("n1", r#""read""#)]),
+        );
+        due(&mut live);
+        live.poll();
+        live.work();
+        live.poll();
+
+        // A failed refresh keeps the screen.
+        live.fail("open_user");
+        due(&mut live);
+        live.poll();
+        assert_eq!(live.work(), 1);
+        assert!(!live.poll());
+        assert!(live.shows("New · Task updated · n2") && !live.shows(ERROR));
+
+        // Hiding drops a refresh before it is sent, and none starts while hidden.
+        live.asked();
+        due(&mut live);
+        live.poll();
+        live.rt.update(|s, _| s.visibility(false));
+        due(&mut live);
+        live.poll_hidden();
+        live.work();
+        assert!(live.asked().is_empty());
+
+        // A write drops a refresh read before it.
+        due(&mut live);
+        live.poll();
+        live.click("read-n2");
+        live.answer(
+            "open_user",
+            &inbox(&[row("n2", r#""read""#), row("n1", r#""read""#)]),
+        );
+        live.answer("edit_user", "{}");
+        live.work();
+        live.poll();
+        assert_eq!(live.asked()[..2], ["edit_user", "open_user"]);
+        assert!(live.rt.find("read-n2").is_none() && live.rt.find("read-done-n2").is_some());
     }
 
     #[test]
