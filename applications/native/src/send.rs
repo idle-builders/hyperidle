@@ -12,41 +12,58 @@ pub enum Receipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Point {
+    Element { label: String, selector: String },
+    Flag(crate::asks::Flag),
+}
+impl Point {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Element { label, .. } => label,
+            Self::Flag(f) => &f.label,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
     pub key: String,
     pub review: String,
     pub part: String,
-    pub label: String,
-    pub selector: String,
+    pub point: Point,
     pub text: String,
 }
 impl Pin {
     fn anchor(&self) -> Value {
-        Value::Object(vec![
-            ("id".into(), self.key.as_str().into()),
+        let (id, spot) = match &self.point {
+            Point::Element { selector, .. } => (
+                &self.key,
+                Some(Value::Object(vec![
+                    ("kind".into(), "element".into()),
+                    ("selector".into(), selector.as_str().into()),
+                ])),
+            ),
+            Point::Flag(f) => (
+                &f.id,
+                f.spot
+                    .as_deref()
+                    .map(|v| json(v).expect("validated review spot")),
+            ),
+        };
+        let mut fields = vec![
+            ("id".into(), id.as_str().into()),
             ("review".into(), self.review.as_str().into()),
             ("part".into(), self.part.as_str().into()),
-            ("label".into(), self.label.as_str().into()),
-            (
-                "spot".into(),
-                Value::Object(vec![
-                    ("kind".into(), "element".into()),
-                    ("selector".into(), self.selector.as_str().into()),
-                ]),
-            ),
-        ])
+            ("label".into(), self.point.label().into()),
+        ];
+        if let Some(spot) = spot {
+            fields.push(("spot".into(), spot));
+        }
+        Value::Object(fields)
     }
     fn matches(&self, v: &Value) -> bool {
-        v.as_object().is_some_and(|o| o.len() == 5)
-            && string(v, "id") == Some(&self.key)
-            && string(v, "review") == Some(&self.review)
-            && string(v, "part") == Some(&self.part)
-            && string(v, "label") == Some(&self.label)
-            && v.get("spot").is_some_and(|s| {
-                s.as_object().is_some_and(|o| o.len() == 2)
-                    && string(s, "kind") == Some("element")
-                    && string(s, "selector") == Some(&self.selector)
-            })
+        let expected = self.anchor();
+        v.as_object().map(|o| o.len()) == expected.as_object().map(|o| o.len())
+            && crate::asks::canonical(v) == crate::asks::canonical(&expected)
     }
     pub fn post(&self, client: &Client, session: &crate::app::Session, thread: &str) -> Receipt {
         exchange_message(
@@ -357,8 +374,10 @@ mod tests {
             key: "rune:123".into(),
             review: "r".into(),
             part: "p".into(),
-            label: "Save".into(),
-            selector: "#save".into(),
+            point: crate::send::Point::Element {
+                label: "Save".into(),
+                selector: "#save".into(),
+            },
             text: "hello\nworld".into(),
         };
         let anchor = r##""anchor":{"spot":{"selector":"#save","kind":"element"},"review":"r","part":"p","id":"rune:123","label":"Save"},"text""##;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::send::{Pin, Receipt};
+use crate::send::{Pin, Point, Receipt};
 
 pub(super) const UNCERTAIN_NOTICE: &str = "Delivery uncertain. Retry sends the same comment.";
 
@@ -14,18 +14,24 @@ pub(super) struct FollowTarget {
 #[derive(Default)]
 pub(super) struct Annotations {
     pub(super) picking: Option<String>,
-    selected: Option<(String, hyperidle_viewer::Point)>,
+    selected: Option<(String, Point)>,
     input: TextEdit,
     pending: Option<Pin>,
 }
 
 impl Annotations {
+    pub(super) fn has_draft(&self) -> bool {
+        self.has_pending() || !self.input.text.is_empty() || self.input.preedit().is_some()
+    }
     pub(super) fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
 }
 
 pub(super) fn allowed(card: &Detail, part: &str) -> bool {
+    allowed_point(card, part, None)
+}
+pub(super) fn allowed_point(card: &Detail, part: &str, point: Option<&Point>) -> bool {
     let Content::Review(review) = &card.content else {
         return false;
     };
@@ -37,9 +43,13 @@ pub(super) fn allowed(card: &Detail, part: &str) -> bool {
         }
         _ => false,
     };
-    current
-        && card.resolved_at.is_none()
-        && matches!(&review.material,ReviewMaterial::Parts(parts) if parts.iter().any(|p| p.id==part && p.interactive && p.page.is_some()))
+    if !current || card.resolved_at.is_some() {
+        return false;
+    }
+    if let Some(Point::Flag(f)) = point {
+        return f.part == part && review.flags.contains(f);
+    }
+    matches!(&review.material,ReviewMaterial::Parts(parts) if parts.iter().any(|p| p.id==part && p.interactive && p.page.is_some()))
 }
 
 impl State {
@@ -57,7 +67,13 @@ impl State {
             && panel.card.as_ref().is_some_and(|c| allowed(c, &id))
             && panel.newer_rounds.is_empty()
         {
-            panel.annotations.selected = Some((id, point));
+            panel.annotations.selected = Some((
+                id,
+                Point::Element {
+                    label: point.label,
+                    selector: point.selector,
+                },
+            ));
         }
         panel.preview = None;
         true
@@ -101,7 +117,7 @@ impl State {
             return;
         };
         if part != part_id
-            || !allowed(&card, part)
+            || !allowed_point(&card, part, Some(point))
             || draft.input.preedit().is_some()
             || !valid_text(&draft.input.text)
         {
@@ -117,8 +133,7 @@ impl State {
                 key,
                 review: card.message_id.clone(),
                 part: part.clone(),
-                selector: point.selector.clone(),
-                label: point.label.clone(),
+                point: point.clone(),
                 text: draft.input.text.clone(),
             });
         }
@@ -232,7 +247,10 @@ pub(super) fn view(
                     .selected
                     .as_ref()
                     .filter(|(which, _)| which == &id)
-                    .map(|(_, point)| point.selector.clone())
+                    .and_then(|(_, point)| match point {
+                        Point::Element { selector, .. } => Some(selector.clone()),
+                        _ => None,
+                    })
                 else {
                     return;
                 };
@@ -269,9 +287,80 @@ pub(super) fn view(
                 .on_press(move |s: &mut State| show(s, false)),
         );
     };
-    if which != &part.id {
+    if which != &part.id || !matches!(point, Point::Element { .. }) {
         return content;
     }
+    content = content.child(
+        button("pin-show", "Show element")
+            .disabled(!enabled)
+            .focusable(enabled)
+            .on_press(move |s: &mut State| show(s, true)),
+    );
+    editor(panel, session, card, content)
+}
+
+pub(super) fn flag_view(
+    panel: &Panel,
+    session: &Session,
+    card: &Arc<Detail>,
+    flag: &asks::Flag,
+    content: El,
+) -> El {
+    let target = Point::Flag(flag.clone());
+    if !panel.newer_rounds.is_empty()
+        || session.user.is_empty()
+        || !allowed_point(card, &flag.part, Some(&target))
+    {
+        return content;
+    }
+    if let Some((_, point)) = &panel.annotations.selected {
+        return if point == &target {
+            editor(panel, session, card, content)
+        } else {
+            content
+        };
+    }
+    let source = Arc::downgrade(card);
+    let (ws, user) = (session.link.workspace.clone(), session.user.clone());
+    let part = flag.part.clone();
+    let enabled = panel.reply.is_none() && !panel.blocked;
+    content.child(
+        button(format!("flag-reply-{}", flag.id), "Reply to flag")
+            .disabled(!enabled)
+            .focusable(enabled)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if !s.you.open
+                    || !s.navigation.is_home()
+                    || s.you.blocked
+                    || s.you.reply.is_some()
+                    || s.is_historical()
+                    || !same_identity(&s.status, &ws, &user)
+                    || !s.you.card_matches_session(&s.status)
+                    || s.you.annotations.selected.is_some()
+                    || !s
+                        .you
+                        .card
+                        .as_ref()
+                        .is_some_and(|c| source.upgrade().is_some_and(|e| Arc::ptr_eq(c, &e)))
+                {
+                    return;
+                }
+                s.you.annotations.picking = None;
+                s.you.annotations.selected = Some((part.clone(), target.clone()));
+                tx.focus("pin-text", false);
+            }),
+    )
+}
+
+fn editor(panel: &Panel, session: &Session, card: &Arc<Detail>, mut content: El) -> El {
+    let draft = &panel.annotations;
+    let Some((part, point)) = &draft.selected else {
+        return content;
+    };
+    let enabled = panel.reply.is_none() && !panel.blocked;
+    let source = Arc::downgrade(card);
+    let id = part.clone();
+    let (workspace, user) = (session.link.workspace.clone(), session.user.clone());
     let ready = enabled && valid_text(&draft.input.text) && draft.input.preedit().is_none();
     let (edit_src, edit_ws, edit_user, edit_id) =
         (source.clone(), workspace.clone(), user.clone(), id.clone());
@@ -279,13 +368,7 @@ pub(super) fn view(
         (source.clone(), workspace.clone(), user.clone(), id.clone());
     let (cancel_src, cancel_ws, cancel_user, cancel_id) = (source, workspace, user, id);
     content = content
-        .child(text(format!("Comment on {}", point.label)).wrap())
-        .child(
-            button("pin-show", "Show element")
-                .disabled(!enabled)
-                .focusable(enabled)
-                .on_press(move |s: &mut State| show(s, true)),
-        )
+        .child(text(format!("Comment on {}", point.label())).wrap())
         .child(
             rune::text_input(&draft.input, rune::TextStyle::new(15., 400.))
                 .key("pin-text")
@@ -459,7 +542,7 @@ impl Annotations {
     ) {
         self.selected = Some((
             part.into(),
-            hyperidle_viewer::Point {
+            Point::Element {
                 selector: selector.into(),
                 label: label.into(),
             },

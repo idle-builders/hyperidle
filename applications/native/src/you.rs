@@ -255,7 +255,7 @@ impl Request {
                 if historical
                     || current != shown.as_ref()
                     || pin.review != *message
-                    || !pins::allowed(current, &pin.part)
+                    || !pins::allowed_point(current, &pin.part, Some(&pin.point))
                     || !valid_text(&pin.text)
                 {
                     let resolution = current.resolution.clone();
@@ -453,6 +453,15 @@ impl Panel {
     }
     pub fn refresh_now(&mut self) {
         self.next = None;
+    }
+
+    // Leaving drops an uncertain comment's key, so a later send could post it twice.
+    fn can_open_conversation(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.annotations.has_draft() {
+            return false;
+        }
+        self.reply.is_none() && !self.blocked
     }
 }
 
@@ -1350,6 +1359,38 @@ pub fn view(state: &State, mut base: El) -> El {
             Content::Review(review) => {
                 content =
                     content.child(text(review.title.clone()).font(rune::TextStyle::new(19., 600.)));
+                if matches_session && !session.user.is_empty() {
+                    let source = Arc::downgrade(card);
+                    let (ws, user) = (session.link.workspace.clone(), session.user.clone());
+                    let enabled = panel.can_open_conversation();
+                    content = content.child(
+                        button("review-conversation", "Open conversation")
+                            .disabled(!enabled)
+                            .focusable(enabled)
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                let Some(c) = source.upgrade() else { return };
+                                if !s.navigation.is_home()
+                                    || !s.you.open
+                                    || !s.you.can_open_conversation()
+                                    || !same_identity(&s.status, &ws, &user)
+                                    || !s.you.card_matches_session(&s.status)
+                                    || !s
+                                        .you
+                                        .card
+                                        .as_ref()
+                                        .is_some_and(|current| Arc::ptr_eq(current, &c))
+                                {
+                                    return;
+                                }
+                                s.close_you(tx);
+                                s.navigate(crate::reader::Query::Window(
+                                    c.thread_id.clone(),
+                                    crate::reader::Window::Match(c.message_id.clone()),
+                                ));
+                                tx.focus("recent", false);
+                            }),
+                    );
+                }
                 if let Some(stage) = &review.stage {
                     content = content.child(text(stage.clone()).wrap());
                 }
@@ -1381,8 +1422,14 @@ pub fn view(state: &State, mut base: El) -> El {
                 }
                 if !review.flags.is_empty() {
                     content = content.child(text("Flagged by author"));
-                    for line in &review.flags {
-                        content = content.child(text(line.clone()).wrap());
+                    for flag in &review.flags {
+                        content = content.child(
+                            text(format!("Flagged on {}: {}", flag.label, flag.says)).wrap(),
+                        );
+                        #[cfg(target_os = "macos")]
+                        if matches_session {
+                            content = pins::flag_view(panel, session, card, flag, content);
+                        }
                     }
                 }
                 if let ReviewMaterial::Parts(parts) = &review.material {

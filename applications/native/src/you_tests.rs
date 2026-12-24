@@ -713,7 +713,13 @@ fn native_review_displays_complete_parts_and_earlier_round_link() {
             stage: Some("Final".into()),
             reasoning: vec!["Keep context".into()],
             changed: vec![],
-            flags: vec!["Flagged on Replies: Check tone".into()],
+            flags: vec![asks::Flag {
+                id: "f".into(),
+                part: "p".into(),
+                label: "Replies".into(),
+                says: "Check tone".into(),
+                spot: None,
+            }],
             context: TaskContext::Loaded(vec!["Works · check · met · Test passed".into()]),
             previous_review_id: Some("old".into()),
             reviewer: None,
@@ -753,6 +759,8 @@ fn native_review_displays_complete_parts_and_earlier_round_link() {
         "Comment on element",
         "Works · check · met · Test passed",
         "Flagged on Replies: Check tone",
+        "Reply to flag",
+        "Open conversation",
         "Previous version",
         "Approve this version",
     ] {
@@ -1513,8 +1521,10 @@ fn element_comment_replays_same_key_and_rechecks_card() {
         key: "key-12345".into(),
         review: "r".into(),
         part: "p".into(),
-        label: "Save".into(),
-        selector: "button".into(),
+        point: crate::send::Point::Element {
+            label: "Save".into(),
+            selector: "button".into(),
+        },
         text: "Change button".into(),
     };
     let send = |pin, retry, historical| {
@@ -2096,4 +2106,278 @@ fn workspace_mismatch_hides_and_blocks_verdict_controls() {
     assert!(!retry_words.iter().any(|w| w == "Retry same reply"));
     rt.update(|s, _| s.retry_you());
     assert!(cmd_rx.try_recv().is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn flag_reply_keeps_author_target_and_retries_same_message() {
+    for (part, spot) in [
+        (
+            r#"{"kind":"text","id":"p","label":"Copy","title":"Note","body":"Hi 🦀"}"#,
+            r#"{"kind":"range","start":0,"end":5}"#,
+        ),
+        (
+            r#"{"kind":"code","id":"p","label":"Diff","title":"Fix","files":[{"path":"a.rs","hunks":[{"lines":[{"op":"add","n":1,"text":"new"}]}]}]}"#,
+            r#"{"kind":"line","file":"a.rs","line":1,"removed":false}"#,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let recorded = writes.clone();
+        let (port, handle) = serve(move |path, body| match path {
+            "/api/reads/read_message" if body.contains("clientKey") => {
+                Some((200, r#"{"ok":true,"data":{"message":null}}"#.into()))
+            }
+            "/api/reads/read_message" => Some((
+                200,
+                format!(
+                    r#"{{"ok":true,"data":{{"message":{{"id":"r","threadId":"t","senderId":"author","authorName":"Ada","createdAt":"now","resolvedAt":null,"redactedAt":null,"truncated":false,"type":"review","payload":{{"title":"Check","reasoning":[],"parts":[{part}],"flags":[{{"part":"p","id":"original","label":"Here","spot":{spot},"says":"Check"}}]}}}}}}}}"#
+                ),
+            )),
+            "/api/actions/send_message" => {
+                let mut rows = recorded.lock().unwrap();
+                rows.push(body.to_string());
+                if rows.len() == 1 {
+                    return None;
+                }
+                let input = json(body).unwrap();
+                let anchor = input.get("anchor").unwrap();
+                Some((
+                    200,
+                    format!(
+                        r#"{{"ok":true,"data":{{"thread":{{"id":"t","deletedAt":null}},"message":{{"id":"comment","type":"plain","threadId":"t","senderId":"person","clientKey":"key-12345","deletedAt":null,"redactedAt":null,"payload":{{"anchor":{anchor},"text":"Change button"}}}}}}}}"#
+                    ),
+                ))
+            }
+            _ => panic!("unexpected path {path}"),
+        });
+        let session = test_session(port);
+        let card = Arc::new(asks::read_message(&session.link, "t", "r").unwrap());
+        let Content::Review(review) = &card.content else {
+            panic!()
+        };
+        let pin = crate::send::Pin {
+            key: "key-12345".into(),
+            review: "r".into(),
+            part: "p".into(),
+            point: crate::send::Point::Flag(review.flags[0].clone()),
+            text: "Change button".into(),
+        };
+        let send = |pin, retry, historical| {
+            Request::Card(
+                ("t".into(), "r".into()),
+                Action::Comment(card.clone(), pin, retry, historical),
+            )
+            .run(dir.path(), &session, &test_client(), || true)
+            .unwrap()
+        };
+        // 1. First attempt drops reply -> Unknown.
+        assert!(matches!(
+            send(pin.clone(), false, false),
+            Output::Comment {
+                receipt: Some(crate::send::Receipt::Unknown),
+                ..
+            }
+        ));
+        // 2. Retry on unchanged card sends exact same key & payload -> Sent.
+        assert!(matches!(
+            send(pin.clone(), true, false),
+            Output::Comment {
+                receipt: Some(crate::send::Receipt::Sent),
+                ..
+            }
+        ));
+        // A review that changed after it was shown, or lost its round, takes no flag reply.
+        let mut old = asks::read_message(&session.link, "t", "r").unwrap();
+        let Content::Review(review) = &mut old.content else {
+            panic!()
+        };
+        review.evidence.push(' ');
+        assert!(matches!(
+            Request::Card(
+                ("t".into(), "r".into()),
+                Action::Comment(Arc::new(old), pin.clone(), false, false),
+            )
+            .run(dir.path(), &session, &test_client(), || true)
+            .unwrap(),
+            Output::Comment { receipt: None, .. }
+        ));
+        let mut linked = asks::read_message(&session.link, "t", "r").unwrap();
+        for (current, allowed) in [("r", true), ("r2", false)] {
+            let Content::Review(review) = &mut linked.content else {
+                panic!()
+            };
+            review.task_id = Some("task".into());
+            review.context = TaskContext::Loaded(vec![]);
+            review.task_round = TaskRound::Linked {
+                review_message_id: Some(current.into()),
+            };
+            assert_eq!(pins::allowed_point(&linked, "p", Some(&pin.point)), allowed);
+        }
+        let mut changed = pin;
+        if let crate::send::Point::Flag(f) = &mut changed.point {
+            f.id = "other".into()
+        }
+        assert!(matches!(
+            send(changed, false, false),
+            Output::Comment { receipt: None, .. }
+        ));
+        stop_server(port, handle);
+        let rows = writes.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], rows[1]);
+        let request = json(&rows[0]).unwrap();
+        assert_eq!(
+            request.get("clientKey").and_then(Value::as_str),
+            Some("key-12345")
+        );
+        let anchor = request.get("anchor").unwrap();
+        assert_eq!(anchor.get("id").and_then(Value::as_str), Some("original"));
+        assert_eq!(anchor.get("review").and_then(Value::as_str), Some("r"));
+        assert_eq!(
+            anchor.get("spot").unwrap(),
+            &asks::canonical(&json(spot).unwrap())
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
+    let profile = tempfile::tempdir().unwrap();
+    let posts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = posts.clone();
+    let (port, handle) = serve(move |path, body| {
+        match path {
+        "/api/reads/read_message" => Some((
+            200,
+            r#"{"ok":true,"data":{"message":{"id":"r","threadId":"t","senderId":"author","authorName":"Ada","createdAt":"now","resolvedAt":null,"redactedAt":null,"truncated":false,"type":"review","payload":{"title":"Check","reasoning":[],"parts":[{"kind":"text","id":"p","label":"Copy","title":"Note","body":"Hi there"}],"flags":[{"id":"f1","part":"p","label":"Start","spot":{"kind":"range","start":0,"end":2},"says":"Tone"},{"id":"f2","part":"p","label":"End","says":"Length"}]}}}}"#.into(),
+        )),
+        "/api/reads/read_thread_window" => {
+            assert_eq!(json(body).unwrap().get("around").and_then(Value::as_str), Some("r"));
+            Some((
+                200,
+                r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"r","threadId":"t","createdAt":"now","type":"review","payload":{"title":"Check"}}]}}"#.into(),
+            ))
+        }
+        "/api/actions/send_message" => {
+            recorded.lock().unwrap().push(body.to_owned());
+            None
+        }
+        _ => panic!("unexpected path {path}"),
+    }
+    });
+    let session = test_session(port);
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let mut rt = Runtime::new(
+        state_for(profile.path().into(), session.clone(), cmd_tx),
+        |s, _| {
+            let base = col().w_full().h_full();
+            if s.you.open {
+                view(s, base)
+            } else {
+                crate::reader::view(s, base)
+            }
+        },
+        (720., 1600.),
+        Env::new(false, 2.),
+    );
+    // Runs every queued command the way the app worker does, then lets the screen take the replies.
+    let work = |rt: &mut Runtime<State>| {
+        let mut reads = Vec::new();
+        while let Ok(command) = cmd_rx.try_recv() {
+            match command {
+                Command::You(session, request, reply) => {
+                    let _ =
+                        reply.send(request.run(profile.path(), &session, &test_client(), || true));
+                }
+                Command::Read(session, query, reply) => {
+                    let _ = reply.send(query.load(&test_client(), &session.link));
+                    reads.push(query);
+                }
+                _ => panic!("unexpected command"),
+            }
+        }
+        rt.update(|s, tx| {
+            s.poll_you(tx);
+            s.poll_reader(tx);
+        });
+        rt.frame(1. / 60.);
+        reads
+    };
+    let click = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    };
+    let write = |rt: &mut Runtime<State>, value: &str| {
+        rt.ime(rune::Ime::Commit(value.into()));
+        rt.frame(1. / 60.);
+    };
+    let focused = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.focused && !el.exiting)
+            .and_then(|el| el.key)
+    };
+
+    rt.update(|s, tx| s.open_card(("t".into(), "r".into()), tx));
+    work(&mut rt);
+    click(&mut rt, "request-input");
+    write(&mut rt, "Needs work");
+    assert_eq!(rt.state.you.edit.text, "Needs work");
+
+    // The conversation opens at this review, and its timeline leads back to the unsent note.
+    click(&mut rt, "review-conversation");
+    assert!(!rt.state.you.open);
+    let reads = work(&mut rt);
+    assert_eq!(
+        reads,
+        [crate::reader::Query::Window(
+            "t".into(),
+            crate::reader::Window::Match("r".into())
+        )]
+    );
+    assert_eq!(focused(&rt).as_deref(), Some("recent"));
+    click(&mut rt, "open-request-r");
+    assert!(rt.state.you.open);
+    work(&mut rt);
+    assert_eq!(rt.state.you.edit.text, "Needs work");
+
+    // Two flags share a part; the clicked one is the target.
+    click(&mut rt, "flag-reply-f1");
+    assert_eq!(focused(&rt).as_deref(), Some("pin-text"));
+    write(&mut rt, "Why?");
+    click(&mut rt, "review-conversation");
+    assert!(rt.state.you.open);
+    click(&mut rt, "pin-send");
+    work(&mut rt);
+    let key = rt.state.you.annotations.pending_key().unwrap().to_owned();
+
+    // Leaving now would drop the key, and a second send could post the comment twice.
+    click(&mut rt, "review-conversation");
+    assert!(rt.state.you.open);
+    assert_eq!(rt.state.you.annotations.pending_key(), Some(key.as_str()));
+    click(&mut rt, "pin-send");
+    work(&mut rt);
+
+    let sent = posts.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    let body = json(&sent[0]).unwrap();
+    assert!(body.get("verdict").is_none());
+    assert_eq!(
+        body.get("clientKey").and_then(Value::as_str),
+        Some(key.as_str())
+    );
+    assert_eq!(
+        asks::canonical(body.get("anchor").unwrap()),
+        asks::canonical(
+            &json(r#"{"id":"f1","review":"r","part":"p","label":"Start","spot":{"kind":"range","start":0,"end":2}}"#).unwrap()
+        )
+    );
+    assert_eq!(rt.state.you.edit.text, "Needs work");
+    drop(sent);
+    stop_server(port, handle);
 }

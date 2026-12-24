@@ -68,7 +68,7 @@ pub struct Review {
     pub stage: Option<String>,
     pub reasoning: Vec<String>,
     pub changed: Vec<String>,
-    pub flags: Vec<String>,
+    pub flags: Vec<Flag>,
     pub previous_review_id: Option<String>,
     pub reviewer: Option<String>,
     pub task_id: Option<String>,
@@ -214,7 +214,7 @@ fn page(data: &Value, limit: u64) -> Option<Page> {
     Some(Page { items, next })
 }
 
-fn canonical(value: &Value) -> Value {
+pub(crate) fn canonical(value: &Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
         Value::Object(fields) => {
@@ -235,7 +235,7 @@ fn review_material(payload: &Value) -> Option<ReviewMaterial> {
     Some(review_content(payload)?.0)
 }
 
-fn review_content(payload: &Value) -> Option<(ReviewMaterial, Vec<String>)> {
+fn review_content(payload: &Value) -> Option<(ReviewMaterial, Vec<Flag>)> {
     if !only_keys(
         payload,
         &[
@@ -418,7 +418,16 @@ fn valid_spot(spot: &Value, part: &Value) -> bool {
     }
 }
 
-fn parse_flags(payload: &Value, parts: &[Value]) -> Option<Vec<String>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flag {
+    pub id: String,
+    pub part: String,
+    pub label: String,
+    pub says: String,
+    pub spot: Option<String>,
+}
+
+fn parse_flags(payload: &Value, parts: &[Value]) -> Option<Vec<Flag>> {
     let Some(raw) = payload.get("flags").filter(|v| !matches!(v, Value::Null)) else {
         return Some(Vec::new());
     };
@@ -433,7 +442,7 @@ fn parse_flags(payload: &Value, parts: &[Value]) -> Option<Vec<String>> {
             return None;
         }
         let id = non_empty(flag, "id")?;
-        if !seen_ids.insert(id) {
+        if !seen_ids.insert(id.clone()) {
             return None;
         }
         let part_id = non_empty(flag, "part")?;
@@ -447,7 +456,16 @@ fn parse_flags(payload: &Value, parts: &[Value]) -> Option<Vec<String>> {
         {
             return None;
         }
-        lines.push(format!("Flagged on {label}: {says}"));
+        lines.push(Flag {
+            id,
+            part: part_id,
+            label,
+            says,
+            spot: flag
+                .get("spot")
+                .filter(|v| !matches!(v, Value::Null))
+                .map(|v| canonical(v).to_string()),
+        });
     }
     Some(lines)
 }
