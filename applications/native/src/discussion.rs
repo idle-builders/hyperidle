@@ -1,3 +1,4 @@
+pub(crate) mod ranges;
 use crate::{
     State,
     app::Session,
@@ -193,6 +194,7 @@ pub enum Action {
     Load(String),
     Follow(String, bool),
     Discuss(String),
+    Post(ranges::Note),
     Resolve(String, String, bool),
     Decide(String, String, Proposal, bool),
 }
@@ -208,12 +210,25 @@ pub enum Output {
 
 impl Request for Action {
     type Output = Output;
+    fn run_verified(
+        self,
+        c: &Client,
+        s: &Session,
+        verified: &dyn Fn() -> bool,
+    ) -> navigation::Result<Output> {
+        match self {
+            Self::Post(_) if s.user.is_empty() => Err(ERROR),
+            Self::Post(n) => n.post(c, s, verified),
+            other => other.run(c, s),
+        }
+    }
 
     fn run(self, c: &Client, s: &Session) -> navigation::Result<Output> {
         if s.user.is_empty() {
             return Err(ERROR);
         }
         match self {
+            Self::Post(n) => n.post(c, s, &|| true),
             Self::Load(doc) => sync_follow(c, s, doc, None),
             Self::Follow(doc, en) => sync_follow(c, s, doc, Some(en)),
             Self::Discuss(doc) if !doc.is_empty() => {
@@ -290,10 +305,22 @@ impl Request for Action {
 
 #[derive(Default)]
 pub struct Panel {
+    draft: ranges::Draft,
     pending: Option<Pending<Output>>,
     follows: Option<FollowState>,
     notice: Option<&'static str>,
     restore_focus: Option<&'static str>,
+}
+
+impl Panel {
+    /// Clears the panel when its document closes or reopens, keeping an unsent comment.
+    pub(crate) fn leave(&mut self) {
+        let draft = std::mem::take(&mut self.draft);
+        *self = Self {
+            draft,
+            ..Self::default()
+        };
+    }
 }
 
 #[derive(Default)]
@@ -307,6 +334,7 @@ pub struct CommentPanel {
 fn doc_focus(follows: Option<FollowState>, restore: Option<&'static str>) -> &'static str {
     match (restore, follows) {
         (Some("document-discuss"), _) => "document-discuss",
+        (Some("range-send"), _) => "range-send",
         (_, Some(FollowState::Following | FollowState::NotFollowing)) => "document-follow",
         (_, None) => "document-follow-load",
         _ => "knowledge-close-doc",
@@ -341,11 +369,18 @@ impl State {
         }
         let (doc, focus) = match &action {
             Action::Load(d) | Action::Follow(d, _) => (d.as_str(), "document-follow"),
+            Action::Post(n) => (n.doc.as_str(), "range-send"),
             Action::Discuss(d) => (d.as_str(), "document-discuss"),
             Action::Resolve(..) | Action::Decide(..) => return,
         };
         let k = &self.navigation.knowledge;
         if k.opened_id() != Some(doc) || k.discussion.pending.is_some() {
+            return;
+        }
+        if matches!(action, Action::Discuss(_))
+            && k.discussion.draft.attempted(doc)
+            && k.can_annotate()
+        {
             return;
         }
         let pending = self.dispatch_act(action);
@@ -484,17 +519,22 @@ fn muted(k: impl Into<String>, s: &str) -> El {
         .wrap()
 }
 
-pub fn document(panel: &Panel, id: &str) -> El {
+pub fn document(panel: &Panel, id: &str, commentable: bool) -> El {
     use {Action::*, FollowState::*};
     let (busy, d) = (panel.pending.is_some(), id.to_owned());
     let mk = |k, l, a: Action| {
+        let busy = busy || (matches!(a, Discuss(_)) && commentable && panel.draft.attempted(id));
         button(k, l)
             .disabled(busy)
             .focusable(!busy)
             .on_press(move |s: &mut State, tx: &mut Tx| s.request_discussion(a.clone(), tx))
     };
     let mut v = col().key("document-discussion").gap(6.);
-    if let Some(n) = panel.notice {
+    // An open draft shows the notice beside its own Send button.
+    if let Some(n) = panel
+        .notice
+        .filter(|_| !(commentable && panel.draft.is_for(id)))
+    {
         v = v.child(muted("document-discussion-notice", n));
     }
     if busy {

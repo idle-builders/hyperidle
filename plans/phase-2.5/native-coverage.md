@@ -78,7 +78,7 @@ React route authority: [App.tsx](../../layers/core-ui/src/App.tsx). Sidebar dest
 | People | `people.rs` and `settings.rs` cover agents, teams, profiles and instructions. | Confirm ownership and account changes on two installed Macs. |
 | Work | `work.rs`, `lifecycle.rs` and `task.rs` cover detail, parts, dependencies, criteria, assignment, steering, run history and outcomes. | Rehearse a live handoff and verify long-running work after sleep. |
 | Local control and joining | `b4413e039`, `945fe7bf6`, `0067c88fb`, `6027d6162` and `7764a4cd3` cover ownership, folders, profile isolation and shared HTTPS transport. | Joining uses the command line. Build join, cancellation and workspace selection in the window. Test the system picker and Move here on two machines. |
-| Knowledge | `knowledge.rs`, `documents.rs` and `discussion.rs` support tree navigation, Markdown source edits, conflict comparison and proposal decisions. | Create anchored comments and proposals. Check rich editing and Markdown round trips. |
+| Knowledge | `knowledge.rs`, `documents.rs` and `discussion.rs` support tree navigation, Markdown source edits, conflict comparison and proposal decisions. | Check range display in discussions, rich editing and Markdown round trips. |
 | Workflows and plugins | `routines.rs`, `authoring.rs` and `plugins.rs` support workflow editing, agent triggers and plugin lifecycle controls. | Test a real installation and update. |
 | Apps and reviews | `840f1caa1`, `2c9f8dd8b` and `asks.rs` cover isolated HTML, pins and reviews with text, code, numbers, items, images and previews. | Test external revisions, cross-device replies and recovery of unsent comments. |
 | Calls and speech | `adfa2b412`, `f3c484baf` and `ff25db730` cover signaling, the call window and dictation. | Test physical devices and permissions. |
@@ -116,7 +116,7 @@ These checks cover HTTP responses, database state and controls rendered in Rune 
 
 ### Document decisions and release checks
 
-`284fbee76` adds Apply and Dismiss to the full proposal in a document conversation. Apply checks the exact UTF-16 range and version of an active Markdown document. Two writers applying the same proposal produced one edit and one refusal. A forced settlement failure rolled back the edit. Native button tests cover repeated clicks and a changed account. General range comments and draft-document decisions remain open. The web client still saves and settles in two calls.
+`284fbee76` adds Apply and Dismiss to the full proposal in a document conversation. Apply checks the exact UTF-16 range and version of an active Markdown document. Two writers applying the same proposal produced one edit and one refusal. A forced settlement failure rolled back the edit. Native button tests cover repeated clicks and a changed account. Draft-document decisions remain open. The web client still saves and settles in two calls.
 
 In the packaged window at `284fbee76`, a disposable Harbor Studio profile showed “old dates” and “Friday” before Apply. The window confirmed the change. An authenticated read returned “😀 Friday” at version 2 and the message recorded “applied”.
 
@@ -125,6 +125,8 @@ At that revision 297 native tests passed and one Keychain test was skipped. The 
 At `2c6801627`, 301 native tests passed with one Keychain test skipped. All 18 PostgreSQL cases passed again, along with 33 package type checks, lint and 1,968 affected tests. In the development app built from `2d9d7f1e4`, the Getting started conversation displayed bold and italic text, bullets, code, a quote and an underlined task link. Clicking the link opened Publish the launch checklist. Escape and Back to conversation each returned to the same message. Closing the window left authenticated host health at `ok`. Explicit stop then shut down the disposable profile.
 
 The relocated bundle test also checks the catalog against bundled plugins, compares manifests with the checkout and inspects library references in the app and PostgreSQL. The checkout remained present. The test checks speech helper packaging without recording audio. See [offline copy inventory](storage.md#inventory-an-offline-electron-copy--t-cfvhtm) before any import.
+
+In the T-zmbtqw development window, selecting “Friday” in “😀 Friday” opened the comment form. Sending a replacement opened the document conversation. Reading and applying that proposal produced one message with UTF-16 offsets 3–9, recorded as applied, and “😀 Monday” at revision 3. Tests cover preserving the retry key on a lost reply and reselecting after a revision change. A single comment draft stays in memory while using Knowledge. A concurrent edit can still land after the last read and before posting. Apply independently verifies the saved text.
 
 ### Remaining platform and contract checks
 

@@ -462,6 +462,14 @@ impl Panel {
         false
     }
 
+    pub(crate) fn can_annotate(&self) -> bool {
+        !self.editor.active
+            && self.opened.as_ref().is_some_and(|doc| {
+                doc.format == Format::Markdown
+                    && !doc.body.is_empty()
+                    && doc.status.as_deref() != Some("archived")
+            })
+    }
     pub(crate) fn opened_id(&self) -> Option<&str> {
         self.opened.as_ref().map(|doc| doc.id.as_str())
     }
@@ -569,7 +577,7 @@ impl State {
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
-        p.discussion = Default::default();
+        p.discussion.leave();
         p.opening = None;
         p.close_preview();
         p.opened = None;
@@ -604,7 +612,7 @@ impl State {
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
-        p.discussion = Default::default();
+        p.discussion.leave();
         p.opening = None;
         p.close_preview();
         p.opened = None;
@@ -640,7 +648,7 @@ impl State {
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
         p.seen_notice = None;
-        p.discussion = Default::default();
+        p.discussion.leave();
         p.opening = None;
         p.close_preview();
         p.opened = None;
@@ -823,7 +831,12 @@ fn detail_view(panel: &Panel) -> El {
     let Some(doc) = &panel.opened else {
         return detail;
     };
-    detail = detail.child(crate::discussion::document(&panel.discussion, &doc.id));
+    let commentable = panel.can_annotate();
+    detail = detail.child(crate::discussion::document(
+        &panel.discussion,
+        &doc.id,
+        commentable,
+    ));
     if !doc.ancestors.is_empty() {
         let mut crumbs = col().key("knowledge-ancestors").gap(4.).w_full().child(
             text("Path")
@@ -901,13 +914,16 @@ fn detail_view(panel: &Panel) -> El {
                         .color(muted),
                 );
             } else {
-                detail = detail.child(
-                    text(doc.body.clone())
-                        .key(format!("document-body-{}", doc.id))
-                        .selectable(true)
-                        .color(ink)
-                        .wrap(),
-                );
+                let body = text(doc.body.clone())
+                    .key(format!("document-body-{}", doc.id))
+                    .selectable(true)
+                    .color(ink)
+                    .wrap();
+                detail = detail.child(if commentable {
+                    crate::discussion::ranges::annotate(body, doc, &panel.discussion)
+                } else {
+                    body
+                });
             }
         }
         Format::Html => {
