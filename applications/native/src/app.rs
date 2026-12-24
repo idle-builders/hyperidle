@@ -128,6 +128,10 @@ pub fn run(
                         "Connection changed. Check the workspace before trying again."
                     } else {
                         match api::request(&client, &session.link, Some((&name, &company))) {
+                            Ok(_) => {
+                                crate::workspaces::remember_name(&profile, &company);
+                                "Opening workspace…"
+                            }
                             Err(api::BAD_START) => api::BAD_START,
                             _ => "Checking whether setup finished. If this stays here, try again.",
                         }

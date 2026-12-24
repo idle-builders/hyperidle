@@ -18,7 +18,9 @@ The default address is 127.0.0.1 on port 3001. Check `/api/health` and `/api/joi
 
 ## Join from a Mac
 
-Choose a new profile directory. Substitute the actual server address below.
+In the current source build, open HyperIdle and choose **Join a shared workspace**. Enter your server address and complete sign-in in your browser. If you are the first person, enter a company name when prompted. Open the workspace from the list on your next launch.
+
+For the first pre-release or an explicit command-line profile, choose a new profile directory. Substitute the actual server address below.
 
 ```sh
 launcher="/Applications/HyperIdle Native.app/Contents/MacOS/hyperidle"
@@ -27,4 +29,4 @@ profile="$HOME/Library/Application Support/HyperIdle Studio"
 "$launcher" open "$profile"
 ```
 
-Complete sign-in in your browser. The first person may need to supply a company name in the terminal. The Mac stores the account key in Keychain. Use the same open command to return to this profile. Finder opens the private workspace by default.
+Complete sign-in in your browser. The first person may need to supply a company name in the terminal. The Mac stores the account key in Keychain. Use the same open command to return to this profile. In the first pre-release, Finder opens the private workspace by default.

@@ -17,6 +17,8 @@ mod knowledge;
 mod local;
 mod messages;
 mod navigation;
+#[cfg(target_os = "macos")]
+mod onboarding;
 mod ordering;
 mod people;
 mod plugins;
@@ -34,6 +36,7 @@ mod threads;
 mod transport;
 mod watching;
 mod work;
+mod workspaces;
 mod you;
 
 use app::{Command, Status};
@@ -111,6 +114,15 @@ impl State {
 }
 
 fn setup(state: &mut State, wake: rune::Waker) {
+    #[cfg(target_os = "macos")]
+    if let Some(welcome) = &mut state.navigation.welcome {
+        welcome.wake = wake;
+        return;
+    }
+    connect(state, wake, None);
+}
+
+fn connect(state: &mut State, wake: rune::Waker, window: Option<local::WindowLock>) {
     let (commands, rx) = mpsc::channel();
     let (tx, updates) = mpsc::channel();
     let profile = state.profile.clone();
@@ -120,10 +132,17 @@ fn setup(state: &mut State, wake: rune::Waker) {
     }
     state.commands = Some(commands);
     state.updates = Some(updates);
-    thread::spawn(move || app::run(profile, rx, tx, move || wake()));
+    thread::spawn(move || {
+        let _window = window;
+        app::run(profile, rx, tx, move || wake())
+    });
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    #[cfg(target_os = "macos")]
+    if state.navigation.welcome.is_some() {
+        return onboarding::poll(state, tx);
+    }
     let mut changed = false;
     while let Some((status, notice, finished)) = state
         .updates
@@ -213,6 +232,10 @@ fn field(edit: &TextEdit, key: &'static str, label: &'static str) -> El {
 }
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
+    #[cfg(target_os = "macos")]
+    if let Some(w) = &state.navigation.welcome {
+        return onboarding::view(state, w);
+    }
     let ink = Color::srgb(0x282622);
     let muted = Color::srgb(0x655e53);
     let paper = Color::srgb(0xffffff);
@@ -320,22 +343,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     }
 }
 
-fn launch() -> Result<(), &'static str> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [flag, profile] = args.as_slice() else {
-        return Err(local::PROFILE);
-    };
-    if flag != "--profile" {
-        return Err(local::PROFILE);
-    }
-    let profile = PathBuf::from(profile);
-    let _window = local::WindowLock::acquire(&profile)?;
-    AppSpec {
-        setup: Some(setup),
-        poll: Some(poll),
-        ..AppSpec::without_init("HyperIdle", (720., 580.), view)
-    }
-    .with_state(State {
+fn initial(profile: PathBuf) -> State {
+    State {
         navigation: Default::default(),
         profile,
         status: Err("Connecting to workspace…"),
@@ -353,9 +362,36 @@ fn launch() -> Result<(), &'static str> {
         messages: messages::Panel::default(),
         delivery: None,
         updates: None,
-    })
+    }
+}
+
+fn launch() -> Result<(), &'static str> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [flag, profile] = args.as_slice() else {
+        return Err(local::PROFILE);
+    };
+    let mut state = initial(PathBuf::from(profile));
+    let _window = match flag.to_str() {
+        Some("--profile") => Some(local::WindowLock::acquire(&state.profile)?),
+        #[cfg(target_os = "macos")]
+        Some("--welcome") if state.profile.is_absolute() => {
+            state.navigation.welcome = Some(onboarding::Welcome::new(&state.profile));
+            None
+        }
+        _ => return Err(local::PROFILE),
+    };
+    AppSpec {
+        setup: Some(setup),
+        poll: Some(poll),
+        ..AppSpec::without_init("HyperIdle", (720., 580.), view)
+    }
+    .with_state(state)
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
     .on_power(|s: &mut State, event, tx| {
+        #[cfg(target_os = "macos")]
+        if s.navigation.welcome.is_some() {
+            return;
+        }
         use rune::PowerEvent::*;
         match event {
             WillSleep | ScreenLocked | SessionInactive => {

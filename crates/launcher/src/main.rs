@@ -347,7 +347,7 @@ fn stop(path: &Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
     if args.is_empty() && bundle_resources().is_some() {
         let profile = env::home_dir()
             .ok_or("Missing home folder")?
@@ -357,7 +357,11 @@ fn main() -> Result<()> {
             } else {
                 "HyperIdle Development"
             });
-        args.extend(["open".into(), profile.into_os_string()]);
+        return Err(Command::new(binary("hyperidle-native")?)
+            .arg("--welcome")
+            .arg(profile)
+            .exec()
+            .into());
     }
     let [op, dir, extra @ ..] = args.as_slice() else {
         return Err(USAGE.into());

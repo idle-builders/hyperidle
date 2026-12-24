@@ -23,7 +23,7 @@ fn uuid(id: &str) -> bool {
         })
 }
 
-fn marker(profile: &Path) -> Option<String> {
+pub(crate) fn marker(profile: &Path) -> Option<String> {
     let id = fs::read_to_string(profile.join("workspace-id")).ok()?;
     let id = id.trim();
     uuid(id).then(|| id.to_owned())

@@ -158,6 +158,12 @@ fn marker(path: &Path) -> io::Result<Option<Value>> {
     }
     Ok(Some(metadata))
 }
+/// Read only the public profile marker. Listing workspaces must never prompt for Keychain.
+pub fn joined_address(path: &Path) -> io::Result<Option<String>> {
+    marker(path)?
+        .map(|data| field(&data, "address").map(str::to_owned))
+        .transpose()
+}
 fn write_new(path: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(path)?;
     f.write_all(bytes)?;

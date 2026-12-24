@@ -7,7 +7,8 @@ fail(){ echo "$1" >&2; exit 1; }
 root=$(mktemp -d /tmp/hi-app.XXXXXXXX)
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 moved="$root/Moved HyperIdle.app"
-profile="$root/Library/Application Support/${2:-HyperIdle Development}"
+support="$root/Library/Application Support/${2:-HyperIdle Development}"
+profile="$support/Local"
 bin="$moved/Contents/MacOS/hyperidle"
 pid=
 stop_window(){
@@ -49,8 +50,15 @@ done
 window_ready(){
     lsof -an -p "$pid" -U 2>/dev/null | grep -F "$profile/window.sock" >/dev/null
 }
+env -i HOME="$root" PATH="$PATH" "$bin" &
+pid=$!
+sleep 2
+kill -0 "$pid"
+ps -ww -p "$pid" -o command= | grep -F "hyperidle-native --welcome $support" >/dev/null || fail "Missing welcome screen"
+[[ ! -e $support ]] || fail "Welcome started a workspace before selection"
+stop_window
 launch(){
-    env -i HOME="$root" PATH="$PATH" "$bin" &
+    env -i HOME="$root" PATH="$PATH" "$bin" open "$profile" &
     pid=$!
     for ((i=0;i<300;i++));do
         kill -0 "$pid"

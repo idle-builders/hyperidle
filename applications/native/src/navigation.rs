@@ -131,6 +131,8 @@ impl Destination {
 
 #[derive(Default)]
 pub struct Navigation {
+    #[cfg(target_os = "macos")]
+    pub(crate) welcome: Option<crate::onboarding::Welcome>,
     pub(crate) marked_open: Option<crate::seen::Opened>,
     pub destination: Destination,
     owner: Option<(String, String)>,

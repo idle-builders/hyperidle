@@ -9,10 +9,10 @@ tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
 open "$PWD/target/HyperIdle Development.app"
 ```
 
-Finder opens a private workspace in `~/Library/Application Support/HyperIdle Development`. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running. Stop it before moving or replacing the bundle.
+Finder opens the workspace chooser. Creating your first local workspace uses `~/Library/Application Support/HyperIdle Development/Local`. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running. Stop it before moving or replacing the bundle.
 
 ```sh
-"target/HyperIdle Development.app/Contents/MacOS/hyperidle" stop "$HOME/Library/Application Support/HyperIdle Development"
+"target/HyperIdle Development.app/Contents/MacOS/hyperidle" stop "$HOME/Library/Application Support/HyperIdle Development/Local"
 ```
 
 The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Use the release script below for distribution.
