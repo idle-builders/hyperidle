@@ -54,3 +54,23 @@ The [cluster owner](../../crates/storage/src/cluster.rs) takes the PostgreSQL bi
 Use a disposable profile. Set `HI_POSTGRES_BIN` to the directory containing initdb, postgres and pg_ctl. Run `cargo test --locked -p hyperidle-storage --test cluster --test restart -- --ignored`. The tests start real servers with TCP disabled and exercise duplicate launch, shutdown, invalid configuration, incompatible data and abrupt host loss.
 
 A separate local probe started an empty local profile, applied 130 workspace and eight runner migrations, then saved an agent key and a terminal report. Killing the host with SIGKILL originally left a server blocking startup. With recovery enabled, reopening applied zero migrations, retained the key until the report was removed and then released it. The tests use scratch databases. Installed profiles remain untouched.
+
+## Inventory an offline Electron copy · T-cfvhtm
+
+Quit Electron and its runner. Keep the original untouched. Make a private copy of the entire user data directory with its permissions and symlinks preserved. Record the source account, machine, app version and backup location separately. Run this from the Rust checkout as the owner of the copy.
+
+```sh
+cargo run --locked -p hyperidle-storage --example profile_inventory -- /absolute/path/to/offline-copy
+```
+
+The report describes files and directories. A database marker alone proves neither consistency nor ownership. An ambiguous report means the destination needs checking. It can be normal for a shared profile to retain a local workspace after joining. Preserve both stores and identify the owner of each before import. Credential markers show presence only. Never start a native host in the copy.
+
+| Source | Check before transfer |
+| --- | --- |
+| Local workspace in `hyperidle-pg` and `secrets.json` | Match the original workspace and person. Restore a logical export in a fresh private cluster and verify membership, tasks, documents, revisions and conversations. |
+| Shared workspace in `config.json` and `credentials.json` | Keep the remote database in place. Verify the server, person and team on sign-in. Electron protected credentials require the original OS account. Never put decrypted keys in a report. |
+| Device store in `runner-pg` | Restore separately. Compare held and moved keys, queued requests, sessions and pending reports before allowing the new runner to connect. Keep the old runner stopped. |
+| Installed plugins and agent spaces | Compare installed plugin files with database records. Back up configured space paths and unsaved drafts separately. Spaces can live outside the profile, including under `~/.hyperidle/spaces`. Preserve links without copying their targets. |
+| Window, login and Chromium state | Keep settings, Local Storage and IndexedDB in the backup. Check drafts and user preferences against the original before discarding any source data. |
+
+Rehearse rollback on an isolated copy. Stop the destination, restore the backup to a separate directory, verify the same account and record counts, and check a representative draft, attachment and queued report. Never run two owners against live work during rehearsal. Inventory performs no import, credential conversion or restore.
