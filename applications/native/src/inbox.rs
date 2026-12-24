@@ -129,6 +129,60 @@ fn notification_summary(change: &Value, object_kind: &str, kind: &str) -> String
 }
 
 impl InboxData {
+    fn load_titles(&mut self, c: &Client, s: &Session) {
+        for (path, key, missing) in [
+            ("search_tasks", "title", "Task unavailable"),
+            ("search_documents", "title", "Document unavailable"),
+            (
+                "search_threads",
+                "computedTitle",
+                "Conversation unavailable",
+            ),
+        ] {
+            let mut grouped = std::collections::HashMap::<String, Vec<usize>>::new();
+            let mut ids = Vec::new();
+            for (i, row) in self.notifications.iter().enumerate() {
+                let id = match (path, &row.source) {
+                    ("search_tasks", Some(Source::Task(id)))
+                    | ("search_documents", Some(Source::Document(id)))
+                    | ("search_threads", Some(Source::Thread { id, .. })) => id,
+                    _ => continue,
+                };
+                let group = grouped.entry(id.clone()).or_default();
+                if group.is_empty() {
+                    ids.push(Value::String(id.clone()));
+                }
+                group.push(i);
+            }
+            for chunk in ids.chunks(50) {
+                let data = post(
+                    c,
+                    &s.link,
+                    &format!("/api/actions/{path}"),
+                    object([("ids", Value::Array(chunk.to_vec()))]),
+                )
+                .ok();
+                for id in chunk {
+                    let Some(id) = id.as_str() else { continue };
+                    let title = data
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .and_then(|rows| {
+                            rows.iter().find(|row| {
+                                string(row, "id") == Some(id)
+                                    && matches!(row.get("deletedAt"), None | Some(Value::Null))
+                            })
+                        })
+                        .and_then(|row| non_empty(row, key))
+                        .unwrap_or(missing);
+                    for &i in &grouped[id] {
+                        let row = &mut self.notifications[i];
+                        row.summary = format!("{title} · {}", row.summary);
+                    }
+                }
+            }
+        }
+    }
     fn parse(data: &Value, expected_user: &str) -> navigation::Result<Self> {
         if data.get("user").and_then(|u| string(u, "id")) != Some(expected_user) {
             return Err(ERROR);
@@ -320,6 +374,27 @@ impl Request for Update {
     }
 }
 
+struct DisplayInbox(Option<Mutation>);
+impl Request for DisplayInbox {
+    type Output = InboxData;
+    fn run(self, c: &Client, s: &Session) -> navigation::Result<InboxData> {
+        self.run_verified(c, s, &|| true)
+    }
+    fn run_verified(
+        self,
+        c: &Client,
+        s: &Session,
+        verified: &dyn Fn() -> bool,
+    ) -> navigation::Result<InboxData> {
+        let mut data = match self.0 {
+            Some(m) => Update(m).run_verified(c, s, verified)?,
+            None => Load.run(c, s)?,
+        };
+        data.load_titles(c, s);
+        Ok(data)
+    }
+}
+
 impl State {
     pub fn refresh_inbox(&mut self) {
         self.inbox_request(None, None, None);
@@ -356,10 +431,7 @@ impl State {
             tx.focus("inbox-back", false);
         }
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            panel.pending = match update {
-                Some(mutation) => navigation::dispatch(commands, session, Update(mutation)),
-                None => navigation::dispatch(commands, session, Load),
-            };
+            panel.pending = navigation::dispatch(commands, session, DisplayInbox(update));
         }
         if panel.pending.is_none() {
             panel.restore_focus = None;
@@ -860,6 +932,220 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn current_titles_are_batched_and_scoped_by_kind() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = session("ws", "me", listener.local_addr().unwrap().port());
+        let srv = thread::spawn(move || {
+            for (path, ids, data) in [
+                (
+                    "search_tasks",
+                    r#"["a","b","gone"]"#,
+                    r#"[{"id":"b","title":"Second"},{"id":"a","title":"First"}]"#,
+                ),
+                ("search_documents", r#"["a"]"#, "[]"),
+                (
+                    "search_threads",
+                    r#"["a"]"#,
+                    r#"[{"id":"a","computedTitle":"Chat"}]"#,
+                ),
+            ] {
+                let mut socket = listener.accept().unwrap().0;
+                let req = read_http(&mut socket);
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{path} "))
+                        && req.ends_with(&format!(r#"{{"ids":{ids}}}"#)),
+                    "{req}"
+                );
+                write_http(
+                    &mut socket,
+                    "200 OK",
+                    &format!(r#"{{"ok":true,"data":{data}}}"#),
+                );
+            }
+        });
+        let sources = [
+            Source::Task("a".into()),
+            Source::Task("b".into()),
+            Source::Task("a".into()),
+            Source::Task("gone".into()),
+            Source::Document("a".into()),
+            Source::Thread {
+                id: "a".into(),
+                message_id: None,
+            },
+        ];
+        let mut data = InboxData {
+            notifications: sources
+                .into_iter()
+                .enumerate()
+                .map(|(n, source)| Notification {
+                    id: n.to_string(),
+                    summary: "Changed".into(),
+                    created_at: String::new(),
+                    read: false,
+                    source: Some(source),
+                })
+                .collect(),
+            follows: vec![],
+        };
+        data.load_titles(&client(), &session);
+        srv.join().unwrap();
+        for (row, title) in data.notifications.iter().zip([
+            "First",
+            "Second",
+            "First",
+            "Task unavailable",
+            "Document unavailable",
+            "Chat",
+        ]) {
+            assert_eq!(row.summary, format!("{title} · Changed"));
+        }
+    }
+
+    #[test]
+    fn rendered_titles_keep_reason_time_and_actions_and_never_outlive_a_reload() {
+        const TASKS: &str = "search_tasks";
+        const DOCS: &str = "search_documents";
+        const THREADS: &str = "search_threads";
+        let row = |id: &str, object: &str, source: &str, kind: &str, after: &str| {
+            format!(
+                r#"{{"id":"{id}","reason":"follow","change":{{"object":"{object}","objectId":"{source}","kind":"{kind}","after":{after}}},"createdAt":"time-{id}","readAt":null}}"#
+            )
+        };
+        let inbox = format!(
+            r#"{{"user":{{"id":"me"}},"inbox":[{}],"follows":[]}}"#,
+            [
+                row("n1", "task", "a", "changed", r#"{"state":"done"}"#),
+                row("n2", "task", "b", "changed", r#"{"state":"blocked"}"#),
+                row("n3", "document", "a", "changed", "{}"),
+                row("n4", "thread", "a", "message", "{}"),
+            ]
+            .join(",")
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = session("ws", "me", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            let ok = "200 OK";
+            let down = "500 Internal Server Error";
+            for titles in [
+                [
+                    (
+                        TASKS,
+                        ok,
+                        r#"[{"id":"b","title":"Fix login"},{"id":"a","title":"Ship app"}]"#,
+                    ),
+                    (DOCS, ok, r#"[{"id":"a","title":"Launch plan"}]"#),
+                    (THREADS, ok, r#"[{"id":"a","computedTitle":"Team chat"}]"#),
+                ],
+                // Task a was deleted, document titles fail, and the conversation was renamed.
+                [
+                    (TASKS, ok, r#"[{"id":"b","title":"Fix login"}]"#),
+                    (DOCS, down, "null"),
+                    (
+                        THREADS,
+                        ok,
+                        r#"[{"id":"a","computedTitle":"Renamed chat"}]"#,
+                    ),
+                ],
+                // The account changes while these titles load.
+                [
+                    (TASKS, ok, r#"[{"id":"a","title":"Private title"}]"#),
+                    (DOCS, ok, "[]"),
+                    (THREADS, ok, "[]"),
+                ],
+            ] {
+                for (path, status, data) in [("open_user", ok, inbox.as_str())]
+                    .into_iter()
+                    .chain(titles)
+                {
+                    let mut socket = listener.accept().unwrap().0;
+                    let request = read_http(&mut socket);
+                    assert!(
+                        request.starts_with(&format!("POST /api/actions/{path} ")),
+                        "{request}"
+                    );
+                    assert!(request.to_lowercase().contains("x-api-key: secret"));
+                    let ok = status == ok;
+                    write_http(
+                        &mut socket,
+                        status,
+                        &format!(r#"{{"ok":{ok},"data":{data}}}"#),
+                    );
+                }
+            }
+        });
+
+        let (commands, jobs) = mpsc::channel();
+        let state = state_with(
+            PathBuf::new(),
+            Ok(session.clone()),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (720., 900.), Env::new(false, 2.));
+        let load = |rt: &mut Runtime<State>, verified: &dyn Fn() -> bool| {
+            let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            job(&client(), &session, verified);
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            rt.frame(1.);
+        };
+        let rows = |rt: &Runtime<State>| -> Vec<String> {
+            rt.elements()
+                .into_iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("notification-"))
+                })
+                .map(|e| {
+                    assert!(e.rect[2] > 0. && e.rect[3] > 0., "{:?}", e.rect);
+                    e.text.unwrap()
+                })
+                .collect()
+        };
+
+        rt.update(|s, tx| s.open_inbox(tx));
+        load(&mut rt, &|| true);
+        assert_eq!(
+            rows(&rt),
+            [
+                "Ship app · Task done · time-n1",
+                "Fix login · Task stuck · time-n2",
+                "Launch plan · Document updated · time-n3",
+                "Team chat · Conversation message · time-n4",
+            ]
+        );
+
+        rt.update(|s, _| s.refresh_inbox());
+        rt.frame(1.);
+        assert!(rows(&rt).is_empty());
+        load(&mut rt, &|| true);
+        assert_eq!(
+            rows(&rt),
+            [
+                "Task unavailable · Task done · time-n1",
+                "Fix login · Task stuck · time-n2",
+                "Document unavailable · Document updated · time-n3",
+                "Renamed chat · Conversation message · time-n4",
+            ]
+        );
+        for key in ["source-n1", "read-n1", "source-n3", "read-n3"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+
+        rt.update(|s, _| s.refresh_inbox());
+        let checks = AtomicUsize::new(0);
+        load(&mut rt, &|| checks.fetch_add(1, Ordering::SeqCst) == 0);
+        server.join().unwrap();
+        assert!(rows(&rt).is_empty());
+        assert!(rt.state.navigation.inbox.data.is_none());
+        assert!(rt.find("inbox-notice").is_some());
+    }
+
+    #[test]
     fn rune_source_escape_denial_search_clear_and_identity() {
         let row = |o, id| {
             format!(
@@ -892,8 +1178,10 @@ pub(crate) mod tests {
                     "200 OK",
                     row("document", "d1"),
                 ),
+                ("search_documents", r#"{"ids":["d1"]}"#, e, d.into()),
                 ("open_document", r#"{"id":"d1"}"#, e, d.into()),
                 ("open_user", r#"{"id":"u"}"#, "200 OK", row("task", "t1")),
+                ("search_tasks", r#"{"ids":["t1"]}"#, e, d.into()),
                 ("open_task", r#"{"id":"t1"}"#, e, d.into()),
                 ("open_user", r#"{"id":"u"}"#, "200 OK", row("user", "u2")),
             ] {
@@ -1357,6 +1645,17 @@ pub(crate) mod tests {
                 );
                 assert!(req.ends_with(expected), "{req}");
                 write_http(&mut socket, status, response);
+                if path == "open_user" {
+                    for (action, id) in [("search_tasks", "task-1"), ("search_threads", "t-1")] {
+                        let mut sock = listener.accept().unwrap().0;
+                        let req = read_http(&mut sock);
+                        assert!(
+                            req.starts_with(&format!("POST /api/actions/{action} "))
+                                && req.ends_with(&format!(r#"{{"ids":["{id}"]}}"#))
+                        );
+                        write_http(&mut sock, "200 OK", r#"{"ok":true,"data":[]}"#);
+                    }
+                }
             }
         });
 

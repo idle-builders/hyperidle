@@ -495,6 +495,12 @@ mod tests {
                         .starts_with("POST /api/actions/open_user ")
                 );
                 super::super::tests::write_http(&mut stream, "200 OK", inbox_payload);
+                let mut socket = listener.accept().unwrap().0;
+                assert!(
+                    super::super::tests::read_http(&mut socket)
+                        .starts_with("POST /api/actions/search_tasks ")
+                );
+                super::super::tests::write_http(&mut socket, "200 OK", r#"{"ok":true,"data":[]}"#);
             }
         });
         job(&client(), &session, &|| true);
