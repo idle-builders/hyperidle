@@ -925,6 +925,13 @@
 			"when": 1798118400000,
 			"tag": "0132_device_sessions",
 			"breakpoints": true
+		},
+		{
+			"idx": 133,
+			"version": "7",
+			"when": 1798204800000,
+			"tag": "0133_provider_logout",
+			"breakpoints": true
 		}
 	]
 }

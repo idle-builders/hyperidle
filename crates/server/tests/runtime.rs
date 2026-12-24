@@ -557,5 +557,17 @@ fn shared_migration_is_explicit_repeatable_and_isolated() {
         assert_eq!(status, 200);
         assert!(client.query_one("SELECT EXISTS(SELECT FROM tenant.users WHERE id='system:propagation') AND NOT EXISTS(SELECT FROM public.users WHERE id='system:propagation')",&[]).await.unwrap().get::<_,bool>(0));
         child.child.kill().unwrap();
+        child.child.wait().unwrap();
+        client
+            .batch_execute("DROP TABLE tenant.provider_logouts")
+            .await
+            .unwrap();
+        let mut stale = command();
+        stale
+            .env("DATABASE_URL", &config)
+            .args(["--shared-schema", "tenant"])
+            .env("HYPERIDLE_SIGN_IN_ISSUER", "https://issuer.example")
+            .env("HYPERIDLE_SIGN_IN_CLIENT_ID", "desktop");
+        assert_rejected(stale, "migrations required");
     });
 }

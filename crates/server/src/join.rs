@@ -199,7 +199,7 @@ impl SignIn {
             .await
     }
 
-    async fn identity(&self, token: &str) -> Result<Value, Failure> {
+    async fn verified(&self, token: &str, logout: bool) -> Result<Value, Failure> {
         let provider = self.discover().await?;
         let header = decode_header(token).map_err(|_| denied())?;
         if matches!(
@@ -213,7 +213,11 @@ impl SignIn {
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&provider.issuer]);
         validation.set_audience(&[&self.client_id]);
-        validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
+        if logout {
+            validation.set_required_spec_claims(&["iss", "aud"]);
+        } else {
+            validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
+        }
         validation.leeway = 0;
         validation.reject_tokens_expiring_in_less_than = 1;
         validation.validate_nbf = true;
@@ -227,13 +231,6 @@ impl SignIn {
             if let Ok(decoding_key) = DecodingKey::from_jwk(&key)
                 && let Ok(token_data) = decode::<Value>(token, &decoding_key, &validation)
                 && token_data.claims["iss"].as_str() == Some(provider.issuer.as_str())
-                && token_data.claims["sub"]
-                    .as_str()
-                    .is_some_and(|sub| !sub.trim().is_empty())
-                && token_data.claims["email_verified"] == true
-                && token_data.claims["email"]
-                    .as_str()
-                    .is_some_and(|email| !email.trim().is_empty())
             {
                 return Ok(token_data.claims);
             }
@@ -245,6 +242,18 @@ impl SignIn {
 pub(super) fn routes(config: SignIn) -> Router<Workspace> {
     Router::new()
         .route("/join", get(discover).post(join))
+        .route(
+            "/auth/backchannel-logout",
+            axum::routing::post(provider_logout).layer(axum::middleware::map_response(
+                async |mut response: axum::response::Response| {
+                    response.headers_mut().insert(
+                        "cache-control",
+                        axum::http::HeaderValue::from_static("no-store"),
+                    );
+                    response
+                },
+            )),
+        )
         .layer(Extension(config))
 }
 
@@ -255,8 +264,78 @@ async fn discover(Extension(config): Extension<SignIn>) -> Result<Json<Value>, F
     ))
 }
 
+fn claim<'a>(claims: &'a Value, name: &str) -> Option<&'a str> {
+    claims[name].as_str().filter(|s| !s.trim().is_empty())
+}
+
+async fn provider_logout(
+    State(ws): State<Workspace>,
+    Extension(config): Extension<SignIn>,
+    form: Result<axum::Form<Vec<(String, String)>>, axum::extract::rejection::FormRejection>,
+) -> Result<StatusCode, Failure> {
+    let bad = || invalid("Invalid logout token.");
+    let axum::Form(fields) = form.map_err(|_| bad())?;
+    let mut tokens = fields.iter().filter(|(name, _)| name == "logout_token");
+    let (_, token) = tokens.next().ok_or_else(bad)?;
+    if tokens.next().is_some() {
+        return Err(bad());
+    }
+    let claims = config.verified(token, true).await.map_err(|err| {
+        if err.0 == StatusCode::UNAUTHORIZED {
+            bad()
+        } else {
+            err
+        }
+    })?;
+    let issued = claims["iat"].as_i64().ok_or_else(bad)?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let sub = claim(&claims, "sub");
+    let sid = claim(&claims, "sid");
+    if !(now - 300..=now + 60).contains(&issued)
+        || claim(&claims, "jti").is_none()
+        || claims.get("nonce").is_some()
+        || !claims["events"]["http://schemas.openid.net/event/backchannel-logout"].is_object()
+        || (sub.is_none() && sid.is_none())
+        || claims.get("sub").is_some() != sub.is_some()
+        || claims.get("sid").is_some() != sid.is_some()
+    {
+        return Err(bad());
+    }
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    // Serialize with join so an old ID token cannot recreate a revoked session.
+    tx.batch_execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
+        .await
+        .map_err(|_| unavailable())?;
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&config.issuer, &sub, &sid, &issued];
+    tx.execute(
+        "INSERT INTO provider_logouts(issuer,subject,sid,issued) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (issuer,subject,sid) DO UPDATE
+         SET issued=greatest(provider_logouts.issued,excluded.issued)",
+        params,
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let rows = tx
+        .query(
+            "DELETE FROM device_sessions WHERE issuer=$1 AND ($2::text IS NULL OR subject=$2)
+             AND ($3::text IS NULL OR sid=$3) AND issued<=$4 RETURNING key_hash",
+            params,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    tx.commit().await.map_err(|_| unavailable())?;
+    for row in rows {
+        ws.inbox.revoke(row.get(0));
+    }
+    Ok(StatusCode::OK)
+}
+
 async fn join_tx(
     tx: &tokio_postgres::Transaction<'_>,
+    issuer: &str,
+    session: (&str, Option<&str>, i64),
     email: &str,
     name: &str,
     company: Option<String>,
@@ -264,6 +343,19 @@ async fn join_tx(
     tx.batch_execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
         .await
         .map_err(|_| unavailable())?;
+    let (sub, sid, issued) = session;
+    if tx
+        .query_opt(
+            "SELECT 1 FROM provider_logouts WHERE issuer=$1 AND (subject IS NULL OR subject=$2)
+             AND (sid IS NULL OR sid=$3) AND issued >= $4 LIMIT 1",
+            &[&issuer, &sub, &sid, &issued],
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .is_some()
+    {
+        return Err(denied());
+    }
     let known = tx
         .query_opt(
             "SELECT id FROM users WHERE kind='human' AND email=$1",
@@ -316,8 +408,8 @@ async fn join_tx(
     };
     let (key, hash) = user_edit::new_key().map_err(|_| unavailable())?;
     tx.execute(
-        "INSERT INTO device_sessions(user_id,key_hash) VALUES ($1,$2)",
-        &[&id, &hash],
+        "INSERT INTO device_sessions(user_id,key_hash,issuer,subject,sid,issued) VALUES ($1,$2,$3,$4,$5,$6)",
+        &[&id, &hash, &issuer, &sub, &sid, &issued],
     )
     .await
     .map_err(|_| unavailable())?;
@@ -362,20 +454,30 @@ async fn join(
 ) -> Result<Json<Value>, Failure> {
     let token = bearer_token(&headers).ok_or_else(denied)?;
     let bytes = read_body(body)?;
-    let identity = config.identity(token).await?;
-    let company = parse_company(&bytes)?;
-    let email = identity["email"]
-        .as_str()
+    let identity = config.verified(token, false).await?;
+    if identity["email_verified"] != true
+        || identity.get("events").is_some()
+        || (identity.get("sid").is_some() && claim(&identity, "sid").is_none())
+    {
+        return Err(denied());
+    }
+    let session = (
+        claim(&identity, "sub").ok_or_else(denied)?,
+        claim(&identity, "sid"),
+        identity["iat"].as_i64().ok_or_else(denied)?,
+    );
+    let email = claim(&identity, "email")
         .ok_or_else(denied)?
         .trim()
         .to_lowercase();
+    let company = parse_company(&bytes)?;
     let name = identity["name"]
         .as_str()
         .filter(|n| !is_blank(n))
         .unwrap_or(&email);
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
-    let (key, created) = match join_tx(&tx, &email, name, company).await {
+    let (key, created) = match join_tx(&tx, &config.issuer, session, &email, name, company).await {
         Ok(result) => result,
         Err(err) => {
             tx.rollback().await.map_err(|_| unavailable())?;

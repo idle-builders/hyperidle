@@ -24,7 +24,17 @@ In the current source build, open HyperIdle and choose **Join a shared workspace
 
 Each Mac can stay signed in independently. **Stop** pauses the workspace on this Mac and keeps its sign-in. **Sign out this Mac** stops the local runner, revokes this Mac’s access to that workspace and keeps local drafts. Other Macs stay connected.
 
-The OpenID Connect provider manages sign-out across devices. HyperIdle currently checks the ID token only at sign-in. Signing out at the provider alone leaves existing HyperIdle workspace keys valid.
+## Provider sign-out
+
+Register the shared server’s public URL ending in `/api/auth/backchannel-logout` as the client’s OpenID Connect back-channel logout URL. For example, use `https://studio.example.org/api/auth/backchannel-logout`. Allow the provider to POST to that URL through the proxy. Keep the Mac callback above for sign-in.
+
+The server checks the provider’s signature and matches its session ID or, for account-wide notices, its subject. It rejects the affected workspace keys and closes their live connections. A notice for one session leaves the other Mac connected. Test with two sessions and confirm that a fresh sign-in works afterward.
+
+In our Keycloak 26.4.7 rehearsal, turning **Backchannel logout session required** off sent an account-wide notice when an administrator signed a user out everywhere. With it on, Keycloak sent only one session ID. Choose the account-wide setting if provider logout should disconnect every Mac. The in-app **Sign out this Mac** action stays device-specific.
+
+If the provider cannot deliver a notice, existing workspace keys remain valid. Use **Sign out this Mac** on each affected Mac. Agent keys are separate. The first upgrade to migration 0133 requires each shared Mac to sign in again because earlier sessions lack provider identifiers.
+
+## Reconnect or join from Terminal
 
 To renew an expired sign-in, open **Workspaces**, stop the affected workspace if running, then join again with the same server and account. HyperIdle reuses the matching workspace and keeps your drafts.
 

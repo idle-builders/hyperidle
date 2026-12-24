@@ -145,6 +145,7 @@ impl Idp {
         let mut claims = json!({
             "iss": self.issuer,
             "sub": "123",
+            "iat": time::OffsetDateTime::now_utc().unix_timestamp(),
             "aud": "desktop",
             "exp": time::OffsetDateTime::now_utc().unix_timestamp() + 600,
             "name": "Ada",
@@ -155,6 +156,10 @@ impl Idp {
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
+        self.sign_claims(claims)
+    }
+
+    fn sign_claims(&self, claims: Value) -> String {
         let data = format!(
             "{}.{}",
             URL.encode(br#"{"alg":"RS256","kid":"one"}"#),
@@ -799,6 +804,9 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
+                // The row lock spans this transaction. Refresh PostgreSQL’s activity
+                // snapshot so a late second request is visible to the next poll.
+                tx.batch_execute("SELECT pg_stat_clear_snapshot()").await.unwrap();
                 let waiting: i64 = tx
                     .query_one(
                         "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'DELETE FROM device_sessions%'",
@@ -943,3 +951,121 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
 #[cfg(target_os = "macos")]
 #[path = "support/shared_https.rs"]
 mod shared_https;
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn provider_logout() {
+    support::migrated(async |url, schema| {
+        let idp = Idp::start().await;
+        let (db, driver) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(driver);
+        let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
+        let addr =
+            app(
+                hyperidle_server::shared_router(inbox, "deployment", "1", &idp.issuer, "desktop")
+                    .unwrap(),
+            )
+            .await;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let login = async |sid: &str, sub: &str, iat: i64| {
+            let token = idp
+                .sign(json!({"sid":sid,"sub":sub,"iat":iat,"email":format!("{sub}@example.org")}));
+            post(addr, &token, json!({"company":"Studio"})).await
+        };
+        let key = async |sid: &str, sub: &str| {
+            login(sid, sub, now - 2).await.1["key"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let a = key("a", "ada").await;
+        let b = key("b", "ada").await;
+        let c = key("c", "bob").await;
+        let mut socket = sockets::ws_connect(addr, &a, &[]).await;
+        let auth = async |k: &str| {
+            raw_path(addr, "GET", "/api/health/auth", &[("X-API-Key", k)], "")
+                .await
+                .0
+        };
+        let logout = async |extra: Value| {
+            let mut payload = json!({
+                "iss": idp.issuer, "aud": "desktop", "iat":now, "jti":"one",
+                "events":{"http://schemas.openid.net/event/backchannel-logout":{}}
+            });
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let token = idp.sign_claims(payload);
+            let response = reqwest::Client::new()
+                .post(format!("http://{addr}/api/auth/backchannel-logout"))
+                .form(&[("logout_token", token)])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            response.status().as_u16()
+        };
+        let url = format!("http://{addr}/api/auth/backchannel-logout");
+        for request in [
+            reqwest::Client::new().post(&url),
+            reqwest::Client::new()
+                .post(&url)
+                .form(&[("logout_token", "x"), ("logout_token", "y")]),
+        ] {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 400);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["error"],
+                "Invalid logout token."
+            );
+        }
+        idp.fail_keys.store(true, Ordering::Relaxed);
+        assert_eq!(logout(json!({"sub":"ada"})).await, 502);
+        idp.fail_keys.store(false, Ordering::Relaxed);
+        for bad in [
+            json!({"sub":"ada","events":{}}),
+            json!({}),
+            json!({"sub":"ada","exp":now-10}),
+            json!({"sub":"ada","iat":now+1000}),
+            json!({"sub":"ada","jti":" "}),
+            json!({"sub":"ada","iss":"different"}),
+            json!({"sub":"ada","nonce":"bad"}),
+            json!({"sub":"ada","aud":"different"}),
+            json!({"sub":"ada","iat":now-3600}),
+            json!({"sub":"ada","sid":null}),
+        ] {
+            assert_eq!(logout(bad).await, 400);
+        }
+        assert_eq!(auth(&a).await, 200);
+        assert_eq!(logout(json!({"sid":"a"})).await, 200);
+        assert_eq!(
+            (auth(&a).await, auth(&b).await, auth(&c).await),
+            (401, 200, 200)
+        );
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), socket.next())
+                .await
+                .unwrap(),
+            None | Some(Ok(Message::Close(_)))
+        ));
+        assert_eq!(
+            raw_path(addr, "POST", "/api/auth/ws-token", &[("X-API-Key", &a)], "")
+                .await
+                .0,
+            401
+        );
+        assert_eq!(login("a", "ada", now - 2).await.0, 401);
+        assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
+        assert_eq!((auth(&b).await, auth(&c).await), (401, 200));
+        let fresh = login("new", "ada", now + 1).await.1;
+        assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
+        assert_eq!(auth(fresh["key"].as_str().unwrap()).await, 200);
+    })
+}
