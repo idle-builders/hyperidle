@@ -22,6 +22,7 @@ pub struct Inbox {
     pub(super) ready: Arc<tokio::sync::Notify>,
     signals: broadcast::Sender<Arc<huddles::Signal>>,
     updates: broadcast::Sender<Update>,
+    revoked: broadcast::Sender<String>,
     seq: Arc<AtomicU64>,
     tickets: Arc<Mutex<Tokens>>,
 }
@@ -43,10 +44,15 @@ impl Inbox {
             ready: Arc::default(),
             signals: broadcast::channel(128).0,
             updates: broadcast::channel(128).0,
+            revoked: broadcast::channel(128).0,
             seq: Arc::new(AtomicU64::new(0)),
             connections: Default::default(),
             tickets: Arc::new(Mutex::new(tickets)),
         }
+    }
+
+    pub(super) fn revoke(&self, hash: &str) {
+        let _ = self.revoked.send(hash.to_owned());
     }
 
     fn publish(&self, topic: String, payload: Option<Arc<Value>>) {
@@ -182,8 +188,9 @@ pub(super) async fn upgrade(
         .consume(token, millis())
         .ok_or_else(rejected)?;
     let (actor, hash): (String, String) = serde_json::from_str(&binding).map_err(|_| rejected())?;
+    let revoked = (!actor.is_empty()).then(|| ws.inbox.revoked.subscribe());
     if !actor.is_empty() {
-        let ok = check_access(&ws.inbox, &actor, &hash).await.map_err(|_| {
+        let ok = check_access(&ws, &actor, &hash).await.map_err(|_| {
             ws.log_db_unavailable(&Method::GET, path);
             unavailable()
         })?;
@@ -201,10 +208,24 @@ pub(super) async fn upgrade(
         .iter()
         .find(|(k, _)| k == "runner")
         .is_some_and(|(_, v)| v == "1");
-    Ok(upgrade.on_upgrade(move |socket| serve(socket, ws.inbox, actor, hash, runner)))
+    Ok(upgrade.on_upgrade(move |socket| serve(socket, ws, actor, hash, runner, revoked)))
 }
 
-async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String, runner: bool) {
+async fn serve(
+    mut socket: WebSocket,
+    ws: Workspace,
+    actor: String,
+    hash: String,
+    runner: bool,
+    mut revoked: Option<broadcast::Receiver<String>>,
+) {
+    if revoked.as_ref().is_some_and(|rx| !rx.is_empty())
+        && !check_access(&ws, &actor, &hash).await.unwrap_or(false)
+    {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
+    let inbox = &ws.inbox;
     let _presence = inbox.connected(&actor, runner);
     let mut signals = (!runner && !actor.is_empty()).then(|| inbox.signals.subscribe());
     let mut events: Option<broadcast::Receiver<Update>> = None;
@@ -224,6 +245,21 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
         }
         reply = Value::Null;
         tokio::select! {
+            revoked_hash = async {
+                match &mut revoked {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => match revoked_hash {
+                Ok(revoked_hash) if revoked_hash == hash => break,
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if !check_access(&ws, &actor, &hash).await.unwrap_or(false) {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
             frame = socket.recv() => {
                 let text = match frame {
                     Some(Ok(Message::Text(text))) => text,
@@ -241,7 +277,7 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                     let (Some(id), Some(to)) = (msg["huddleId"].as_str(), msg["to"].as_str()) else {
                         continue;
                     };
-                    if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) {
+                    if !check_access(&ws, &actor, &hash).await.unwrap_or(false) {
                         break;
                     }
                     let allowed = if id.is_empty() || to.is_empty() {
@@ -267,7 +303,7 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                 let Some(requested) = msg["topic"].as_str().filter(|t| !t.is_empty()) else { continue };
                 match msg["type"].as_str() {
                     Some("subscribe" | "unsubscribe")
-                        if !actor.is_empty() && !check_access(&inbox, &actor, &hash).await.unwrap_or(false) => break,
+                        if !actor.is_empty() && !check_access(&ws, &actor, &hash).await.unwrap_or(false) => break,
                     Some("subscribe") => match crate::visibility::topic(&*inbox.db.read().await, &actor, requested).await {
                         Ok(true) => {
                             events.get_or_insert_with(|| inbox.updates.subscribe());
@@ -301,7 +337,7 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                 if actor != signal.to {
                     continue;
                 }
-                if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) {
+                if !check_access(&ws, &actor, &hash).await.unwrap_or(false) {
                     break;
                 }
                 match huddles::allowed(
@@ -326,7 +362,7 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
                 // On lag, reconnect and reload all topics instead of guessing which changed.
                 let Ok(Update(seq, topic, payload)) = event else { break };
                 if subscribed.get(&topic).is_none_or(|&since| seq <= since) { continue }
-                if !check_access(&inbox, &actor, &hash).await.unwrap_or(false) { break }
+                if !check_access(&ws, &actor, &hash).await.unwrap_or(false) { break }
                 match crate::visibility::topic(&*inbox.db.read().await, &actor, &topic).await {
                     Ok(true) => {}
                     Ok(false) => {
@@ -364,20 +400,11 @@ async fn serve(mut socket: WebSocket, inbox: Inbox, actor: String, hash: String,
 }
 
 async fn check_access(
-    inbox: &Inbox,
+    ws: &Workspace,
     actor: &str,
     hash: &str,
 ) -> Result<bool, tokio_postgres::Error> {
-    Ok(inbox
-        .db
-        .read()
-        .await
-        .query_opt(
-            "SELECT 1 FROM users WHERE id=$1 AND key_hash=$2",
-            &[&actor, &hash],
-        )
-        .await?
-        .is_some())
+    Ok(ws.holder(hash).await?.map(|(id, _)| id).as_deref() == Some(actor))
 }
 type Connections = std::collections::HashMap<String, (usize, usize)>;
 

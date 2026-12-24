@@ -99,6 +99,7 @@ impl fmt::Debug for SecretHash {
 
 #[derive(Clone)]
 struct Workspace {
+    shared: bool,
     inbox: Inbox,
     deployment: SecretHash,
     version: String,
@@ -114,7 +115,44 @@ impl fmt::Debug for Workspace {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Credential {
+    Deployment,
+    User,
+    Device,
+}
+
 impl Workspace {
+    async fn holder(
+        &self,
+        hash: &str,
+    ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
+        let query = if self.shared {
+            "SELECT id, false FROM users WHERE kind='ai' AND role<>'system' AND key_hash=$1 \
+             UNION ALL \
+             SELECT d.user_id, true FROM device_sessions d JOIN users u ON u.id=d.user_id WHERE d.key_hash=$1 AND u.kind='human'"
+        } else {
+            "SELECT id, false FROM users WHERE key_hash=$1"
+        };
+        self.inbox
+            .db
+            .read()
+            .await
+            .query_opt(query, &[&hash])
+            .await?
+            .map(|row| {
+                Ok((
+                    row.try_get(0)?,
+                    if row.try_get::<_, bool>(1)? {
+                        Credential::Device
+                    } else {
+                        Credential::User
+                    },
+                ))
+            })
+            .transpose()
+    }
+
     fn log_rejected_auth(&self, method: &Method, path: &str) {
         (self.log)(&format_auth_log(
             &now(),
@@ -180,6 +218,7 @@ fn router_with_log(
         version.to_owned()
     };
     let ws = Workspace {
+        shared: sign_in.is_some(),
         inbox,
         deployment: SecretHash(Sha256::digest(deployment).into()),
         version,
@@ -227,6 +266,7 @@ fn router_with_log(
             "/actions/adjust_thread",
             axum::routing::post(actions::adjust_thread),
         )
+        .route("/auth/sign-out", axum::routing::post(join::sign_out))
         .route("/auth/ws-token", axum::routing::post(live::issue))
         .route(
             "/reads/list_requests",
@@ -370,26 +410,15 @@ async fn authenticate(
         return Err(unauthorized());
     };
     let digest = Sha256::digest(key.as_bytes());
-    let holder = ws
-        .inbox
-        .db
-        .read()
-        .await
-        .query_opt(
-            "SELECT id FROM users WHERE key_hash=$1 LIMIT 1",
-            &[&format!("{digest:x}")],
-        )
-        .await
-        .map_err(|_| {
-            ws.log_db_unavailable(&method, path);
-            unavailable()
-        })?;
-    let user_id = match holder {
-        Some(row) => row.try_get::<_, String>(0).map_err(|_| {
-            ws.log_db_unavailable(&method, path);
-            unavailable()
-        })?,
-        None if bool::from(digest.as_slice().ct_eq(&ws.deployment.0)) => String::new(),
+    let hash = format!("{digest:x}");
+    let (user_id, credential) = match ws.holder(&hash).await.map_err(|_| {
+        ws.log_db_unavailable(&method, path);
+        unavailable()
+    })? {
+        Some(found) => found,
+        None if bool::from(digest.as_slice().ct_eq(&ws.deployment.0)) => {
+            (String::new(), Credential::Deployment)
+        }
         None => {
             ws.log_rejected_auth(&method, path);
             return Err(unauthorized());
@@ -397,7 +426,8 @@ async fn authenticate(
     };
     request
         .extensions_mut()
-        .insert(AuthenticatedUser(user_id, format!("{digest:x}")));
+        .insert(AuthenticatedUser(user_id, hash));
+    request.extensions_mut().insert(credential);
     Ok(next.run(request).await)
 }
 

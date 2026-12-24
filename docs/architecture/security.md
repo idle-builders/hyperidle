@@ -4,16 +4,16 @@ Who may read and write what, how WebSocket topics are authorized, and where secr
 
 ## Principal
 
-The **Principal** is the authenticated identity on a request — `c.get("userId")`, set by `createAuthMiddleware` (`layers/core-api/src/middleware/auth.ts`). Every authorization decision is made against the Principal. A value from a client-supplied header is never a Principal.
+The server authenticates each request in `crates/server/src/lib.rs`. The key determines the caller. A client cannot choose the caller by supplying a user ID.
 
 ## Trust mode
 
-Every request carries a key as `X-API-Key`. There are no login sessions or invite codes, and no bearer token is ever an API credential.
+Authenticated requests carry an `X-API-Key` header. The identity provider’s token is used only to join.
 
-- **A person's own key** makes the caller that person. Only its sha256 is kept (`users.key_hash`); the key itself lives on the person's computer.
+- **Personal keys** stay on the Mac. The server stores their SHA-256 hashes in `users.key_hash` for a private workspace and in `device_sessions` for shared sign-ins.
 - **An agent's own key** makes the caller that agent, the same way (`layers/core-api/user/src/user-key.ts`). It lives only in the runner that holds the agent. `edit_user({ id: <agent>, key: "new" })` answers a fresh key once: the agent's owner may ask, or any person who shares a team with the agent if the agent has no owner. The newest key wins and any older one stops working, so the agent lives with the runner that asked last. A request with an agent's key may name the run it comes from in the `X-HyperIdle-Run` header (session, task, thread — `framework/domain-model/src/http.ts`); the header is ignored on any other key. It becomes the action's `caller`; the actions check the task or thread, never the run.
 - **The team key** — the deployment's `HYPERIDLE_API_KEY`, compared in constant time — makes the caller nobody yet. It is for what needs no person, such as a laptop's first start, which makes the one person and keeps the key it was called with as theirs. Of the actions it may only run `open_user`, which answers that there is no one yet; every other action is refused (`no_person`).
-- **Joining** takes no key: `POST /api/join` takes an ID token from the server's sign-in service (`HYPERIDLE_SIGN_IN_ISSUER`), checked against that service's published keys, issuer, this app's id there and a proven email (`layers/core-api/src/routes/join.ts`). It makes the person (named by a unique `users.email`) and hands back their own key; signing in again hands the same person a new key, and the old one stops working. Who may sign in at all is the sign-in service's call.
+- **Joining** with `POST /api/join` verifies the provider, client ID and email. Each sign-in gets an independent key for the same person. `POST /api/auth/sign-out` revokes only the key on that request. The server checks it again on socket upgrade, subscriptions and event delivery.
 - Any other key is refused.
 
 There is no fallback to "the first human". Tests that need a specific actor call the action in-process via `action.run({ actor, db, eventBus, now }, input)`, or give that person a key (`asPerson` in the core-api fixtures). `POST /api/auth/ws-token` mints the WebSocket token for the caller.

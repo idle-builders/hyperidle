@@ -1,6 +1,9 @@
+#[path = "support/sockets.rs"]
+mod sockets;
 mod support;
 use axum::{Json, Router, http::StatusCode, routing::get};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as URL};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -11,6 +14,7 @@ use std::{
     },
 };
 use support::raw_path;
+use tokio_tungstenite::tungstenite::Message;
 
 async fn app(router: Router) -> SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -384,7 +388,7 @@ fn join() {
         assert_eq!(status, 409);
         assert_eq!(v["details"]["needsTeam"], true);
 
-        // Concurrent first join for same person: one user, one team, distinct keys, only last key works.
+        // Concurrent first join for same person: one user, one team, distinct keys, both Macs work.
         let (x, y) = tokio::join!(
             post(a, &token, json!({"company": "Studio"})),
             post(b, &token, json!({"company": "Studio"}))
@@ -402,28 +406,63 @@ fn join() {
             .await
             .0
         };
-        let mut codes = [auth(&x.1).await, auth(&y.1).await];
-        codes.sort();
-        assert_eq!(codes, [200, 401]);
+        assert_eq!([auth(&x.1).await, auth(&y.1).await], [200, 200]);
+        let one = x.1["key"].as_str().unwrap();
+        let two = y.1["key"].as_str().unwrap();
+        let mut first = sockets::ws_connect(a, one, &["tasks"]).await;
+        let mut second = sockets::ws_connect(a, two, &["tasks"]).await;
+        let ticket = raw_path(a, "POST", "/api/auth/ws-token", &[("X-API-Key", one)], "{}")
+            .await
+            .1;
+        let ada_key = two.to_owned();
+        let again = post(b, &token, json!({})).await;
+        assert_eq!(again.0, 200);
+        assert_eq!(auth(&x.1).await, 200);
+        let revoke = async |key: &str| {
+            raw_path(b, "POST", "/api/auth/sign-out", &[("X-API-Key", key)], "{}").await
+        };
+        assert_eq!(revoke("deployment").await.0, 403);
+        assert_eq!(revoke(one).await, (200, json!({"ok":true})));
+        assert_eq!(revoke(one).await.0, 401);
         assert_eq!(
-            support::action(a, "open_user", y.1["key"].as_str(), json!({}))
+            [auth(&x.1).await, auth(&y.1).await, auth(&again.1).await],
+            [401, 200, 200]
+        );
+        assert_eq!(
+            support::action(a, "open_user", Some(two), json!({}))
                 .await
                 .0,
-            auth(&y.1).await
+            200
         );
-
-        // Concurrent rotation for an existing person: both succeed, exactly one key remains valid.
-        let (r1, r2) = tokio::join!(post(a, &token, json!({})), post(b, &token, json!({})));
-        assert_eq!((r1.0, r2.0), (200, 200));
-        assert_ne!(r1.1["key"], r2.1["key"]);
-        let mut rot_codes = [auth(&r1.1).await, auth(&r2.1).await];
-        rot_codes.sort();
-        assert_eq!(rot_codes, [200, 401]);
-        let ada_key = if auth(&r1.1).await == 200 {
-            r1.1["key"].as_str().unwrap().to_owned()
-        } else {
-            r2.1["key"].as_str().unwrap().to_owned()
-        };
+        assert_eq!(
+            raw_path(
+                a,
+                "GET",
+                &format!("/api/ws?token={}", ticket["token"].as_str().unwrap()),
+                &[],
+                ""
+            )
+            .await
+            .0,
+            401
+        );
+        let msg = Message::Text(
+            json!({"type":"subscribe","topic":"users"})
+                .to_string()
+                .into(),
+        );
+        first.send(msg.clone()).await.unwrap();
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), first.next())
+                .await
+                .unwrap(),
+            None | Some(Ok(Message::Close(_)))
+        ));
+        second.send(msg).await.unwrap();
+        assert_eq!(sockets::next_ws(&mut second).await["type"], "subscribed");
+        sockets::expect_no_ws(&mut second).await;
+        drop(sockets::ws_connect(b, two, &["tasks"]).await);
+        drop(second);
 
         // Blank name falls back to trimmed email; email whitespace is trimmed on storage.
         let other = idp.sign(json!({
@@ -431,7 +470,21 @@ fn join() {
             "name": "   ",
             "sub": "456",
         }));
-        assert_eq!(post(a, &other, json!({})).await.0, 200);
+        let other_login = post(a, &other, json!({})).await;
+        assert_eq!(other_login.0, 200);
+        // A lost confirmation can be retried from the native client.
+        for _ in 0..2 {
+            hyperidle_connect::sign_out(
+                &format!("http://{a}"),
+                "1.0.0",
+                again.1["key"].as_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(auth(&again.1).await, 401);
+        assert_eq!(auth(&y.1).await, 200);
+        assert_eq!(auth(&other_login.1).await, 200);
         let db_read = db.read().await;
         let rows = db_read
             .query(
@@ -492,16 +545,16 @@ fn join() {
                 .get::<_, i64>(0),
             changes_before
         );
-        // Rollback on existing user rotation failure preserves the previous working key.
+        // Rollback on device registration failure preserves the previous working key.
         db_read
             .batch_execute(
-                "ALTER TABLE users ADD CONSTRAINT freeze_ada CHECK (email IS DISTINCT FROM 'ada@example.org') NOT VALID",
+                "ALTER TABLE device_sessions ADD CONSTRAINT freeze_ada CHECK (false) NOT VALID",
             )
             .await
             .unwrap();
         assert_eq!(post(b, &token, json!({})).await.0, 503);
         db_read
-            .batch_execute("ALTER TABLE users DROP CONSTRAINT freeze_ada")
+            .batch_execute("ALTER TABLE device_sessions DROP CONSTRAINT freeze_ada")
             .await
             .unwrap();
         assert_eq!(
@@ -605,5 +658,284 @@ fn first_human_with_preexisting_global_team_is_founder() {
             .unwrap()
             .get(0);
         assert_eq!(role, "founder");
+    });
+}
+
+#[test]
+#[ignore = "disposable PostgreSQL"]
+fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
+    support::migrated(async |url, schema| {
+        let idp = Idp::start().await;
+        let issuer = &idp.issuer;
+        let connect = async || {
+            let (db, c) = url
+                .parse::<tokio_postgres::Config>()
+                .unwrap()
+                .dbname(schema)
+                .connect(tokio_postgres::NoTls)
+                .await
+                .unwrap();
+            tokio::spawn(c);
+            let db = Arc::new(tokio::sync::RwLock::new(db));
+            let inbox = hyperidle_server::Inbox::new(db.clone());
+            let router =
+                hyperidle_server::shared_router(inbox, "deployment", "1", issuer, "desktop")
+                    .unwrap();
+            (app(router).await, db)
+        };
+        let (a, db) = connect().await;
+        let (b, _) = connect().await;
+        let token = idp.sign(json!({}));
+
+        let (st, first_join) = post(a, &token, json!({"company": "Studio"})).await;
+        assert_eq!(st, 200, "{first_join}");
+        let key1 = first_join["key"].as_str().unwrap().to_owned();
+
+        // Concurrent subsequent joins by the same existing person across two servers both work.
+        let (r2, r3) = tokio::join!(post(a, &token, json!({})), post(b, &token, json!({})));
+        assert_eq!((r2.0, r3.0), (200, 200));
+        let key2 = r2.1["key"].as_str().unwrap().to_owned();
+        let key3 = r3.1["key"].as_str().unwrap().to_owned();
+        assert_ne!(key1, key2);
+        assert_ne!(key1, key3);
+        assert_ne!(key2, key3);
+        for key in [&key1, &key2, &key3] {
+            for addr in [a, b] {
+                assert_eq!(
+                    raw_path(addr, "GET", "/api/health/auth", &[("X-API-Key", key)], "")
+                        .await
+                        .0,
+                    200
+                );
+            }
+        }
+
+        // Cross-process sign-out on `b` closes `key1`'s open WS on `a` on event delivery without
+        // leaking the event, while `key2`'s WS on `a` stays open and receives the event.
+        let team_id: String = db
+            .read()
+            .await
+            .query_one("SELECT id FROM teams WHERE is_global", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let mut ws1 = sockets::ws_connect(a, &key1, &["tasks"]).await;
+        let mut ws2 = sockets::ws_connect(a, &key2, &["tasks"]).await;
+        assert_eq!(
+            raw_path(b, "POST", "/api/auth/sign-out", &[("X-API-Key", &key1)], "").await,
+            (200, json!({"ok": true}))
+        );
+        let (task_st, task_body) = support::action(
+            a,
+            "edit_task",
+            Some(&key2),
+            json!({"teamId": team_id, "title": "After sign-out"}),
+        )
+        .await;
+        assert_eq!(task_st, 200, "{task_body}");
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws1.next())
+                .await
+                .expect("revoked ws1 should close on event delivery"),
+            None | Some(Ok(Message::Close(_)))
+        ));
+        let ev = sockets::next_ws(&mut ws2).await;
+        assert_eq!(ev["type"], "update");
+        assert_eq!(ev["topic"], "tasks");
+
+        // Same-process sign-out proactively closes an idle open WS (even subscribed to no topics),
+        // without closing sibling device `ws2`.
+        let mut ws3_idle = sockets::ws_connect(a, &key3, &[]).await;
+        assert_eq!(
+            raw_path(a, "POST", "/api/auth/sign-out", &[("X-API-Key", &key3)], "").await,
+            (200, json!({"ok": true}))
+        );
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_idle.next())
+                .await
+                .expect("same-process sign-out should proactively close idle WS"),
+            None | Some(Ok(Message::Close(_)))
+        ));
+        let (task2_st, task2_body) = support::action(
+            a,
+            "edit_task",
+            Some(&key2),
+            json!({"teamId": team_id, "title": "Sibling still live"}),
+        )
+        .await;
+        assert_eq!(task2_st, 200, "{task2_body}");
+        assert_eq!(sockets::next_ws(&mut ws2).await["topic"], "tasks");
+        drop(ws2);
+
+        // Concurrent sign-out for the same device across two servers must return [200, 401], never 403.
+        let (st4, j4) = post(a, &token, json!({})).await;
+        assert_eq!(st4, 200);
+        let key4 = j4["key"].as_str().unwrap().to_owned();
+        let (mut lock_db, lock_conn) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(lock_conn);
+        let tx = lock_db.transaction().await.unwrap();
+        assert!(
+            tx.query_opt(
+                "SELECT 1 FROM device_sessions WHERE key_hash=encode(sha256(convert_to($1,'UTF8')),'hex') FOR UPDATE",
+                &[&key4],
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+        let k4a = key4.clone();
+        let k4b = key4.clone();
+        let h1 = tokio::spawn(async move {
+            raw_path(a, "POST", "/api/auth/sign-out", &[("X-API-Key", &k4a)], "").await
+        });
+        let h2 = tokio::spawn(async move {
+            raw_path(b, "POST", "/api/auth/sign-out", &[("X-API-Key", &k4b)], "").await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let waiting: i64 = tx
+                    .query_one(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'DELETE FROM device_sessions%'",
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                if waiting >= 2 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both sign-out requests should reach DELETE");
+        tx.commit().await.unwrap();
+        let (s1, s2) = (h1.await.unwrap().0, h2.await.unwrap().0);
+        let mut codes = [s1, s2];
+        codes.sort();
+        assert_eq!(codes, [200, 401]);
+    });
+}
+
+#[test]
+#[ignore = "disposable PostgreSQL"]
+fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
+    support::migrated(async |url, schema| {
+        let idp = Idp::start().await;
+        let issuer = &idp.issuer;
+        let connect = async |shared: bool| {
+            let (db, c) = url
+                .parse::<tokio_postgres::Config>()
+                .unwrap()
+                .dbname(schema)
+                .connect(tokio_postgres::NoTls)
+                .await
+                .unwrap();
+            tokio::spawn(c);
+            let db = Arc::new(tokio::sync::RwLock::new(db));
+            let inbox = hyperidle_server::Inbox::new(db.clone());
+            let router = if shared {
+                hyperidle_server::shared_router(inbox, "deployment", "1", issuer, "desktop")
+                    .unwrap()
+            } else {
+                hyperidle_server::router(inbox, "deployment", "1").unwrap()
+            };
+            (app(router).await, db)
+        };
+        let (shared, db) = connect(true).await;
+        let (private, _) = connect(false).await;
+
+        let token = idp.sign(json!({}));
+        let (st, joined) = post(shared, &token, json!({"company": "Studio"})).await;
+        assert_eq!(st, 200, "{joined}");
+        let shared_key = joined["key"].as_str().unwrap().to_owned();
+        let (st, me) = raw_path(
+            shared,
+            "GET",
+            "/api/health/auth",
+            &[("X-API-Key", &shared_key)],
+            "",
+        )
+        .await;
+        assert_eq!(st, 200);
+        let ada_id = me["userId"].as_str().unwrap().to_owned();
+
+        // Create an AI agent owned by Ada and mint its agent key.
+        let (st, created_agent) = support::action(
+            shared,
+            "edit_user",
+            Some(&shared_key),
+            json!({"kind": "ai", "name": "Helper", "ownerUserId": ada_id, "teams": ["Studio"]}),
+        )
+        .await;
+        assert_eq!(st, 200, "{created_agent}");
+        let agent_id = created_agent["data"]["user"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (st, keyed_agent) = support::action(
+            shared,
+            "edit_user",
+            Some(&shared_key),
+            json!({"id": agent_id, "key": "new"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{keyed_agent}");
+        let agent_key = keyed_agent["data"]["key"].as_str().unwrap().to_owned();
+
+        // Insert a local-mode human credential (email NULL, key_hash on users).
+        db.read()
+            .await
+            .execute(
+                "INSERT INTO users(id,name,kind,role,status,created_at,key_hash)
+                 VALUES('local-human','Local','human','founder','active','2025',encode(sha256('local-human-key'),'hex'))",
+                &[],
+            )
+            .await
+            .unwrap();
+
+        let auth = async |addr, key: &str| {
+            raw_path(addr, "GET", "/api/health/auth", &[("X-API-Key", key)], "").await
+        };
+        let logout = async |addr, key: &str| {
+            raw_path(
+                addr,
+                "POST",
+                "/api/auth/sign-out",
+                &[("X-API-Key", key)],
+                "",
+            )
+            .await
+        };
+        assert_eq!(auth(private, &shared_key).await.0, 401);
+        assert_eq!(auth(shared, "local-human-key").await.0, 401);
+        assert_eq!(logout(private, "local-human-key").await.0, 403);
+        let mut agent_ws = sockets::ws_connect(shared, &agent_key, &["tasks"]).await;
+        for addr in [shared, private] {
+            for (key, user) in [(&*agent_key, &*agent_id), ("deployment", "")] {
+                let (status, body) = auth(addr, key).await;
+                assert_eq!((status, body["userId"].as_str()), (200, Some(user)));
+                assert_eq!(logout(addr, key).await.0, 403);
+            }
+        }
+        assert_eq!(logout(shared, &shared_key).await, (200, json!({"ok":true})));
+        assert_eq!(auth(shared, &shared_key).await.0, 401);
+        assert_eq!(auth(shared, &agent_key).await.0, 200);
+        assert_eq!(auth(private, "local-human-key").await.0, 200);
+        agent_ws
+            .send(Message::Text(
+                json!({"type": "subscribe", "topic": "users"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(sockets::next_ws(&mut agent_ws).await["type"], "subscribed");
     });
 }

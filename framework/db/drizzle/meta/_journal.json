@@ -918,6 +918,13 @@
 			"when": 1797609600000,
 			"tag": "0131_pending_workflow_events",
 			"breakpoints": true
+		},
+		{
+			"idx": 132,
+			"version": "7",
+			"when": 1798118400000,
+			"tag": "0132_device_sessions",
+			"breakpoints": true
 		}
 	]
 }

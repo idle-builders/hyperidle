@@ -314,10 +314,44 @@ async fn join_tx(
         created = Some(saved);
         id
     };
-    let key = user_edit::rotate(tx, &id)
-        .await
-        .map_err(|_| unavailable())?;
+    let (key, hash) = user_edit::new_key().map_err(|_| unavailable())?;
+    tx.execute(
+        "INSERT INTO device_sessions(user_id,key_hash) VALUES ($1,$2)",
+        &[&id, &hash],
+    )
+    .await
+    .map_err(|_| unavailable())?;
     Ok((key, created))
+}
+
+pub(super) async fn sign_out(
+    State(ws): State<Workspace>,
+    Extension(AuthenticatedUser(id, hash)): Extension<AuthenticatedUser>,
+    Extension(credential): Extension<Credential>,
+) -> Result<Json<Value>, Failure> {
+    if !ws.shared || credential != Credential::Device || id.is_empty() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"A shared sign-in is required"})),
+        ));
+    }
+    if ws
+        .inbox
+        .db
+        .read()
+        .await
+        .execute(
+            "DELETE FROM device_sessions WHERE user_id=$1 AND key_hash=$2",
+            &[&id, &hash],
+        )
+        .await
+        .map_err(|_| unavailable())?
+        == 0
+    {
+        return Err(unauthorized());
+    }
+    ws.inbox.revoke(&hash);
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn join(
