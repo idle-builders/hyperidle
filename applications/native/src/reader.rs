@@ -678,7 +678,21 @@ pub(crate) fn post(
     path: &str,
     body: Value,
 ) -> Result<Value, Failure> {
-    let request = Request::post(format!("{}{}", link.endpoint, path))
+    post_with_header(client, link, path, body, None)
+}
+
+pub(crate) fn post_with_header(
+    client: &Client,
+    link: &Connection,
+    path: &str,
+    body: Value,
+    header: Option<(&str, &str)>,
+) -> Result<Value, Failure> {
+    let mut request = Request::post(format!("{}{}", link.endpoint, path));
+    if let Some((name, value)) = header {
+        request = request.header(name, value);
+    }
+    let request = request
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))

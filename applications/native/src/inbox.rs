@@ -157,11 +157,12 @@ impl InboxData {
                 group.push(i);
             }
             for chunk in ids.chunks(50) {
-                let data = post(
+                let data = crate::reader::post_with_header(
                     c,
                     &s.link,
                     &format!("/api/actions/{path}"),
                     object([("ids", Value::Array(chunk.to_vec()))]),
+                    (path == "search_documents").then_some(("X-HyperIdle-Document-View", "titles")),
                 );
                 let failed = matches!(data, Err(crate::reader::Failure::Other));
                 let data = data.ok();
@@ -1021,6 +1022,10 @@ pub(crate) mod tests {
             ] {
                 let mut socket = listener.accept().unwrap().0;
                 let req = read_http(&mut socket);
+                assert_eq!(
+                    req.contains("X-HyperIdle-Document-View: titles\r\n"),
+                    path == "search_documents"
+                );
                 assert!(
                     req.starts_with(&format!("POST /api/actions/{path} "))
                         && req.ends_with(&format!(r#"{{"ids":{ids}}}"#)),

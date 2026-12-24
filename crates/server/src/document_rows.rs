@@ -45,6 +45,20 @@ pub async fn rows(
     actor: &str,
     input: &Value,
 ) -> Result<Vec<Value>, Error> {
+    search(db, actor, input, false).await
+}
+
+pub async fn search(
+    db: &impl GenericClient,
+    actor: &str,
+    input: &Value,
+    titles_only: bool,
+) -> Result<Vec<Value>, Error> {
+    let projection = if titles_only {
+        "json_build_object('id',d.id,'title',d.title)::text"
+    } else {
+        PROJECTION
+    };
     let in_tree = input["inTree"].as_bool().unwrap_or(false);
     let parent = &input["parent"];
     let parent_kind = parent["kind"].as_str();
@@ -74,7 +88,7 @@ pub async fn rows(
     // The actor (including system actors) and their directly owned users are
     // the only subjects allowed to see ordinary private documents.
     let sql = format!(
-        r"SELECT {PROJECTION} FROM documents d
+        r"SELECT {projection} FROM documents d
          WHERE {VISIBLE}
            AND CASE WHEN $2::boolean THEN d.parent_kind IS NULL OR d.parent_kind = 'document'
                     WHEN $3::text IS NOT NULL THEN d.parent_kind = $3

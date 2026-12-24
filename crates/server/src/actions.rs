@@ -964,6 +964,9 @@ pub(super) async fn search_documents(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let titles_only = headers
+        .get("x-hyperidle-document-view")
+        .is_some_and(|v| v == "titles");
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::parse(v).map_err(validation)
     })?;
@@ -991,7 +994,7 @@ pub(super) async fn search_documents(
             }
         }
     } else {
-        crate::document_rows::rows(&*ws.inbox.db.read().await, &actor, &input)
+        crate::document_rows::search(&*ws.inbox.db.read().await, &actor, &input, titles_only)
             .await
             .map_err(|_| unavailable())?
     };

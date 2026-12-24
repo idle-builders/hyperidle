@@ -471,6 +471,57 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
         404
     );
 
+    db.read()
+        .await
+        .execute(
+            "UPDATE documents SET body=repeat('x', 9*1024*1024) WHERE id='visible'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (status, titles) = support::raw_path(
+        addr,
+        "POST",
+        "/api/actions/search_documents",
+        &[
+            ("X-API-Key", "secret"),
+            ("Content-Type", "application/json"),
+            ("X-HyperIdle-Document-View", "titles"),
+        ],
+        r#"{"ids":["visible","private"]}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(titles.to_string().len() < 512);
+    assert_eq!(titles["data"], json!([{"id":"visible","title":"visible"}]));
+    let (status, full) = call("search_documents", json!({"ids":["visible","private"]})).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        full["data"][0]["body"].as_str().unwrap().len(),
+        9 * 1024 * 1024
+    );
+    let (status, session) = support::raw_path(
+        addr,
+        "POST",
+        "/api/actions/search_documents",
+        &[
+            ("X-API-Key", "secret"),
+            ("Content-Type", "application/json"),
+            ("X-HyperIdle-Document-View", "titles"),
+        ],
+        r#"{"forSession":{"about":""}}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let visible = session["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "visible")
+        .unwrap();
+    assert_eq!(visible["body"].as_str().unwrap().len(), 9 * 1024 * 1024);
+    assert!(visible["parentChain"].is_array());
+
     driver.abort();
     let _ = driver.await;
     assert_eq!(
