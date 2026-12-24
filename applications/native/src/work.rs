@@ -345,6 +345,7 @@ impl PartNode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskDetail {
+    active_run_owner: bool,
     task: TaskSummary,
     owner_name: Option<String>,
     updated_at: Option<String>,
@@ -442,6 +443,7 @@ impl TaskDetail {
         };
         Some(Self {
             task,
+            active_run_owner: data.get("activeRunOwner").and_then(Value::as_bool) == Some(true),
             owner_name: None,
             updated_at,
             description,
@@ -687,6 +689,9 @@ pub struct Panel {
 }
 
 impl Panel {
+    fn writing(&self) -> bool {
+        self.saving || self.lifecycle.writing()
+    }
     pub(super) fn close_brief_preview(&mut self) {
         #[cfg(target_os = "macos")]
         {
@@ -948,7 +953,7 @@ impl State {
             return;
         }
         let p = &mut self.navigation.work;
-        if respect_preedit && p.selected.is_none() && p.query.preedit().is_some() {
+        if p.writing() || respect_preedit && p.selected.is_none() && p.query.preedit().is_some() {
             return;
         }
         p.references = Default::default();
@@ -975,7 +980,9 @@ impl State {
     }
 
     fn submit_work_search(&mut self, tx: &mut Tx) {
-        if self.navigation.work.planning.is_some() || self.navigation.work.query.preedit().is_some()
+        if self.navigation.work.planning.is_some()
+            || self.navigation.work.writing()
+            || self.navigation.work.query.preedit().is_some()
         {
             return;
         }
@@ -990,7 +997,9 @@ impl State {
     }
 
     fn select_work_team(&mut self, team: Option<String>, tx: &mut Tx) {
-        if self.navigation.work.planning.is_some() || self.navigation.work.query.preedit().is_some()
+        if self.navigation.work.planning.is_some()
+            || self.navigation.work.writing()
+            || self.navigation.work.query.preedit().is_some()
         {
             return;
         }
@@ -1080,7 +1089,7 @@ impl State {
     }
 
     pub(crate) fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
-        if self.navigation.work.planning.is_some() {
+        if self.navigation.work.planning.is_some() || self.navigation.work.writing() {
             return;
         }
         if from_list {
@@ -1096,6 +1105,9 @@ impl State {
     }
 
     fn close_work_detail(&mut self, tx: &mut Tx) {
+        if self.navigation.work.writing() {
+            return;
+        }
         if !self.navigation.same_session(&self.status) {
             self.suspend_screens();
             tx.clear_text_selection();
@@ -1420,6 +1432,13 @@ fn known_title<'a>(panel: &'a Panel, detail: &'a TaskDetail, id: &str) -> Option
         })
 }
 
+// Leaving drops the pending save, which cancels it while it is still queued.
+fn close_work(s: &mut State, tx: &mut Tx) {
+    if !s.navigation.work.writing() {
+        s.close_screen(tx);
+    }
+}
+
 pub fn view(state: &State, base: El) -> El {
     let p = &state.navigation.work;
     let ink = Color::srgb(INK);
@@ -1439,14 +1458,14 @@ pub fn view(state: &State, base: El) -> El {
                     {
                         s.close_work_detail(tx);
                     } else {
-                        s.close_screen(tx);
+                        close_work(s, tx);
                     }
                     return true;
                 }
             }
             false
         })
-        .child(button("work-back", "Back").on_press(State::close_screen))
+        .child(button("work-back", "Back").on_press(close_work))
         .child(text("Work").font(TextStyle::new(19., 650.)).color(ink))
         .child(
             row()
@@ -1510,6 +1529,8 @@ pub fn view(state: &State, base: El) -> El {
     if p.selected.is_some() {
         body = body.child(
             button("work-list", "Back to results")
+                .disabled(p.writing())
+                .focusable(!p.writing())
                 .on_press(|s: &mut State, tx: &mut Tx| s.close_work_detail(tx)),
         );
         if let Some(detail) = &p.detail {
@@ -1553,14 +1574,18 @@ pub fn view(state: &State, base: El) -> El {
                 body = body.child(muted(message).key("work-follow-notice"));
             }
             if let Some(message) = &detail.review_message_id {
-                body = body.child(crate::you::route_button(
+                body = body.child(el().disabled(p.writing()).child(crate::you::route_button(
                     "work-review",
                     "Open linked review",
                     &detail.thread_id,
                     message,
-                ));
+                )));
             }
-            body = body.child(requests::view(p, detail));
+            body = body.child(
+                el().w_full()
+                    .disabled(p.writing())
+                    .child(requests::view(p, detail)),
+            );
             let team_name = p
                 .teams
                 .iter()
@@ -1584,8 +1609,8 @@ pub fn view(state: &State, base: El) -> El {
                 let thread = detail.thread_id.clone();
                 body = body.child(
                     button("work-open-conversation", "Open conversation")
-                        .disabled(p.pending.is_some())
-                        .focusable(p.pending.is_none())
+                        .disabled(p.pending.is_some() || p.writing())
+                        .focusable(p.pending.is_none() && !p.writing())
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             if s.navigation.destination != Destination::Work
                                 || !s.navigation.same_session(&s.status)
@@ -1596,6 +1621,7 @@ pub fn view(state: &State, base: El) -> El {
                             }
                             let panel = &s.navigation.work;
                             if panel.pending.is_some()
+                                || panel.writing()
                                 || panel.planning.is_some()
                                 || !panel.detail.as_ref().is_some_and(|d| d.thread_id == thread)
                             {
@@ -1625,7 +1651,6 @@ pub fn view(state: &State, base: El) -> El {
                         }),
                 );
             }
-            body = body.child(lifecycle::view(state, &detail.task));
             if detail.description_html
                 && let Some(html) = detail
                     .description
@@ -1669,6 +1694,7 @@ pub fn view(state: &State, base: El) -> El {
                         .unwrap_or("None"),
                 ));
             }
+            body = body.child(lifecycle::view(state, &detail.task));
             body = body.child(standards::view(p));
             if detail.task.state == TaskState::Done {
                 body = body.child(line(

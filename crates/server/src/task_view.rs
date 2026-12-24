@@ -22,9 +22,12 @@ pub async fn open(db: &Client, actor: &str, id: &str) -> Result<Option<Value>, E
              FROM tasks t JOIN ancestors a ON t.id = a.parent_task_id
              WHERE a.depth < $2 AND NOT (t.id = ANY(a.visited))
          )
-         SELECT id, depth, true AS in_subtree FROM subtree
+         SELECT s.id, s.depth, true AS in_subtree,
+                EXISTS(SELECT 1 FROM tasks t JOIN users u ON u.id=t.owner_agent_id
+                       WHERE s.depth=0 AND t.id=s.id AND u.run AND u.status<>'retired') AS active_run_owner
+         FROM subtree s
          UNION ALL
-         SELECT id, depth, false FROM ancestors WHERE depth > 0
+         SELECT id, depth, false, false FROM ancestors WHERE depth > 0
          ORDER BY depth DESC",
             &[&id, &MAX_TASK_DEPTH],
         )
@@ -79,7 +82,15 @@ pub async fn open(db: &Client, actor: &str, id: &str) -> Result<Option<Value>, E
         .map(|row| row.try_get(0))
         .collect::<Result<_, _>>()?;
 
-    Ok(assemble(id, subtree, ancestors, attachments))
+    let mut view = assemble(id, subtree, ancestors, attachments);
+    if let Some(v) = &mut view
+        && scope
+            .iter()
+            .any(|row| row.get::<_, bool>("active_run_owner"))
+    {
+        v["activeRunOwner"] = json!(true);
+    }
+    Ok(view)
 }
 
 fn assemble(

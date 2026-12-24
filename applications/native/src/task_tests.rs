@@ -163,6 +163,7 @@ fn document_failure_is_isolated_from_tasks_form_and_conversation_drafts() {
             criterion: TextEdit::new("Draft criterion"),
             tasks: vec![existing_task],
             detail: Some(Status {
+                active_run_owner: false,
                 task: Task {
                     id: "t1".into(),
                     title: "Keep task".into(),
@@ -391,11 +392,12 @@ fn sample_entry(
 fn history_view_shows_stop_only_for_active_sessions_and_gates_start() {
     use rune::{Env, Runtime};
 
-    let keys_for = |task_state, paused| {
+    let keys_for = |task_state, paused, active_run_owner| {
         let state = test_state(Panel {
             thread: Some("thread".into()),
             programs: vec![Program::Codex],
             detail: Some(Status {
+                active_run_owner,
                 task: sample_task("t", task_state, paused, None),
                 latest_session: Ok(None),
             }),
@@ -422,7 +424,8 @@ fn history_view_shows_stop_only_for_active_sessions_and_gates_start() {
             .collect::<Vec<_>>()
     };
 
-    let keys = keys_for("proposed", None);
+    assert!(!keys_for("accepted", None, true).contains(&"task-start".to_owned()));
+    let keys = keys_for("proposed", None, false);
     for present in [
         "thread-history",
         "thread-stop-t-live",
@@ -437,7 +440,9 @@ fn history_view_shows_stop_only_for_active_sessions_and_gates_start() {
     }
     for (state, paused) in [("done", None), ("killed", None), ("accepted", Some("hold"))] {
         assert!(
-            !keys_for(state, paused).iter().any(|k| k == "task-start"),
+            !keys_for(state, paused, false)
+                .iter()
+                .any(|k| k == "task-start"),
             "{state}/{paused:?}"
         );
     }
@@ -477,6 +482,7 @@ fn history_mutations_track_uncertainty_and_steer_focuses_draft() {
         programs: vec![Program::Codex],
         tasks: vec![sample_task("t1", "proposed", None, None)],
         detail: Some(Status {
+            active_run_owner: false,
             task: sample_task("t1", "proposed", None, None),
             latest_session: Ok(None),
         }),

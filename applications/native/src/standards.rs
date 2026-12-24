@@ -335,6 +335,12 @@ mod tests {
         rt.ime(Ime::Commit(String::new()));
         rt.frame(1. / 60.);
         rt.update(|s, _| s.save_standard(Kind::Note));
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.work.saving && rt.state.navigation.work.pending.is_some());
         let Command::Screen(mut sess, job) = jobs.try_recv().unwrap() else {
             panic!()
         };

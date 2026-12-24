@@ -100,6 +100,7 @@ pub struct Session {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Status {
+    pub active_run_owner: bool,
     pub task: Task,
     // Historical evidence for this owner. The read has no current dispatch ID.
     pub latest_session: Result<Option<Session>, Failure>,
@@ -318,6 +319,7 @@ pub fn status(link: &Connection, thread_id: &str, id: &str) -> Result<Status, Fa
         None => Ok(None),
     };
     Ok(Status {
+        active_run_owner: data.get("activeRunOwner").and_then(Value::as_bool) == Some(true),
         task,
         latest_session,
     })

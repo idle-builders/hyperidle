@@ -14,7 +14,7 @@ async fn task_needs_follow_visibility() {
     .unwrap();
     tokio::spawn(driver);
     db.batch_execute(r#"set search_path=pg_temp;
-create temp table users(id text,key_hash text,owner_user_id text);
+create temp table users(id text,key_hash text,owner_user_id text,run boolean default false,status text default 'active');
 insert into users values('me',encode(sha256('person'),'hex'),null);
 create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);
 insert into threads values('shown','team','t','[]',null),('hidden','user','other','["other"]',null);
@@ -122,7 +122,7 @@ async fn task_search_filters_parsing_visibility_and_contract() {
     let schema_cols: i64 = db.query_one(q, &[]).await.unwrap().get(0);
     db.batch_execute(
         r#"set search_path=pg_temp;
-create temp table users(id text,key_hash text,owner_user_id text);
+create temp table users(id text,key_hash text,owner_user_id text,run boolean default false,status text default 'active');
 insert into users values('me',encode(sha256('person'),'hex'),null),('mine',null,'me');
 create temp table documents(id text,parent_kind text,scope_kind text,scope_id text,slot text);
 insert into documents values('doc_mine',null,'user','mine','ordinary'),('doc_priv',null,'user','other','ordinary'),('doc_task','task','user','other','ordinary');
@@ -316,7 +316,7 @@ async fn open_task_hierarchy_attachments_visibility_tokens_cycles_and_contract()
     let driver = tokio::spawn(driver);
     db.batch_execute(
         r#"set search_path=pg_temp;
-create temp table users(id text,key_hash text,owner_user_id text);
+create temp table users(id text,key_hash text,owner_user_id text,run boolean default false,status text default 'active');
 insert into users values('me',encode(sha256('person'),'hex'),null);
 create temp table documents(id text,parent_kind text,parent_id text,position integer,title text,scope_kind text,scope_id text,slot text);
 create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);

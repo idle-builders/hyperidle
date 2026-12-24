@@ -80,6 +80,7 @@ async fn exercise(url: &str, schema: &str) {
     .await;
     assert_eq!(run.0, 200, "{run:?}");
     assert!(run.1["data"]["task"]["ownerAgentId"].is_string());
+    assert_eq!(run.1["data"]["activeRunOwner"], true);
     assert_eq!(
         db.read()
             .await
@@ -89,6 +90,29 @@ async fn exercise(url: &str, schema: &str) {
             .get::<_, i64>(0),
         1
     );
+    let proposed = edit(json!({"title":"Queued","teamId":"t"})).await;
+    let id = &proposed.1["data"]["task"]["id"];
+    assert!(proposed.1["data"]["activeRunOwner"].is_null());
+    let start = json!({"id":id,"state":"accepted","startRun":true});
+    let started = edit(start.clone()).await;
+    assert_eq!(
+        started.1["data"]["task"]["state"], "accepted",
+        "{started:?}"
+    );
+    assert_eq!(started.1["data"]["activeRunOwner"], true);
+    let duplicate = edit(start).await;
+    assert_eq!(
+        duplicate.1["problems"][0]["code"], "run_already_owns",
+        "{duplicate:?}"
+    );
+    let stopped = edit(json!({"id":id,"paused":"stopped"})).await;
+    assert_eq!(stopped.1["data"]["task"]["paused"], "stopped");
+    let again = edit(json!({"id":id,"paused":null})).await;
+    assert!(again.1["data"]["task"]["paused"].is_null(), "{again:?}");
+    assert_eq!(again.1["data"]["activeRunOwner"], true);
+    let assigned = edit(json!({"id":id,"ownerAgentId":"agent"})).await;
+    assert_eq!(assigned.0, 200, "{assigned:?}");
+    assert!(assigned.1["data"]["activeRunOwner"].is_null());
     let mut socket = ws_connect(addr, "runner-secret", &["user:agent"]).await;
     let make = json!({"title":"Write","teamId":"t","ownerAgentId":"agent","state":"accepted"});
     let counts = async || {

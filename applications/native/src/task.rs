@@ -398,6 +398,7 @@ impl State {
                 sync_task(panel, &task);
                 if panel.detail.as_ref().is_some_and(|d| d.task.id == task.id) {
                     panel.detail = Some(Status {
+                        active_run_owner: true,
                         task,
                         latest_session: Ok(None),
                     });
@@ -479,13 +480,20 @@ fn can_start(task: &Task) -> bool {
         )
 }
 
-fn session_rows(
+fn stop_session(s: &mut State, id: String) {
+    if s.tasks.pending.is_none() && !s.tasks.mutation_uncertain {
+        s.task_request(Request::Stop(id));
+    }
+}
+
+pub(crate) fn session_rows(
     mut body: El,
     entries: &[crate::history::Entry],
     loaded: bool,
     empty: &'static str,
     prefix: &'static str,
     disabled: bool,
+    stop: impl Fn(&mut State, String) + Clone + 'static,
 ) -> El {
     if loaded && entries.is_empty() {
         body = body.child(label(empty));
@@ -505,14 +513,13 @@ fn session_rows(
         body = body.child(label(parts.join(" · ")));
         if entry.state != "ended" {
             let id = entry.id.clone();
+            let stop = stop.clone();
             body = body.child(
                 button(format!("{prefix}{id}"), "Stop session")
                     .disabled(disabled)
                     .focusable(!disabled)
                     .on_press(move |s: &mut State| {
-                        if s.tasks.pending.is_none() && !s.tasks.mutation_uncertain {
-                            s.task_request(Request::Stop(id.clone()));
-                        }
+                        stop(s, id.clone());
                     }),
             );
         }
@@ -674,6 +681,7 @@ pub fn view(state: &State, base: El) -> El {
         "No thread sessions found.",
         "thread-stop-",
         mutate_disabled,
+        stop_session,
     );
     for task in &panel.tasks {
         let id = task.id.clone();
@@ -710,7 +718,8 @@ pub fn view(state: &State, base: El) -> El {
             button("task-steer", "Steer in conversation")
                 .on_press(|s: &mut State, tx: &mut Tx| s.steer_in_conversation(tx)),
         );
-        if can_start(&status.task)
+        if !status.active_run_owner
+            && can_start(&status.task)
             && let Some(program) = panel.programs.get(panel.program).copied()
         {
             let id = status.task.id.clone();
@@ -733,6 +742,7 @@ pub fn view(state: &State, base: El) -> El {
             "No sessions found for this task.",
             "stop-",
             mutate_disabled,
+            stop_session,
         );
     }
     if let Some(record) = &panel.uncertain {

@@ -1,9 +1,12 @@
 use super::*;
 
+const STOP_UNKNOWN: &str = "Stop unconfirmed. Check session history.";
 const UNKNOWN: &str = "Outcome unknown. Refresh task state before another change.";
 
 #[derive(Clone)]
 enum Edit {
+    Start(bool),
+    Stop,
     Pause,
     Resume,
     Cancel,
@@ -13,6 +16,8 @@ enum Edit {
 }
 fn patch(id: &str, version: Option<&str>, edit: &Edit) -> Value {
     let (key, value) = match edit {
+        Edit::Start(_) => ("startRun", true.into()),
+        Edit::Stop => ("paused", "stopped".into()),
         Edit::Pause => ("paused", "hold".into()),
         Edit::Resume => ("paused", Value::Null),
         Edit::Cancel => ("state", "killed".into()),
@@ -24,11 +29,15 @@ fn patch(id: &str, version: Option<&str>, edit: &Edit) -> Value {
     if let Some(version) = version {
         fields.push(("version".into(), version.into()));
     }
+    if matches!(edit, Edit::Start(true)) {
+        fields.push(("state".into(), "accepted".into()));
+    }
     fields.push((key.into(), value));
     Value::Object(fields)
 }
 #[derive(Default)]
 pub(super) struct Panel {
+    history: Option<Vec<crate::history::Entry>>,
     confirm: bool,
     picker: bool,
     query: TextEdit,
@@ -36,8 +45,12 @@ pub(super) struct Panel {
     pending: Option<Pending<Reply>>,
     notice: Option<&'static str>,
     locked: bool,
+    stopping: bool,
 }
 impl Panel {
+    pub(super) fn writing(&self) -> bool {
+        (self.locked || self.stopping) && self.pending.is_some()
+    }
     pub(super) fn message(&self) -> Option<&'static str> {
         self.notice
     }
@@ -48,6 +61,7 @@ impl Panel {
     }
 }
 enum Reply {
+    History(String, Vec<crate::history::Entry>, Option<&'static str>),
     People(String, Vec<(String, String)>),
     Updated(String, Box<TaskDetail>),
     Refresh(String, &'static str),
@@ -94,6 +108,59 @@ impl Request for Operation {
         Ok(Reply::People(self.id, people))
     }
 }
+struct Sessions(String, Option<String>);
+impl Request for Sessions {
+    type Output = Reply;
+    fn run(self, _: &Client, session: &Session) -> navigation::Result<Reply> {
+        let notice = self
+            .1
+            .map(|id| match crate::history::stop(&session.link, &id) {
+                Ok(()) => "Stop requested.",
+                Err(_) => STOP_UNKNOWN,
+            });
+        let rows = crate::history::load(&session.link, &self.0)
+            .map_err(|_| notice.unwrap_or("Session history unavailable."))?;
+        Ok(Reply::History(self.0, rows, notice))
+    }
+}
+fn sessions(s: &mut State, id: &str, stop: Option<String>) {
+    if s.navigation.destination != Destination::Work
+        || !s.navigation.same_session(&s.status)
+        || s.navigation.work.task_id().as_deref() != Some(id)
+    {
+        return;
+    }
+    let p = &mut s.navigation.work.lifecycle;
+    if p.locked || p.pending.is_some() {
+        return;
+    }
+    if let Some(key) = &stop
+        && !p
+            .history
+            .iter()
+            .flatten()
+            .any(|r| r.id == *key && r.state != "ended")
+    {
+        return;
+    }
+    if let (Ok(session), Some(c)) = (&s.status, &s.commands) {
+        p.notice = None;
+        p.history = None;
+        p.stopping = stop.is_some();
+        p.pending = navigation::dispatch(c, session, Sessions(id.into(), stop));
+        if p.pending.is_none() {
+            p.notice = Some("Session history unavailable.");
+        }
+    }
+}
+fn can_start(task: &TaskSummary, active: bool) -> bool {
+    !active
+        && task.paused.is_none()
+        && matches!(
+            task.state,
+            TaskState::Proposed | TaskState::Hold | TaskState::Accepted | TaskState::InProgress
+        )
+}
 fn start(state: &mut State, target_id: &str, edit: Option<Edit>) {
     if state.navigation.destination != Destination::Work
         || !state.navigation.same_session(&state.status)
@@ -110,6 +177,14 @@ fn start(state: &mut State, target_id: &str, edit: Option<Edit>) {
         return;
     };
     if p.lifecycle.pending.is_some() || p.lifecycle.locked {
+        return;
+    }
+    if let Some(Edit::Start(accept)) = &edit
+        && !p.detail.as_ref().is_some_and(|d| {
+            can_start(&d.task, d.active_run_owner)
+                && *accept == matches!(d.task.state, TaskState::Proposed | TaskState::Hold)
+        })
+    {
         return;
     }
     let writing = edit.is_some();
@@ -132,13 +207,20 @@ pub(super) fn poll(state: &mut State) -> bool {
     let p = &mut state.navigation.work;
     let fallback = if p.lifecycle.locked {
         UNKNOWN
+    } else if p.lifecycle.stopping {
+        STOP_UNKNOWN
     } else {
-        "Agents unavailable."
+        "Request unavailable. Try again."
     };
     let Some(result) = Pending::poll(&mut p.lifecycle.pending, fallback) else {
         return false;
     };
+    p.lifecycle.stopping = false;
     match result {
+        Ok(Reply::History(id, entries, notice)) if p.selected.as_deref() == Some(&id) => {
+            p.lifecycle.history = Some(entries);
+            p.lifecycle.notice = notice;
+        }
         Ok(Reply::People(id, people)) if p.selected.as_deref() == Some(id.as_str()) => {
             p.lifecycle.people = people;
             p.lifecycle.picker = true;
@@ -157,6 +239,7 @@ pub(super) fn poll(state: &mut State) -> bool {
             if let Some(row) = p.rows.iter_mut().find(|row| row.id == detail.task.id) {
                 *row = detail.task.clone();
             }
+            p.lifecycle.history = None;
             p.detail = Some(*detail);
             p.notice = None;
             p.lifecycle.unlock();
@@ -198,6 +281,23 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
             button("lifecycle-refresh", "Refresh task state").on_press(State::search_work)
         });
     }
+    let id = task.id.clone();
+    out = out.child(
+        button(format!("work-history-{id}"), "Session history")
+            .on_press(move |s: &mut State| sessions(s, &id, None)),
+    );
+    if let Some(rows) = &p.history {
+        let id = task.id.clone();
+        out = crate::task::session_rows(
+            out,
+            rows,
+            true,
+            "No sessions found for this task.",
+            "work-session-stop-",
+            false,
+            move |s, key| sessions(s, &id, Some(key)),
+        );
+    }
     if task.state == TaskState::Done {
         return out.child(if task.order.archived {
             muted("Archived")
@@ -213,19 +313,42 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
     if task.state == TaskState::Killed {
         return out;
     }
-    out = out.child(if task.paused.is_some() {
+    let mut controls = row().gap(8.);
+    if can_start(
+        task,
+        state
+            .navigation
+            .work
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.active_run_owner),
+    ) {
+        controls = controls.child(control(
+            "lifecycle-start",
+            "Start run",
+            &task.id,
+            Edit::Start(matches!(task.state, TaskState::Proposed | TaskState::Hold)),
+        ));
+    }
+    if task.paused != Some(Paused::Stopped) {
+        controls = controls.child(control("lifecycle-stop", "Stop task", &task.id, Edit::Stop));
+    }
+    controls = controls.child(if task.paused == Some(Paused::Stopped) {
+        control("lifecycle-resume", "Start again", &task.id, Edit::Resume)
+    } else if task.paused.is_some() {
         control("lifecycle-resume", "Resume", &task.id, Edit::Resume)
     } else {
         control("lifecycle-pause", "Pause", &task.id, Edit::Pause)
     });
     if task.paused.is_none() && matches!(task.state, TaskState::Proposed | TaskState::Hold) {
-        out = out.child(control(
+        controls = controls.child(control(
             "lifecycle-accept",
             "Accept",
             &task.id,
             Edit::Accept,
         ));
     }
+    out = out.child(el().w_full().scroll_x().child(controls));
     let assign_id = task.id.clone();
     let assign_label = if task.owner_id.is_some() {
         "Reassign"
@@ -285,8 +408,17 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
 mod tests {
     use super::*;
     use crate::app::Command;
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::{io::Write, net::TcpListener, sync::mpsc, thread};
+
+    const EXITS: [&str; 6] = [
+        "work-back",
+        "work-search",
+        "work-all",
+        "work-list",
+        "work-review",
+        "work-open-conversation",
+    ];
 
     fn no_proxy() -> Client {
         Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
@@ -326,6 +458,102 @@ mod tests {
         };
         job(&no_proxy(), session, &|| true);
         rt.update(|s, tx| assert!(s.poll_work(tx)));
+    }
+
+    #[test]
+    fn session_history_and_stop_are_scoped_to_selected_task() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for (path, body, response) in [
+                (
+                    "search_sessions",
+                    r#"{"taskId":"part","limit":40}"#,
+                    r#"{"ok":true,"data":[{"id":"live","taskId":"part","state":"queued"},{"id":"old","taskId":"part","state":"ended"}]}"#,
+                ),
+                (
+                    "stop_session",
+                    r#"{"id":"live"}"#,
+                    r#"{"ok":true,"data":null}"#,
+                ),
+                (
+                    "search_sessions",
+                    r#"{"taskId":"part","limit":40}"#,
+                    r#"{"ok":true,"data":[{"id":"live","taskId":"part","state":"ended","outcome":"stopped"}]}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = super::super::tests::read_http(&mut stream);
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{path} ")) && req.ends_with(body),
+                    "{req}"
+                );
+                reply_http(&mut stream, "200 OK", response);
+            }
+        });
+        let (mut state, jobs) = super::super::tests::state();
+        state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
+        let session = state.status.clone().unwrap();
+        let mut rt = Runtime::new(state, crate::view, (900., 1100.), Env::new(false, 2.));
+        rt.update(|s, tx| {
+            s.open_work(tx);
+            let _ = jobs.recv().unwrap();
+            let panel = &mut s.navigation.work;
+            panel.pending = None;
+            panel.selected = Some("part".into());
+            let mut data = json(&task_view("part", "accepted", "null", "null", "v1")).unwrap();
+            data.as_object_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|(k, _)| k == "data")
+                .unwrap()
+                .1
+                .as_object_mut()
+                .unwrap()
+                .push(("activeRunOwner".into(), true.into()));
+            let mut detail = TaskDetail::parse(data.get("data").unwrap(), "part").unwrap();
+            detail.review_message_id = Some("card".into());
+            panel.detail = Some(detail);
+        });
+        rt.frame(1.);
+        assert!(rt.find("lifecycle-start").is_none());
+        for key in ["work-history-part", "work-session-stop-live"] {
+            assert!(rt.find("work-session-stop-old").is_none());
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.);
+            if key == "work-session-stop-live" {
+                for exit in EXITS {
+                    let (x, y) = rt.find(exit).unwrap();
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                    rt.update(|_, tx| tx.focus(exit, false));
+                    rt.frame(1.);
+                    rt.key(KeyEvent {
+                        key: Key::Enter,
+                        mods: Mods::default(),
+                    });
+                    rt.key(KeyEvent {
+                        key: Key::Escape,
+                        mods: Mods::default(),
+                    });
+                    rt.frame(1.);
+                    rt.update(|s, _| {
+                        let work = &s.navigation.work;
+                        assert!(
+                            work.lifecycle.pending.is_some()
+                                && work.selected.as_deref() == Some("part"),
+                            "{exit} dropped a queued stop"
+                        );
+                    });
+                }
+            }
+            step(&mut rt, &jobs, &session);
+            rt.frame(1.);
+        }
+        assert!(rt.find("work-session-stop-live").is_none());
+        server.join().unwrap();
     }
 
     #[test]
@@ -400,6 +628,9 @@ mod tests {
                 .iter()
                 .any(|e| !e.exiting && e.key.as_deref() == Some(key))
         };
+        assert!(
+            has(&rt, "lifecycle-start") && has(&rt, "lifecycle-stop") && has(&rt, "work-history-t")
+        );
         assert!(has(&rt, "lifecycle-cancel") && !has(&rt, "lifecycle-confirm"));
         assert!(!has(&rt, "lifecycle-accept") && !has(&rt, "lifecycle-archive"));
         rt.update(|s, _| s.navigation.work.lifecycle.confirm = true);
@@ -412,6 +643,18 @@ mod tests {
 
     #[test]
     fn patches_use_existing_task_contract() {
+        assert_eq!(
+            patch("t", Some("v1"), &Edit::Start(true)).to_string(),
+            r#"{"id":"t","version":"v1","state":"accepted","startRun":true}"#
+        );
+        assert_eq!(
+            patch("t", None, &Edit::Start(false)).to_string(),
+            r#"{"id":"t","startRun":true}"#
+        );
+        assert_eq!(
+            string(&patch("t", None, &Edit::Stop), "paused"),
+            Some("stopped")
+        );
         assert_eq!(
             patch("t", Some("v1"), &Edit::Pause).to_string(),
             r#"{"id":"t","version":"v1","paused":"hold"}"#
