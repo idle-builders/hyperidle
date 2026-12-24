@@ -84,16 +84,19 @@ fn isolated_rejoin() {
     assert!(bind(&a, &first, "wrong", &vault).is_err());
     drop(lock);
     assert_eq!(read(&a, &vault).unwrap().unwrap().key, "first-key");
+    let draft = a.join("thread-drafts/sample/record.json");
+    fs::create_dir_all(draft.parent().unwrap()).unwrap();
+    fs::write(&draft, r#"{"text":"kept"}"#).unwrap();
     bind(&a, &first, "next-key", &vault).unwrap();
     let saved = read(&a, &vault).unwrap().unwrap();
     assert_eq!((saved.id, saved.key), (old.id, "next-key".into()));
+    assert_eq!(fs::read_to_string(&draft).unwrap(), r#"{"text":"kept"}"#);
     assert_eq!(read(&b, &vault).unwrap().unwrap().key, "other-key");
     for file in fs::read_dir(&a).unwrap() {
-        assert!(
-            !fs::read_to_string(file.unwrap().path())
-                .unwrap()
-                .contains("-key")
-        )
+        let path = file.unwrap().path();
+        if path.is_file() {
+            assert!(!fs::read_to_string(path).unwrap().contains("-key"));
+        }
     }
     assert!(read(&a, &Memory::default()).is_err());
     fs::copy(b.join("joined.json"), a.join("joined.json")).unwrap();
@@ -197,7 +200,7 @@ fn rejects_unsafe_paths_and_leaves_no_artifacts_on_rejected_bind() {
     let who = member("https://one.example");
     bind(&a, &who, "first-key", &vault).unwrap();
 
-    // read and joined_address must reject symlinks, relative paths, root, and parent traversal.
+    // read and joined_identity must reject symlinks, relative paths, root, and parent traversal.
     let link = dir.path().join("link");
     symlink(&a, &link).unwrap();
     assert!(read(&link, &vault).is_err());
@@ -205,15 +208,16 @@ fn rejects_unsafe_paths_and_leaves_no_artifacts_on_rejected_bind() {
     assert!(read(Path::new("/"), &vault).is_err());
     assert!(read(&a.join("..").join("a"), &vault).is_err());
     assert!(read(&dir.path().join("missing"), &vault).unwrap().is_none());
-    assert_eq!(
-        joined_address(&a).unwrap().as_deref(),
-        Some("https://one.example")
+    assert!(joined_identity(&a).unwrap().as_ref() == Some(&who));
+    assert!(joined_identity(&link).is_err());
+    assert!(joined_identity(Path::new("relative")).is_err());
+    assert!(joined_identity(Path::new("/")).is_err());
+    assert!(joined_identity(&a.join("..").join("a")).is_err());
+    assert!(
+        joined_identity(&dir.path().join("missing"))
+            .unwrap()
+            .is_none()
     );
-    assert!(joined_address(&link).is_err());
-    assert!(joined_address(Path::new("relative")).is_err());
-    assert!(joined_address(Path::new("/")).is_err());
-    assert!(joined_address(&a.join("..").join("a")).is_err());
-    assert_eq!(joined_address(&dir.path().join("missing")).unwrap(), None);
 
     // bind on an existing private profile must not create host.lock.
     let private_dir = dir.path().join("private");

@@ -40,7 +40,8 @@ fn label(profile: &Path) -> Option<String> {
     }
     crate::local::marker(profile)?;
     let folder = profile.file_name()?.to_str()?;
-    if let Some(address) = hyperidle_profile::joined_address(profile).ok()? {
+    if let Some(identity) = hyperidle_profile::joined_identity(profile).ok()? {
+        let address = identity.address;
         if hyperidle_connect::address(&address).ok()? != address {
             return None;
         }

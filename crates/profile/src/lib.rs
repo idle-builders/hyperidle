@@ -173,10 +173,15 @@ fn open_marker(path: &Path) -> io::Result<Option<Value>> {
     marker(path)
 }
 /// Read only the public profile marker. Listing workspaces must never prompt for Keychain.
-pub fn joined_address(path: &Path) -> io::Result<Option<String>> {
-    open_marker(path)?
-        .map(|data| field(&data, "address").map(str::to_owned))
-        .transpose()
+pub fn joined_identity(path: &Path) -> io::Result<Option<Identity>> {
+    open_marker(path)?.as_ref().map(identity).transpose()
+}
+fn identity(data: &Value) -> io::Result<Identity> {
+    Ok(Identity {
+        address: field(data, "address")?.into(),
+        person: field(data, "person")?.into(),
+        team: field(data, "team")?.into(),
+    })
 }
 fn write_new(path: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(path)?;
@@ -282,11 +287,7 @@ fn read(path: &Path, vault: &impl Vault) -> io::Result<Option<Joined>> {
     if !valid_key(key) {
         return Err(invalid());
     }
-    let identity = Identity {
-        address: field(&data, "address")?.into(),
-        person: field(&data, "person")?.into(),
-        team: field(&data, "team")?.into(),
-    };
+    let identity = identity(&data)?;
     Ok(Some(Joined {
         id,
         identity,

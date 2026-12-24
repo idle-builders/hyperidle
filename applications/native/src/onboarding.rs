@@ -12,6 +12,7 @@ use std::{
         mpsc,
     },
     thread,
+    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 
@@ -30,14 +31,44 @@ enum Step {
     SigningIn(oneshot::Sender<()>),
     Company(oneshot::Sender<()>, oneshot::Sender<String>),
     Opening,
+    Stopping,
 }
 enum Update {
     Company(oneshot::Sender<String>),
     Joined(Account),
     Opened(PathBuf, WindowLock),
+    Stopped(PathBuf),
 }
+#[derive(PartialEq)]
+struct Workspace {
+    name: String,
+    path: PathBuf,
+    running: bool,
+}
+
+fn list(root: &Path) -> Vec<Workspace> {
+    discover(root)
+        .into_iter()
+        .map(|(name, path)| {
+            let lock = path.join("host.lock");
+            let running = lock.symlink_metadata().is_ok_and(|m| m.is_file())
+                && fs::File::open(lock).is_ok_and(|f| {
+                    f.metadata().is_ok_and(|m| m.is_file())
+                        && matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
+                });
+            Workspace {
+                name,
+                path,
+                running,
+            }
+        })
+        .collect()
+}
+
 pub struct Welcome {
-    list: Vec<(String, PathBuf)>,
+    list: Vec<Workspace>,
+    current: Option<PathBuf>,
+    refresh: Instant,
     step: Step,
     updates: Option<mpsc::Receiver<Result<Update>>>,
     pub wake: Waker,
@@ -45,7 +76,9 @@ pub struct Welcome {
 impl Welcome {
     pub fn new(root: &Path) -> Self {
         Self {
-            list: discover(root),
+            list: list(root),
+            current: None,
+            refresh: Instant::now() + Duration::from_secs(2),
             step: Step::Choose,
             updates: None,
             wake: std::sync::Arc::new(|| {}),
@@ -64,6 +97,71 @@ impl Welcome {
             wake();
         });
     }
+}
+
+fn on_home(s: &State) -> bool {
+    s.status.is_err()
+        || (s.navigation.is_home()
+            && !s.you.open
+            && !s.find.active
+            && !s.conversation.open
+            && s.reader.thread_id().is_none())
+}
+
+fn can_switch(s: &State) -> bool {
+    on_home(s)
+        && !s.pending
+        && s.delivery.is_none()
+        && !s.reader.in_huddle()
+        && !s.composer.recording()
+        && !s.messages.is_saving()
+        && !matches!(
+            s.reader.pending,
+            Some((
+                crate::reader::Query::Archive(..) | crate::reader::Query::Position(_),
+                _
+            ))
+        )
+        && (s.status.is_err()
+            || (!s.composer.unsaved() && !s.messages.is_open() && !s.conversation.open))
+}
+
+pub fn header(s: &State, title: El) -> El {
+    if s.navigation.finder.is_none() || !on_home(s) {
+        return title;
+    }
+    let enabled = can_switch(s);
+    rune::row().gap(16.).child(title).child(
+        button("workspaces", "Workspaces")
+            .focusable(enabled)
+            .disabled(!enabled)
+            .on_press(choose),
+    )
+}
+
+fn choose(s: &mut State, tx: &mut Tx) {
+    let Some((root, _)) = &s.navigation.finder else {
+        return;
+    };
+    if !can_switch(s) {
+        return;
+    }
+    let mut w = Welcome::new(root);
+    let focus = w
+        .list
+        .iter()
+        .position(|row| row.path == s.profile)
+        .map(|i| format!("workspace-{i}"))
+        .unwrap_or_else(|| "create".into());
+    w.current = Some(s.profile.clone());
+    if let Some(wake) = &s.reader.wake {
+        w.wake = wake.clone();
+    }
+    let mut next = crate::initial(root.clone());
+    next.navigation.welcome = Some(w);
+    *s = next;
+    tx.clear_text_selection();
+    tx.focus(focus, false);
 }
 
 fn reserve(root: &Path, prefix: &str) -> Result<PathBuf> {
@@ -101,12 +199,28 @@ fn save_shared_with(
     account: Account,
     save: impl FnOnce(&Path, &hyperidle_profile::Identity, &str) -> std::io::Result<()>,
 ) -> Result<PathBuf> {
-    let path = reserve(root, "Shared")?;
     let identity = hyperidle_profile::Identity {
         address: account.address,
         person: account.person,
         team: account.team,
     };
+    let mut matches = discover(root).into_iter().filter(|(_, path)| {
+        hyperidle_profile::joined_identity(path)
+            .ok()
+            .flatten()
+            .as_ref()
+            == Some(&identity)
+    });
+    if let Some((_, path)) = matches.next() {
+        if matches.next().is_some() {
+            return Err("Multiple workspaces match this account. Open one from Workspaces.");
+        }
+        save(&path, &identity, &account.key).map_err(
+            |_| "Couldn’t renew sign-in. Stop this workspace and check Keychain access.",
+        )?;
+        return Ok(path);
+    }
+    let path = reserve(root, "Shared")?;
     if save(&path, &identity, &account.key).is_err() {
         let _ = fs::remove_dir_all(&path);
         return Err("Couldn’t save this sign-in. Check Keychain access and try again.");
@@ -163,12 +277,64 @@ pub fn resume(s: &mut State) {
     let mut matches = w
         .list
         .iter()
-        .filter(|(_, path)| crate::local::marker(path).as_ref() == Some(&id));
-    if let Some((_, path)) = matches.next()
+        .filter(|row| crate::local::marker(&row.path).as_ref() == Some(&id));
+    if let Some(row) = matches.next()
         && matches.next().is_none()
     {
-        open(s, Choice::Existing(path.clone()));
+        open(s, Choice::Existing(row.path.clone()));
     }
+}
+
+fn launcher(op: &str, path: &Path) -> bool {
+    std::env::current_exe()
+        .and_then(|exe| {
+            Command::new(exe.with_file_name("hyperidle"))
+                .arg(op)
+                .arg(path)
+                .status()
+        })
+        .is_ok_and(|status| status.success())
+}
+
+const STOP: &str = "Couldn’t stop this workspace. Try again.";
+
+fn stop_with(root: &Path, path: &Path, run_stop: impl FnOnce(&Path) -> bool) -> Result<()> {
+    if !discover(root).iter().any(|(_, p)| p == path) {
+        return Err(STOP);
+    }
+    let _window = WindowLock::acquire(path)?;
+    let id = crate::local::marker(path).ok_or(STOP)?;
+    if !run_stop(path) {
+        return Err(STOP);
+    }
+    let last = root.join("last-workspace");
+    if last
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == 36)
+        && fs::read_to_string(&last).as_deref().ok() == Some(&id)
+        && let Err(e) = fs::remove_file(last)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err("Stopped, but could not clear the startup workspace.");
+    }
+    Ok(())
+}
+
+fn stop(s: &mut State, path: PathBuf) {
+    let Some(w) = &mut s.navigation.welcome else {
+        return;
+    };
+    if !matches!(w.step, Step::Choose) || !w.list.iter().any(|row| row.path == path && row.running)
+    {
+        return;
+    }
+    let root = s.profile.clone();
+    w.step = Step::Stopping;
+    s.notice = None;
+    w.worker(move |_| {
+        stop_with(&root, &path, |p| launcher("stop", p))?;
+        Ok(Update::Stopped(path))
+    });
 }
 
 fn open(s: &mut State, choice: Choice) {
@@ -196,15 +362,7 @@ fn open(s: &mut State, choice: Choice) {
             }
             Choice::Shared(a) => (save_shared_with(&root, a, hyperidle_profile::save)?, false),
         };
-        let launcher = std::env::current_exe()
-            .map_err(|_| OPEN)?
-            .with_file_name("hyperidle");
-        if !Command::new(launcher)
-            .arg("start")
-            .arg(&path)
-            .status()
-            .is_ok_and(|s| s.success())
-        {
+        if !launcher("start", &path) {
             if created_local {
                 let _ = fs::remove_dir(&path);
             }
@@ -296,7 +454,8 @@ fn back(s: &mut State) {
     if let Some(w) = &mut s.navigation.welcome {
         w.step = Step::Choose;
         w.updates = None;
-        w.list = discover(&s.profile);
+        w.list = list(&s.profile);
+        w.refresh = Instant::now() + Duration::from_secs(2);
         s.notice = None;
         s.name = Default::default();
         s.company = Default::default();
@@ -359,16 +518,32 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     && matches!(w.step, Step::Opening)
                 {
                     let wake = w.wake.clone();
+                    let root = s.profile.clone();
                     *s = crate::initial(profile);
+                    s.navigation.finder = Some((root, lock));
                     tx.clear_text_selection();
-                    crate::connect(s, wake, Some(lock));
+                    crate::connect(s, wake);
                     if !tx.window_visible() {
                         s.visibility(false);
                     }
                     return true;
                 }
             }
+            Ok(Ok(Update::Stopped(path))) => {
+                if let Some(w) = &mut s.navigation.welcome
+                    && w.current.as_ref() == Some(&path)
+                {
+                    w.current = None;
+                }
+                back(s);
+                changed = true;
+            }
             other => {
+                let stopping = s
+                    .navigation
+                    .welcome
+                    .as_ref()
+                    .is_some_and(|w| matches!(w.step, Step::Stopping));
                 let opening = s
                     .navigation
                     .welcome
@@ -377,9 +552,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 let error = match other {
                     Ok(Err(e)) => e,
                     _ if opening => OPEN,
+                    _ if stopping => STOP,
                     _ => JOIN,
                 };
-                if opening {
+                if opening || stopping {
                     back(s);
                 } else if let Some(w) = s.navigation.welcome.as_mut() {
                     w.step = Step::Address;
@@ -390,6 +566,19 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 changed = true;
             }
         }
+    }
+    if let Some(w) = &mut s.navigation.welcome
+        && matches!(w.step, Step::Choose)
+        && tx.window_visible()
+    {
+        let now = Instant::now();
+        if now >= w.refresh {
+            let rows = list(&s.profile);
+            changed |= rows != w.list;
+            w.list = rows;
+            w.refresh = now + Duration::from_secs(2);
+        }
+        tx.wake_after(w.refresh - now);
     }
     changed
 }
@@ -430,15 +619,32 @@ pub fn view(s: &State, w: &Welcome) -> El {
                     .gap(6.)
                     .grow(1.)
                     .scroll(ScrollSpec::default());
-                for (i, (name, path)) in w.list.iter().enumerate() {
-                    let path = path.clone();
-                    list = list.child(
-                        button(format!("workspace-{i}"), name)
+                for (i, entry) in w.list.iter().enumerate() {
+                    let path = entry.path.clone();
+                    let current = if w.current.as_ref() == Some(&path) {
+                        "Current · "
+                    } else {
+                        ""
+                    };
+                    let status = if entry.running { "Running" } else { "Stopped" };
+                    let label = format!("{current}{status} · {}", entry.name);
+                    let mut row = rune::row().w_full().gap(8.).child(
+                        button(format!("workspace-{i}"), &label)
                             .fill(Color::srgb(0xffffff))
-                            .w_full()
+                            .grow(1.)
+                            .shrink()
                             .padding(12.)
                             .on_press(move |s: &mut State| open(s, Choice::Existing(path.clone()))),
                     );
+                    if entry.running {
+                        let path = entry.path.clone();
+                        row = row.child(
+                            button(format!("stop-workspace-{i}"), "Stop")
+                                .label(format!("Stop {}", entry.name))
+                                .on_press(move |s: &mut State| stop(s, path.clone())),
+                        );
+                    }
+                    list = list.child(row);
                 }
                 page = page.child(list);
             } else {
@@ -510,6 +716,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
                 .child(title("Complete sign-in in your browser."))
                 .child(button("cancel", "Cancel").on_press(cancel_sign_in))
         }
+        Step::Stopping => page = page.child(title("Stopping workspace…")),
         Step::Opening => page = page.child(title("Opening workspace…")),
     }
     page.child(
@@ -532,6 +739,52 @@ mod tests {
         rt.pointer_down(x + w / 2., y + h / 2.);
         rt.pointer_up(x + w / 2., y + h / 2.);
         rt.frame(1. / 60.);
+    }
+    #[test]
+    fn finder_can_switch_offline_without_resuming_or_reusing_form_data() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = reserve(root.path(), "Local").unwrap();
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        fs::write(dir.join("workspace-id"), id).unwrap();
+        fs::write(dir.join("key"), "demo").unwrap();
+        save_last(root.path(), id).unwrap();
+        let mut state = crate::initial(root.path().to_owned());
+        let mut welcome = Welcome::new(root.path());
+        let (tx, rx) = mpsc::channel();
+        welcome.updates = Some(rx);
+        welcome.step = Step::Opening;
+        state.navigation.welcome = Some(welcome);
+        tx.send(Ok(Update::Opened(
+            dir.clone(),
+            WindowLock::acquire(&dir).unwrap(),
+        )))
+        .unwrap();
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.update(|s, tx| {
+            assert!(poll(s, tx));
+            s.suspend_screens();
+            s.status = Err("Offline");
+            s.name.text = "old name".into();
+        });
+        rt.frame(1. / 60.);
+        rt.update(|s, _| s.pending = true);
+        rt.frame(1. / 60.);
+        click(&mut rt, "workspaces");
+        assert!(rt.state.navigation.welcome.is_none());
+        rt.update(|s, _| s.pending = false);
+        rt.frame(1. / 60.);
+        click(&mut rt, "workspaces");
+        assert!(matches!(
+            rt.state.navigation.welcome.as_ref().unwrap().step,
+            Step::Choose
+        ));
+        assert!(rt.state.name.text.is_empty());
+        assert!(rt.state.commands.is_none());
+        assert_eq!(
+            fs::read_to_string(root.path().join("last-workspace")).unwrap(),
+            id
+        );
+        assert!(WindowLock::acquire(&dir).is_ok());
     }
     #[test]
     fn invalid_join_and_cancel_return_to_choices_without_starting_a_workspace() {
@@ -627,4 +880,32 @@ fn finder_resumes_only_the_last_known_workspace() {
     )
     .unwrap();
     assert!(matches!(launch(), Step::Choose));
+}
+
+#[test]
+fn only_running_profiles_have_a_stop_action() {
+    use rune::{Env, Runtime};
+    let root = tempfile::tempdir().unwrap();
+    let dir = reserve(root.path(), "Local").unwrap();
+    fs::write(
+        dir.join("workspace-id"),
+        "550e8400-e29b-41d4-a716-446655440000",
+    )
+    .unwrap();
+    fs::write(dir.join("key"), "demo").unwrap();
+    let lock = fs::File::create(dir.join("host.lock")).unwrap();
+    let shows_stop = || {
+        let mut state = crate::initial(root.path().to_owned());
+        state.navigation.welcome = Some(Welcome::new(root.path()));
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("stop-workspace-0"))
+    };
+    assert!(!shows_stop());
+    lock.lock().unwrap();
+    assert!(shows_stop());
+    drop(lock);
+    assert!(!shows_stop());
 }

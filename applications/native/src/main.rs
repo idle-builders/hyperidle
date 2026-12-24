@@ -120,10 +120,10 @@ fn setup(state: &mut State, wake: rune::Waker) {
         onboarding::resume(state);
         return;
     }
-    connect(state, wake, None);
+    connect(state, wake);
 }
 
-fn connect(state: &mut State, wake: rune::Waker, window: Option<local::WindowLock>) {
+fn connect(state: &mut State, wake: rune::Waker) {
     let (commands, rx) = mpsc::channel();
     let (tx, updates) = mpsc::channel();
     let profile = state.profile.clone();
@@ -133,10 +133,7 @@ fn connect(state: &mut State, wake: rune::Waker, window: Option<local::WindowLoc
     }
     state.commands = Some(commands);
     state.updates = Some(updates);
-    thread::spawn(move || {
-        let _window = window;
-        app::run(profile, rx, tx, move || wake())
-    });
+    thread::spawn(move || app::run(profile, rx, tx, move || wake()));
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
@@ -240,13 +237,16 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let ink = Color::srgb(0x282622);
     let muted = Color::srgb(0x655e53);
     let paper = Color::srgb(0xffffff);
+    let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
+    #[cfg(target_os = "macos")]
+    let title = onboarding::header(state, title);
     let base = col()
         .w_full()
         .h_full()
         .padding(20.)
         .gap(9.)
         .fill(Color::srgb(0xf7f5ef))
-        .child(text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink));
+        .child(title);
     match &state.status {
         Err(message) => base.child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {

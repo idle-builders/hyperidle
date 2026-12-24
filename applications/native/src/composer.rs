@@ -208,6 +208,11 @@ fn format_shortcut(event: &KeyEvent) -> Option<&'static str> {
 }
 
 impl Composer {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn unsaved(&self) -> bool {
+        self.edit.is_composing() || self.notice == Some(SAVE_FAILED)
+    }
+
     pub(crate) fn recording(&self) -> bool {
         self.capture.is_some()
     }
