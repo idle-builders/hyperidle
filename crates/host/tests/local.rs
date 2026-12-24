@@ -761,6 +761,15 @@ fn joined_hosts() {
     check(&a, &new, "state", false);
     check(&b, &two, "state", true);
     drop(again);
+    save(&a, &identity, "invalid-key").unwrap();
+    let failed = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "joined_host_child", "--ignored", "--nocapture"])
+        .env("HI_TEST_CHILD", &a)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(a.join("signed-out").exists() && hyperidle_profile::load(&a).is_err());
+    save(&a, &identity, &key).unwrap();
     let bin = temp.path().join("exit-bin");
     fs::create_dir(&bin).unwrap();
     write_executable(
@@ -772,6 +781,9 @@ fn joined_hosts() {
         .env("HI_TEST_CHILD", &a)
         .env("HYPERIDLE_BIN_DIR", &bin);
     let (mut signed_out, _) = start_cmd(cmd, &a);
+    unsafe {
+        libc::kill(signed_out.0.id() as _, libc::SIGTERM);
+    }
     let deadline = Instant::now() + Duration::from_secs(8);
     while signed_out.0.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline);

@@ -211,7 +211,7 @@ async fn replace_memberships(
 
 async fn clear_keys(tx: &Transaction<'_>, team: &str) -> Result<(), Error> {
     tx.execute(
-        "UPDATE users u SET key_hash = NULL FROM user_teams m
+        "UPDATE users u SET key_hash = NULL, runner_device_hash = NULL FROM user_teams m
          WHERE m.user_id = u.id AND m.team_id = $1 AND u.kind = 'ai' AND u.owner_user_id IS NULL",
         &[&team],
     )
@@ -378,7 +378,8 @@ mod tests {
                  kind text NOT NULL,
                  owner_user_id text,
                  created_at text NOT NULL,
-                 key_hash text
+                 key_hash text,
+                 runner_device_hash text
              );
              CREATE TEMP TABLE user_teams (
                  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -389,11 +390,11 @@ mod tests {
              CREATE UNIQUE INDEX user_teams_default_runner_uq
                  ON user_teams (team_id) WHERE is_default_runner = TRUE;
              INSERT INTO users VALUES
-                 ('finn', 'human', NULL, '2026-01-01T00:00:00Z', NULL),
-                 ('ada', 'human', NULL, '2026-01-02T00:00:00Z', NULL),
-                 ('bo', 'human', NULL, '2026-01-03T00:00:00Z', NULL),
-                 ('owned', 'ai', 'finn', '2026-01-04T00:00:00Z', 'k-owned'),
-                 ('unowned', 'ai', NULL, '2026-01-05T00:00:00Z', 'k1');",
+                 ('finn', 'human', NULL, '2026-01-01T00:00:00Z', NULL, NULL),
+                 ('ada', 'human', NULL, '2026-01-02T00:00:00Z', NULL, NULL),
+                 ('bo', 'human', NULL, '2026-01-03T00:00:00Z', NULL, NULL),
+                 ('owned', 'ai', 'finn', '2026-01-04T00:00:00Z', 'k-owned', NULL),
+                 ('unowned', 'ai', NULL, '2026-01-05T00:00:00Z', 'k1','device');",
         )
         .await
         .unwrap();
@@ -693,6 +694,15 @@ mod tests {
         assert_eq!(key_of(&tx, "unowned").await, None);
         assert_eq!(key_of(&tx, "owned").await.as_deref(), Some("k-owned"));
 
+        assert!(
+            tx.query_one(
+                "SELECT runner_device_hash IS NULL FROM users WHERE id='unowned'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        );
         // Restore key, return runner to Finn, then Finn leaves Acme:
         // Ada becomes runner, unowned key cleared, Finn's owned agent moves to global, Finn stays in global.
         tx.execute("UPDATE users SET key_hash = 'k2' WHERE id = 'unowned'", &[])

@@ -402,13 +402,38 @@ fn revoked_person_stops_turn() {
         "2026-01-01T00:00:00.000Z",
     )
     .unwrap();
+    for payload in [
+        r#"{"state":"running"}"#,
+        r#"{"state":"ended","outcome":"completed"}"#,
+    ] {
+        hyperidle_storage::reports::persist_pending_report(
+            &mut db,
+            "already-done",
+            "bot",
+            payload,
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+    }
     h.ws()
         .execute("UPDATE users SET key_hash=NULL WHERE id='person'", &[])
         .unwrap();
     assert!(matches!(worker.tick(), Err(Error::Revoked)));
     worker.shutdown().unwrap();
     assert!(load_held_agent_runner_keys(&mut db).unwrap().is_empty());
-    assert!(db.query_one("SELECT EXISTS(SELECT FROM pending_session_reports WHERE session_id='queued-before-logout' AND attempt_count=0)",&[]).unwrap().get::<_,bool>(0));
+    let reports = hyperidle_storage::reports::load_pending_reports(&mut db).unwrap();
+    for (id, outcome) in [
+        ("queued-before-logout", "stopped"),
+        ("already-done", "completed"),
+    ] {
+        let mut matching = reports.iter().filter(|r| r.session_id == id);
+        let report = matching.next().unwrap();
+        assert!(matching.next().is_none());
+        assert_eq!(report.attempt_count, 0);
+        let body: serde_json::Value = serde_json::from_str(&report.payload_json).unwrap();
+        assert_eq!(body["state"], "ended");
+        assert_eq!(body["outcome"], outcome);
+    }
     assert!(
         h.ws()
             .query_opt(

@@ -338,17 +338,39 @@ async fn finish_logout(
     let agents = tx
         .query(
             "UPDATE users SET key_hash=NULL,runner_device_hash=NULL
-        WHERE kind='ai' AND runner_device_hash=ANY($1) RETURNING old.key_hash",
+        WHERE kind='ai' AND runner_device_hash=ANY($1) RETURNING old.key_hash,id",
             &[&hashes],
         )
         .await
         .map_err(|_| unavailable())?;
+    let ids: Vec<String> = agents.iter().map(|r| r.get(1)).collect();
+    let at = now();
+    let ended=tx.query("UPDATE agent_sessions SET state='ended',outcome='stopped',ended_at=$2
+        WHERE agent_id=ANY($1) AND state IN ('queued','running') RETURNING task_id,thread_id,agent_id",&[&ids,&at]).await.map_err(|_|unavailable())?;
+    for row in &ended {
+        if let Some(task) = row.get::<_, Option<String>>(0) {
+            tx.execute("UPDATE task_dispatch_attempts SET status='cancelled',updated_at=$3 WHERE task_id=$1 AND agent_id=$2 AND status IN ('requested','running')",&[&task,&row.get::<_,String>(2),&at]).await.map_err(|_|unavailable())?;
+        }
+    }
     hashes.extend(
         agents
             .into_iter()
             .filter_map(|r| r.get::<_, Option<String>>(0)),
     );
     tx.commit().await.map_err(|_| unavailable())?;
+    if !ids.is_empty() {
+        ws.inbox.changed("users".into());
+    }
+    if !ended.is_empty() {
+        ws.inbox.changed("sessions:running".into());
+    }
+    for row in ended {
+        for (i, kind) in [(0, "task"), (1, "thread")] {
+            if let Some(id) = row.get::<_, Option<String>>(i) {
+                ws.inbox.changed(format!("{kind}:{id}"));
+            }
+        }
+    }
     for hash in hashes {
         ws.inbox.revoke(&hash);
     }

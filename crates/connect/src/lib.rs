@@ -37,6 +37,7 @@ pub enum Error {
     Version,
     Busy,
     Denied,
+    Revoked,
     Timeout,
     Company,
     Identity,
@@ -115,7 +116,21 @@ async fn read_response(
     request: reqwest::RequestBuilder,
     allow_company: bool,
 ) -> Result<Value, Error> {
-    let res = request.send().await.map_err(|_| Error::Unavailable)?;
+    decode_response(
+        request.send().await.map_err(|_| Error::Unavailable)?,
+        allow_company,
+    )
+    .await
+}
+
+async fn credential_read(request: reqwest::RequestBuilder) -> Result<Value, Error> {
+    let response = request.send().await.map_err(|_| Error::Unavailable)?;
+    if response.status() == StatusCode::UNAUTHORIZED {
+        return Err(Error::Revoked);
+    }
+    decode_response(response, false).await
+}
+async fn decode_response(res: reqwest::Response, allow_company: bool) -> Result<Value, Error> {
     match res.status() {
         StatusCode::OK => res.json().await.map_err(|_| Error::Unavailable),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Error::Denied),
@@ -241,7 +256,13 @@ impl Login {
         if !valid_key(key) {
             return Err(Error::Unavailable);
         }
-        account(&self.http, base, key).await
+        account(&self.http, base, key).await.map_err(|e| {
+            if e == Error::Revoked {
+                Error::Denied
+            } else {
+                e
+            }
+        })
     }
 }
 async fn connect(server: &str, version: &str) -> Result<(Client, String), Error> {
@@ -313,7 +334,7 @@ async fn account(http: &Client, base: &str, key: &str) -> Result<Account, Error>
     if !valid_key(key) {
         return Err(Error::Identity);
     }
-    let auth = read(
+    let auth = credential_read(
         http.get(format!("{base}/api/health/auth"))
             .header("X-API-Key", key),
     )
@@ -322,7 +343,7 @@ async fn account(http: &Client, base: &str, key: &str) -> Result<Account, Error>
         return Err(Error::Identity);
     }
     let person = valid_field(&auth, "userId").ok_or(Error::Identity)?;
-    let current = read(
+    let current = credential_read(
         http.post(format!("{base}/api/actions/open_user"))
             .header("X-API-Key", key)
             .json(&json!({})),

@@ -984,12 +984,20 @@ fn provider_logout() {
         let a = key("a", "ada").await;
         let b = key("b", "ada").await;
         let c = key("c", "bob").await;
+        let probe = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(probe.1);
         let create = async |name: &str| {
             let res = support::action(
                 addr,
                 "edit_user",
                 Some(&a),
-                json!({"kind":"ai","name":name,"teams":["Studio"]}),
+                json!({"kind":"ai","name":name,"teams":["Studio"],"key":"new"}),
             )
             .await;
             res.1["data"]["user"]["id"].as_str().unwrap().to_owned()
@@ -1004,6 +1012,7 @@ fn provider_logout() {
         let moved = create("Moved").await;
         let _old = take(&a, &moved).await;
         let on_b = take(&b, &moved).await;
+        probe.0.execute("INSERT INTO agent_sessions(id,agent_id,state,attempt) VALUES ('s1',$1,'running',1),('s2',$2,'running',1)",&[&bot,&moved]).await.unwrap();
         let mut socket = sockets::ws_connect(addr, &a, &[]).await;
         let auth = async |k: &str| {
             raw_path(addr, "GET", "/api/health/auth", &[("X-API-Key", k)], "")
@@ -1064,6 +1073,7 @@ fn provider_logout() {
         assert_eq!(auth(&held).await, 200);
         assert_eq!(logout(json!({"sid":"a"})).await, 200);
         assert_eq!((auth(&held).await, auth(&on_b).await), (401, 200));
+        assert_eq!(probe.0.query_one("SELECT count(*) FROM agent_sessions WHERE (id='s1' AND state='ended' AND outcome='stopped' AND ended_at IS NOT NULL) OR (id='s2' AND state='running')",&[]).await.unwrap().get::<_,i64>(0),2);
         assert_eq!(
             (auth(&a).await, auth(&b).await, auth(&c).await),
             (401, 200, 200)

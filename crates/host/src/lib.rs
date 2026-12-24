@@ -764,6 +764,22 @@ fn parse_version(raw: Option<&std::ffi::OsStr>) -> Result<String> {
 fn version() -> Result<String> {
     parse_version(env::var_os("HYPERIDLE_VERSION").as_deref())
 }
+fn retire_profile(profile: Profile) -> Result<()> {
+    if let Some(who) = profile.remote.clone() {
+        let (path, id, old) = (
+            profile.path.clone(),
+            profile.id.clone(),
+            profile.key.clone(),
+        );
+        drop(profile);
+        // sign_out reacquires host.lock. Never erase a newer login in between.
+        hyperidle_profile::sign_out(&path, &id, &who, |current| current == old)?;
+    } else {
+        drop(profile);
+    }
+
+    Ok(())
+}
 fn wait_for_login<T>(
     future: impl Future<Output = std::result::Result<T, hyperidle_connect::Error>>,
 ) -> Result<T> {
@@ -945,13 +961,21 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     }
     let mode = if let Some(remote) = &profile.remote {
         let ver = version()?;
-        wait_for_login(hyperidle_connect::verify(
-            &remote.address,
-            &ver,
-            &profile.key,
-            &remote.person,
-            &remote.team,
-        ))?;
+        let checked = wait_for_login(async {
+            Ok(hyperidle_connect::verify(
+                &remote.address,
+                &ver,
+                &profile.key,
+                &remote.person,
+                &remote.team,
+            )
+            .await)
+        })?;
+        if checked == Err(hyperidle_connect::Error::Revoked) {
+            retire_profile(profile)?;
+            return Err("Signed out. Sign in again.".into());
+        }
+        checked.map_err(|e| format!("Shared workspace sign-in failed ({e:?})"))?;
         Mode::Joined
     } else {
         Mode::Local
@@ -1045,18 +1069,10 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         Ok(worker)
     };
     let mut runner = spawn()?;
-    if stopping() {
-        let runner_err = runner.stop().err();
-        let server_err = server.map(Service::stop).transpose().err();
-        let cluster_err = cluster.stop().err();
-        if let Some(err) = runner_err.or(server_err).or(cluster_err) {
-            return Err(err);
-        }
-        return Ok(());
-    }
     let boot = Uuid::new_v4().to_string();
-    profile.publish(addr, &boot)?;
-
+    if !stopping() {
+        profile.publish(addr, &boot)?;
+    }
     let mut revoked = false;
     let mut last_restart = None;
     let mut run_err: Option<Box<dyn std::error::Error>> = None;
@@ -1130,22 +1146,20 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     }
 
     let withdraw_err = profile.withdraw_discovery().err();
-    let runner_err = runner.stop().err();
+    let mut runner_err = runner.shutdown().err();
+    if profile.remote.is_some()
+        && runner.child.try_wait()?.and_then(|s| s.code()) == Some(hyperidle_storage::REVOKED_EXIT)
+    {
+        revoked = true;
+        runner_err = None;
+    }
     let server_err = server.map(Service::stop).transpose().err();
     let cluster_err = cluster.stop().err();
-    if revoked && let Some(who) = profile.remote.clone() {
-        let (path, id, old) = (
-            profile.path.clone(),
-            profile.id.clone(),
-            profile.key.clone(),
-        );
-        drop(profile);
-        // sign_out reacquires host.lock. Never erase a newer login in between.
-        hyperidle_profile::sign_out(&path, &id, &who, |current| current == old)?;
+    if revoked {
+        retire_profile(profile)?;
     } else {
         drop(profile);
     }
-
     if let Some(err) = run_err
         .or(withdraw_err)
         .or(runner_err)

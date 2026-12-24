@@ -188,6 +188,7 @@ struct Active {
 mod live;
 mod writeback;
 pub struct Worker {
+    revoked: bool,
     live: live::Live,
     person: String,
     owner: Owner,
@@ -264,6 +265,7 @@ impl Worker {
         let at = timestamp(&mut db, 0)?;
         sessions::recover(&mut db, &at)?;
         Ok(Self {
+            revoked: false,
             owner,
             person: person.to_owned(),
             live: live::Live::default(),
@@ -681,12 +683,7 @@ impl Worker {
                 for active in &self.active {
                     active.cancel.cancel();
                 }
-                // Quarantine pending reports until the same profile signs in and reclaims the agent.
-                if let Ok(keys) = load_held_agent_runner_keys(&mut self.db) {
-                    for key in keys {
-                        let _ = self.owner.rejected(&key.agent_id, &key.agent_key);
-                    }
-                }
+                self.revoked = true;
                 return Err(Error::Revoked);
             }
             let _ = self.sync_live();
@@ -726,6 +723,31 @@ impl Worker {
             None => Ok(()),
         }
     }
+    fn retire(&mut self) -> Result<()> {
+        let at = timestamp(&mut self.db, 0)?;
+        let mut tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE agent_runner_keys SET moved_away=1,updated_at=$1 WHERE moved_away=0",
+            &[&at],
+        )?;
+        tx.execute(
+            "UPDATE agent_session_requests SET status='cancelled',claim_token=NULL,
+            claim_expires_at=NULL,claimed_by=NULL,claimed_at=NULL,updated_at=$1
+            WHERE status IN ('pending','claimed')",
+            &[&at],
+        )?;
+        // Keep final reports. Replaying a stale start after reclaim would reopen finished work.
+        tx.batch_execute("DELETE FROM pending_session_reports p
+            WHERE p.payload_json::jsonb->>'state' IN ('queued','running')
+              AND EXISTS (SELECT FROM pending_session_reports newer
+                  WHERE newer.session_id=p.session_id AND newer.sequence>p.sequence);
+            UPDATE pending_session_reports SET report_id=gen_random_uuid(),
+                payload_json=(payload_json::jsonb || jsonb_build_object('state','ended','outcome','stopped'))::text
+            WHERE payload_json::jsonb->>'state' IN ('queued','running')")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn shutdown(mut self) -> Result<()> {
         self.live.stop(&self.runtime);
         let mut first_err: Option<Error> = None;
@@ -754,7 +776,11 @@ impl Worker {
         if let Err(err) = self.collect(true) {
             first_err.get_or_insert(err);
         }
-        if let Err(err) = self.flush() {
+        if let Err(err) = if self.revoked {
+            self.retire()
+        } else {
+            self.flush()
+        } {
             first_err.get_or_insert(err);
         }
         match first_err {

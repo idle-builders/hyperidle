@@ -181,7 +181,9 @@ fn main() -> Result<(), &'static str> {
         match worker.tick() {
             Ok(()) | Err(Error::Unavailable) => {}
             Err(Error::Revoked) => {
-                let _ = worker.shutdown();
+                if worker.shutdown().is_err() {
+                    eprintln!("Could not finish local cleanup after logout");
+                }
                 std::process::exit(hyperidle_storage::REVOKED_EXIT);
             }
             Err(_) => {

@@ -771,6 +771,9 @@ async fn verify_rejects_non_canonical_address_bad_keys_and_malformed_identity() 
             .route(
                 "/api/health/auth",
                 get(|h: HeaderMap| async move {
+                    if h["x-api-key"] == "blocked-key" {
+                        return (StatusCode::FORBIDDEN, Json(json!({})));
+                    }
                     if h.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("person-key") {
                         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "denied"})));
                     }
@@ -841,9 +844,13 @@ async fn verify_rejects_non_canonical_address_bad_keys_and_malformed_identity() 
         verify(&base, "1.0", "person-key", "ada", "sub").await,
         Err(Error::Identity)
     );
-    // Revoked/wrong key returns Denied.
+    // Only a rejected credential invalidates a saved login.
     assert_eq!(
         verify(&base, "1.0", "revoked-key", "ada", "global").await,
+        Err(Error::Revoked)
+    );
+    assert_eq!(
+        verify(&base, "1.0", "blocked-key", "ada", "global").await,
         Err(Error::Denied)
     );
 
