@@ -745,9 +745,7 @@ fn worker_create_ask_blocks_mid_request_identity_change_and_keeps_401_unavailabl
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = crate::people::tests::read_http_request(&mut stream);
             let (status, body) = if req.starts_with("GET /api/health/auth") {
                 (
                     "200 OK",

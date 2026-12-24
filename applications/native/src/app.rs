@@ -297,7 +297,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        io::{Read, Write},
+        io::Write,
         net::TcpListener,
         os::unix::{fs::DirBuilderExt, net::UnixListener},
         sync::{
@@ -347,9 +347,7 @@ mod tests {
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut stream = stream;
-                let mut buf = [0u8; 2048];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = crate::people::tests::read_http_request(&mut stream);
                 if req.starts_with("GET /api/health/auth") {
                     let body =
                         format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());

@@ -2387,6 +2387,42 @@ pub(crate) mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
+    #[test]
+    fn request_reader_waits_for_split_headers_and_body() {
+        for parts in [
+            &["GET /api/health/auth HTTP/1.1\r\nHo", "st: x\r\n\r", "\n"][..],
+            &[
+                "POST /api/start HTTP/1.1\r\ncontent-le",
+                "ngth: 4\r\n\r\n",
+                "{\"",
+                "\"}",
+            ][..],
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_nodelay(true).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || tx.send(read_http_request(&mut server)));
+            for (i, part) in parts.iter().enumerate() {
+                if i > 0 {
+                    assert_eq!(
+                        rx.recv_timeout(std::time::Duration::from_millis(50)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+                        "returned before part {i}"
+                    );
+                }
+                client.write_all(part.as_bytes()).unwrap();
+            }
+            // The client stays open, so completion cannot come from end of stream.
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap(),
+                parts.concat()
+            );
+            reader.join().unwrap().unwrap();
+        }
+    }
+
     pub(crate) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
         let _ = write!(
             stream,
