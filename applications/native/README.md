@@ -87,7 +87,7 @@ Use the same demo profile for these checks. The host keeps changes when you quit
 - **Knowledge**. Create a Markdown document, save, reopen and check its revision. Editing from two windows on the same profile is blocked. To test a conflict, change the document through the local API after opening the editor. The stale save should preserve your draft.
 - **Workflows**. Create a manual workflow for a person and save it. Check the saved actor and prompt before running it. In demo mode an agent cannot pick up the task.
 - **Inbox**. Open a task or document notification and press Escape to return. Mark a conversation seen and check that other unread notifications remain.
-- **Find**. Search for a distinctive word in your document or task and open the result. Back should recover the search. HTML apps are listed without executing their contents.
+- **Find**. Search for a distinctive word in your document or task and open the result. Back should recover the search. Open an HTML app from the conversation to check its isolated preview.
 - **Plugins**. Choose a team and install a bundled plugin in the demo. Refresh to check the installed state.
 
-See the [migration ledger](../../plans/phase-2.5/native-coverage.md) for the checks already run and the remaining platform work. Keep using the shipping client for installed profiles, shared sign-in, live calls and interactive reviews.
+See the [migration ledger](../../plans/phase-2.5/native-coverage.md) for the checks already run and the remaining platform work. Keep installed profiles in the shipping client. The native development build supports shared sign-in through `hyperidle join`, calls and interactive reviews. Physical device and upgrade tests remain open.

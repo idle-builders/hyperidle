@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
 pg=${1:?Pass an absolute PostgreSQL runtime directory}
-[[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl ]]
+[[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl ]] || { echo "Invalid PostgreSQL runtime" >&2; exit 1; }
 cargo build --locked --release -p hyperidle -p hyperidle-host -p hyperidle-server -p hyperidle-runner -p hyperidle-native
 out=${CARGO_TARGET_DIR:-target}
 app="$out/HyperIdle Development.app"
@@ -26,7 +26,7 @@ links=$(find "$resources/postgres" -type l -print)
 [[ -z $links ]] || { echo "PostgreSQL runtime contains symbolic links: $links" >&2; exit 1; }
 cp -R plugins "$resources/"
 for journal in framework/*/drizzle/meta/_journal.json; do
-    [[ -f $journal ]]
+    [[ -f $journal ]] || { echo "Missing migration journal" >&2; exit 1; }
     dir=${journal%/meta/*}
     mkdir -p "$resources/$dir/meta"
     cp "$journal" "$resources/$journal"
