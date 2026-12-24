@@ -119,6 +119,23 @@ async fn exercise(url: &str, schema: &str) {
     );
     assert_eq!(page(json!({"id":"hidden"})).await.0, 422);
     assert_eq!(page(json!({"id":"t","limit":81})).await.0, 400);
+    db.read().await.batch_execute(r#"UPDATE messages SET type='verdict',payload='{"decision":"reject","resolvesMessageId":"c","note":"Fix date","extra":"private"}' WHERE id='d';"#).await.unwrap();
+    let verdict = async || {
+        page(json!({"id":"t","around":"d","limit":1})).await.1["data"]["rows"][0]["payload"].clone()
+    };
+    assert_eq!(
+        verdict().await,
+        json!({"text":"Fix date","decision":"reject","resolvesMessageId":"c"})
+    );
+    db.read().await.batch_execute(r#"UPDATE messages SET payload='{"decision":"approve","resolvesMessageId":"c"}' WHERE id='d';"#).await.unwrap();
+    assert_eq!(verdict().await["decision"], "approve");
+    db.read().await.batch_execute(r#"UPDATE messages SET payload='{"redacted":true,"decision":"approve","resolvesMessageId":"c"}' WHERE id='d';"#).await.unwrap();
+    assert_eq!(verdict().await, json!({"redacted":true}));
+    db.read().await.batch_execute(r#"UPDATE messages SET redacted_at='2025',payload='{"decision":"reject","resolvesMessageId":"c","note":"private"}' WHERE id='d';"#).await.unwrap();
+    assert_eq!(verdict().await, json!({"redacted":true}));
+    db.read().await.batch_execute(r#"UPDATE messages SET redacted_at=NULL,payload='{"decision":"private","resolvesMessageId":"c","note":"Hm"}' WHERE id='d';"#).await.unwrap();
+    assert_eq!(verdict().await, json!({"text":"Hm"}));
+    db.read().await.batch_execute(r#"UPDATE messages SET type='answer',payload='{"resolvesMessageId":"c","option":"A"}' WHERE id='d';"#).await.unwrap();
     let (_, full) = msg(json!({"threadId":"t","messageId":"e"})).await;
     assert_eq!(full["data"]["message"]["payload"]["text"], "private body");
     assert_eq!(full["data"]["message"]["payload"]["format"], "html");

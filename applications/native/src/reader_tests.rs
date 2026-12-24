@@ -171,7 +171,11 @@ fn event_wording_matches_timeline_and_never_invents_missing_window_fields() {
         ),
         (
             r#"{"id":"v2","senderId":"me","authorName":"Ada","type":"verdict","payload":{"decision":"reject","resolvesMessageId":"r1","note":"Wrong"}}"#,
-            "You rejected Trial-end explainer",
+            "You rejected Trial-end explainer — Wrong",
+        ),
+        (
+            r#"{"id":"v2b","senderId":"maya","authorName":"Maya","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"r1","text":"  "}}"#,
+            "Maya approved Trial-end explainer",
         ),
         (
             r#"{"id":"v3","senderId":"maya","authorName":"Maya","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"missing"}}"#,

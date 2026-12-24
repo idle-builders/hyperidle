@@ -59,6 +59,12 @@ fn display(row: &Row, actor: &str, preview: bool) -> Result<Value, Error> {
                     && s.encode_utf16().count() <= max
             })
         }
+        if let Some(decision) = row.try_get::<_, Option<&str>>("decision")? {
+            msg["payload"]["decision"] = json!(decision);
+            if let Some(target) = valid_anchor_field(row.try_get("review_target")?, 512) {
+                msg["payload"]["resolvesMessageId"] = json!(target);
+            }
+        }
         if let Some(raw) = row.try_get::<_, Option<&str>>("element_anchor")?
             && let Ok(anchor) = serde_json::from_str::<Value>(raw)
             && let Some(id) = valid_anchor_field(anchor["id"].as_str(), 64)

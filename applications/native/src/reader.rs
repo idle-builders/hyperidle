@@ -398,8 +398,22 @@ pub(crate) fn event_text(
                 .and_then(|id| review_titles.get(id).copied())
                 .unwrap_or("the review");
             match string(payload, "decision") {
-                Some("approve") => Some(format!("{by} approved {title}")),
-                Some("reject") => Some(format!("{by} rejected {title}")),
+                Some(decision @ ("approve" | "reject")) => {
+                    let verb = if decision == "approve" {
+                        "approved"
+                    } else {
+                        "rejected"
+                    };
+                    let mut line = format!("{by} {verb} {title}");
+                    if let Some(note) = non_empty("note")
+                        .or_else(|| non_empty("text").filter(|s| *s != "Structured message"))
+                        .filter(|note| !note.trim().is_empty())
+                    {
+                        line.push_str(" — ");
+                        line.push_str(note);
+                    }
+                    Some(line)
+                }
                 Some(_) => None,
                 None => {
                     let note = non_empty("note")
@@ -1926,7 +1940,7 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
 
     // Page.rows are newest-first, matching read_thread_window.
     let rows = [
-        r#"{"id":"v3","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:14:00.000Z","type":"verdict","payload":{"text":"Needs billing day"}}"#,
+        r#"{"id":"v3","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:14:00.000Z","type":"verdict","payload":{"decision":"reject","resolvesMessageId":"r1","text":"Needs billing day"}}"#,
         r#"{"id":"v2","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:13:00.000Z","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"r-red"}}"#,
         r#"{"id":"v1","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:12:00.000Z","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"r1"}}"#,
         r#"{"id":"r-red","threadId":"t","senderId":"builder","authorName":"Builder","createdAt":"2026-10-20T10:11:00.000Z","type":"review","payload":{"redacted":true,"title":"Secret title"}}"#,
@@ -2043,7 +2057,7 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
     );
     assert_eq!(
         text_of(&rt, "body-v3").as_deref(),
-        Some("Maya left a verdict: Needs billing day")
+        Some("Maya rejected Trial-end explainer — Needs billing day")
     );
 
     // Click fold-h1 to expand transcript.

@@ -53,6 +53,26 @@ macro_rules! visible {
 pub const COLUMNS: &str = concat!(
     project!(
         concat!(
+            "case when ",
+            visible!(),
+            " and m.type='verdict' and p->>'decision' in ('approve','reject') then p->>'decision' end"
+        ),
+        "decision"
+    ),
+    ", ",
+    project!(
+        concat!(
+            "case when ",
+            visible!(),
+            " and m.type='verdict' then ",
+            bounded_string!("resolvesMessageId", 2048),
+            " end"
+        ),
+        "review_target"
+    ),
+    ", ",
+    project!(
+        concat!(
             "coalesce(",
             visible!(),
             " and m.type='plain' and coalesce(p->>'format','markdown')='markdown'
