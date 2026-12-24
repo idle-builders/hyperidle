@@ -488,3 +488,74 @@ fn server_process() {
         }
     });
 }
+
+#[test]
+fn shared_migration_arguments_fail_closed() {
+    for args in [
+        vec!["--migrate-shared"],
+        vec!["--migrate-shared", "a,public", "/tmp"],
+        vec!["--shared-schema", "pg_catalog"],
+        vec!["--shared-schema", "missing", "extra"],
+        vec!["--unknown"],
+    ] {
+        let mut cmd = command();
+        cmd.args(args)
+            .env_remove("HYPERIDLE_API_KEY")
+            .env("DATABASE_URL", "host=192.0.2.1 password=private");
+        assert_rejected(cmd, "arguments");
+    }
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn shared_migration_is_explicit_repeatable_and_isolated() {
+    support::migrated(async |url, db| {
+        let config = format!("{url} dbname={db} application_name=private");
+        let (client, driver) = tokio_postgres::connect(&config, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(driver);
+        client
+            .batch_execute(
+                "CREATE SCHEMA tenant;CREATE SCHEMA broken;CREATE TABLE broken.users(dummy int);",
+            )
+            .await
+            .unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework/db/drizzle");
+        let migrate = |name: &str| {
+            let mut cmd = command();
+            cmd.env_remove("HYPERIDLE_API_KEY")
+                .env("DATABASE_URL", &config)
+                .args(["--migrate-shared", name])
+                .arg(&folder);
+            cmd
+        };
+        assert_rejected(migrate("absent"), "schema");
+        assert_rejected(migrate("broken"), "migration");
+        assert!(client.query_one("SELECT to_regclass('broken.__drizzle_migrations') IS NULL AND to_regclass('broken.tasks') IS NULL",&[]).await.unwrap().get::<_,bool>(0));
+        for first in [true, false] {
+            let out = migrate("tenant").output().unwrap();
+            assert!(out.status.success(), "{:?}", out);
+            assert_no_secrets(&String::from_utf8_lossy(&out.stderr));
+            assert_eq!(
+                String::from_utf8(out.stdout)
+                    .unwrap()
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap()
+                    > 0,
+                first
+            );
+        }
+        let mut cmd = command();
+        cmd.env("DATABASE_URL", &config)
+            .args(["--shared-schema", "tenant"])
+            .env("HYPERIDLE_SIGN_IN_ISSUER", "https://issuer.example")
+            .env("HYPERIDLE_SIGN_IN_CLIENT_ID", "desktop");
+        let (mut child, addr) = Process::spawn(&mut cmd);
+        let (status, _) = support::raw_path(addr, "GET", "/api/health", &[], "").await;
+        assert_eq!(status, 200);
+        assert!(client.query_one("SELECT EXISTS(SELECT FROM tenant.users WHERE id='system:propagation') AND NOT EXISTS(SELECT FROM public.users WHERE id='system:propagation')",&[]).await.unwrap().get::<_,bool>(0));
+        child.child.kill().unwrap();
+    });
+}

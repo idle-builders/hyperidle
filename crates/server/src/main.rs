@@ -20,11 +20,79 @@ use tokio_postgres::{
 fn main() -> Result<(), &'static str> {
     // The host transfers fd 3 at exec. Take it before runtime initialization.
     let parent = unsafe { hyperidle_storage::parent_pipe()? };
-    serve(parent)
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let schema = |name: &std::ffi::OsString| {
+        name.to_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 63
+                    && !s.starts_with("pg_")
+                    && *s != "information_schema"
+                    && *s != "drizzle"
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
+            .map(str::to_owned)
+            .ok_or("Invalid schema arguments")
+    };
+    match args.as_slice() {
+        [] => serve(parent, None),
+        [flag, name] if flag == "--shared-schema" && parent.is_none() => {
+            serve(parent, Some(schema(name)?))
+        }
+        [flag, name, path] if flag == "--migrate-shared" && parent.is_none() => {
+            let name = schema(name)?;
+            let mut db = postgres::Config::from(database()?)
+                .connect(NoTls)
+                .map_err(|_| "Workspace unavailable")?;
+            db.query_one(SET_SCHEMA, &[&name])
+                .map_err(|_| "Cannot set schema")?;
+            let current: Option<String> = db
+                .query_one("SELECT current_schema()::text", &[])
+                .map_err(|_| "Cannot read schema")?
+                .get(0);
+            if current.as_ref() != Some(&name) {
+                return Err("Missing workspace schema");
+            }
+            let n = hyperidle_storage::migrate(
+                &mut db,
+                hyperidle_storage::Store::SharedWorkspace,
+                std::path::Path::new(path),
+            )
+            .map_err(|_| "Workspace migration failed")?;
+            println!("{n}");
+            Ok(())
+        }
+        _ => Err("Invalid arguments"),
+    }
+}
+
+const SET_SCHEMA: &str = "SELECT set_config('search_path',quote_ident($1),false)";
+fn database() -> Result<Config, &'static str> {
+    let url = match env::var("DATABASE_URL") {
+        Ok(u) if !u.trim().is_empty() => u,
+        Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing DATABASE_URL"),
+        Err(env::VarError::NotUnicode(_)) => return Err("Invalid DATABASE_URL"),
+    };
+    let mut config = url.parse::<Config>().map_err(|_| "Invalid DATABASE_URL")?;
+    if (config.get_hosts().is_empty() && config.get_hostaddrs().is_empty())
+        || config.get_hosts().iter().any(|h| match h {
+            Host::Tcp(name) => !name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+            Host::Unix(_) => false,
+        })
+        || config.get_hostaddrs().iter().any(|ip| !ip.is_loopback())
+    {
+        return Err("Expected a local PostgreSQL socket or loopback IP");
+    }
+    if config.get_ssl_mode() == SslMode::Require {
+        return Err("TLS is not supported");
+    }
+    config.connect_timeout(Duration::from_secs(10));
+    Ok(config)
 }
 
 #[tokio::main]
-async fn serve(parent: Option<std::fs::File>) -> Result<(), &'static str> {
+async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<(), &'static str> {
     let supervised = parent.is_some();
     let (lost, mut closed) = oneshot::channel();
     if let Some(mut file) = parent {
@@ -57,30 +125,28 @@ async fn serve(parent: Option<std::fs::File>) -> Result<(), &'static str> {
         (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => None,
         _ => return Err("Incomplete sign-in configuration"),
     };
-    let url = match env::var("DATABASE_URL") {
-        Ok(u) if !u.trim().is_empty() => u,
-        Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing DATABASE_URL"),
-        Err(env::VarError::NotUnicode(_)) => return Err("Invalid DATABASE_URL"),
-    };
-    let mut config = url.parse::<Config>().map_err(|_| "Invalid DATABASE_URL")?;
-    if (config.get_hosts().is_empty() && config.get_hostaddrs().is_empty())
-        || config.get_hosts().iter().any(|h| match h {
-            Host::Tcp(name) => !name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
-            Host::Unix(_) => false,
-        })
-        || config.get_hostaddrs().iter().any(|ip| !ip.is_loopback())
-    {
-        return Err("Expected a local PostgreSQL socket or loopback IP");
+    if schema.is_some() && sign_in.is_none() {
+        return Err("Shared schema requires sign-in configuration");
     }
-    if config.get_ssl_mode() == SslMode::Require {
-        return Err("TLS is not supported");
-    }
-    config.connect_timeout(Duration::from_secs(10));
+    let config = database()?;
     let (db, driver) = config
         .connect(NoTls)
         .await
         .map_err(|_| "Workspace unavailable")?;
     let driver = tokio::spawn(driver);
+    if let Some(name) = schema {
+        db.query_one(SET_SCHEMA, &[&name])
+            .await
+            .map_err(|_| "Cannot set schema")?;
+        let current: Option<String> = db
+            .query_one("SELECT current_schema()::text", &[])
+            .await
+            .map_err(|_| "Cannot read schema")?
+            .get(0);
+        if current.as_ref() != Some(&name) {
+            return Err("Missing workspace schema");
+        }
+    }
     db.batch_execute("SELECT id,key_hash FROM users LIMIT 0; SELECT step_id FROM pending_workflow_events LIMIT 0; SELECT next_run_at FROM workflow_steps LIMIT 0").await.map_err(|_|"Workspace migrations required")?;
     db.execute("INSERT INTO users(id,name,kind,role,status,created_at) VALUES('system:propagation','HyperIdle','ai','system','active',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ON CONFLICT(id) DO NOTHING",&[]).await.map_err(|_|"Cannot initialize workspace")?;
     let inbox = Inbox::new(Arc::new(RwLock::new(db)));

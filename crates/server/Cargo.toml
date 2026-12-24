@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+postgres = "0.19"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"] }
 hyperidle-storage = { path = "../storage" }
@@ -26,4 +27,3 @@ hyperidle-connect = { path = "../connect" }
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.29"
 tokio = { version = "1", features = ["io-util","test-util"] }
-postgres = "0.19"

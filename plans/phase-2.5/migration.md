@@ -40,6 +40,19 @@ For a disposable workspace, set `DATABASE_URL` to its Unix socket or loopback IP
 
 All 20 domain actions and three read endpoints are routed. The local process also serves health, first start, Find and authenticated WebSockets, and runs schedule and event workers. The installed product still runs the TypeScript stack while the runner, host and migration are being replaced. Keep the two stacks on separate databases during rehearsal.
 
+### Rehearse a shared workspace without Node
+
+Use a disposable PostgreSQL database on a Unix socket or numeric loopback IP. Set `DATABASE_URL` in the environment. Have the operator create an empty schema named `hyperidle` and grant the migration role permission to create objects there. Run from the checkout root.
+
+```sh
+cargo build --locked --release -p hyperidle-server
+target/release/hyperidle-server --migrate-shared hyperidle "$PWD/framework/db/drizzle"
+```
+
+The command prints the number of migrations applied. Run it again and expect zero. A missing schema fails without creating one. Keep the installed workspace and its writer separate from this rehearsal.
+
+Set `HYPERIDLE_API_KEY`, `HYPERIDLE_SIGN_IN_ISSUER`, `HYPERIDLE_SIGN_IN_CLIENT_ID` and `HYPERIDLE_VERSION` in the server environment. Start `target/release/hyperidle-server --shared-schema hyperidle` with the same database and schema. Check `/api/health` and `/api/join` on the printed address. The HTTP listener is loopback only. Remote clients need an HTTPS reverse proxy. Remote PostgreSQL and database TLS are still outside this rehearsal. The deployed image still uses Node.
+
 ## Rust host and runner rehearsal on macOS
 
 Build from the repository root with `cargo build --release --locked --workspace`. Set `HYPERIDLE_PG_BIN` to the [relocated PostgreSQL bin directory](storage.md) and `HYPERIDLE_RESOURCES` to the repository root. Use a new absolute profile path for each account. The host refuses existing PGlite profiles.
