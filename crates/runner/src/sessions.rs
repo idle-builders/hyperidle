@@ -340,7 +340,7 @@ pub fn settle(
         mut body,
         fill_handover_notes,
     ) = match termination_reason.as_deref() {
-        Some("user_done") => (
+        Some("user_done" | "ownership_lost") => (
             End::Cancelled,
             "stopped",
             "stopped",
@@ -534,7 +534,9 @@ pub fn settle(
             &[&request, &after, &error, &at, &next_attempt],
         )?;
     }
-    persist_report(&mut tx, request, body, &at, true)?;
+    if termination_reason.as_deref() != Some("ownership_lost") {
+        persist_report(&mut tx, request, body, &at, true)?;
+    }
     tx.commit()?;
     Ok(true)
 }
@@ -543,6 +545,9 @@ fn recovery_disposition(
     session_state: Option<&str>,
     termination_reason: Option<&str>,
 ) -> Result<(End, bool, &'static str, &'static str, Option<Value>), Error> {
+    if termination_reason == Some("ownership_lost") {
+        return Ok((End::Cancelled, false, "stopped", "stopped", None));
+    }
     let end = match termination_reason {
         Some("user_done") => End::Cancelled,
         Some("handoff") => End::Completed,

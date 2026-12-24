@@ -209,14 +209,14 @@ async fn replace_memberships(
     Ok(())
 }
 
-async fn clear_keys(tx: &Transaction<'_>, team: &str) -> Result<(), Error> {
-    tx.execute(
+async fn clear_keys(tx: &Transaction<'_>, team: &str) -> Result<Vec<(String, String)>, Error> {
+    let rows=tx.query(
         "UPDATE users u SET key_hash = NULL, runner_device_hash = NULL FROM user_teams m
-         WHERE m.user_id = u.id AND m.team_id = $1 AND u.kind = 'ai' AND u.owner_user_id IS NULL",
+         WHERE m.user_id = u.id AND m.team_id = $1 AND u.kind = 'ai' AND u.owner_user_id IS NULL AND u.key_hash IS NOT NULL RETURNING u.id,old.key_hash",
         &[&team],
     )
     .await?;
-    Ok(())
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
 pub async fn apply(
@@ -225,7 +225,8 @@ pub async fn apply(
     input: &Value,
     now: &str,
     creating: bool,
-) -> Result<Vec<String>, Error> {
+) -> Result<(Vec<String>, Vec<(String, String)>), Error> {
+    let mut released = Vec::new();
     let old = tx
         .query(
             "SELECT team_id FROM user_teams WHERE user_id = $1 ORDER BY team_id",
@@ -294,7 +295,7 @@ pub async fn apply(
             )
             .await?;
             if runner_leaving.contains(team) {
-                clear_keys(tx, team).await?;
+                released.extend(clear_keys(tx, team).await?);
             }
             if let Some(global_team) = &global {
                 let agents = tx
@@ -349,10 +350,10 @@ pub async fn apply(
                 &[&team, &id],
             )
             .await?;
-            clear_keys(tx, team).await?;
+            released.extend(clear_keys(tx, team).await?);
         }
     }
-    Ok(final_teams)
+    Ok((final_teams, released))
 }
 
 #[cfg(test)]
@@ -489,7 +490,7 @@ mod tests {
         );
 
         // First human creates global team ("Company") and non-global team ("Acme").
-        let finn_teams = apply(
+        let (finn_teams, _) = apply(
             &tx,
             "finn",
             &json!({"kind": "human", "teams": ["Company", "Acme"], "defaultRunnerFor": "ignored"}),
@@ -524,7 +525,7 @@ mod tests {
         .unwrap();
 
         // Second human auto-joins global team; Finn remains runner. Bo is in Solo + global only.
-        let ada_teams = apply(
+        let (ada_teams, _) = apply(
             &tx,
             "ada",
             &json!({"kind": "human", "teams": ["Acme"]}),
@@ -720,7 +721,7 @@ mod tests {
         tx.execute("UPDATE users SET key_hash = 'k3' WHERE id = 'unowned'", &[])
             .await
             .unwrap();
-        let after_leave = apply(
+        let (after_leave, _) = apply(
             &tx,
             "finn",
             &json!({"id": "finn", "teams": ["Other"]}),

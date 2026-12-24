@@ -253,6 +253,25 @@ fn no_launch_after_ownership_lost() {
         )
     };
     assert_eq!(control(&mut worker, "folder_add")["data"]["ok"], true);
+    let link = worker.active[0]
+        .space
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("repo");
+    let target = std::fs::read_link(&link).unwrap();
+    assert_eq!(
+        target.canonicalize().unwrap(),
+        source.canonicalize().unwrap()
+    );
+    hyperidle_storage::reports::persist_pending_report(
+        &mut db,
+        "stale",
+        "bot",
+        r#"{"state":"running","taskId":"task-1"}"#,
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
     let other_url = h._temp.prepare(
         &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
         "second",
@@ -270,7 +289,15 @@ fn no_launch_after_ownership_lost() {
         move |req: TurnRequest| {
             count.fetch_add(1, Ordering::SeqCst);
             async move {
-                assert!(!req.space.join("repo").exists());
+                assert!(
+                    !req.space
+                        .ancestors()
+                        .nth(2)
+                        .unwrap()
+                        .join("repo")
+                        .try_exists()
+                        .unwrap()
+                );
                 Ok(Turn {
                     usage: None,
                     id: "new-turn".into(),
@@ -281,7 +308,7 @@ fn no_launch_after_ownership_lost() {
     )
     .unwrap();
     assert_eq!(control(&mut other, "state")["held"], false);
-    drop(control(&mut other, "take"));
+    assert_eq!(control(&mut other, "take")["held"], true);
     assert_eq!(control(&mut other, "state")["held"], true);
     assert_eq!(control(&mut other, "folder_list")["data"], json!([]));
     let req2 = enqueue(
@@ -382,15 +409,15 @@ fn no_launch_after_ownership_lost() {
         "original"
     );
     assert_eq!(h.ws().query_one("SELECT count(*) FROM agent_sessions WHERE agent_id='bot' AND state='ended' AND outcome='stopped'",&[]).unwrap().get::<_,i64>(0),1);
-    let mut other_db = Client::connect(&other_url, NoTls).unwrap();
-    enqueue(
-        &mut other_db,
-        &json!({"sourceKind":"task","sourceId":"task-1","taskId":"task-1",
-        "defaultAgentId":"bot","streamId":"task:task-1","sourceCorrelation":{"taskId":"task-1"}}),
-        "next",
-        "2026-01-01T00:00:04.000Z",
-    )
-    .unwrap();
+    h.ws()
+        .execute(
+            "INSERT INTO inbox(id,user_id,reason,key,object_id,created_at)
+         VALUES ('next','bot','task_run','next-run','task-1','2026-01-01T00:00:04.000Z')",
+            &[],
+        )
+        .unwrap();
+    worker.tick().unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
     wait_until(Duration::from_secs(4), || {
         other.tick().unwrap();
         h.ws()
@@ -403,6 +430,31 @@ fn no_launch_after_ownership_lost() {
             == 1
     });
     assert_eq!(next.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    assert_eq!(control(&mut worker, "take")["held"], true);
+    assert_eq!(control(&mut other, "state")["held"], false);
+    assert_eq!(
+        control(&mut worker, "folder_list")["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        db.query(
+            "SELECT FROM pending_session_reports WHERE agent_id='bot'",
+            &[]
+        )
+        .unwrap()
+        .is_empty()
+    );
+    worker.tick().unwrap();
+    assert!(
+        h.ws()
+            .query("SELECT FROM agent_sessions WHERE id='stale'", &[])
+            .unwrap()
+            .is_empty()
+    );
     other.shutdown().unwrap();
     worker.shutdown().unwrap();
 }

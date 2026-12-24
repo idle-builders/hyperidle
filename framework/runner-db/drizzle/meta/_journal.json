@@ -57,6 +57,13 @@
 			"when": 1797177600000,
 			"tag": "0007_runner_retire_cursor_opencode",
 			"breakpoints": true
+		},
+		{
+			"idx": 8,
+			"version": "7",
+			"when": 1797264000000,
+			"tag": "0008_runner_ownership_lost",
+			"breakpoints": true
 		}
 	]
 }

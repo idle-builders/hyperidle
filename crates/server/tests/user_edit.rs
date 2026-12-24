@@ -647,5 +647,18 @@ async fn exercise(url: &str, schema: &str) {
         .get(0);
     assert_eq!(null_body, "");
 
+    let (st, key) = call(json!({"id":team_bot_id,"key":"new"})).await;
+    assert_eq!(st, 200, "{key}");
+    let mut agent = ws_connect(addr, key["data"]["key"].as_str().unwrap(), &[]).await;
+    db.read().await.execute("INSERT INTO agent_sessions(id,agent_id,state,attempt) VALUES ('q',$1,'queued',1),('r',$1,'running',1)",&[&team_bot_id]).await.unwrap();
+    let (st, reply) = call(json!({"id":"me","defaultRunnerFor":"t"})).await;
+    assert_eq!(st, 200, "{reply}");
+    assert_eq!(db.read().await.query("SELECT FROM agent_sessions WHERE agent_id=$1 AND state='ended' AND outcome='stopped' AND ended_at IS NOT NULL",&[&team_bot_id]).await.unwrap().len(),2);
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), agent.next())
+            .await
+            .unwrap(),
+        None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+    ));
     server.abort();
 }

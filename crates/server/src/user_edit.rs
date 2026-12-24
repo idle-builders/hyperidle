@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
 
 pub struct Saved {
-    pub revoked: Option<String>,
+    pub revoked: Vec<String>,
     pub data: Value,
     pub notices: Vec<(String, String)>,
     pub topics: Vec<String>,
@@ -404,7 +404,7 @@ pub async fn write(
     if creating {
         insert(tx, id, v, now).await?;
     }
-    let teams = user_teams::apply(tx, id, v, now, creating).await?;
+    let (teams, mut released) = user_teams::apply(tx, id, v, now, creating).await?;
     let mut before = json!({});
     let mut after = json!({});
     if !creating {
@@ -438,25 +438,28 @@ pub async fn write(
         }
     }
     user_links::apply(tx, id, v, now).await?;
-    let mut revoked = None;
     let key = if !creating && v["key"] == "new" {
         after["keyRotated"] = true.into();
         let (key, hash) = new_key()?;
-        revoked = tx
+        let old: Option<String> = tx
             .query_one(
                 "UPDATE users SET key_hash=$2 WHERE id=$1 RETURNING old.key_hash",
                 &[&id, &hash],
             )
             .await?
             .get(0);
-        if revoked.is_some() {
-            edit.topics
-                .extend(crate::sessions::stop_agents(tx, &[id.to_owned()], now).await?);
+        if let Some(old) = old {
+            released.push((id.to_owned(), old));
         }
         Some(key)
     } else {
         None
     };
+    let (ids, revoked): (Vec<_>, Vec<_>) = released.into_iter().unzip();
+    if !ids.is_empty() {
+        edit.topics
+            .extend(crate::sessions::stop_agents(tx, &ids, now).await?);
+    }
     if creating {
         let created = json!({
             "kind": kind, "name": v["name"],

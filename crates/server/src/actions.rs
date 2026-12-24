@@ -545,6 +545,7 @@ pub(super) async fn edit_session(
         .map_err(|_| unavailable())?
         .is_none()
     {
+        tx.rollback().await.map_err(|_| unavailable())?;
         return Err(unauthorized());
     }
     let Some((session, applied)) = crate::report::record(tx, &actor, &input, &now())
@@ -977,7 +978,7 @@ async fn save_user(
     }
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
-    if let Some(old) = saved.revoked {
+    for old in saved.revoked {
         ws.inbox.revoke(&old);
     }
     for (person, id) in saved.notices {

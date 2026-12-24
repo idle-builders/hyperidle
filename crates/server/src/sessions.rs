@@ -119,7 +119,7 @@ pub(super) async fn stop_agents(
         &[&ids,&at],
     ).await?;
     for row in &ended {
-        if let Some(task) = row.get::<_, Option<String>>(0) {
+        if let Some(task) = row.get::<_, Option<String>>(0).filter(|s| !s.is_empty()) {
             tx.execute(
                 "UPDATE task_dispatch_attempts SET status='cancelled',updated_at=$3
                  WHERE task_id=$1 AND agent_id=$2 AND status IN ('requested','running')",
@@ -133,11 +133,13 @@ pub(super) async fn stop_agents(
     }
     for row in ended {
         for (i, kind) in [(0, "task"), (1, "thread")] {
-            if let Some(id) = row.get::<_, Option<String>>(i) {
+            if let Some(id) = row.get::<_, Option<String>>(i).filter(|s| !s.is_empty()) {
                 topics.push(format!("{kind}:{id}"));
             }
         }
     }
+    topics.sort_unstable();
+    topics.dedup();
     Ok(topics)
 }
 

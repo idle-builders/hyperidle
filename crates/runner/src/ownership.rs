@@ -197,6 +197,16 @@ impl Owner {
             return Ok(false);
         }
         tx.execute("UPDATE agent_session_requests SET status='cancelled',claim_token=NULL,claim_expires_at=NULL,claimed_by=NULL,claimed_at=NULL,updated_at=$2 WHERE agent_id=$1 AND status IN ('pending','claimed')",&[&id,&at])?;
+        // The server closed this assignment. A later claim must never replay its reports.
+        tx.execute(
+            "UPDATE agent_session_requests SET termination_reason='ownership_lost',
+            termination_requested_at=$2, updated_at=$2 WHERE agent_id=$1 AND status='running'",
+            &[&id, &at],
+        )?;
+        tx.execute(
+            "DELETE FROM pending_session_reports WHERE agent_id=$1",
+            &[&id],
+        )?;
         tx.commit()?;
         if let Some(token) = self.active.remove(id) {
             token.cancel()
