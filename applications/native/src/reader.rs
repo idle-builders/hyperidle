@@ -33,6 +33,17 @@ pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     )
 }
 
+fn request_label(row: &Value) -> Option<&'static str> {
+    if redacted(row) || row.get("deletedAt").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    match string(row, "type") {
+        Some("questionnaire") => Some("Open question"),
+        Some("review") => Some("Open review"),
+        _ => None,
+    }
+}
+
 fn redacted(row: &Value) -> bool {
     string(row, "redactedAt").is_some()
         || row
@@ -1543,6 +1554,32 @@ pub fn view(state: &State, base: El) -> El {
         if reader.matched.as_deref() == Some(id) {
             item = item.fill(Color::srgb(0xffedb4));
         }
+        if let Some(label) = request_label(message)
+            && let Ok(session) = &state.status
+            && !session.user.is_empty()
+            && let Some(thread) = string(message, "threadId")
+        {
+            let session = session.clone();
+            let address = (thread.to_owned(), id.to_owned());
+            item = item.child(button(format!("open-request-{id}"), label).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    if s.navigation.is_home()
+                        && !s.you.open
+                        && !s.conversation.open
+                        && !s.find.active
+                        && !s.reader.controls.open
+                        && !s.tasks.is_open()
+                        && s.status.as_ref().ok() == Some(&session)
+                        && s.reader
+                            .message_row(&address.0, &address.1)
+                            .and_then(request_label)
+                            == Some(label)
+                    {
+                        s.open_card(address.clone(), tx);
+                    }
+                },
+            ));
+        }
         #[cfg(target_os = "macos")]
         if let Some((review, part, label, selector)) = element_link(message)
             && let Ok(session) = &state.status
@@ -2539,4 +2576,82 @@ fn proposal_reads_preserve_text_and_decisions() {
     let hidden=json(r#"{"type":"plain","hasChange":true,"redactedAt":"now","payload":{"text":"hidden","change":{"from":"x","to":"y"}}}"#).unwrap();
     assert!(!expandable(&hidden));
     assert_eq!(details(&hidden), "Message removed");
+}
+
+#[test]
+fn timeline_question_opens_exact_card_only_for_current_session() {
+    for kind in ["questionnaire", "review"] {
+        let row = format!(
+            r#"{{"id":"m1","threadId":"t","createdAt":"now","type":"{kind}","payload":{{"text":"Ready?"}}}}"#
+        );
+        let (mut rt, rx, session) = detail_fixture(&row);
+        assert!(rt.find("open-request-m1").is_none());
+        rt.update(|s, _| s.status = Ok(session("ws", "me")));
+        rt.frame(1.);
+        let (x, y) = rt.find("open-request-m1").unwrap();
+        rt.pointer_down(x, y);
+        rt.state.status = Ok(session("other", "me"));
+        rt.pointer_up(x, y);
+        rt.frame(1.);
+        assert!(rx.try_recv().is_err());
+        rt.update(|s, _| s.status = Ok(session("ws", "me")));
+        rt.frame(1.);
+        let (x, y) = rt.find("open-request-m1").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.);
+        let app::Command::You(_, crate::you::Request::Card(address, crate::you::Action::Open), _) =
+            rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(address, ("t".into(), "m1".into()));
+        for hidden in [
+            row.replace(r#""text":"Ready?""#, r#""redacted":true"#),
+            row.replace(r#""createdAt""#, r#""deletedAt":"now","createdAt""#),
+        ] {
+            let (mut rt, _, session) = detail_fixture(&hidden);
+            rt.update(|s, _| s.status = Ok(session("ws", "me")));
+            rt.frame(1.);
+            assert!(rt.find("open-request-m1").is_none());
+
+            // The row was hidden after the button was drawn.
+            let (mut rt, rx, session) = detail_fixture(&row);
+            rt.update(|s, _| s.status = Ok(session("ws", "me")));
+            rt.frame(1.);
+            let (x, y) = rt.find("open-request-m1").unwrap();
+            rt.pointer_down(x, y);
+            rt.state.reader.page.as_mut().unwrap().rows = vec![json(&hidden).unwrap()];
+            rt.pointer_up(x, y);
+            rt.frame(1.);
+            assert!(rx.try_recv().is_err());
+            assert!(!rt.state.you.open);
+        }
+        let stale: [(&str, fn(&mut State)); 9] = [
+            ("row gone", |s| s.reader.page.as_mut().unwrap().rows.clear()),
+            ("other thread", |s| s.reader.thread = Some("t2".into())),
+            ("other user", |s| {
+                s.status.as_mut().unwrap().user = "you".into()
+            }),
+            ("signed out", |s| s.status = Err("Reconnecting…")),
+            ("other screen", |s| {
+                s.navigation.destination = crate::navigation::Destination::Work
+            }),
+            ("requests", |s| s.you.open = true),
+            ("new conversation", |s| s.conversation.open = true),
+            ("find", |s| s.find.active = true),
+            ("details", |s| s.reader.controls.open = true),
+        ];
+        for (name, change) in stale {
+            let (mut rt, rx, session) = detail_fixture(&row);
+            rt.update(|s, _| s.status = Ok(session("ws", "me")));
+            rt.frame(1.);
+            let (x, y) = rt.find("open-request-m1").unwrap();
+            rt.pointer_down(x, y);
+            change(&mut rt.state);
+            rt.pointer_up(x, y);
+            rt.frame(1.);
+            assert!(rx.try_recv().is_err(), "{name}");
+        }
+    }
 }
