@@ -47,6 +47,9 @@ struct Idp {
 
 impl Idp {
     async fn start() -> Self {
+        Self::with_suffix("").await
+    }
+    async fn with_suffix(suffix: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("private.pem");
         assert!(
@@ -78,12 +81,13 @@ impl Idp {
                 .collect::<Vec<_>>(),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let issuer = format!("{base}{suffix}");
         let metadata = json!({
             "issuer": issuer,
-            "authorization_endpoint": format!("{issuer}/authorize"),
-            "token_endpoint": format!("{issuer}/token"),
-            "jwks_uri": format!("{issuer}/keys"),
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "jwks_uri": format!("{base}/keys"),
         });
         // Include an unsupported X25519 encryption key alongside the valid RS256 signing key.
         let keys = json!({
@@ -235,7 +239,7 @@ fn join() {
             );
         }
 
-        let (a, db) = connect(&format!("{issuer}/"), true).await;
+        let (a, db) = connect(issuer, true).await;
         let (b, _) = connect(issuer, true).await;
         let (private, _) = connect(issuer, false).await;
 
@@ -466,10 +470,10 @@ fn join() {
         drop(sockets::ws_connect(b, two, &["tasks"]).await);
         drop(second);
 
-        // No name or username supplied. Ignore any email claims.
+        // Prefer username over a blank name. Ignore any email claims.
         let other = idp.sign(json!({
             "email": " Other@Example.org ", "email_verified":false,
-            "name": "   ",
+            "name": "   ", "preferred_username":"other",
             "sub": "456",
         }));
         let other_login = post(a, &other, json!({})).await;
@@ -505,7 +509,7 @@ fn join() {
         assert_eq!(rows[0].get::<_, String>(1), "Ada");
         assert_eq!(rows[0].get::<_, String>(2), "founder");
         assert_eq!(rows[1].get::<_, String>(0), "456");
-        assert_eq!(rows[1].get::<_, String>(1), "Member");
+        assert_eq!(rows[1].get::<_, String>(1), "other");
         assert_eq!(rows[1].get::<_, String>(2), "member");
         assert!(rows.iter().all(|r| r.get::<_, String>(3) == "Studio"));
 
@@ -589,6 +593,40 @@ fn join() {
         );
         let recycled = person(a, idp.sign(json!({"sub":"new-subject"}))).await;
         assert_ne!(first, recycled);
+        let agent = support::action(
+            a,
+            "edit_user",
+            Some(&ada_key),
+            json!({"kind":"ai","name":"Switch","teams":["Studio"]}),
+        )
+        .await
+        .1["data"]["user"]["id"]
+            .clone();
+        let taken = support::action(
+            a,
+            "edit_user",
+            Some(&ada_key),
+            json!({"id":agent,"key":"new"}),
+        )
+        .await
+        .1;
+        let agent_key = taken["data"]["key"].as_str().unwrap();
+        let (mismatch, _) = connect(&format!("{issuer}/"), true).await;
+        for key in [&ada_key[..], agent_key] {
+            assert_eq!(
+                raw_path(
+                    mismatch,
+                    "GET",
+                    "/api/health/auth",
+                    &[("X-API-Key", key)],
+                    ""
+                )
+                .await
+                .0,
+                401
+            );
+        }
+        assert_eq!(raw_path(mismatch, "GET", "/api/join", &[], "").await.0, 502);
         let second_provider = Idp::start().await;
         let (alt, _) = connect(&second_provider.issuer, true).await;
         assert_eq!(
@@ -605,6 +643,17 @@ fn join() {
         );
         assert_ne!(first, person(alt, second_provider.sign(json!({}))).await);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        assert!(
+            db.read()
+                .await
+                .query_one(
+                    "SELECT key_hash IS NULL AND runner_device_hash IS NULL FROM users WHERE id=$1",
+                    &[&agent.as_str().unwrap()]
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+        );
         let minimal = idp
             .sign_claims(json!({"iss":issuer,"sub":"123","aud":"desktop","iat":now,"exp":now+300}));
         assert_eq!(first, person(a, minimal).await);
@@ -984,7 +1033,7 @@ mod shared_https;
 #[ignore = "requires disposable PostgreSQL"]
 fn provider_logout() {
     support::migrated(async |url, schema| {
-        let idp = Idp::start().await;
+        let idp = Idp::with_suffix("/").await;
         let (db, driver) = url
             .parse::<tokio_postgres::Config>()
             .unwrap()

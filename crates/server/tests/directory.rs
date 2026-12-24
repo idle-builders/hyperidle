@@ -182,15 +182,15 @@ async fn directory_filters_edges_teams_and_defects() {
     tokio::spawn(conn);
     db.batch_execute(
         "set search_path=pg_temp;
-         create temp table users(id text,key_hash text,email text,kind text,name text,role text,status text,avatar_url text,created_at text,agent_category text,owner_user_id text,health text,discipline text,what text,run boolean,program text);
+         create temp table users(id text,key_hash text,oidc_issuer text,oidc_subject text,kind text,name text,role text,status text,avatar_url text,created_at text,agent_category text,owner_user_id text,health text,discipline text,what text,run boolean,program text);
          create temp table teams(id text,name text,is_global bool,created_at text);
          create temp table user_teams(team_id text,user_id text,is_default_runner bool);
          create temp table org_edges(id text,from_user_id text,mechanism text,target text,created_at text);
-         insert into users(id,key_hash,email,kind,name,role,status,created_at,owner_user_id,discipline,run,program) values
-           ('ada',encode(sha256('ada-key'),'hex'),'ada@secret.test','human','Ada 100%_Ready','founder','active','2025',null,'Design',false,null),
-           ('bob',encode(sha256('bob-key'),'hex'),'bob@secret.test','human','Bob 100XXReady','member','idle','2025',null,'DESIGN',false,null),
-           ('bot',null,null,'ai','Bot','agent','active','2025','ada','engineering',false,null),
-           ('run1',null,null,'ai','Claude for Ada','agent','active','2025','ada',null,true,'claude');
+         insert into users(id,key_hash,oidc_issuer,oidc_subject,kind,name,role,status,created_at,owner_user_id,discipline,run,program) values
+           ('ada',encode(sha256('ada-key'),'hex'),'https://private.test','secret-ada','human','Ada 100%_Ready','founder','active','2025',null,'Design',false,null),
+           ('bob',encode(sha256('bob-key'),'hex'),'https://private.test','secret-bob','human','Bob 100XXReady','member','idle','2025',null,'DESIGN',false,null),
+           ('bot',null,null,null,'ai','Bot','agent','active','2025','ada','engineering',false,null),
+           ('run1',null,null,null,'ai','Claude for Ada','agent','active','2025','ada',null,true,'claude');
          insert into teams values ('t2','Beta',false,'2025'),('t1','Global',true,'2025');
          insert into user_teams values ('t2','ada',true),('t1','ada',false),('t2','bot',false);
          insert into org_edges values ('e1','ada','discipline','design','2025'),('e2','ada','direct','bot','2025'),('e3','ada','team','t2','2025');",
@@ -216,7 +216,11 @@ async fn directory_filters_edges_teams_and_defects() {
     let (st, res) = search(addr, "ada-key", json!({"ids":["ada"]})).await;
     assert_eq!(st, 200);
     let body = res.to_string();
-    assert!(!body.contains("ada@secret.test") && !body.contains("key_hash"));
+    assert!(
+        !body.contains("private.test")
+            && !body.contains("secret-ada")
+            && !body.contains("key_hash")
+    );
     assert_eq!(
         res["data"][0]["teams"],
         json!([{"id":"t1","name":"Global","isGlobal":true,"defaultRunnerId":null},{"id":"t2","name":"Beta","isGlobal":false,"defaultRunnerId":"ada"}])

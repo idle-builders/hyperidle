@@ -535,3 +535,40 @@ fn migrate_shared_tenant_with_visible_public() {
         std::panic::resume_unwind(e)
     }
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn provider_identity_schema() {
+    let mut db = std::env::var("HYPERIDLE_TEST_PG")
+        .unwrap()
+        .parse::<Config>()
+        .unwrap()
+        .connect(NoTls)
+        .unwrap();
+    let sql = include_str!("../../../framework/db/drizzle/0135_provider_identity.sql");
+    db.batch_execute(
+        "CREATE TEMP TABLE users(kind text NOT NULL,email text UNIQUE);
+        INSERT INTO users VALUES ('human','old@example.test')",
+    )
+    .unwrap();
+    assert!(
+        db.batch_execute(sql)
+            .unwrap_err()
+            .as_db_error()
+            .unwrap()
+            .message()
+            .contains("fresh schema")
+    );
+    db.batch_execute("UPDATE users SET email=NULL").unwrap();
+    db.batch_execute(sql).unwrap();
+    let insert = "INSERT INTO users(kind,oidc_issuer,oidc_subject) VALUES ($1,$2,$3)";
+    db.execute(insert, &[&"human", &"id", &"one"]).unwrap();
+    for (kind, issuer, sub) in [
+        ("human", "id", "one"),
+        ("ai", "id", "two"),
+        ("human", " ", "abc"),
+        ("human", "id", "\t"),
+    ] {
+        assert!(db.execute(insert, &[&kind, &issuer, &sub]).is_err());
+    }
+}

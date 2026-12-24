@@ -59,7 +59,9 @@ fn main() -> Result<(), &'static str> {
                 hyperidle_storage::Store::SharedWorkspace,
                 std::path::Path::new(path),
             )
-            .map_err(|_| "Workspace migration failed")?;
+            .map_err(|err| if err.to_string().starts_with("migration 0135_provider_identity failed:") {
+                "Provider identity migration failed. Email-based shared workspaces need a fresh schema."
+            } else { "Workspace migration failed" })?;
             println!("{n}");
             Ok(())
         }

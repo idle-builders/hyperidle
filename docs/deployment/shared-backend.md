@@ -10,7 +10,7 @@ target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizz
 
 Register a public native client with your OpenID Connect provider. Enable authorization code with PKCE (S256), allow `openid profile`, and register `http://127.0.0.1:52817/callback` exactly. Limit access to your team at the provider.
 
-Set `HYPERIDLE_VERSION=1.0.0` for the current Mac client. Set a private `HYPERIDLE_API_KEY` for the deployment. Configure `HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID` for browser sign-in. Keep the deployment key on the server.
+Set `HYPERIDLE_VERSION=1.0.0` for the current Mac client. Set a private `HYPERIDLE_API_KEY` for the deployment. Configure `HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID` for browser sign-in. Keep the deployment key on the server. Copy the issuer exactly, including any trailing slash. Use one issuer per workspace. If you change providers, old keys stop working immediately. The first successful sign-in with the new provider closes the old sessions and releases their agents.
 
 ```sh
 target/release/hyperidle-server --shared-schema studio

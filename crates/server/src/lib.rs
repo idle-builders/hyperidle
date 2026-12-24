@@ -131,10 +131,12 @@ impl Workspace {
         let row = if let Some(issuer) = &self.issuer {
             db.query_opt(
                 "SELECT u.id, false FROM users u JOIN device_sessions d ON d.key_hash=u.runner_device_hash
-                 WHERE u.kind='ai' AND u.role<>'system' AND u.key_hash=$1 AND rtrim(d.issuer,'/')=$2
+                 JOIN users owner ON owner.id=d.user_id AND owner.kind='human'
+                  AND (owner.oidc_issuer,owner.oidc_subject)=(d.issuer,d.subject)
+                 WHERE u.kind='ai' AND u.role<>'system' AND u.key_hash=$1 AND d.issuer=$2
                  UNION ALL
                  SELECT d.user_id, true FROM device_sessions d JOIN users u ON u.id=d.user_id
-                 WHERE d.key_hash=$1 AND u.kind='human' AND rtrim(d.issuer,'/')=$2
+                 WHERE d.key_hash=$1 AND u.kind='human' AND d.issuer=$2
                  AND (u.oidc_issuer,u.oidc_subject)=(d.issuer,d.subject)",
                 &[&hash,issuer],
             ).await?

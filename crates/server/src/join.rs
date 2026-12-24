@@ -139,7 +139,7 @@ impl SignIn {
             .map_err(|_| "Cannot start sign-in")?;
         Ok(Self {
             allow_loopback_http: issuer.starts_with("http://"),
-            issuer: issuer.trim_end_matches('/').into(),
+            issuer: issuer.into(),
             client_id: id.into(),
             http,
             provider: Default::default(),
@@ -176,7 +176,10 @@ impl SignIn {
         self.provider
             .get_or_try_init(|| async {
                 let metadata = self
-                    .fetch(&format!("{}/.well-known/openid-configuration", self.issuer))
+                    .fetch(&format!(
+                        "{}/.well-known/openid-configuration",
+                        self.issuer.trim_end_matches('/')
+                    ))
                     .await?;
                 let endpoint = |name: &str| {
                     metadata[name]
@@ -186,7 +189,7 @@ impl SignIn {
                         .ok_or_else(bad_provider)
                 };
                 let issuer = endpoint("issuer")?;
-                if issuer.contains('?') || issuer.trim_end_matches('/') != self.issuer {
+                if issuer.contains('?') || issuer != self.issuer {
                     return Err(bad_provider());
                 }
                 Ok(Provider {
@@ -529,7 +532,20 @@ async fn join(
             return Err(err);
         }
     };
-    tx.commit().await.map_err(|_| unavailable())?;
+    // Only a successful sign-in proves the replacement provider is working.
+    // The users lock taken by join_tx also serializes this with claims and logout.
+    let stale = tx
+        .query(
+            "DELETE FROM device_sessions WHERE issuer<>$1 RETURNING key_hash",
+            &[&issuer],
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    if stale.is_empty() {
+        tx.commit().await.map_err(|_| unavailable())?;
+    } else {
+        finish_logout(tx, &ws, stale.into_iter().map(|r| r.get(0)).collect()).await?;
+    }
     drop(db);
     if let Some(saved) = created {
         for (recipient, id) in saved.notices {
