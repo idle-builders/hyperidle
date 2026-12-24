@@ -194,7 +194,7 @@ fn single_profile_lock_and_startup_recovery() {
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn no_launch_after_ownership_lost() {
-    let h = Harness::new("owner_lost");
+    let mut h = Harness::new("owner_lost");
     h.seed_basic_workspace();
     let launches = Arc::new(AtomicUsize::new(0));
     let gate_entered = Arc::new(AtomicBool::new(false));
@@ -242,13 +242,48 @@ fn no_launch_after_ownership_lost() {
     });
     assert_eq!(launches.load(Ordering::SeqCst), 1);
 
-    // Rotate bot's key on the server (simulating move to another device) AND enqueue a follow-up request.
-    h.ws()
-        .execute(
-            "UPDATE users SET key_hash=encode(sha256('moved-elsewhere'),'hex') WHERE id='bot'",
-            &[],
+    // A second runner takes ownership through the same control call as the app.
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("repo");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("keep"), "original").unwrap();
+    let control = |worker: &mut Worker, kind: &str| {
+        worker.control(
+            json!({"reqId":"test","type":kind,"agentId":"bot","name":"repo","path":source}),
         )
-        .unwrap();
+    };
+    assert_eq!(control(&mut worker, "folder_add")["data"]["ok"], true);
+    let other_url = h._temp.prepare(
+        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+        "second",
+        Store::Runner,
+        "runner-db",
+    );
+    let spaces = tempfile::tempdir().unwrap();
+    let next = Arc::new(AtomicUsize::new(0));
+    let count = next.clone();
+    let mut other = Worker::open_with(
+        &other_url,
+        h.addr,
+        "person-key",
+        spaces.path(),
+        move |req: TurnRequest| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert!(!req.space.join("repo").exists());
+                Ok(Turn {
+                    usage: None,
+                    id: "new-turn".into(),
+                    text: "New assignment".into(),
+                })
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(control(&mut other, "state")["held"], false);
+    drop(control(&mut other, "take"));
+    assert_eq!(control(&mut other, "state")["held"], true);
+    assert_eq!(control(&mut other, "folder_list")["data"], json!([]));
     let req2 = enqueue(
         &mut db,
         &json!({
@@ -340,6 +375,35 @@ fn no_launch_after_ownership_lost() {
     assert_eq!(r4.get::<_, Option<String>>(1), None);
     assert_eq!(r4.get::<_, Option<String>>(2), None);
 
+    assert_eq!(control(&mut worker, "state")["held"], false);
+    assert_eq!(control(&mut worker, "folder_remove")["type"], "error");
+    assert_eq!(
+        std::fs::read_to_string(source.join("keep")).unwrap(),
+        "original"
+    );
+    assert_eq!(h.ws().query_one("SELECT count(*) FROM agent_sessions WHERE agent_id='bot' AND state='ended' AND outcome='stopped'",&[]).unwrap().get::<_,i64>(0),1);
+    let mut other_db = Client::connect(&other_url, NoTls).unwrap();
+    enqueue(
+        &mut other_db,
+        &json!({"sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+        "defaultAgentId":"bot","streamId":"task:task-1","sourceCorrelation":{"taskId":"task-1"}}),
+        "next",
+        "2026-01-01T00:00:04.000Z",
+    )
+    .unwrap();
+    wait_until(Duration::from_secs(4), || {
+        other.tick().unwrap();
+        h.ws()
+            .query_one(
+                "SELECT count(*) FROM agent_sessions WHERE agent_id='bot' AND outcome='completed'",
+                &[],
+            )
+            .unwrap()
+            .get::<_, i64>(0)
+            == 1
+    });
+    assert_eq!(next.load(Ordering::SeqCst), 1);
+    other.shutdown().unwrap();
     worker.shutdown().unwrap();
 }
 

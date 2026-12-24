@@ -1,11 +1,11 @@
 use crate::effects::{self, Effect};
 use serde_json::Value;
-use tokio_postgres::{Client, Error};
+use tokio_postgres::{Error, Transaction};
 
 /// The receipt, session, and task accounting share the same commit.
 /// A late non-terminal report may carry usage but cannot reopen a session.
 pub async fn record(
-    db: &mut Client,
+    tx: Transaction<'_>,
     agent: &str,
     input: &Value,
     now: &str,
@@ -14,7 +14,6 @@ pub async fn record(
     let id = text("id").unwrap();
     let state = text("state").unwrap();
     let attempt = input["attempt"].as_f64().map(|n| n as i32);
-    let tx = db.transaction().await?;
     const UPSERT: &str = "INSERT INTO agent_sessions AS s
  (id,agent_id,task_id,thread_id,state,outcome,attempt,failure_reason,handover_notes,
  queued_at,started_at,ended_at,received_report_ids)

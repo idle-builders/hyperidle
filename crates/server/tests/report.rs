@@ -67,6 +67,45 @@ async fn apply_once() {
         .await
     };
 
+    // The body starts arriving after authentication. Reassign before the write.
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    let body = r#"{"id":"late","state":"running"}"#;
+    slow.write_all(format!("POST /api/actions/edit_session HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-API-Key: other\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.unwrap();
+    let mut ready = [0; 25];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        slow.read_exact(&mut ready),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&ready, b"HTTP/1.1 100 Continue\r\n\r\n");
+    db.write()
+        .await
+        .execute("UPDATE users SET key_hash=NULL WHERE id='other'", &[])
+        .await
+        .unwrap();
+    slow.write_all(body.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    slow.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+    assert!(
+        db.read()
+            .await
+            .query_opt("SELECT FROM agent_sessions WHERE id='late'", &[])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.write()
+        .await
+        .execute(
+            "UPDATE users SET key_hash=encode(sha256('other'),'hex') WHERE id='other'",
+            &[],
+        )
+        .await
+        .unwrap();
+
     // Subscribe over WS to sessions:running, task:t, task:t2, thread:th, and user:bot.
     let (st, tok) = http(addr, "/api/auth/ws-token", Some("bot"), "{}").await;
     assert_eq!(st, 200);

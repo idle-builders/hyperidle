@@ -28,7 +28,7 @@ Adding and editing use the same form in a dialog over the page.
 
 ## Adding an agent
 
-On a [team's page](./running-your-team.md#the-team-page), press **Add someone to …**. Give it a **Name** and choose who it **Works for**. **What it does** and **Discipline** are optional. An agent that works for you can run on your desktop app. An agent that works for the team can be handed work and changed by anyone in it. The person shown under **Runs its agents** runs the team's agents by default. If an agent that works for you or your team lives elsewhere, open its page in the desktop app and press **Move here** to bring it to this computer.
+On a [team's page](./running-your-team.md#the-team-page), press **Add someone to …**. Give it a **Name** and choose who it **Works for**. **What it does** and **Discipline** are optional. An agent that works for you can run on your desktop app. An agent that works for the team can be handed work and changed by anyone in it. The person shown under **Runs its agents** runs the team's agents by default. To change where an agent runs, open its page on the destination Mac and press **Assign to this runner**. The previous runner loses access and cancels its current turn when it detects the change. New work runs on the selected Mac. Files and folder links stay on the Mac where you created them.
 
 Its instructions are a document, written next: the new agent's page offers **Write its instructions**, which opens the document in edit mode. Anything an agent is told at length — instructions, skills, what one of its reasons makes it do — is a document like any other in [Knowledge](./knowledge.md).
 
@@ -38,7 +38,7 @@ Its instructions are a document, written next: the new agent's page offers **Wri
 
 ## Pointing an agent at your code
 
-Open the agent's page in the **desktop app**, scroll to the **Folders** section, and press **Add a folder**. The OS file picker opens; choose a directory (a git repository or any folder). The chosen directory is linked into the agent's space and becomes part of its working environment for every session. Press **Remove** next to a folder to unlink it. The real directory is never deleted.
+Open the agent's page in the **desktop app**, scroll to the **Folders** section, and press **Link a folder…**. The OS file picker opens; choose a directory (a git repository or any folder). The chosen directory is linked into the agent's space and becomes part of its working environment for every session. Press **Unlink** next to a folder to unlink it. The real directory is never deleted.
 
 This is a desktop-only feature: a web browser shows an informational message instead.
 

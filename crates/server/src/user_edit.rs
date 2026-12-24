@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
 
 pub struct Saved {
+    pub revoked: Option<String>,
     pub data: Value,
     pub notices: Vec<(String, String)>,
     pub topics: Vec<String>,
@@ -133,17 +134,6 @@ pub(super) fn new_key() -> Result<(String, String), Error> {
     }
     let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
     Ok((key, hash))
-}
-
-async fn rotate(tx: &Transaction<'_>, id: &str) -> Result<String, Error> {
-    let (key, hash) = new_key()?;
-    let updated = tx
-        .execute("UPDATE users SET key_hash=$2 WHERE id=$1", &[&id, &hash])
-        .await?;
-    if updated != 1 {
-        return Err(Error::Unavailable);
-    }
-    Ok(key)
 }
 
 struct Edit<'a> {
@@ -448,9 +438,22 @@ pub async fn write(
         }
     }
     user_links::apply(tx, id, v, now).await?;
+    let mut revoked = None;
     let key = if !creating && v["key"] == "new" {
         after["keyRotated"] = true.into();
-        Some(rotate(tx, id).await?)
+        let (key, hash) = new_key()?;
+        revoked = tx
+            .query_one(
+                "UPDATE users SET key_hash=$2 WHERE id=$1 RETURNING old.key_hash",
+                &[&id, &hash],
+            )
+            .await?
+            .get(0);
+        if revoked.is_some() {
+            edit.topics
+                .extend(crate::sessions::stop_agents(tx, &[id.to_owned()], now).await?);
+        }
+        Some(key)
     } else {
         None
     };
@@ -480,6 +483,7 @@ pub async fn write(
         data["key"] = key.into();
     }
     Ok(Saved {
+        revoked,
         data,
         notices: edit.notices,
         topics: edit.topics,

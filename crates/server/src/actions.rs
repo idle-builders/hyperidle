@@ -522,15 +522,34 @@ fn report_input(input: Value) -> Result<Value, Failure> {
 
 pub(super) async fn edit_session(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
+    Extension(credential): Extension<Credential>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let input = action_input(headers, body, &actor, report_input)?;
-    let Some((session, applied)) =
-        crate::report::record(&mut *ws.inbox.db.write().await, &actor, &input, &now())
-            .await
-            .map_err(|_| unavailable())?
+    // The body may have arrived after ownership changed. Lock the credential
+    // through commit so a late start cannot outlive the old runner.
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let check = match credential {
+        Credential::Device => {
+            "SELECT FROM device_sessions WHERE user_id=$1 AND key_hash=$2 FOR SHARE"
+        }
+        Credential::User => "SELECT FROM users WHERE id=$1 AND key_hash=$2 FOR SHARE",
+        Credential::Deployment => return Err(unauthorized()),
+    };
+    if tx
+        .query_opt(check, &[&actor, &hash])
+        .await
+        .map_err(|_| unavailable())?
+        .is_none()
+    {
+        return Err(unauthorized());
+    }
+    let Some((session, applied)) = crate::report::record(tx, &actor, &input, &now())
+        .await
+        .map_err(|_| unavailable())?
     else {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -539,6 +558,7 @@ pub(super) async fn edit_session(
             ),
         ));
     };
+    drop(db);
     if applied {
         ws.inbox.changed("sessions:running".into());
         for (name, kind) in [("taskId", "task"), ("threadId", "thread")] {
@@ -957,6 +977,9 @@ async fn save_user(
     }
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
+    if let Some(old) = saved.revoked {
+        ws.inbox.revoke(&old);
+    }
     for (person, id) in saved.notices {
         ws.inbox.inserted(person, id)
     }

@@ -107,6 +107,40 @@ pub async fn search(
     Ok(sessions)
 }
 
+pub(super) async fn stop_agents(
+    tx: &tokio_postgres::Transaction<'_>,
+    ids: &[String],
+    at: &str,
+) -> Result<Vec<String>, tokio_postgres::Error> {
+    let mut topics = Vec::new();
+    let ended = tx.query(
+        "UPDATE agent_sessions SET state='ended',outcome='stopped',ended_at=$2
+        WHERE agent_id=ANY($1) AND state IN ('queued','running') RETURNING task_id,thread_id,agent_id",
+        &[&ids,&at],
+    ).await?;
+    for row in &ended {
+        if let Some(task) = row.get::<_, Option<String>>(0) {
+            tx.execute(
+                "UPDATE task_dispatch_attempts SET status='cancelled',updated_at=$3
+                 WHERE task_id=$1 AND agent_id=$2 AND status IN ('requested','running')",
+                &[&task, &row.get::<_, String>(2), &at],
+            )
+            .await?;
+        }
+    }
+    if !ended.is_empty() {
+        topics.push("sessions:running".into());
+    }
+    for row in ended {
+        for (i, kind) in [(0, "task"), (1, "thread")] {
+            if let Some(id) = row.get::<_, Option<String>>(i) {
+                topics.push(format!("{kind}:{id}"));
+            }
+        }
+    }
+    Ok(topics)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

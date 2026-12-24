@@ -163,7 +163,7 @@ fn update(profile: &Path, boot: &str, agent: &str, action: Action) -> navigation
     .or_else(|| parse_state(send("state", None)))
     .ok_or(OFFLINE)?;
     if !held && matches!(action, Action::Take) {
-        notice = Some("Couldn’t move this agent here.");
+        notice = Some("Couldn’t assign this agent to this runner.");
     }
     let folders = if held {
         parse_folders(send("folder_list", None))
@@ -329,7 +329,7 @@ pub(super) fn view(p: &Panel) -> El {
         if data.held {
             body = body
                 .child(
-                    text("Runs on this device")
+                    text("Assigned to this runner")
                         .key("device-status")
                         .color(ink)
                         .wrap(),
@@ -381,16 +381,16 @@ pub(super) fn view(p: &Panel) -> El {
             body = body
                 .child(
                     text(if data.moved {
-                        "Moved to another device"
+                        "Assigned to another runner"
                     } else {
-                        "Not running on this device"
+                        "Not assigned to this runner"
                     })
                     .key("device-status")
                     .color(ink)
                     .wrap(),
                 )
                 .child(
-                    button("device-take", "Move to this device")
+                    button("device-take", "Assign to this runner")
                         .on_press(|s: &mut State| request(s, Action::Take)),
                 );
         }
@@ -742,7 +742,7 @@ mod tests {
         );
         assert!(refresh.focusable && !refresh.disabled);
 
-        // 1. Refresh -> held=false, movedAway=true -> shows accessible Move to this device button.
+        // 1. Refresh -> held=false, movedAway=true -> shows accessible Assign to this runner button.
         rt.click("device-refresh");
         rt.frame(1. / 60.);
         let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
@@ -755,11 +755,11 @@ mod tests {
         assert_eq!(take_btn.role, "button");
         assert_eq!(
             take_btn.accessible_name.as_deref(),
-            Some("Move to this device")
+            Some("Assign to this runner")
         );
         assert!(take_btn.focusable && !take_btn.disabled);
 
-        // 2. Click Move to this device (first take drops -> reloads state held=true -> folder_list []).
+        // 2. Click Assign to this runner (first take drops -> reloads state held=true -> folder_list []).
         rt.click("device-take");
         rt.frame(1. / 60.);
         let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
