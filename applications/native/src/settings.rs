@@ -15,8 +15,18 @@ const FAILED: &str =
     "Save not confirmed. Draft kept. Close and reopen to check before saving again.";
 const WORKSPACE_UNAVAILABLE: &str = "Workspace unavailable. Try again.";
 
+#[derive(Clone, Default)]
+struct Placement {
+    team: Option<(String, String)>,
+    mine: bool,
+}
+type Directory = (Vec<crate::people::Person>, Vec<crate::people::Team>);
+
 #[derive(Default)]
 pub struct Panel {
+    placement: Placement,
+    choices: Vec<crate::people::Team>,
+    directory: Option<Pending<Directory>>,
     target: Option<String>,
     agent: bool,
     paused: bool,
@@ -196,6 +206,7 @@ fn nullable(value: &str) -> Value {
 }
 
 struct Save {
+    placement: Placement,
     target: Option<String>,
     agent: bool,
     name: String,
@@ -226,9 +237,33 @@ impl Request for Save {
         if let Some(id) = &self.target {
             fields.push(("id", id.as_str().into()));
         } else {
-            let Some(team) = default_team(client, session) else {
-                return Ok(SaveOutcome::Refused("Profile unavailable."));
+            let team = if let Some((id, name)) = &self.placement.team {
+                let (_, teams) = crate::people::Browse(String::new())
+                    .run(client, session)
+                    .map_err(|_| WORKSPACE_UNAVAILABLE)?;
+                if teams.iter().any(|t| t.name == *name && t.id != *id) {
+                    return Ok(SaveOutcome::Refused(
+                        "Two teams have this name. Choose a different team.",
+                    ));
+                }
+                teams
+                    .into_iter()
+                    .find(|t| t.id == *id && t.name == *name && (!self.placement.mine || t.current))
+                    .map(|t| t.name)
+            } else {
+                default_team(client, session)
             };
+            let Some(team) = team else {
+                return Ok(SaveOutcome::Refused(if self.placement.team.is_some() {
+                    "Team changed. Choose team again."
+                } else {
+                    "Profile unavailable."
+                }));
+            };
+            if self.placement.mine {
+                fields.push(("ownerUserId", session.user.as_str().into()));
+            }
+            fields.push(("identity", "".into()));
             fields.push(("kind", "ai".into()));
             fields.push(("teams", Value::Array(vec![team.into()])));
         }
@@ -328,6 +363,7 @@ impl State {
             return;
         }
         let request = Save {
+            placement: p.placement.clone(),
             target: p.target.clone(),
             agent: p.agent,
             name: p.name.text.clone(),
@@ -355,6 +391,20 @@ impl State {
     pub(crate) fn poll_settings(&mut self) -> bool {
         let p = &mut self.navigation.people.settings;
         let mut changed = false;
+        if let Some(result) = Pending::poll(&mut p.directory, WORKSPACE_UNAVAILABLE) {
+            changed = true;
+            match result {
+                Ok((_, teams)) if !teams.is_empty() => {
+                    if let Some((id, _)) = p.placement.team.take() {
+                        let found = teams.iter().find(|t| t.id == id);
+                        p.placement.mine &= found.is_some_and(|t| t.current);
+                        p.placement.team = found.map(|t| (id, t.name.clone()));
+                    }
+                    p.choices = teams;
+                }
+                _ => p.notice = Some(WORKSPACE_UNAVAILABLE),
+            }
+        }
         if let Some(result) = Pending::poll(&mut p.loading, "Profile unavailable.") {
             changed = true;
             match result {
@@ -380,6 +430,7 @@ impl State {
                 }
                 Ok(SaveOutcome::Refused(msg)) => {
                     p.locked = false;
+                    p.choices.clear();
                     p.notice = Some(msg);
                 }
                 Err(WORKSPACE_UNAVAILABLE) => {
@@ -438,6 +489,95 @@ pub fn view(state: &State) -> El {
                     .on_edit(|s: &mut State| &mut s.navigation.people.settings.discipline),
             );
         }
+        if p.target.is_none() && !p.locked && p.saving.is_none() {
+            let active = state.status.clone();
+            let ready = move |s: &State| {
+                let p = &s.navigation.people.settings;
+                s.status == active
+                    && s.navigation.same_session(&s.status)
+                    && s.navigation.destination == Destination::People
+                    && p.opened
+                    && p.target.is_none()
+                    && !p.locked
+                    && p.saving.is_none()
+            };
+            let team = p
+                .placement
+                .team
+                .as_ref()
+                .map_or("Default team", |(_, name)| name.as_str());
+            page = page.child(text(format!("Team: {team}")).wrap());
+            if p.directory.is_some() {
+                page = page.child(text("Loading teams…"));
+            } else if p.choices.is_empty() {
+                let ready = ready.clone();
+                page = page.child(button("settings-teams", "Choose team").on_press(
+                    move |s: &mut State| {
+                        if ready(s)
+                            && let (Ok(session), Some(commands)) = (&s.status, &s.commands)
+                        {
+                            let p = &mut s.navigation.people.settings;
+                            p.directory = navigation::dispatch(
+                                commands,
+                                session,
+                                crate::people::Browse(String::new()),
+                            );
+                            p.notice = p.directory.is_none().then_some(WORKSPACE_UNAVAILABLE);
+                        }
+                    },
+                ));
+            } else {
+                for t in &p.choices {
+                    let ready = ready.clone();
+                    let id = t.id.clone();
+                    page = page.child(button(format!("settings-team-{id}"), &t.name).on_press(
+                        move |s: &mut State| {
+                            if !ready(s) {
+                                return;
+                            }
+                            let p = &mut s.navigation.people.settings;
+                            if let Some(t) = p.choices.iter().find(|t| t.id == id) {
+                                p.placement.team = Some((id.clone(), t.name.clone()));
+                                if !t.current {
+                                    p.placement.mine = false;
+                                }
+                            }
+                        },
+                    ));
+                }
+            }
+            page = page.child(text(if p.placement.mine {
+                "Works for you"
+            } else {
+                "Works for the team"
+            }));
+            let eligible = p
+                .placement
+                .team
+                .as_ref()
+                .is_none_or(|(id, _)| p.choices.iter().any(|t| t.current && t.id == *id));
+            if eligible {
+                let mine = p.placement.mine;
+                page = page.child(
+                    button(
+                        "settings-owner",
+                        if mine {
+                            "Assign to team"
+                        } else {
+                            "Assign to me"
+                        },
+                    )
+                    .on_press(move |s: &mut State| {
+                        if ready(s) {
+                            s.navigation.people.settings.placement.mine = !mine;
+                        }
+                    }),
+                );
+            }
+            if p.directory.is_some() {
+                return page;
+            }
+        }
         if p.saving.is_some() {
             page = page.child(text("Saving…"));
         } else if !p.locked {
@@ -473,6 +613,74 @@ mod tests {
 
     fn test_client() -> Client {
         Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
+    }
+
+    #[test]
+    fn selected_team_and_personal_ownership_are_rechecked_before_creation() {
+        for (mine, member, duplicate) in [
+            (true, true, false),
+            (false, false, false),
+            (true, false, false),
+            (false, true, true),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let session = session("w", "self", listener.local_addr().unwrap().port());
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                assert!(
+                    read_http_request(&mut socket).starts_with("POST /api/actions/search_users ")
+                );
+                let user = if member { "self" } else { "other" };
+                let extra = if duplicate {
+                    r#",{"id":"another","name":"Studio"}"#
+                } else {
+                    ""
+                };
+                write_http(
+                    &mut socket,
+                    "200 OK",
+                    &format!(
+                        r#"{{"ok":true,"data":[{{"id":"{user}","name":"Ada","kind":"human","teams":[{{"id":"t","name":"Studio"}}{extra}]}}]}}"#
+                    ),
+                );
+                if duplicate || (mine && !member) {
+                    return;
+                }
+                let (mut socket, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut socket);
+                assert!(
+                    req.contains(r#""teams":["Studio"]"#) && req.contains(r#""identity":"""#),
+                    "{req}"
+                );
+                assert_eq!(req.contains(r#""ownerUserId":"self""#), mine);
+                write_http(
+                    &mut socket,
+                    "200 OK",
+                    r#"{"ok":true,"data":{"user":{"id":"a","kind":"ai","status":"active"}}}"#,
+                );
+            });
+            let result = Save {
+                placement: Placement {
+                    team: Some(("t".into(), "Studio".into())),
+                    mine,
+                },
+                target: None,
+                agent: true,
+                name: "A".into(),
+                role: String::new(),
+                discipline: String::new(),
+                what: String::new(),
+                status: None,
+            }
+            .run(&test_client(), &session)
+            .unwrap();
+            if duplicate || (mine && !member) {
+                assert!(matches!(result, SaveOutcome::Refused(_)))
+            } else {
+                assert_eq!(result, SaveOutcome::Saved)
+            }
+            server.join().unwrap();
+        }
     }
 
     #[test]
@@ -516,6 +724,7 @@ mod tests {
         let client = test_client();
         assert_eq!(
             Save {
+                placement: Default::default(),
                 target: None,
                 agent: true,
                 name: " Mira ".into(),
@@ -587,6 +796,7 @@ mod tests {
                 write_http(&mut socket, http_status, reply);
             });
             let result = Save {
+                placement: Default::default(),
                 target: Some("agent".into()),
                 agent: true,
                 name: "Mira".into(),
@@ -603,6 +813,7 @@ mod tests {
         let s = session("w", "self", 1);
         assert_eq!(
             Save {
+                placement: Default::default(),
                 target: Some("self".into()),
                 agent: false,
                 name: "Ada".into(),
@@ -616,6 +827,7 @@ mod tests {
         );
         assert_eq!(
             Save {
+                placement: Default::default(),
                 target: Some("self".into()),
                 agent: false,
                 name: "Ada".into(),

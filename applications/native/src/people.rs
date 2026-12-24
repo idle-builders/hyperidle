@@ -33,7 +33,7 @@ pub struct Team {
     pub(crate) id: String,
     pub(crate) name: String,
     members: Vec<String>,
-    current: bool,
+    pub(crate) current: bool,
     default_runner_id: Option<String>,
 }
 
@@ -3365,6 +3365,128 @@ pub(crate) mod tests {
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .and_then(|e| e.label.or(e.text))
+    }
+
+    #[test]
+    fn new_agent_team_and_owner_clicks_reach_the_server_and_drop_stale_choices() {
+        const JOINED: &str = r#"{"ok":true,"data":[{"id":"ada","name":"Ada","kind":"human","teams":[{"id":"t-s","name":"Studio"}]},{"id":"bob","name":"Bob","kind":"human","teams":[{"id":"t-o","name":"Other"},{"id":"t-s","name":"Studio"}]}]}"#;
+        const LEFT: &str = r#"{"ok":true,"data":[{"id":"ada","name":"Ada","kind":"human","teams":[{"id":"t-o","name":"Other"}]},{"id":"bob","name":"Bob","kind":"human","teams":[{"id":"t-s","name":"Studio"}]}]}"#;
+        const MADE: &str =
+            r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","status":"active"}}}"#;
+        const MIRA: &str = r#"{"ok":true,"data":{"user":{"id":"mira","kind":"ai","name":"Mira","role":"agent","status":"active","ownerUserId":"ada"}}}"#;
+        let script = [
+            ("search_users", "200 OK", JOINED, vec![]),
+            // A failed recheck, then a recheck that finds Ada has left the team: nothing is created.
+            ("search_users", "500 Internal Server Error", "", vec![]),
+            ("search_users", "200 OK", LEFT, vec![]),
+            ("search_users", "200 OK", LEFT, vec![]),
+            ("search_users", "200 OK", LEFT, vec![]),
+            (
+                "edit_user",
+                "200 OK",
+                MADE,
+                vec![
+                    r#""kind":"ai""#,
+                    r#""teams":["Other"]"#,
+                    r#""ownerUserId":"ada""#,
+                    r#""identity":"""#,
+                ],
+            ),
+            ("open_user", "200 OK", MIRA, vec![]),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = session("w", "ada", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            for (action, status, reply, wants) in script {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{action} ")),
+                    "wanted {action}, got {req}"
+                );
+                for want in wants {
+                    assert!(req.contains(want), "wanted {want}, got {req}");
+                }
+                write_http(&mut stream, status, reply);
+            }
+        });
+        let (commands, jobs) = mpsc::channel();
+        let state = state_with(
+            PathBuf::new(),
+            Ok(http.clone()),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (720., 8000.), Env::new(false, 2.));
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let answer = |rt: &mut Runtime<State>| {
+            let Ok(Command::Screen(_, job)) = jobs.try_recv() else {
+                panic!("nothing was sent")
+            };
+            job(&client, &http, &|| true);
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            rt.frame(1.);
+        };
+        let says = |rt: &Runtime<State>, words: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+        };
+        let new_agent = |rt: &mut Runtime<State>| {
+            click(rt, "people-create-agent");
+            assert!(says(rt, "Team: Default team") && says(rt, "Works for the team"));
+            rt.update(|s, _| s.navigation.people.settings.name.text = "Mira".into());
+        };
+        rt.update(|s, tx| s.open_people(tx));
+        new_agent(&mut rt);
+        click(&mut rt, "settings-owner");
+        assert!(says(&rt, "Works for you"));
+
+        while jobs.try_recv().is_ok() {}
+        click(&mut rt, "settings-teams");
+        assert!(shown(&rt, "settings-save").is_none());
+        answer(&mut rt);
+
+        // Only a team Ada is in can hold an agent of Ada's.
+        click(&mut rt, "settings-team-t-o");
+        assert!(says(&rt, "Team: Other") && says(&rt, "Works for the team"));
+        assert!(shown(&rt, "settings-owner").is_none());
+        click(&mut rt, "settings-team-t-s");
+        click(&mut rt, "settings-owner");
+        assert!(says(&rt, "Team: Studio") && says(&rt, "Works for you"));
+
+        // Nothing was sent for creation, so the draft stays open for another try.
+        click(&mut rt, "settings-save");
+        answer(&mut rt);
+        assert!(says(&rt, "Workspace unavailable. Try again."));
+
+        // A team that changed is refused, and its old choices are gone.
+        click(&mut rt, "settings-save");
+        answer(&mut rt);
+        assert!(says(&rt, "Team changed. Choose team again."));
+        assert!(shown(&rt, "settings-team-t-s").is_none());
+        click(&mut rt, "settings-teams");
+        answer(&mut rt);
+        assert!(says(&rt, "Team: Studio") && says(&rt, "Works for the team"));
+        assert!(shown(&rt, "settings-owner").is_none());
+
+        click(&mut rt, "settings-team-t-o");
+        click(&mut rt, "settings-owner");
+        click(&mut rt, "settings-save");
+        answer(&mut rt);
+        assert!(says(&rt, "Saved. Close to return to People."));
+
+        // A new form starts from the default; an existing agent has no such choices.
+        click(&mut rt, "settings-close");
+        new_agent(&mut rt);
+        assert!(shown(&rt, "settings-team-t-o").is_none());
+        while jobs.try_recv().is_ok() {}
+        rt.update(|s, _| s.edit_profile(Some("mira".into()), true));
+        answer(&mut rt);
+        assert!(shown(&rt, "settings-save").is_some());
+        assert!(shown(&rt, "settings-teams").is_none() && shown(&rt, "settings-owner").is_none());
+        server.join().unwrap();
     }
 
     #[test]
