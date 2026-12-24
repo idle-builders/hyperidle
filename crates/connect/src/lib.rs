@@ -261,6 +261,34 @@ async fn connect(server: &str, version: &str) -> Result<(Client, String), Error>
     }
     Ok((http, base))
 }
+pub async fn sign_out(server: &str, version: &str, key: &str) -> Result<(), Error> {
+    if address(server)? != server {
+        return Err(Error::Address);
+    }
+    if !valid_key(key) {
+        return Err(Error::Identity);
+    }
+    let (http, base) = connect(server, version).await?;
+    let reply = http
+        .post(format!("{base}/api/auth/sign-out"))
+        .header("X-API-Key", key)
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    match reply.status() {
+        StatusCode::UNAUTHORIZED => Ok(()),
+        StatusCode::FORBIDDEN => Err(Error::Denied),
+        StatusCode::OK
+            if reply
+                .json::<Value>()
+                .await
+                .is_ok_and(|data| data["ok"] == true) =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::Unavailable),
+    }
+}
 pub async fn verify(
     server: &str,
     version: &str,

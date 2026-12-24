@@ -10,8 +10,16 @@ struct Memory {
     items: RefCell<HashMap<String, Vec<u8>>>,
     fail_put: RefCell<bool>,
     fail_get: RefCell<bool>,
+    fail_remove: RefCell<bool>,
 }
 impl Vault for Memory {
+    fn remove(&self, id: &str) -> io::Result<()> {
+        if *self.fail_remove.borrow() {
+            return Err(io::Error::other("vault remove failed"));
+        }
+        self.items.borrow_mut().remove(id);
+        Ok(())
+    }
     fn put(&self, id: &str, bytes: &[u8]) -> io::Result<()> {
         if *self.fail_put.borrow() {
             return Err(io::Error::other("vault write failed"));
@@ -87,7 +95,10 @@ fn isolated_rejoin() {
     let draft = a.join("thread-drafts/sample/record.json");
     fs::create_dir_all(draft.parent().unwrap()).unwrap();
     fs::write(&draft, r#"{"text":"kept"}"#).unwrap();
-    bind(&a, &first, "next-key", &vault).unwrap();
+    assert_eq!(
+        bind(&a, &first, "next-key", &vault).unwrap().as_deref(),
+        Some("first-key")
+    );
     let saved = read(&a, &vault).unwrap().unwrap();
     assert_eq!((saved.id, saved.key), (old.id, "next-key".into()));
     assert_eq!(fs::read_to_string(&draft).unwrap(), r#"{"text":"kept"}"#);
@@ -311,4 +322,99 @@ fn disposable_keychain() {
     assert_eq!(load(&path).unwrap().unwrap().key, "temporary-two");
     drop(cleanup);
     assert!(load(&path).is_err());
+}
+
+#[test]
+fn sign_out_preserves_drafts_and_isolated_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let vault = Memory::default();
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    let who = member("https://one.example");
+    bind(&a, &who, "key-a", &vault).unwrap();
+    bind(&b, &who, "key-b", &vault).unwrap();
+    let id = read(&a, &vault).unwrap().unwrap().id;
+    fs::write(a.join("draft"), "hello").unwrap();
+    let lock = File::open(a.join("host.lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(revoke(&a, &id, &who, &vault, |_| panic!()).is_err());
+    drop(lock);
+    assert!(revoke(&a, "other", &who, &vault, |_| panic!()).is_err());
+    assert!(
+        revoke(
+            &a,
+            &id,
+            &member("https://another.example"),
+            &vault,
+            |_| panic!()
+        )
+        .is_err()
+    );
+    assert!(revoke(&a, &id, &who, &vault, |_| false).is_err());
+    assert_eq!(read(&a, &vault).unwrap().unwrap().key, "key-a");
+    revoke(&a, &id, &who, &vault, |key| key == "key-a").unwrap();
+    assert!(read(&a, &vault).is_err());
+    assert!(a.join("signed-out").exists());
+    assert_eq!(read(&b, &vault).unwrap().unwrap().key, "key-b");
+    bind(&a, &who, "next", &vault).unwrap();
+    assert!(!a.join("signed-out").exists());
+    assert_eq!(read(&a, &vault).unwrap().unwrap().id, id);
+    assert_eq!(fs::read_to_string(a.join("draft")).unwrap(), "hello");
+}
+
+#[test]
+fn sign_out_retries_cleanly_after_vault_or_marker_failures_and_handles_missing_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let vault = Memory::default();
+    let a = root.path().join("a");
+    let who = member("https://one.example");
+    bind(&a, &who, "key-a", &vault).unwrap();
+    let id = read(&a, &vault).unwrap().unwrap().id;
+
+    // 1. Failed vault removal must NOT leave `signed-out` behind and must allow retry.
+    *vault.fail_remove.borrow_mut() = true;
+    assert!(revoke(&a, &id, &who, &vault, |k| k == "key-a").is_err());
+    assert!(
+        !a.join("signed-out").exists(),
+        "failed vault remove must not mark profile signed-out"
+    );
+    assert_eq!(read(&a, &vault).unwrap().unwrap().key, "key-a");
+    *vault.fail_remove.borrow_mut() = false;
+
+    // 2. Non-NotFound vault read error (e.g. locked Keychain) must fail without writing `signed-out`.
+    *vault.fail_get.borrow_mut() = true;
+    assert!(revoke(&a, &id, &who, &vault, |_| panic!()).is_err());
+    assert!(!a.join("signed-out").exists());
+    *vault.fail_get.borrow_mut() = false;
+
+    // 3. Missing host.lock on a valid stopped joined profile must still allow sign-out,
+    //    while wrong identity on a path without host.lock must not create host.lock.
+    fs::remove_file(a.join("host.lock")).unwrap();
+    assert!(
+        revoke(
+            &a,
+            &id,
+            &member("https://wrong.example"),
+            &vault,
+            |_| panic!()
+        )
+        .is_err()
+    );
+    assert!(!a.join("host.lock").exists());
+    revoke(&a, &id, &who, &vault, |k| k == "key-a").unwrap();
+    assert!(a.join("signed-out").exists());
+    assert!(vault.items.borrow().get(&id).is_none());
+
+    // 4. Retry after vault item was already removed (NotFound) completes writing `signed-out`.
+    fs::remove_file(a.join("signed-out")).unwrap();
+    revoke(&a, &id, &who, &vault, |_| panic!("no key left to confirm")).unwrap();
+    assert!(a.join("signed-out").exists());
+
+    // 5. Rejoin rejects a non-file (directory) at `signed-out` BEFORE mutating the vault.
+    fs::remove_file(a.join("signed-out")).unwrap();
+    bind(&a, &who, "active-key", &vault).unwrap();
+    fs::create_dir(a.join("signed-out")).unwrap();
+    assert!(bind(&a, &who, "replacement-key", &vault).is_err());
+    fs::remove_dir(a.join("signed-out")).unwrap();
+    assert_eq!(read(&a, &vault).unwrap().unwrap().key, "active-key");
 }

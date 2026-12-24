@@ -8,7 +8,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
     pub address: String,
     pub team: String,
@@ -20,6 +20,7 @@ pub struct Joined {
     pub key: String,
 }
 trait Vault {
+    fn remove(&self, id: &str) -> io::Result<()>;
     fn put(&self, id: &str, bytes: &[u8]) -> io::Result<()>;
     fn get(&self, id: &str) -> io::Result<Vec<u8>>;
 }
@@ -30,6 +31,15 @@ const SERVICE: &str = "com.hyperidle.workspace";
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 #[cfg(target_os = "macos")]
 impl Vault for Keychain {
+    fn remove(&self, id: &str) -> io::Result<()> {
+        match security_framework::passwords::delete_generic_password(SERVICE, id) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
+            Err(_) => Err(io::Error::other(
+                "Could not remove workspace key from Keychain",
+            )),
+        }
+    }
     fn put(&self, id: &str, bytes: &[u8]) -> io::Result<()> {
         security_framework::passwords::set_generic_password(SERVICE, id, bytes)
             .map_err(|_| io::Error::other("Could not save workspace key in Keychain"))
@@ -47,6 +57,9 @@ impl Vault for Keychain {
 }
 #[cfg(not(target_os = "macos"))]
 impl Vault for Keychain {
+    fn remove(&self, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn put(&self, _: &str, _: &[u8]) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -54,7 +67,8 @@ impl Vault for Keychain {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
-pub fn save(path: &Path, identity: &Identity, key: &str) -> io::Result<()> {
+/// Returns the previous credential for revocation after successful replacement.
+pub fn save(path: &Path, identity: &Identity, key: &str) -> io::Result<Option<String>> {
     bind(path, identity, key, &Keychain)
 }
 pub fn load(path: &Path) -> io::Result<Option<Joined>> {
@@ -190,7 +204,12 @@ fn write_new(path: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     f.persist_noclobber(path.join(name))?;
     Ok(())
 }
-fn bind(path: &Path, identity: &Identity, key: &str, vault: &impl Vault) -> io::Result<()> {
+fn bind(
+    path: &Path,
+    identity: &Identity,
+    key: &str,
+    vault: &impl Vault,
+) -> io::Result<Option<String>> {
     let normalized = normalize_path(path)?;
     let path = normalized.as_path();
     if !valid_key(key)
@@ -246,6 +265,7 @@ fn bind(path: &Path, identity: &Identity, key: &str, vault: &impl Vault) -> io::
             "This profile belongs to a different workspace or person",
         ));
     }
+    let mut previous = None;
     if prior.is_some() {
         match vault.get(&id) {
             Ok(bytes) => {
@@ -255,10 +275,19 @@ fn bind(path: &Path, identity: &Identity, key: &str, vault: &impl Vault) -> io::
                         "This profile belongs to a different workspace or person",
                     ));
                 }
+                previous = secret["key"]
+                    .as_str()
+                    .filter(|old| *old != key && valid_key(old))
+                    .map(str::to_owned);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+    }
+    match fs::symlink_metadata(path.join("signed-out")) {
+        Ok(meta) if !meta.is_file() => return Err(invalid()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     if prior.is_none() {
@@ -272,12 +301,77 @@ fn bind(path: &Path, identity: &Identity, key: &str, vault: &impl Vault) -> io::
     vault.put(
         &id,
         json!({"profile":data,"key":key}).to_string().as_bytes(),
-    )
+    )?;
+    match fs::remove_file(path.join("signed-out")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(previous),
+    }
+}
+
+/// The host must be stopped. Keep the profile locked through revocation so a
+/// concurrent sign-in cannot put a new credential in the slot we are deleting.
+pub fn sign_out(
+    path: &Path,
+    id: &str,
+    who: &Identity,
+    confirm: impl FnOnce(&str) -> bool,
+) -> io::Result<()> {
+    revoke(path, id, who, &Keychain, confirm)
+}
+fn revoke(
+    path: &Path,
+    id: &str,
+    who: &Identity,
+    vault: &impl Vault,
+    confirm: impl FnOnce(&str) -> bool,
+) -> io::Result<()> {
+    let normalized = normalize_path(path)?;
+    let path = normalized.as_path();
+    if open_marker(path)?
+        .as_ref()
+        .map(identity)
+        .transpose()?
+        .as_ref()
+        != Some(who)
+    {
+        return Err(invalid());
+    }
+    let lock = private(&path.join("host.lock"), true)?;
+    lock.try_lock()
+        .map_err(|_| io::Error::other("Workspace busy"))?;
+    let Some(data) = open_marker(path)? else {
+        return Err(invalid());
+    };
+    if field(&data, "id")? != id || &identity(&data)? != who {
+        return Err(invalid());
+    }
+    if exists_lstat(&path.join("signed-out"))? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    match vault.get(id) {
+        Ok(bytes) => {
+            let secret: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            if secret["profile"] != data {
+                return Err(invalid());
+            }
+            let key = field(&secret, "key")?;
+            if !valid_key(key) || !confirm(key) {
+                return Err(invalid());
+            }
+            vault.remove(id)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    write_new(path, "signed-out", b"")
 }
 fn read(path: &Path, vault: &impl Vault) -> io::Result<Option<Joined>> {
     let Some(data) = open_marker(path)? else {
         return Ok(None);
     };
+    if exists_lstat(&path.join("signed-out"))? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     let id = field(&data, "id")?.to_owned();
     let secret: Value = serde_json::from_slice(&vault.get(&id)?).map_err(|_| invalid())?;
     if secret["profile"] != data {

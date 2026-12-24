@@ -832,6 +832,34 @@ fn validate_join_target(path: &Path, server: &str) -> Result<()> {
     }
     Ok(())
 }
+fn commit_sign_in(
+    path: &Path,
+    server: &str,
+    account: hyperidle_connect::Account,
+    save: impl FnOnce(&Path, &hyperidle_profile::Identity, &str) -> io::Result<Option<String>>,
+    revoke: impl FnOnce(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let saved = save(
+        path,
+        &hyperidle_profile::Identity {
+            address: account.address,
+            person: account.person,
+            team: account.team,
+        },
+        &account.key,
+    );
+    let unused = match &saved {
+        Ok(previous) => previous.as_deref(),
+        Err(_) => Some(account.key.as_str()),
+    };
+    if let Some(key) = unused
+        && revoke(server, key).is_err()
+    {
+        eprintln!("Could not revoke the unused sign-in.");
+    }
+    saved?;
+    Ok(())
+}
 fn sign_in(path: PathBuf, server: &str, company: Option<&str>) -> Result<()> {
     use hyperidle_connect::{Error, Login};
     let path = normalize_profile_path(path)?;
@@ -866,16 +894,13 @@ fn sign_in(path: PathBuf, server: &str, company: Option<&str>) -> Result<()> {
             result => result,
         }
     })?;
-    hyperidle_profile::save(
+    commit_sign_in(
         &path,
-        &hyperidle_profile::Identity {
-            address: account.address,
-            person: account.person,
-            team: account.team,
-        },
-        &account.key,
-    )?;
-    Ok(())
+        &server,
+        account,
+        hyperidle_profile::save,
+        |server, key| wait_for_login(hyperidle_connect::sign_out(server, &ver, key)),
+    )
 }
 pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().ok_or("Expected profile path")?);
@@ -1439,5 +1464,67 @@ mod tests {
         );
         validate_join_target(&rejoin, "https://team.example").unwrap();
         assert!(validate_join_target(&rejoin, "https://other.example").is_err());
+
+        // Signed-out profile is still a valid rejoin target for the same canonical address.
+        write_private(&rejoin.join("signed-out"), "");
+        validate_join_target(&rejoin, "https://team.example").unwrap();
+    }
+
+    #[test]
+    fn commit_sign_in_revokes_replaced_or_unused_key_and_propagates_save_error() {
+        let account = |key: &str| hyperidle_connect::Account {
+            address: "https://team.example".into(),
+            team: "global".into(),
+            person: "ada".into(),
+            key: key.into(),
+        };
+        let path = Path::new("/tmp/unused-profile");
+
+        // 1. Replacement revokes the previous key and still succeeds if revocation fails.
+        let mut revoked = Vec::new();
+        commit_sign_in(
+            path,
+            "https://team.example",
+            account("new-key"),
+            |_, _, _| Ok(Some("old-key".into())),
+            |server, key| {
+                revoked.push((server.to_owned(), key.to_owned()));
+                Err("network blip".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            revoked,
+            vec![("https://team.example".into(), "old-key".into())]
+        );
+
+        // 2. Fresh join or rejoin after sign-out (no previous key) does not revoke.
+        commit_sign_in(
+            path,
+            "https://team.example",
+            account("fresh-key"),
+            |_, _, _| Ok(None),
+            |_, _| panic!("no key to revoke"),
+        )
+        .unwrap();
+
+        // 3. Failed save revokes the newly-minted unused key and still returns the save error.
+        let mut failed_revoked = Vec::new();
+        let err = commit_sign_in(
+            path,
+            "https://team.example",
+            account("orphan-key"),
+            |_, _, _| Err(io::Error::other("locked")),
+            |server, key| {
+                failed_revoked.push((server.to_owned(), key.to_owned()));
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("locked"));
+        assert_eq!(
+            failed_revoked,
+            vec![("https://team.example".into(), "orphan-key".into())]
+        );
     }
 }

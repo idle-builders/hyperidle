@@ -953,3 +953,57 @@ async fn verify_rejects_non_canonical_address_bad_keys_and_malformed_identity() 
     };
     assert_eq!(login.join(None).await.err(), Some(Error::Unavailable));
 }
+
+#[tokio::test]
+async fn sign_out_only_accepts_confirmed_revocation() {
+    for (code, ok, expected) in [
+        (200, true, Ok(())),
+        (200, false, Err(Error::Unavailable)),
+        (401, false, Ok(())),
+        (403, false, Err(Error::Denied)),
+        (500, false, Err(Error::Unavailable)),
+        (307, false, Err(Error::Unavailable)),
+    ] {
+        let base = spawn_router(Router::new().nest(
+            "/studio",
+            ok_health("1.0.0").route(
+                "/api/auth/sign-out",
+                post(move |headers: HeaderMap| async move {
+                    assert_eq!(headers["x-api-key"], "my-device");
+                    (StatusCode::from_u16(code).unwrap(), Json(json!({"ok":ok})))
+                }),
+            ),
+        ))
+        .await;
+        assert_eq!(
+            sign_out(&format!("{base}/studio"), "1.0.0", "my-device").await,
+            expected,
+            "code={code} ok={ok}"
+        );
+    }
+
+    // Non-canonical addresses and invalid keys must fail before contacting the server.
+    let hit = Arc::new(AtomicBool::new(false));
+    let hit_health = hit.clone();
+    let base = spawn_router(Router::new().route(
+        "/api/health",
+        get(move || {
+            hit_health.store(true, Ordering::SeqCst);
+            async { Json(json!({"status": "ok", "version": "2.0.0"})) }
+        }),
+    ))
+    .await;
+    assert_eq!(
+        sign_out(&format!("{base}/"), "1.0.0", "my-device").await,
+        Err(Error::Address)
+    );
+    assert_eq!(
+        sign_out(&base, "1.0.0", "bad key").await,
+        Err(Error::Identity)
+    );
+    assert!(!hit.load(Ordering::SeqCst));
+    assert_eq!(
+        sign_out(&base, "1.0.0", "my-device").await,
+        Err(Error::Version)
+    );
+}

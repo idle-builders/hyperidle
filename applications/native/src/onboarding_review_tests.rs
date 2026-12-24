@@ -399,7 +399,7 @@ fn stopping_step_ignores_stale_actions_and_updates_current_and_refresh() {
 
     // Stale open, stop, back, and cancel must be ignored while stopping.
     open(&mut state, Choice::Create);
-    stop(&mut state, a.clone());
+    stop(&mut state, a.clone(), None);
     leave_form(&mut state);
     cancel_sign_in(&mut state);
     assert!(matches!(
@@ -546,5 +546,215 @@ fn stop_with_enforces_window_lock_discovery_and_safe_last_workspace_cleanup() {
         root.join("last-workspace")
             .symlink_metadata()
             .is_ok_and(|m| m.file_type().is_symlink())
+    );
+}
+
+#[test]
+fn sign_out_is_only_offered_on_joined_profiles_and_never_after_logout() {
+    let root = tempfile::tempdir().unwrap();
+    let path = reserve(root.path(), "Shared").unwrap();
+    let local = reserve(root.path(), "Local").unwrap();
+    fs::write(
+        local.join("workspace-id"),
+        "550e8400-e29b-41d4-a716-446655440001",
+    )
+    .unwrap();
+    fs::write(local.join("key"), "demo").unwrap();
+    for (name, value) in [
+        ("workspace-id", ID_A),
+        (
+            "joined.json",
+            r#"{"id":"550e8400-e29b-41d4-a716-446655440000","address":"https://team.example.org","team":"global","person":"ada"}"#,
+        ),
+    ] {
+        let file = path.join(name);
+        fs::write(&file, value).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let buttons = || {
+        let mut s = crate::initial(root.path().to_owned());
+        s.navigation.welcome = Some(Welcome::new(root.path()));
+        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt.elements()
+            .iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("sign-out-")))
+            .count()
+    };
+    assert_eq!(buttons(), 1);
+    let mut s = crate::initial(root.path().to_owned());
+    s.navigation.welcome = Some(Welcome::new(root.path()));
+    let mut stale = hyperidle_profile::joined_identity(&path).unwrap().unwrap();
+    stale.person = "bo".to_owned();
+    stop(&mut s, path.clone(), Some((ID_A.to_owned(), stale)));
+    assert!(matches!(s.navigation.welcome.unwrap().step, Step::Choose));
+    fs::write(path.join("signed-out"), "").unwrap();
+    assert_eq!(buttons(), 0);
+}
+
+#[test]
+fn signed_out_row_prefills_address_with_caret_at_end_skips_resume_and_detects_dangling_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let path = reserve(root.path(), "Shared").unwrap();
+    for (name, value) in [
+        ("workspace-id", ID_A),
+        (
+            "joined.json",
+            r#"{"id":"550e8400-e29b-41d4-a716-446655440000","address":"https://team.example.org","team":"global","person":"ada"}"#,
+        ),
+    ] {
+        let file = path.join(name);
+        fs::write(&file, value).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fs::write(path.join("signed-out"), "").unwrap();
+    save_last(root.path(), ID_A).unwrap();
+
+    // 1. resume() must not try to auto-open a signed-out workspace.
+    let mut state = crate::initial(root.path().to_owned());
+    state.navigation.welcome = Some(Welcome::new(root.path()));
+    resume(&mut state);
+    assert!(matches!(
+        state.navigation.welcome.as_ref().unwrap().step,
+        Step::Choose
+    ));
+
+    // 2. Clicking the signed-out row enters Step::Address with the address and caret at the end.
+    let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+    rt.frame(1. / 60.);
+    let [x, y, w, h] = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("workspace-0") && !e.exiting)
+        .expect("missing workspace-0")
+        .rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(1. / 60.);
+    assert!(matches!(
+        rt.state.navigation.welcome.as_ref().unwrap().step,
+        Step::Address
+    ));
+    assert_eq!(rt.state.name.text, "https://team.example.org");
+    assert_eq!(rt.state.name.focus, "https://team.example.org".len());
+
+    // 3. A dangling symlink at `signed-out` must still be treated as signed-out by list().
+    fs::remove_file(path.join("signed-out")).unwrap();
+    symlink(root.path().join("missing-target"), path.join("signed-out")).unwrap();
+    assert!(list(root.path())[0].signed_out);
+}
+
+#[test]
+fn sign_out_holds_window_lock_uses_distinct_step_and_save_shared_revokes_unused_keys() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let shared = reserve(root, "Shared").unwrap();
+    let data = serde_json::json!({
+        "id": ID_A,
+        "address": "https://team.example.org",
+        "team": "global",
+        "person": "ada"
+    });
+    for (name, value) in [
+        ("workspace-id", ID_A.to_owned()),
+        ("joined.json", data.to_string()),
+    ] {
+        let file = shared.join(name);
+        fs::write(&file, value).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // 1. stop_and_then must keep WindowLock held through the sign-out callback,
+    //    and release it after a failed sign-out.
+    let err = stop_and_then(
+        root,
+        &shared,
+        |p| {
+            assert!(WindowLock::acquire(p).is_err());
+            true
+        },
+        |p| {
+            assert!(
+                WindowLock::acquire(p).is_err(),
+                "WindowLock must remain held during sign-out"
+            );
+            Err(SIGN_OUT)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, SIGN_OUT);
+    assert!(WindowLock::acquire(&shared).is_ok());
+
+    // 2. Step::SigningOut ignores stale presses and reports SIGN_OUT (not STOP) on disconnect.
+    let mut state = crate::initial(root.to_owned());
+    let mut w = Welcome::new(root);
+    let (tx, rx) = mpsc::channel();
+    w.step = Step::SigningOut;
+    w.updates = Some(rx);
+    state.navigation.welcome = Some(w);
+    open(&mut state, Choice::Create);
+    leave_form(&mut state);
+    cancel_sign_in(&mut state);
+    assert!(matches!(
+        state.navigation.welcome.as_ref().unwrap().step,
+        Step::SigningOut
+    ));
+    let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+    rt.frame(1. / 60.);
+    drop(tx);
+    rt.update(|s, tx| assert!(poll(s, tx)));
+    assert!(matches!(
+        rt.state.navigation.welcome.as_ref().unwrap().step,
+        Step::Choose
+    ));
+    assert_eq!(rt.state.notice, Some(SIGN_OUT));
+
+    // 3. save_shared_and_revoke revokes the replaced key on renewal, nothing on fresh rejoin,
+    //    and revokes the new key on failed save (locked/Keychain/duplicate profiles).
+    let mut revoked = Vec::new();
+    let got = save_shared_and_revoke(
+        root,
+        sample_account(),
+        |_, _, _| Ok(Some("old-key".into())),
+        |server, key| {
+            revoked.push((server.to_owned(), key.to_owned()));
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(got, shared);
+    assert_eq!(
+        revoked,
+        vec![("https://team.example.org".into(), "old-key".into())]
+    );
+
+    let mut none_revoked = Vec::new();
+    save_shared_and_revoke(
+        root,
+        sample_account(),
+        |_, _, _| Ok(None),
+        |server, key| {
+            none_revoked.push((server.to_owned(), key.to_owned()));
+            true
+        },
+    )
+    .unwrap();
+    assert!(none_revoked.is_empty());
+
+    let mut failed_revoked = Vec::new();
+    let err = save_shared_and_revoke(
+        root,
+        sample_account(),
+        |_, _, _| Err(std::io::Error::other("locked")),
+        |server, key| {
+            failed_revoked.push((server.to_owned(), key.to_owned()));
+            true
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("Stop this workspace"));
+    assert_eq!(
+        failed_revoked,
+        vec![("https://team.example.org".into(), "person-key".into())]
     );
 }

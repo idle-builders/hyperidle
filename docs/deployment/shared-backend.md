@@ -20,6 +20,8 @@ The default address is 127.0.0.1 on port 3001. Check `/api/health` and `/api/joi
 
 In the current source build, open HyperIdle and choose **Join a shared workspace**. Enter your server address and complete sign-in in your browser. If you are the first person, enter a company name when prompted. The app remembers this workspace for your next launch.
 
+Each Mac can stay signed in independently. **Stop** pauses the workspace on this Mac and keeps its sign-in. **Sign out this Mac** stops the local runner, revokes this Mac’s access to that workspace and keeps local drafts. Other Macs stay connected.
+
 To renew an expired sign-in, open **Workspaces**, stop the affected workspace if running, then join again with the same server and account. HyperIdle reuses the matching workspace and keeps your drafts.
 
 For the first pre-release or an explicit command-line profile, choose a new profile directory. Substitute the actual server address below.

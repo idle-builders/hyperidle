@@ -32,6 +32,7 @@ enum Step {
     Company(oneshot::Sender<()>, oneshot::Sender<String>),
     Opening,
     Stopping,
+    SigningOut,
 }
 enum Update {
     Company(oneshot::Sender<String>),
@@ -44,6 +45,8 @@ struct Workspace {
     name: String,
     path: PathBuf,
     running: bool,
+    joined: Option<(String, hyperidle_profile::Identity)>,
+    signed_out: bool,
 }
 
 fn list(root: &Path) -> Vec<Workspace> {
@@ -56,7 +59,11 @@ fn list(root: &Path) -> Vec<Workspace> {
                     f.metadata().is_ok_and(|m| m.is_file())
                         && matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
                 });
+            let joined = crate::local::marker(&path)
+                .zip(hyperidle_profile::joined_identity(&path).ok().flatten());
             Workspace {
+                signed_out: joined.is_some() && path.join("signed-out").symlink_metadata().is_ok(),
+                joined,
                 name,
                 path,
                 running,
@@ -280,6 +287,7 @@ pub fn resume(s: &mut State) {
         .filter(|row| crate::local::marker(&row.path).as_ref() == Some(&id));
     if let Some(row) = matches.next()
         && matches.next().is_none()
+        && !row.signed_out
     {
         open(s, Choice::Existing(row.path.clone()));
     }
@@ -297,8 +305,19 @@ fn launcher(op: &str, path: &Path) -> bool {
 }
 
 const STOP: &str = "Couldn’t stop this workspace. Try again.";
+const SIGN_OUT: &str = "Sign-out unconfirmed. Check your connection and Keychain.";
 
+#[cfg(test)]
 fn stop_with(root: &Path, path: &Path, run_stop: impl FnOnce(&Path) -> bool) -> Result<()> {
+    stop_and_then(root, path, run_stop, |_| Ok(()))
+}
+
+fn stop_and_then(
+    root: &Path,
+    path: &Path,
+    run_stop: impl FnOnce(&Path) -> bool,
+    after: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     if !discover(root).iter().any(|(_, p)| p == path) {
         return Err(STOP);
     }
@@ -317,22 +336,92 @@ fn stop_with(root: &Path, path: &Path, run_stop: impl FnOnce(&Path) -> bool) -> 
     {
         return Err("Stopped, but could not clear the startup workspace.");
     }
-    Ok(())
+    after(path)
 }
 
-fn stop(s: &mut State, path: PathBuf) {
+fn revoke_key(server: &str, key: &str) -> bool {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .is_ok_and(|rt| {
+            rt.block_on(hyperidle_connect::sign_out(server, "1.0.0", key))
+                .is_ok()
+        })
+}
+
+fn save_shared_and_revoke(
+    root: &Path,
+    a: Account,
+    save: impl FnOnce(&Path, &hyperidle_profile::Identity, &str) -> std::io::Result<Option<String>>,
+    mut revoke: impl FnMut(&str, &str) -> bool,
+) -> Result<PathBuf> {
+    let server = a.address.clone();
+    let key = a.key.clone();
+    let result = save_shared_with(root, a, |path, identity, new| {
+        if let Some(old) = save(path, identity, new)? {
+            revoke(&server, &old);
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        revoke(&server, &key);
+    }
+    result
+}
+
+fn save_shared(root: &Path, a: Account) -> Result<PathBuf> {
+    save_shared_and_revoke(root, a, hyperidle_profile::save, revoke_key)
+}
+
+fn stop(s: &mut State, path: PathBuf, sign_out: Option<(String, hyperidle_profile::Identity)>) {
     let Some(w) = &mut s.navigation.welcome else {
         return;
     };
-    if !matches!(w.step, Step::Choose) || !w.list.iter().any(|row| row.path == path && row.running)
+    if !matches!(w.step, Step::Choose)
+        || !w.list.iter().any(|row| {
+            row.path == path
+                && if sign_out.is_some() {
+                    !row.signed_out && row.joined == sign_out
+                } else {
+                    row.running
+                }
+        })
     {
         return;
     }
     let root = s.profile.clone();
-    w.step = Step::Stopping;
+    w.step = if sign_out.is_some() {
+        Step::SigningOut
+    } else {
+        Step::Stopping
+    };
     s.notice = None;
     w.worker(move |_| {
-        stop_with(&root, &path, |p| launcher("stop", p))?;
+        let check = sign_out.clone();
+        stop_and_then(
+            &root,
+            &path,
+            move |p| {
+                if let Some((id, who)) = &check
+                    && (crate::local::marker(p).as_ref() != Some(id)
+                        || hyperidle_profile::joined_identity(p)
+                            .ok()
+                            .flatten()
+                            .as_ref()
+                            != Some(who))
+                {
+                    return false;
+                }
+                launcher("stop", p)
+            },
+            move |p| {
+                if let Some((id, who)) = sign_out {
+                    hyperidle_profile::sign_out(p, &id, &who, |key| revoke_key(&who.address, key))
+                        .map_err(|_| SIGN_OUT)?;
+                }
+                Ok(())
+            },
+        )?;
         Ok(Update::Stopped(path))
     });
 }
@@ -360,7 +449,7 @@ fn open(s: &mut State, choice: Choice) {
                 }
                 (path, false)
             }
-            Choice::Shared(a) => (save_shared_with(&root, a, hyperidle_profile::save)?, false),
+            Choice::Shared(a) => (save_shared(&root, a)?, false),
         };
         if !launcher("start", &path) {
             if created_local {
@@ -539,6 +628,11 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 changed = true;
             }
             other => {
+                let signing_out = s
+                    .navigation
+                    .welcome
+                    .as_ref()
+                    .is_some_and(|w| matches!(w.step, Step::SigningOut));
                 let stopping = s
                     .navigation
                     .welcome
@@ -552,10 +646,11 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 let error = match other {
                     Ok(Err(e)) => e,
                     _ if opening => OPEN,
+                    _ if signing_out => SIGN_OUT,
                     _ if stopping => STOP,
                     _ => JOIN,
                 };
-                if opening || stopping {
+                if opening || stopping || signing_out {
                     back(s);
                 } else if let Some(w) = s.navigation.welcome.as_mut() {
                     w.step = Step::Address;
@@ -626,22 +721,58 @@ pub fn view(s: &State, w: &Welcome) -> El {
                     } else {
                         ""
                     };
-                    let status = if entry.running { "Running" } else { "Stopped" };
+                    let status = if entry.signed_out {
+                        "Signed out · Sign in"
+                    } else if entry.running {
+                        "Running"
+                    } else {
+                        "Stopped"
+                    };
                     let label = format!("{current}{status} · {}", entry.name);
+                    let address = entry
+                        .joined
+                        .as_ref()
+                        .filter(|_| entry.signed_out)
+                        .map(|(_, who)| who.address.clone());
                     let mut row = rune::row().w_full().gap(8.).child(
                         button(format!("workspace-{i}"), &label)
                             .fill(Color::srgb(0xffffff))
                             .grow(1.)
                             .shrink()
                             .padding(12.)
-                            .on_press(move |s: &mut State| open(s, Choice::Existing(path.clone()))),
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                if let Some(server) = &address {
+                                    if let Some(w) = &mut s.navigation.welcome
+                                        && matches!(w.step, Step::Choose)
+                                    {
+                                        w.step = Step::Address;
+                                        s.name = rune::TextEdit::new(server.clone());
+                                        s.notice = None;
+                                        tx.focus("address", false);
+                                    }
+                                } else {
+                                    open(s, Choice::Existing(path.clone()))
+                                }
+                            }),
                     );
                     if entry.running {
                         let path = entry.path.clone();
                         row = row.child(
                             button(format!("stop-workspace-{i}"), "Stop")
                                 .label(format!("Stop {}", entry.name))
-                                .on_press(move |s: &mut State| stop(s, path.clone())),
+                                .on_press(move |s: &mut State| stop(s, path.clone(), None)),
+                        );
+                    }
+                    if let Some(joined) = entry.joined.clone()
+                        && !entry.signed_out
+                    {
+                        let path = entry.path.clone();
+                        row = row.child(
+                            button(format!("sign-out-{i}"), "Sign out this Mac")
+                                .label(format!("Sign out this Mac from {}", entry.name))
+                                .on_press(move |s: &mut State| {
+                                    stop(s, path.clone(), Some(joined.clone()))
+                                }),
                         );
                     }
                     list = list.child(row);
@@ -717,6 +848,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
                 .child(button("cancel", "Cancel").on_press(cancel_sign_in))
         }
         Step::Stopping => page = page.child(title("Stopping workspace…")),
+        Step::SigningOut => page = page.child(title("Signing out…")),
         Step::Opening => page = page.child(title("Opening workspace…")),
     }
     page.child(
