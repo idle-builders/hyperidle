@@ -184,6 +184,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     {
         changed |= state.reconcile_message_app();
     }
+    state.sync_opened_notifications(tx);
     changed |= state.poll_delivery(tx);
     changed |= state.poll_message_edit(tx);
     changed |= state.poll_speech(tx);

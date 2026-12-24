@@ -563,6 +563,7 @@ impl State {
             tx.clear_text_selection();
             return;
         }
+        self.navigation.marked_open = None;
         let p = &mut self.navigation.knowledge;
         p.park_draft();
         p.sharing = crate::sharing::Panel::default();

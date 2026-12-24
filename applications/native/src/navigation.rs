@@ -131,6 +131,7 @@ impl Destination {
 
 #[derive(Default)]
 pub struct Navigation {
+    pub(crate) marked_open: Option<crate::seen::Opened>,
     pub destination: Destination,
     owner: Option<(String, String)>,
     pub(crate) inbox_return: Option<String>,

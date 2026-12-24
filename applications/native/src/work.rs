@@ -692,6 +692,11 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub(crate) fn opened_task(&self) -> Option<&str> {
+        let id = self.selected.as_deref()?;
+        self.detail.as_ref().filter(|d| d.task.id == id).map(|_| id)
+    }
+
     fn writing(&self) -> bool {
         self.saving || self.lifecycle.writing()
     }
@@ -959,6 +964,7 @@ impl State {
         if p.writing() || respect_preedit && p.selected.is_none() && p.query.preedit().is_some() {
             return;
         }
+        self.navigation.marked_open = None;
         p.references = Default::default();
         p.pending = None;
         p.lifecycle = Default::default();
@@ -1855,6 +1861,57 @@ pub(crate) mod tests {
             },
             jobs,
         )
+    }
+
+    #[test]
+    fn task_open_marks_once_after_success_and_never_when_denied_or_replaced() {
+        const TASK: &str = r#"{"ok":true,"data":{"task":{"id":"root","teamId":"team","ownerAgentId":null,"title":"Root","description":null,"doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"2026-01-01T00:00:00Z"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}}"#;
+        const DENIED: &str = r#"{"ok":false,"problems":[{"code":"not_found","message":"no"}]}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for (status, body) in [
+                ("200 OK", TASK),
+                ("200 OK", TASK),
+                ("422 Unprocessable Entity", DENIED),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read_http(&mut stream).starts_with("POST /api/actions/open_task "));
+                write_http(&mut stream, status, body);
+            }
+        });
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let mut tx = Tx::default();
+        let (mut s, jobs) = state();
+        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
+
+        assert!(s.open_source_work("replaced".into(), &mut tx));
+        let Command::Screen(session, replaced) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        // The second success is a refresh whose reply lands before the next poll.
+        for (opened, reload) in [(true, false), (true, true), (false, true)] {
+            if reload {
+                s.search_work();
+            } else {
+                s.open_work_task("root".into(), false, &mut tx);
+            }
+            let Command::Screen(_, load) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            load(&client, &session, &|| true);
+            assert!(s.poll_work(&mut tx));
+            assert_eq!(s.navigation.work.opened_task().is_some(), opened);
+            jobs.try_iter().count();
+            for expected in [usize::from(opened), 0] {
+                s.sync_opened_notifications(&tx);
+                assert_eq!(jobs.try_iter().count(), expected);
+            }
+        }
+        // Its request was dropped, so running it reaches neither the server nor the screen.
+        replaced(&client, &session, &|| panic!("replaced open ran"));
+        server.join().unwrap();
     }
 
     #[test]
