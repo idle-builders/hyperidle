@@ -158,7 +158,7 @@ async fn authorize(
         ("response_type", "code"),
         ("client_id", client),
         ("redirect_uri", CALLBACK),
-        ("scope", "openid email profile"),
+        ("scope", "openid profile"),
         ("prompt", "select_account"),
         ("code_challenge", &URL.encode(Sha256::digest(verifier))),
         ("code_challenge_method", "S256"),

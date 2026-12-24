@@ -300,15 +300,12 @@ fn join() {
         assert_eq!(post(a, &idp.sign(json!({})), json!({})).await.0, 502);
         idp.fail_keys.store(false, Ordering::Relaxed);
 
-        // Rejected tokens: expired, exp==now, future nbf, unverified email, wrong/array iss, wrong aud, empty sub, forged, HS256.
+        // Rejected tokens: expired, exp==now, future nbf, wrong/array iss, wrong aud, empty sub, forged, HS256.
         let now_ts = time::OffsetDateTime::now_utc().unix_timestamp();
         for bad in [
             json!({"exp": 1}),
             json!({"exp": now_ts}),
             json!({"nbf": now_ts + 60}),
-            json!({"email_verified": false}),
-            json!({"email_verified": "true"}),
-            json!({"email": "   "}),
             json!({"iss": "other"}),
             json!({"iss": ["https://evil.example", issuer]}),
             json!({"aud": "other"}),
@@ -469,9 +466,9 @@ fn join() {
         drop(sockets::ws_connect(b, two, &["tasks"]).await);
         drop(second);
 
-        // Blank name falls back to trimmed email; email whitespace is trimmed on storage.
+        // No name or username supplied. Ignore any email claims.
         let other = idp.sign(json!({
-            "email": " Other@Example.org ",
+            "email": " Other@Example.org ", "email_verified":false,
             "name": "   ",
             "sub": "456",
         }));
@@ -493,22 +490,22 @@ fn join() {
         let db_read = db.read().await;
         let rows = db_read
             .query(
-                "SELECT u.email, u.name, u.role, t.name
+                "SELECT u.oidc_subject, u.name, u.role, t.name
                  FROM users u
                  JOIN user_teams ut ON ut.user_id = u.id
                  JOIN teams t ON t.id = ut.team_id
                  WHERE u.kind = 'human'
-                 ORDER BY u.email",
+                 ORDER BY u.oidc_subject",
                 &[],
             )
             .await
             .unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].get::<_, String>(0), "ada@example.org");
+        assert_eq!(rows[0].get::<_, String>(0), "123");
         assert_eq!(rows[0].get::<_, String>(1), "Ada");
         assert_eq!(rows[0].get::<_, String>(2), "founder");
-        assert_eq!(rows[1].get::<_, String>(0), "other@example.org");
-        assert_eq!(rows[1].get::<_, String>(1), "other@example.org");
+        assert_eq!(rows[1].get::<_, String>(0), "456");
+        assert_eq!(rows[1].get::<_, String>(1), "Member");
         assert_eq!(rows[1].get::<_, String>(2), "member");
         assert!(rows.iter().all(|r| r.get::<_, String>(3) == "Studio"));
 
@@ -520,7 +517,7 @@ fn join() {
             .get(0);
         db_read
             .batch_execute(
-                "ALTER TABLE users ADD CONSTRAINT no_more CHECK (email IS DISTINCT FROM 'third@example.org')",
+                "ALTER TABLE users ADD CONSTRAINT no_more CHECK (oidc_subject IS DISTINCT FROM '789')",
             )
             .await
             .unwrap();
@@ -574,6 +571,43 @@ fn join() {
             (team_open.0, team_open.1["data"]["user"].clone()),
             (200, Value::Null)
         );
+
+        drop(db_read);
+        let person = async |server, token: String| {
+            let (status, response) = post(server, &token, json!({})).await;
+            assert_eq!(status, 200);
+            let key = response["key"].as_str().unwrap();
+            let result =
+                raw_path(server, "GET", "/api/health/auth", &[("X-API-Key", key)], "").await;
+            assert_eq!(result.0, 200);
+            result.1["userId"].as_str().unwrap().to_string()
+        };
+        let first = person(a, token.clone()).await;
+        assert_eq!(
+            first,
+            person(b, idp.sign(json!({"email":"new@example.org"}))).await
+        );
+        let recycled = person(a, idp.sign(json!({"sub":"new-subject"}))).await;
+        assert_ne!(first, recycled);
+        let second_provider = Idp::start().await;
+        let (alt, _) = connect(&second_provider.issuer, true).await;
+        assert_eq!(
+            raw_path(
+                alt,
+                "GET",
+                "/api/health/auth",
+                &[("X-API-Key", &ada_key)],
+                ""
+            )
+            .await
+            .0,
+            401
+        );
+        assert_ne!(first, person(alt, second_provider.sign(json!({}))).await);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let minimal = idp
+            .sign_claims(json!({"iss":issuer,"sub":"123","aud":"desktop","iat":now,"exp":now+300}));
+        assert_eq!(first, person(a, minimal).await);
     });
 }
 
@@ -655,10 +689,7 @@ fn first_human_with_preexisting_global_team_is_founder() {
         let role: String = db
             .read()
             .await
-            .query_one(
-                "SELECT role FROM users WHERE email = 'ada@example.org'",
-                &[],
-            )
+            .query_one("SELECT role FROM users WHERE oidc_subject = '123'", &[])
             .await
             .unwrap()
             .get(0);
@@ -897,7 +928,7 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         assert_eq!(st, 200, "{keyed_agent}");
         let agent_key = keyed_agent["data"]["key"].as_str().unwrap().to_owned();
 
-        // Insert a local-mode human credential (email NULL, key_hash on users).
+        // Insert a local-mode human credential (key_hash on users).
         db.read()
             .await
             .execute(

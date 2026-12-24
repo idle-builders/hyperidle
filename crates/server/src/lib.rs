@@ -99,7 +99,7 @@ impl fmt::Debug for SecretHash {
 
 #[derive(Clone)]
 struct Workspace {
-    shared: bool,
+    issuer: Option<String>,
     inbox: Inbox,
     deployment: SecretHash,
     version: String,
@@ -127,30 +127,32 @@ impl Workspace {
         &self,
         hash: &str,
     ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
-        let query = if self.shared {
-            "SELECT id, false FROM users WHERE kind='ai' AND role<>'system' AND key_hash=$1 \
-             UNION ALL \
-             SELECT d.user_id, true FROM device_sessions d JOIN users u ON u.id=d.user_id WHERE d.key_hash=$1 AND u.kind='human'"
+        let db = self.inbox.db.read().await;
+        let row = if let Some(issuer) = &self.issuer {
+            db.query_opt(
+                "SELECT u.id, false FROM users u JOIN device_sessions d ON d.key_hash=u.runner_device_hash
+                 WHERE u.kind='ai' AND u.role<>'system' AND u.key_hash=$1 AND rtrim(d.issuer,'/')=$2
+                 UNION ALL
+                 SELECT d.user_id, true FROM device_sessions d JOIN users u ON u.id=d.user_id
+                 WHERE d.key_hash=$1 AND u.kind='human' AND rtrim(d.issuer,'/')=$2
+                 AND (u.oidc_issuer,u.oidc_subject)=(d.issuer,d.subject)",
+                &[&hash,issuer],
+            ).await?
         } else {
-            "SELECT id, false FROM users WHERE key_hash=$1"
+            db.query_opt("SELECT id, false FROM users WHERE key_hash=$1", &[&hash])
+                .await?
         };
-        self.inbox
-            .db
-            .read()
-            .await
-            .query_opt(query, &[&hash])
-            .await?
-            .map(|row| {
-                Ok((
-                    row.try_get(0)?,
-                    if row.try_get::<_, bool>(1)? {
-                        Credential::Device
-                    } else {
-                        Credential::User
-                    },
-                ))
-            })
-            .transpose()
+        row.map(|row| {
+            Ok((
+                row.try_get(0)?,
+                if row.try_get::<_, bool>(1)? {
+                    Credential::Device
+                } else {
+                    Credential::User
+                },
+            ))
+        })
+        .transpose()
     }
 
     fn log_rejected_auth(&self, method: &Method, path: &str) {
@@ -218,7 +220,7 @@ fn router_with_log(
         version.to_owned()
     };
     let ws = Workspace {
-        shared: sign_in.is_some(),
+        issuer: sign_in.as_ref().map(|config| config.issuer.clone()),
         inbox,
         deployment: SecretHash(Sha256::digest(deployment).into()),
         version,

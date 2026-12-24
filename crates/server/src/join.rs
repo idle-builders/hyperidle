@@ -19,7 +19,7 @@ struct Provider {
 
 #[derive(Clone)]
 pub(super) struct SignIn {
-    issuer: String,
+    pub(super) issuer: String,
     allow_loopback_http: bool,
     client_id: String,
     http: Client,
@@ -52,7 +52,7 @@ fn denied() -> Failure {
     (
         StatusCode::UNAUTHORIZED,
         Json(
-            json!({"error":"Sign in again: the sign-in did not prove your email.","code":"UNAUTHORIZED"}),
+            json!({"error":"Sign in again. The provider could not verify your account.","code":"UNAUTHORIZED"}),
         ),
     )
 }
@@ -308,7 +308,7 @@ async fn provider_logout(
         .await
         .map_err(|_| unavailable())?;
     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
-        &[&config.issuer, &sub, &sid, &issued];
+        &[&claim(&claims, "iss").ok_or_else(bad)?, &sub, &sid, &issued];
     tx.execute(
         "INSERT INTO provider_logouts(issuer,subject,sid,issued) VALUES ($1,$2,$3,$4)
          ON CONFLICT (issuer,subject,sid) DO UPDATE
@@ -381,7 +381,6 @@ async fn join_tx(
     tx: &tokio_postgres::Transaction<'_>,
     issuer: &str,
     session: (&str, Option<&str>, i64),
-    email: &str,
     name: &str,
     company: Option<String>,
 ) -> Result<(String, Option<user_edit::Saved>), Failure> {
@@ -403,8 +402,8 @@ async fn join_tx(
     }
     let known = tx
         .query_opt(
-            "SELECT id FROM users WHERE kind='human' AND email=$1",
-            &[&email],
+            "SELECT id FROM users WHERE kind='human' AND oidc_issuer=$1 AND oidc_subject=$2",
+            &[&issuer, &sub],
         )
         .await
         .map_err(|_| unavailable())?;
@@ -445,9 +444,12 @@ async fn join_tx(
             .as_str()
             .ok_or_else(unavailable)?
             .to_owned();
-        tx.execute("UPDATE users SET email=$2 WHERE id=$1", &[&id, &email])
-            .await
-            .map_err(|_| unavailable())?;
+        tx.execute(
+            "UPDATE users SET oidc_issuer=$2,oidc_subject=$3 WHERE id=$1",
+            &[&id, &issuer, &sub],
+        )
+        .await
+        .map_err(|_| unavailable())?;
         created = Some(saved);
         id
     };
@@ -466,7 +468,7 @@ pub(super) async fn sign_out(
     Extension(AuthenticatedUser(id, hash)): Extension<AuthenticatedUser>,
     Extension(credential): Extension<Credential>,
 ) -> Result<Json<Value>, Failure> {
-    if !ws.shared || credential != Credential::Device || id.is_empty() {
+    if ws.issuer.is_none() || credential != Credential::Device || id.is_empty() {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error":"A shared sign-in is required"})),
@@ -501,8 +503,7 @@ async fn join(
     let token = bearer_token(&headers).ok_or_else(denied)?;
     let bytes = read_body(body)?;
     let identity = config.verified(token, false).await?;
-    if identity["email_verified"] != true
-        || identity.get("events").is_some()
+    if identity.get("events").is_some()
         || (identity.get("sid").is_some() && claim(&identity, "sid").is_none())
     {
         return Err(denied());
@@ -512,18 +513,16 @@ async fn join(
         claim(&identity, "sid"),
         identity["iat"].as_i64().ok_or_else(denied)?,
     );
-    let email = claim(&identity, "email")
-        .ok_or_else(denied)?
-        .trim()
-        .to_lowercase();
+    let issuer = claim(&identity, "iss").ok_or_else(denied)?;
     let company = parse_company(&bytes)?;
-    let name = identity["name"]
-        .as_str()
-        .filter(|n| !is_blank(n))
-        .unwrap_or(&email);
+    let name = ["name", "preferred_username"]
+        .into_iter()
+        .filter_map(|key| identity[key].as_str())
+        .find(|s| !is_blank(s))
+        .unwrap_or("Member");
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
-    let (key, created) = match join_tx(&tx, &config.issuer, session, &email, name, company).await {
+    let (key, created) = match join_tx(&tx, issuer, session, name, company).await {
         Ok(result) => result,
         Err(err) => {
             tx.rollback().await.map_err(|_| unavailable())?;

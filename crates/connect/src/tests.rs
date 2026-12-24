@@ -199,7 +199,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         let q = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
         assert_eq!(q["response_type"], "code");
         assert_eq!(q["client_id"], "desktop");
-        assert_eq!(q["scope"], "openid email profile");
+        assert_eq!(q["scope"], "openid profile");
         assert_eq!(q["prompt"], "select_account");
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["redirect_uri"], CALLBACK);

@@ -896,7 +896,7 @@ async fn save_user(
 ) -> Result<Json<Value>, Failure> {
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
-    let device = if ws.shared && input["id"].is_string() && input["key"] == "new" {
+    let device = if ws.issuer.is_some() && input["id"].is_string() && input["key"] == "new" {
         // Take the same table lock order as logout, then hold the session until commit.
         tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
             .await

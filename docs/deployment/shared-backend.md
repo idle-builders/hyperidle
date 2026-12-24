@@ -8,7 +8,7 @@ Use a dedicated database and an existing empty schema owned by the service role.
 target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizzle"
 ```
 
-Register a public native client with your OpenID Connect provider. Enable authorization code with PKCE (S256), allow `openid email profile`, and register `http://127.0.0.1:52817/callback` exactly. The app expects a verified email in the ID token. Limit access to your team at the provider.
+Register a public native client with your OpenID Connect provider. Enable authorization code with PKCE (S256), allow `openid profile`, and register `http://127.0.0.1:52817/callback` exactly. Limit access to your team at the provider.
 
 Set `HYPERIDLE_VERSION=1.0.0` for the current Mac client. Set a private `HYPERIDLE_API_KEY` for the deployment. Configure `HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID` for browser sign-in. Keep the deployment key on the server.
 
@@ -34,7 +34,9 @@ In our Keycloak 26.4.7 rehearsal, turning **Backchannel logout session required*
 
 If the provider cannot deliver a notice, existing workspace keys remain valid. Use **Sign out this Mac** on each affected Mac. When a notice arrives, the server revokes the agent keys held by those sessions. Each affected Mac cancels running turns and stops its workspace once it detects the revocation. A disconnected Mac can only detect logout when it reconnects. The server marks affected sessions stopped. On logout, the running Mac keeps pending final reports on disk and replaces unfinished start reports with stopped outcomes so reclaiming an agent cannot replay a stale start. If the Mac was off, it checks the saved login on next launch and prompts for sign-in after rejection. Switching workspaces does not sign out or stop agents.
 
-The first upgrade to migration 0133 requires each shared Mac to sign in again because earlier sessions lack provider identifiers. Migration 0134 clears older shared agent keys so runners can reclaim agents with a known session.
+On first sign-in, HyperIdle creates a person for the exact issuer and subject in the verified ID token. The first person becomes founder. Later people join as members. A name or username supplies the initial display name. Email is optional and ignored. Changing an email keeps the same account. A new subject or issuer creates a separate account even if the email matches.
+
+Start this pre-alpha with a fresh shared schema. A workspace that identified users by email cannot establish who owns those accounts from a new sign-in.
 
 ## Reconnect or join from Terminal
 
