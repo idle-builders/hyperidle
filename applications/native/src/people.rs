@@ -330,8 +330,8 @@ pub struct Panel {
     notice: Option<&'static str>,
     runner: Option<Pending<crate::defaults::RunnerUpdated>>,
     runner_notice: Option<&'static str>,
-    routines: Option<Pending<(String, String)>>,
-    routines_text: Option<String>,
+    routines: Option<Pending<(String, Vec<crate::defaults::Routine>)>>,
+    routine_rows: Option<Vec<crate::defaults::Routine>>,
     routines_notice: Option<&'static str>,
 }
 
@@ -351,7 +351,7 @@ impl Panel {
     }
 
     fn clear_routines(&mut self) {
-        (self.routines, self.routines_text, self.routines_notice) = (None, None, None);
+        (self.routines, self.routine_rows, self.routines_notice) = (None, None, None);
     }
 }
 
@@ -543,17 +543,42 @@ impl State {
         }
     }
 
-    fn load_agent_routines(&mut self, id: String) {
-        if !self.people_ready() || self.navigation.people.routines.is_some() {
+    fn agent_selected(&mut self, id: &str) -> bool {
+        self.people_ready()
+            && self.navigation.people.routines.is_none()
+            && self.navigation.people.selected.as_deref() == Some(id)
+            && self.navigation.people.detail.is_some()
+            && self
+                .navigation
+                .people
+                .rows
+                .iter()
+                .any(|r| r.agent && r.id == id)
+    }
+    fn load_agent_routines(&mut self, id: String, change: Option<(String, bool)>) {
+        if !self.agent_selected(&id) {
             return;
         }
         let p = &mut self.navigation.people;
-        p.clear_routines();
+        if let Some((key, paused)) = &change
+            && !p
+                .routine_rows
+                .iter()
+                .flatten()
+                .any(|r| r.id == *key && r.paused != *paused)
+        {
+            return;
+        }
+        // A change keeps the list on screen, so the pressed button keeps keyboard focus.
+        if change.is_none() {
+            p.clear_routines();
+        }
         p.routines = match (&self.status, &self.commands) {
-            (Ok(s), Some(c)) => navigation::dispatch(c, s, crate::defaults::Routines(id)),
+            (Ok(s), Some(c)) => navigation::dispatch(c, s, crate::defaults::Routines(id, change)),
             _ => None,
         };
         if p.routines.is_none() {
+            p.routine_rows = None;
             p.routines_notice = Some("Agent routines unavailable. Try again.");
         }
     }
@@ -673,12 +698,14 @@ impl State {
             changed = true;
             match res {
                 Ok((id, txt)) if p.selected.as_deref() == Some(id.as_str()) => {
-                    p.routines_text = Some(txt);
+                    p.routine_rows = Some(txt);
                     p.routines_notice = None;
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    p.routines_text = None;
+                    if p.routine_rows.take().is_some() {
+                        tx.focus("people-agent-routines", false);
+                    }
                     p.routines_notice = Some(e);
                 }
             }
@@ -777,16 +804,100 @@ pub fn view(state: &State, base: El) -> El {
                     )
                     .disabled(busy)
                     .focusable(!busy)
-                    .on_press(move |s: &mut State| s.load_agent_routines(id.clone())),
+                    .on_press(move |s: &mut State| s.load_agent_routines(id.clone(), None)),
                 );
                 if busy {
-                    detail_box = detail_box.child(text("Loading routines…").color(muted));
+                    let status = if panel.routine_rows.is_some() {
+                        "Updating routine…"
+                    } else {
+                        "Loading routines…"
+                    };
+                    detail_box =
+                        detail_box.child(text(status).key("people-routines-busy").color(muted));
                 } else if let Some(m) = panel.routines_notice {
                     detail_box =
                         detail_box.child(text(m).key("people-routines-notice").color(muted).wrap());
-                } else if let Some(r) = &panel.routines_text {
-                    detail_box = detail_box
-                        .child(text(r).key("people-agent-routines-list").color(ink).wrap());
+                }
+                if let Some(rows) = &panel.routine_rows {
+                    detail_box = detail_box.child(
+                        text(if rows.is_empty() {
+                            "No routines"
+                        } else {
+                            "Agent routines"
+                        })
+                        .key("people-agent-routines-list")
+                        .color(ink),
+                    );
+                    let (agent, teams) = (person.id.clone(), person.teams.clone());
+                    let session = state.status.clone();
+                    detail_box = detail_box.child(
+                        button("routine-create", "Add routine")
+                            .aria_disabled(busy)
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                if s.status != session || !s.agent_selected(&agent) {
+                                    return;
+                                }
+                                s.new_agent_routine(agent.clone(), teams.clone(), tx);
+                            }),
+                    );
+                    for routine in rows {
+                        let agent = person.id.clone();
+                        let session = state.status.clone();
+                        let key = routine.id.clone();
+                        let paused = routine.paused;
+                        detail_box = detail_box
+                            .child(
+                                text(format!(
+                                    "{} · {} · {}",
+                                    routine.name,
+                                    if paused { "Paused" } else { "Enabled" },
+                                    routine.triggers
+                                ))
+                                .color(ink)
+                                .wrap(),
+                            )
+                            .child(
+                                button(
+                                    format!("routine-toggle-{key}"),
+                                    &format!(
+                                        "{} {}",
+                                        if paused { "Resume" } else { "Pause" },
+                                        routine.name
+                                    ),
+                                )
+                                .aria_disabled(busy)
+                                .on_press(move |s: &mut State| {
+                                    if s.status == session {
+                                        s.load_agent_routines(
+                                            agent.clone(),
+                                            Some((key.clone(), !paused)),
+                                        )
+                                    }
+                                }),
+                            );
+                        for (i, doc) in routine.prompts.iter().enumerate() {
+                            let agent = person.id.clone();
+                            let session = state.status.clone();
+                            let doc = doc.clone();
+                            detail_box = detail_box.child(
+                                button(format!("routine-prompt-{}-{i}", routine.id), "Open prompt")
+                                    .aria_disabled(busy)
+                                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                                        if s.status == session
+                                            && s.agent_selected(&agent)
+                                            && s.navigation
+                                                .people
+                                                .routine_rows
+                                                .iter()
+                                                .flatten()
+                                                .any(|r| r.prompts.contains(&doc))
+                                        {
+                                            s.open_source_document(doc.clone(), tx);
+                                        }
+                                    }),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -3054,11 +3165,20 @@ pub(crate) mod tests {
         let srv = thread::spawn(move || {
             let dir = r#"{"ok":true,"data":[{"id":"ada","name":"Ada","kind":"human","status":"active","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"ada"}]},{"id":"bo","name":"Bo","kind":"human","status":"active","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"ada"},{"id":"t-o","name":"Other","defaultRunnerId":"bo"}]},{"id":"mira","name":"Mira","kind":"ai","status":"active","teams":[{"id":"t-h","name":"Harbor"}]}]}"#;
             let u = r#"{"ok":true,"data":{"user":{"id":"bo","kind":"human","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"bo"}]}}}"#;
-            let w = r#"{"ok":true,"data":[{"id":"w1","name":"Daily","paused":false,"steps":[{"id":"s1","who":{"type":"agent","agentId":"mira"},"schedule":"0 9 * * *"}]}]}"#;
+            let w = r#"{"ok":true,"data":[{"id":"w1","name":"Daily","paused":false,"steps":[{"id":"s1","documentId":"prompt1","who":{"type":"agent","agentId":"mira"},"schedule":"0 9 * * *"}]}]}"#;
             for (want, body) in [
                 ("{}", dir),
                 (r#"{"id":"bo","defaultRunnerFor":"t-h"}"#, u),
                 (r#"{"agentId":"mira"}"#, w),
+                (r#"{"agentId":"mira"}"#, w),
+                (
+                    r#"{"change":[{"id":"w1","paused":true}]}"#,
+                    r#"{"ok":true,"data":[{"id":"w1","name":"Daily","paused":true,"steps":[]}]}"#,
+                ),
+                (
+                    r#"{"agentId":"mira"}"#,
+                    r#"{"ok":true,"data":[{"id":"w1","name":"Daily","paused":true,"steps":[{"id":"s1","documentId":"prompt1","who":{"type":"agent","agentId":"mira"},"schedule":"0 9 * * *"}]}]}"#,
+                ),
             ] {
                 let (mut s, _) = ln.accept().unwrap();
                 assert!(read_http_request(&mut s).ends_with(want));
@@ -3105,21 +3225,308 @@ pub(crate) mod tests {
             Some("bo")
         );
 
-        rt.update(|s, _| s.load_agent_routines("mira".into()));
+        rt.update(|s, _| s.load_agent_routines("mira".into(), None));
         let Command::Screen(_, j) = jobs.try_recv().unwrap() else {
             panic!()
         };
         j(&c, &http, &|| true);
-        srv.join().unwrap();
+
         rt.update(|s, tx| assert!(s.poll_screen(tx)));
         rt.frame(1. / 60.);
         assert!(has(&rt, "people-agent-routines-list") && has(&rt, "runner-t-h-ada"));
+        assert!(has(&rt, "routine-create") && has(&rt, "routine-prompt-w1-0"));
+        rt.update(|_, tx| tx.scroll_into_view("routine-toggle-w1"));
+        rt.frame(1.);
+        let (x, y) = rt.find("routine-toggle-w1").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.);
+        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        job(&c, &http, &|| true);
+        srv.join().unwrap();
+        rt.update(|s, tx| assert!(s.poll_screen(tx)));
+        rt.frame(1.);
+        let focused = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.focused && !e.exiting)
+                .and_then(|e| e.key)
+        };
+        assert_eq!(focused(&rt).as_deref(), Some("routine-toggle-w1"));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("routine-toggle-w1")
+                    && e.label.as_deref() == Some("Resume Daily"))
+        );
         rt.update(|s, tx| s.close_detail(tx));
-        assert!(rt.state.navigation.people.routines_text.is_none());
+        assert!(rt.state.navigation.people.routine_rows.is_none());
 
         rt.state.status = Ok(session("w", "other", 1));
         rt.update(|s, _| s.set_default_runner("bo".into(), "t-h".into()));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(jobs.try_recv().is_err());
+    }
+
+    /// Mira's page after searching for "Mira", with her one routine loaded.
+    /// `replies` then answer in order: action, end of the expected request, status, body.
+    #[allow(clippy::type_complexity)]
+    fn agent_page(
+        replies: Vec<(&'static str, String, &'static str, String)>,
+    ) -> (
+        Runtime<State>,
+        impl Fn(&mut Runtime<State>),
+        thread::JoinHandle<TcpListener>,
+    ) {
+        const PEOPLE: &str = r#"{"ok":true,"data":[{"id":"ada","name":"Ada","kind":"human","status":"active","teams":[{"id":"t-a","name":"Alpha"},{"id":"t-h","name":"Harbor"}]},{"id":"mira","name":"Mira","kind":"ai","status":"active","teams":[{"id":"t-h","name":"Harbor"}]}]}"#;
+        const DAILY: &str = r#"{"ok":true,"data":[{"id":"w1","name":"Daily","paused":false,"steps":[{"id":"s1","documentId":"prompt1","who":{"type":"agent","agentId":"mira"},"schedule":"0 9 * * *"}]}]}"#;
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = session("w", "ada", ln.local_addr().unwrap().port());
+        let mut script = vec![
+            ("search_users", "{}".to_owned(), "200 OK", PEOPLE.to_owned()),
+            (
+                "search_workflows",
+                r#"{"agentId":"mira"}"#.into(),
+                "200 OK",
+                DAILY.into(),
+            ),
+        ];
+        script.extend(replies.into_iter().map(|(action, want, status, body)| {
+            let body = if body == "PEOPLE" {
+                PEOPLE.into()
+            } else {
+                body
+            };
+            (action, want, status, body)
+        }));
+        let server = thread::spawn(move || {
+            for (action, want, status, body) in script {
+                let (mut stream, _) = ln.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{action} "))
+                        && req.ends_with(&want),
+                    "wanted {action} {want}, got {req}"
+                );
+                write_http(&mut stream, status, &body);
+            }
+            ln
+        });
+        let (commands, jobs) = mpsc::channel();
+        let state = state_with(
+            PathBuf::new(),
+            Ok(http.clone()),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(state, crate::view, (720., 8000.), Env::new(false, 2.));
+        let client =
+            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let answer = move |rt: &mut Runtime<State>| {
+            let Ok(Command::Screen(_, job)) = jobs.try_recv() else {
+                panic!("nothing was sent")
+            };
+            job(&client, &http, &|| true);
+            rt.update(|s, tx| assert!(s.poll_screen(tx)));
+            rt.frame(1.);
+        };
+        rt.update(|s, tx| {
+            s.open_destination(Destination::People, "people-query", tx);
+            s.navigation.people.query = TextEdit::new("Mira");
+            s.search_people();
+        });
+        answer(&mut rt);
+        rt.update(|s, _| {
+            let p = &mut s.navigation.people;
+            (p.selected, p.detail) = (Some("mira".into()), Some("Name: Mira".into()));
+        });
+        click(&mut rt, "people-agent-routines");
+        answer(&mut rt);
+        (rt, answer, server)
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        rt.frame(1.);
+        let [x, y, w, h] = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} is not on screen"))
+            .rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(1.);
+    }
+
+    fn shown(rt: &Runtime<State>, key: &str) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .and_then(|e| e.label.or(e.text))
+    }
+
+    #[test]
+    fn agent_page_creates_scheduled_and_event_routines_in_the_shared_team() {
+        for (trigger, sent) in [
+            (3, r#""schedule":"0 9 * * *""#),
+            (5, r#""event":"thread.message""#),
+        ] {
+            let step =
+                format!(r#""who":{{"type":"agent","agentId":"mira"}},"prompt":"Check",{sent}"#);
+            let (mut rt, answer, server) = agent_page(vec![
+                ("search_users", "{}".into(), "200 OK", "PEOPLE".into()),
+                (
+                    "edit_workflow",
+                    format!(r#"{{"add":[{{"name":"Plan","steps":[{{{step}}}],"teamId":"t-h"}}]}}"#),
+                    "200 OK",
+                    format!(
+                        r#"{{"ok":true,"data":[{{"id":"w2","teamId":"t-h","name":"Plan","paused":false,"steps":[{{"id":"s2",{step}}}]}}]}}"#
+                    ),
+                ),
+            ]);
+            click(&mut rt, "routine-create");
+            assert_ne!(
+                shown(&rt, "workflows-status").as_deref(),
+                Some("No workflows"),
+                "the list was never loaded"
+            );
+            answer(&mut rt);
+            assert_eq!(
+                shown(&rt, "author-team-t-h").as_deref(),
+                Some("Team: ✓ Harbor")
+            );
+            assert_eq!(
+                shown(&rt, "author-team-t-a").as_deref(),
+                Some("Team: Alpha")
+            );
+            assert_eq!(
+                shown(&rt, "author-who-mira").as_deref(),
+                Some("Agent: ✓ Mira")
+            );
+            assert_eq!(shown(&rt, "trigger-3").as_deref(), Some("✓ Schedule"));
+            click(&mut rt, "workflow-name");
+            rt.paste("Plan");
+            click(&mut rt, "workflow-prompt");
+            rt.paste("Check");
+            if trigger == 3 {
+                click(&mut rt, "workflow-schedule");
+                rt.paste("0 9 * * *");
+            } else {
+                click(&mut rt, &format!("trigger-{trigger}"));
+            }
+            click(&mut rt, "workflow-save");
+            answer(&mut rt);
+            server.join().unwrap();
+            assert!(shown(&rt, "workflow-edit-w2").is_some());
+            assert_eq!(
+                shown(&rt, "workflows-status").as_deref(),
+                Some("Other workflows are not loaded. Refresh to see them.")
+            );
+        }
+    }
+
+    #[test]
+    fn agent_page_opens_exactly_the_prompt_pressed() {
+        let (mut rt, answer, server) = agent_page(vec![(
+            "open_document",
+            r#"{"id":"prompt1"}"#.into(),
+            "422 Unprocessable Entity",
+            r#"{"ok":false,"problems":[{"code":"not_found","message":"No"}]}"#.into(),
+        )]);
+        click(&mut rt, "routine-prompt-w1-0");
+        assert_eq!(rt.state.navigation.destination, Destination::Knowledge);
+        assert!(shown(&rt, "knowledge-close-doc").is_some());
+        answer(&mut rt);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn agent_page_controls_do_nothing_for_another_identity() {
+        for key in ["routine-create", "routine-prompt-w1-0", "routine-toggle-w1"] {
+            let (mut rt, _answer, server) = agent_page(vec![]);
+            rt.state.status = Ok(session("w", "other", 1));
+            click(&mut rt, key);
+            let now = rt.state.navigation.destination;
+            assert!(
+                matches!(now, Destination::Home | Destination::People),
+                "{key} opened {now:?}"
+            );
+            assert!(rt.state.navigation.people.routines.is_none(), "{key}");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn new_agent_routine_cannot_be_saved_when_people_do_not_load() {
+        let (mut rt, answer, server) = agent_page(vec![(
+            "search_users",
+            "{}".into(),
+            "500 Internal Server Error",
+            String::new(),
+        )]);
+        click(&mut rt, "routine-create");
+        answer(&mut rt);
+        server.join().unwrap();
+        assert_eq!(
+            shown(&rt, "workflow-author-notice").as_deref(),
+            Some("Teams and people unavailable. Close and reopen to try again.")
+        );
+        click(&mut rt, "workflow-save");
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Saving workflow…"))
+        );
+    }
+
+    #[test]
+    fn unconfirmed_toggle_says_how_to_recover_and_never_touches_a_reassigned_workflow() {
+        const NONE: &str = r#"{"ok":true,"data":[]}"#;
+        const DAILY: &str = r#"{"ok":true,"data":[{"id":"w1","name":"Daily","paused":false,"steps":[{"id":"s1","who":{"type":"agent","agentId":"mira"},"schedule":"0 9 * * *"}]}]}"#;
+        let search = |body: &str| {
+            (
+                "search_workflows",
+                r#"{"agentId":"mira"}"#.to_owned(),
+                "200 OK",
+                body.to_owned(),
+            )
+        };
+        for replies in [
+            // Handed to someone else since the page loaded: no edit may be sent.
+            vec![search(NONE)],
+            vec![
+                search(DAILY),
+                (
+                    "edit_workflow",
+                    r#"{"change":[{"id":"w1","paused":true}]}"#.into(),
+                    "500 Internal Server Error",
+                    String::new(),
+                ),
+            ],
+        ] {
+            let (mut rt, answer, server) = agent_page(replies);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Daily · Enabled · Schedule: 0 9 * * *"))
+            );
+            click(&mut rt, "routine-toggle-w1");
+            answer(&mut rt);
+            let listener = server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err(), "an unexpected request was sent");
+            assert_eq!(
+                shown(&rt, "people-routines-notice").as_deref(),
+                Some("Routine not confirmed. Open routines to check current state.")
+            );
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.focused && e.key.as_deref() == Some("people-agent-routines"))
+            );
+            assert!(shown(&rt, "routine-toggle-w1").is_none());
+        }
     }
 }

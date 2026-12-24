@@ -119,6 +119,33 @@ enum Action {
     Set(String, bool),
 }
 
+pub(crate) fn set_paused(
+    client: &Client,
+    session: &Session,
+    id: &str,
+    paused: bool,
+) -> navigation::Result<()> {
+    let edited = post(
+        client,
+        &session.link,
+        "/api/actions/edit_workflow",
+        object([(
+            "change",
+            Value::Array(vec![object([
+                ("id", id.into()),
+                ("paused", Value::Bool(paused)),
+            ])]),
+        )]),
+    )
+    .map_err(|_| ERROR)?;
+    if !parse(&edited)?
+        .iter()
+        .any(|workflow| workflow.id == id && workflow.paused == paused)
+    {
+        return Err(ERROR);
+    }
+    Ok(())
+}
 impl Request for Action {
     type Output = Vec<Workflow>;
 
@@ -151,25 +178,7 @@ impl Request for Action {
             }
         }
         if let Self::Set(id, paused) = self {
-            let edited = post(
-                client,
-                &session.link,
-                "/api/actions/edit_workflow",
-                object([(
-                    "change",
-                    Value::Array(vec![object([
-                        ("id", id.as_str().into()),
-                        ("paused", Value::Bool(paused)),
-                    ])]),
-                )]),
-            )
-            .map_err(|_| ERROR)?;
-            if !parse(&edited)?
-                .iter()
-                .any(|workflow| workflow.id == id && workflow.paused == paused)
-            {
-                return Err(ERROR);
-            }
+            set_paused(client, session, &id, paused)?;
         }
         let value = post(
             client,

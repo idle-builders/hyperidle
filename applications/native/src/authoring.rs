@@ -3,6 +3,7 @@ use rune::TextEdit;
 
 const CHOICES_ERR: &str = "Teams and people unavailable. Close and reopen to try again.";
 const UNKNOWN: &str = "Outcome unknown. Refresh workflows before saving again.";
+const NOT_LOADED: &str = "Other workflows are not loaded. Refresh to see them.";
 const TRIGGERS: &[(&str, &str)] = &[
     ("Manual", ""),
     ("Task created", "task.created"),
@@ -326,6 +327,8 @@ pub(super) struct Editor {
     schedule: TextEdit,
     trigger: usize,
     team: String,
+    /// Teams of the agent this was opened for; the first one the person shares is chosen.
+    agent_teams: Vec<String>,
     who: Option<Actor>,
     existing: Option<(String, String, bool)>,
     tail: Vec<Spec>,
@@ -459,6 +462,17 @@ impl State {
         &mut self.navigation.routines.editor
     }
 
+    pub(crate) fn new_agent_routine(&mut self, id: String, teams: Vec<String>, tx: &mut Tx) {
+        if self.open_destination(Destination::Workflows, "workflow-name", tx) {
+            self.open_author(None, tx);
+            self.navigation.routines.notice = Some(NOT_LOADED);
+            let editor = self.ed();
+            editor.agent_teams = teams;
+            editor.who = Some(Actor::Member(true, id));
+            editor.trigger = 3;
+        }
+    }
+
     pub(super) fn open_author(&mut self, row: Option<Value>, tx: &mut Tx) {
         if self.navigation.destination != Destination::Workflows {
             return;
@@ -537,6 +551,10 @@ impl State {
         match (saving, res) {
             (false, Ok(Out::Choices(t, a))) => {
                 (p.editor.teams, p.editor.actors, p.editor.choices_failed) = (t, a, false);
+                let mut teams = p.editor.teams.iter();
+                if let Some((id, _)) = teams.find(|(id, _)| p.editor.agent_teams.contains(id)) {
+                    p.editor.team = id.clone();
+                }
                 if p.editor.notice == Some(CHOICES_ERR) {
                     p.editor.notice = None;
                 }
@@ -552,7 +570,7 @@ impl State {
                 } else {
                     p.rows.push(wf);
                 }
-                p.notice = None;
+                p.notice = p.notice.filter(|n| *n == NOT_LOADED);
                 p.editor = Editor {
                     notice: Some("Workflow saved. Confirmed result below."),
                     ..Default::default()

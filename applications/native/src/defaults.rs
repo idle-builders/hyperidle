@@ -15,6 +15,7 @@ const PERSON_ONLY: &str = "Default runner must be a person.";
 const ACCESS: &str = "Access denied. Check your workspace session.";
 const BAD_RUNNER: &str = "Unexpected runner response.";
 const NO_ROUTINES: &str = "Agent routines unavailable. Try again.";
+const UNCONFIRMED: &str = "Routine not confirmed. Open routines to check current state.";
 const BAD_ROUTINES: &str = "Unexpected routines response.";
 
 fn post_action(
@@ -99,57 +100,85 @@ impl Request for Set {
     }
 }
 
-pub struct Routines(pub String);
+#[derive(Debug, PartialEq, Eq)]
+pub struct Routine {
+    pub id: String,
+    pub name: String,
+    pub paused: bool,
+    pub triggers: String,
+    pub prompts: Vec<String>,
+}
+pub struct Routines(pub String, pub Option<(String, bool)>);
+
+/// This agent's workflows as they are now.
+fn agent_routines(c: &Client, s: &Session, agent: &str) -> navigation::Result<Vec<Routine>> {
+    let body = object([("agentId", agent.into())]);
+    let d = post_action(
+        c,
+        s,
+        "search_workflows",
+        body,
+        [NO_ROUTINES, NO_ROUTINES, BAD_ROUTINES],
+    )?;
+    let rows = d.as_array().ok_or(BAD_ROUTINES)?;
+    let (mut seen, mut lines) = (HashSet::new(), Vec::new());
+    for row in rows {
+        let id = non_empty(row, "id").ok_or(BAD_ROUTINES)?;
+        let name = non_empty(row, "name").ok_or(BAD_ROUTINES)?;
+        let paused = row
+            .get("paused")
+            .and_then(Value::as_bool)
+            .ok_or(BAD_ROUTINES)?;
+        let steps = row
+            .get("steps")
+            .and_then(Value::as_array)
+            .ok_or(BAD_ROUTINES)?;
+        seen.insert(id).then_some(()).ok_or(BAD_ROUTINES)?;
+        let mut tr = Vec::new();
+        let mut prompts = Vec::new();
+        for st in steps {
+            let who = st.get("who").ok_or(BAD_ROUTINES)?;
+            if string(who, "type") == Some("agent") && string(who, "agentId") == Some(agent) {
+                let t = non_empty(st, "event")
+                    .map(|e| format!("Trigger: {e}"))
+                    .or_else(|| non_empty(st, "schedule").map(|x| format!("Schedule: {x}")))
+                    .unwrap_or_else(|| "Manual".into());
+                tr.push(t);
+                if let Some(doc) = non_empty(st, "documentId") {
+                    prompts.push(doc.into());
+                }
+            }
+        }
+        (!tr.is_empty()).then_some(()).ok_or(BAD_ROUTINES)?;
+        lines.push(Routine {
+            id: id.into(),
+            name: name.into(),
+            paused,
+            triggers: tr.join(", "),
+            prompts,
+        });
+    }
+    Ok(lines)
+}
 
 impl Request for Routines {
-    type Output = (String, String);
+    type Output = (String, Vec<Routine>);
     fn run(self, c: &Client, s: &Session) -> navigation::Result<Self::Output> {
         let agent = self.0.trim();
         (!agent.is_empty()).then_some(()).ok_or(NO_ROUTINES)?;
-        let body = object([("agentId", agent.into())]);
-        let d = post_action(
-            c,
-            s,
-            "search_workflows",
-            body,
-            [NO_ROUTINES, NO_ROUTINES, BAD_ROUTINES],
-        )?;
-        let rows = d.as_array().ok_or(BAD_ROUTINES)?;
-        let (mut seen, mut lines) = (HashSet::new(), vec!["Agent routines".to_owned()]);
-        for row in rows {
-            let id = non_empty(row, "id").ok_or(BAD_ROUTINES)?;
-            let name = non_empty(row, "name").ok_or(BAD_ROUTINES)?;
-            let paused = row
-                .get("paused")
-                .and_then(Value::as_bool)
-                .ok_or(BAD_ROUTINES)?;
-            let steps = row
-                .get("steps")
-                .and_then(Value::as_array)
-                .ok_or(BAD_ROUTINES)?;
-            seen.insert(id).then_some(()).ok_or(BAD_ROUTINES)?;
-            let mut tr = Vec::new();
-            for st in steps {
-                let who = st.get("who").ok_or(BAD_ROUTINES)?;
-                if string(who, "type") == Some("agent") && string(who, "agentId") == Some(agent) {
-                    let t = non_empty(st, "event")
-                        .map(|e| format!("Trigger: {e}"))
-                        .or_else(|| non_empty(st, "schedule").map(|x| format!("Schedule: {x}")))
-                        .unwrap_or_else(|| "Manual".into());
-                    tr.push(t);
-                }
+        let mut rows = agent_routines(c, s, agent)?;
+        if let Some((id, paused)) = &self.1 {
+            // The page may be old: only change a workflow this agent still works in.
+            if !rows.iter().any(|r| r.id == *id) {
+                return Err(UNCONFIRMED);
             }
-            (!tr.is_empty()).then_some(()).ok_or(BAD_ROUTINES)?;
-            lines.push(format!(
-                "{name} · {} · {}",
-                if paused { "Paused" } else { "Enabled" },
-                tr.join(", ")
-            ));
+            crate::routines::set_paused(c, s, id, *paused).map_err(|_| UNCONFIRMED)?;
+            rows = agent_routines(c, s, agent)?;
+            if !rows.iter().any(|r| r.id == *id && r.paused == *paused) {
+                return Err(UNCONFIRMED);
+            }
         }
-        if rows.is_empty() {
-            lines.push("No routines".into());
-        }
-        Ok((agent.into(), lines.join("\n")))
+        Ok((agent.into(), rows))
     }
 }
 
@@ -226,12 +255,19 @@ mod tests {
         ] {
             assert_eq!(run(p), Err(e));
         }
-        let rt = |a: &str| Routines(a.into()).run(&c, &s);
-        assert_eq!(rt("mira"), Ok(("mira".into(), "Agent routines\nDaily · Enabled · Schedule: 0 9 * * *\nWatch · Paused · Trigger: task.changed".into())));
+        let rt = |a: &str| Routines(a.into(), None).run(&c, &s);
+        let (agent, rows) = rt("mira").unwrap();
+        assert_eq!(agent, "mira");
+        assert_eq!(rows.len(), 2);
         assert_eq!(
-            rt("mira"),
-            Ok(("mira".into(), "Agent routines\nNo routines".into()))
+            (&*rows[0].name, rows[0].paused, &*rows[0].triggers),
+            ("Daily", false, "Schedule: 0 9 * * *")
         );
+        assert_eq!(
+            (&*rows[1].name, rows[1].paused, &*rows[1].triggers),
+            ("Watch", true, "Trigger: task.changed")
+        );
+        assert!(rt("mira").unwrap().1.is_empty());
         for (a, e) in [("mira", BAD_ROUTINES), ("mira", ACCESS), (" ", NO_ROUTINES)] {
             assert_eq!(rt(a), Err(e));
         }
