@@ -792,6 +792,64 @@ async fn exercise(url: &str, schema: &str) {
         assert!(view["data"].get("messages").is_none());
         assert!(view.to_string().len() < 4096);
     }
+    db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ('small-comment','me',$1,'2026','plain','{}','small-key')",&[&thread]).await.unwrap();
+    for resolved in [true, false] {
+        let (status, receipt) = metadata(
+            "adjust_thread",
+            "secret",
+            json!({"id":thread,"message":{"id":"small-comment","resolved":resolved}}),
+        )
+        .await;
+        assert_eq!(status, 200, "{receipt}");
+        assert!(receipt["data"].get("messages").is_none() && receipt.to_string().len() < 4096);
+        let (status, read) = support::raw_path(
+            addr,
+            "POST",
+            "/api/reads/read_message",
+            &[
+                ("X-API-Key", "secret"),
+                ("Content-Type", "application/json"),
+            ],
+            &json!({"threadId":thread,"messageId":"small-comment"}).to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{read}");
+        let msg = &read["data"]["message"];
+        assert_eq!(msg["id"], "small-comment");
+        assert_eq!(msg["threadId"], thread);
+        assert_eq!(msg["resolvedAt"].is_string(), resolved);
+        assert!(read.to_string().len() < 4096);
+    }
+    let denied = json!({"id":thread,"message":{"id":"small-comment","resolved":true}});
+    assert_eq!(
+        metadata("adjust_thread", "outsider-secret", denied).await.0,
+        422
+    );
+    let (status, read) = support::raw_path(
+        addr,
+        "POST",
+        "/api/reads/read_message",
+        &[
+            ("X-API-Key", "outsider-secret"),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({"threadId":thread,"messageId":"small-comment"}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (status, &read["problems"][0]["code"]),
+        (422, &json!("not_found"))
+    );
+    let row = db
+        .read()
+        .await
+        .query_one(
+            "SELECT resolved_at FROM messages WHERE id='small-comment'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, Option<String>>(0).is_none());
     let (status, created) = call(json!({"host":{"kind":"team","id":"t"}})).await;
     assert_eq!(status, 200, "{created}");
     let team = &created["data"]["thread"];

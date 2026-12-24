@@ -11,7 +11,7 @@ use std::time::Duration;
 
 const MUTED: u32 = 0x655e53;
 const ERROR: &str = "Discussion unavailable. Try again.";
-const RESOLVE_ERROR: &str = "Could not update comment. Try again.";
+const RESOLVE_ERROR: &str = "Comment change unconfirmed. Refresh to check.";
 const PERSON_ONLY: &str = "Only people can follow documents.";
 
 fn call(c: &Client, s: &Session, n: &str, b: Value) -> Result<Value, Failure> {
@@ -184,13 +184,29 @@ impl Request for Action {
             Self::Resolve(t, id, res) if !t.is_empty() && !id.is_empty() => {
                 let m = object([("id", id.as_str().into()), ("resolved", res.into())]);
                 let b = object([("id", t.as_str().into()), ("message", m)]);
-                let d = call(c, s, "adjust_thread", b).map_err(|_| RESOLVE_ERROR)?;
+                let d = crate::threads::call_action(c, &s.link, "adjust_thread", b, true)
+                    .map_err(|_| RESOLVE_ERROR)?;
                 let th = d.get("thread").ok_or(RESOLVE_ERROR)?;
-                let ms = d.get("messages").and_then(Value::as_array);
-                let ms = ms.ok_or(RESOLVE_ERROR)?;
-                let has = |m: &Value| string(m, "id") == Some(&id) && resolution(m) == Some(res);
-                let live = matches!(th.get("deletedAt"), None | Some(Value::Null));
-                if string(th, "id") != Some(&t) || !live || !ms.iter().any(has) {
+                if string(th, "id") != Some(&t) || !matches!(th.get("deletedAt"), Some(Value::Null))
+                {
+                    return Err(RESOLVE_ERROR);
+                }
+                let read = post(
+                    c,
+                    &s.link,
+                    "/api/reads/read_message",
+                    object([
+                        ("threadId", t.as_str().into()),
+                        ("messageId", id.as_str().into()),
+                    ]),
+                )
+                .map_err(|_| RESOLVE_ERROR)?;
+                let msg = read.get("message").ok_or(RESOLVE_ERROR)?;
+                if string(msg, "threadId") != Some(&t)
+                    || string(msg, "id") != Some(&id)
+                    || msg.get("resolvedAt").is_none()
+                    || resolution(msg) != Some(res)
+                {
                     return Err(RESOLVE_ERROR);
                 }
                 Ok(Output::Resolved(t, id))
@@ -447,8 +463,12 @@ mod tests {
             r#"{"thread":{"id":"t","hostKind":"document","hostId":"d","deletedAt":null}}"#;
         const M1: &str = r#"{"id":"t","message":{"id":"m","resolved":true}}"#;
         const M0: &str = r#"{"id":"t","message":{"id":"m","resolved":false}}"#;
-        const R1: &str = r#"{"thread":{"id":"t","deletedAt":null},"messages":[{"id":"m","type":"plain","resolvedAt":"2026Z","deletedAt":null,"redactedAt":null}]}"#;
-        const R0: &str = r#"{"thread":{"id":"t","deletedAt":null},"messages":[{"id":"m","type":"plain","resolvedAt":null,"deletedAt":null,"redactedAt":null}]}"#;
+        const META: &str = r#"{"thread":{"id":"t","deletedAt":null}}"#;
+        const READ: &str = r#"{"threadId":"t","messageId":"m"}"#;
+        const R1: &str =
+            r#"{"message":{"id":"m","threadId":"t","type":"plain","resolvedAt":"2026Z"}}"#;
+        const R0: &str =
+            r#"{"message":{"id":"m","threadId":"t","type":"plain","resolvedAt":null}}"#;
         const DR: &str = r#"[{"id":"d","title":"Doc","parentKind":null,"parentId":null,"position":0,"format":"markdown"}]"#;
         const DV: &str = r#"{"document":{"id":"d","title":"Doc","body":"Hi","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#;
         const NF: &str = r#"{"ok":false,"problems":[{"code":"not_found"}]}"#;
@@ -470,8 +490,43 @@ mod tests {
                 ("search_threads", HD, TL),
                 ("search_threads", HX, "[]"),
                 ("adjust_thread", HX, "422"),
-                ("adjust_thread", M1, R1),
-                ("adjust_thread", M0, R0),
+                ("adjust_thread", M1, META),
+                ("read_message", READ, R1),
+                ("adjust_thread", M0, META),
+                ("read_message", READ, R0),
+                ("adjust_thread", M1, META),
+                ("read_message", READ, R0),
+                ("adjust_thread", M1, META),
+                ("read_message", READ, "422"),
+                ("adjust_thread", M1, META),
+                (
+                    "read_message",
+                    READ,
+                    r#"{"message":{"id":"other","threadId":"t","type":"plain","resolvedAt":"2026Z"}}"#,
+                ),
+                ("adjust_thread", M1, META),
+                (
+                    "read_message",
+                    READ,
+                    r#"{"message":{"id":"m","threadId":"other","type":"plain","resolvedAt":"2026Z"}}"#,
+                ),
+                ("adjust_thread", M0, META),
+                (
+                    "read_message",
+                    READ,
+                    r#"{"message":{"id":"m","threadId":"t","type":"plain"}}"#,
+                ),
+                ("adjust_thread", M1, "422"),
+                (
+                    "adjust_thread",
+                    M1,
+                    r#"{"thread":{"id":"other","deletedAt":null}}"#,
+                ),
+                (
+                    "adjust_thread",
+                    M1,
+                    r#"{"thread":{"id":"t","deletedAt":"2026Z"}}"#,
+                ),
                 ("search_documents", r#"{"inTree":true}"#, DR),
                 ("open_document", r#"{"id":"d"}"#, DV),
                 ("search_users", r#"{"ids":["u"],"limit":1}"#, "[]"),
@@ -488,7 +543,18 @@ mod tests {
                     b.extend_from_slice(&buf[..n]);
                 }
                 let req = String::from_utf8(b).unwrap();
-                assert!(req.starts_with(&format!("POST /api/actions/{path} ")));
+                let kind = if path == "read_message" {
+                    "reads"
+                } else {
+                    "actions"
+                };
+                assert!(req.starts_with(&format!("POST /api/{kind}/{path} ")));
+                if body == M1 || body == M0 {
+                    assert!(
+                        req.to_ascii_lowercase()
+                            .contains("x-hyperidle-thread-view: metadata")
+                    );
+                }
                 assert!(req.ends_with(body));
                 let (st, d) = if data == "422" {
                     ("422", NF.into())
@@ -520,6 +586,14 @@ mod tests {
             (Discuss(o("x")), Ok(DocDenied(o("x")))),
             (Resolve(o("t"), o("m"), true), Ok(Resolved(o("t"), o("m")))),
             (Resolve(o("t"), o("m"), false), Ok(Resolved(o("t"), o("m")))),
+            (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),
+            (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),
+            (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),
+            (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),
+            (Resolve(o("t"), o("m"), false), Err(RESOLVE_ERROR)),
+            (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),
+            (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),
+            (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),
         ] {
             assert_eq!(act.run(&c, &s), exp);
         }
