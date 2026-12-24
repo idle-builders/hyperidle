@@ -611,7 +611,7 @@ mod tests {
                 ),
                 Query::Window(..) => assert!(matches!(result, Ok(Output::Page(_)))),
                 Query::Detail(..) if status.starts_with("200") => {
-                    assert_eq!(result, Ok(Output::Detail("Exact <text>".into())))
+                    assert_eq!(result, Ok(Output::Detail("Exact <text>".into(),None)))
                 }
                 Query::Detail(..) => assert_eq!(result, Err(Failure::Denied)),
             }
@@ -627,12 +627,12 @@ mod tests {
             (
                 "200 OK",
                 r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z","people":[{"id":"u1","joinedAt":"2026-10-20T10:00:00.000Z","leftAt":"2026-10-20T10:12:00.000Z"}]}}}}"#,
-                Ok(Output::Detail("Huddle · 12m".into())),
+                Ok(Output::Detail("Huddle · 12m".into(), None)),
             ),
             (
                 "200 OK",
                 r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"review","payload":{"title":"Ship","reasoning":["Names day 10"],"description":"Ignored"}}}}"#,
-                Ok(Output::Detail("Ship\nNames day 10".into())),
+                Ok(Output::Detail("Ship\nNames day 10".into(), None)),
             ),
             (
                 "200 OK",

@@ -177,6 +177,11 @@ async fn detail(
             data["resolution"] = json!({"authorName":author(&r,actor)?,"summary":summary});
         }
     }
+    if live_request && msg["type"]=="plain" && msg["payload"]["change"].is_object()
+        && let Some(doc)=tx.query_opt("SELECT d.id,d.version FROM threads t JOIN documents d ON d.id=t.host_id WHERE t.id=$1 AND t.host_kind='document' AND t.deleted_at IS NULL AND d.format='markdown' AND d.status='active'",&[&thread]).await?
+        && msg["payload"]["anchor"]["part"]==doc.try_get::<_,&str>(0)? {
+        data["documentVersion"]=json!(doc.try_get::<_,i32>(1)?);
+    }
     data["message"] = msg;
     Ok(Found(data))
 }

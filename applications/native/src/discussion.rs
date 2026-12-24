@@ -134,12 +134,67 @@ fn sync_follow(
     Ok(Output::Follows(doc, st2))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    version: u64,
+    from: String,
+    to: String,
+    start: u64,
+    end: u64,
+}
+impl Proposal {
+    pub fn read(data: &Value) -> Option<Self> {
+        let version = data.get("documentVersion")?.as_u64()?;
+        let m = data.get("message")?;
+        let payload = m.get("payload")?;
+        let change = payload.get("change")?;
+        let anchor = payload.get("anchor")?;
+        let spot = anchor.get("spot")?;
+        if version == 0
+            || resolution(m).is_none()
+            || change.get("settled").is_some()
+            || anchor
+                .get("review")
+                .is_some_and(|v| !matches!(v, Value::Null))
+            || string(spot, "kind") != Some("range")
+        {
+            return None;
+        }
+        let start = spot.get("start")?.as_u64()?;
+        let end = spot.get("end")?.as_u64()?;
+        let from = string(change, "from")?;
+        let to = string(change, "to")?;
+        if end.checked_sub(start)? != from.encode_utf16().count() as u64 || from == to {
+            return None;
+        }
+        Some(Self {
+            version,
+            from: from.into(),
+            to: to.into(),
+            start,
+            end,
+        })
+    }
+    fn input(&self, apply: bool) -> Value {
+        object([
+            ("state", if apply { "applied" } else { "dismissed" }.into()),
+            ("version", self.version.into()),
+            ("from", self.from.as_str().into()),
+            ("to", self.to.as_str().into()),
+            ("start", self.start.into()),
+            ("end", self.end.into()),
+        ])
+    }
+}
+
+const DECISION_ERROR: &str = "Change unconfirmed. Reopen the proposal to check.";
 #[derive(Clone)]
 pub enum Action {
     Load(String),
     Follow(String, bool),
     Discuss(String),
     Resolve(String, String, bool),
+    Decide(String, String, Proposal, bool),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -148,6 +203,7 @@ pub enum Output {
     DocDenied(String),
     Thread(String, String),
     Resolved(String, String),
+    Decided(String, String, bool),
 }
 
 impl Request for Action {
@@ -180,6 +236,21 @@ impl Request for Action {
                     Err(Failure::Denied) => Ok(Output::DocDenied(doc)),
                     Err(_) => Err(ERROR),
                 }
+            }
+            Self::Decide(t, id, proposal, apply) => {
+                let m = object([
+                    ("id", id.as_str().into()),
+                    ("proposal", proposal.input(apply)),
+                ]);
+                let body = object([("id", t.as_str().into()), ("message", m)]);
+                let d = crate::threads::call_action(c, &s.link, "adjust_thread", body, true)
+                    .map_err(|_| DECISION_ERROR)?;
+                let th = d.get("thread").ok_or(DECISION_ERROR)?;
+                if string(th, "id") != Some(&t) || !matches!(th.get("deletedAt"), Some(Value::Null))
+                {
+                    return Err(DECISION_ERROR);
+                }
+                Ok(Output::Decided(t, id, apply))
             }
             Self::Resolve(t, id, res) if !t.is_empty() && !id.is_empty() => {
                 let m = object([("id", id.as_str().into()), ("resolved", res.into())]);
@@ -228,7 +299,8 @@ pub struct Panel {
 #[derive(Default)]
 pub struct CommentPanel {
     pending: Option<Pending<Output>>,
-    target: Option<String>,
+    // The message, and the button to return focus to.
+    target: Option<(String, &'static str)>,
     notice: Option<(String, &'static str)>,
 }
 
@@ -241,6 +313,15 @@ fn doc_focus(follows: Option<FollowState>, restore: Option<&'static str>) -> &'s
     }
 }
 
+impl CommentPanel {
+    pub fn idle(&self) -> bool {
+        self.pending.is_none()
+    }
+    #[cfg(test)]
+    pub fn notice(&self, id: &str) -> Option<&'static str> {
+        self.notice.as_ref().filter(|(x, _)| x == id).map(|n| n.1)
+    }
+}
 impl State {
     fn dispatch_act(&self, act: Action) -> Option<Pending<Output>> {
         match (&self.status, &self.commands) {
@@ -261,7 +342,7 @@ impl State {
         let (doc, focus) = match &action {
             Action::Load(d) | Action::Follow(d, _) => (d.as_str(), "document-follow"),
             Action::Discuss(d) => (d.as_str(), "document-discuss"),
-            Action::Resolve(..) => return,
+            Action::Resolve(..) | Action::Decide(..) => return,
         };
         let k = &self.navigation.knowledge;
         if k.opened_id() != Some(doc) || k.discussion.pending.is_some() {
@@ -315,20 +396,42 @@ impl State {
     }
 
     pub fn request_comment_resolve(&mut self, t: String, id: String, res: bool, tx: &mut Tx) {
+        if self.reader.message_row(&t, &id).and_then(resolution) == Some(!res) {
+            self.request_comment(Action::Resolve(t.clone(), id.clone(), res), t, id, tx);
+        }
+    }
+    pub(crate) fn request_comment(&mut self, action: Action, t: String, id: String, tx: &mut Tx) {
         let ok = self.navigation.is_home()
             && !(self.you.open || self.conversation.open || self.find.active)
             && !(self.reader.controls.open || self.tasks.is_open() || self.messages.is_open())
-            && self.reader.document_discussion
+            && (self.reader.document_discussion || matches!(action, Action::Decide(..)))
             && self.reader.is_thread(&t)
             && self.reader.comment.pending.is_none()
-            && self.reader.message_row(&t, &id).and_then(resolution) == Some(!res);
+            && self
+                .reader
+                .message_row(&t, &id)
+                .and_then(resolution)
+                .is_some();
         if !ok {
             return;
         }
-        let pending = self.dispatch_act(Action::Resolve(t, id.clone(), res));
+        let decision = matches!(action, Action::Decide(..));
+        let pending = self.dispatch_act(action);
+        if decision {
+            self.reader.close_proposal();
+        }
         let c = &mut self.reader.comment;
-        c.notice = pending.is_none().then_some((id.clone(), RESOLVE_ERROR));
-        c.target = pending.is_some().then_some(id);
+        c.notice = pending.is_none().then_some((
+            id.clone(),
+            if decision {
+                DECISION_ERROR
+            } else {
+                RESOLVE_ERROR
+            },
+        ));
+        c.target = pending
+            .is_some()
+            .then_some((id, if decision { "detail" } else { "resolve" }));
         c.pending = pending;
         if c.pending.is_some() {
             tx.focus("recent", false);
@@ -343,11 +446,17 @@ impl State {
         let refocus = match res {
             Ok(Output::Resolved(t, id)) if self.reader.is_thread(&t) => {
                 self.reader.comment.notice = None;
-                Some((t, id))
+                Some((t, id, "resolve"))
             }
-            Err(e) => target.map(|id| {
+            Ok(Output::Decided(t, id, apply)) if self.reader.is_thread(&t) => {
+                let done = ["Change dismissed.", "Change applied."][usize::from(apply)];
+                self.reader.comment.notice = Some((id.clone(), done));
+                Some((t, id, "detail"))
+            }
+            Err(e) => target.map(|(id, button)| {
                 self.reader.comment.notice = Some((id.clone(), e));
-                (self.reader.thread_id().unwrap_or_default().into(), id)
+                let thread = self.reader.thread_id().unwrap_or_default().into();
+                (thread, id, button)
             }),
             _ => return true,
         };
@@ -357,10 +466,10 @@ impl State {
                 .and_then(resolution)
                 .is_some()
         };
-        if let Some((t, id)) = refocus
+        if let Some((t, id, button)) = refocus
             && ok(&t, &id)
         {
-            tx.focus(format!("resolve-{id}"), false);
+            tx.focus(format!("{button}-{id}"), false);
         }
         self.reader.refresh_now();
         tx.wake_after(Duration::ZERO);
@@ -403,9 +512,6 @@ pub fn document(panel: &Panel, id: &str) -> El {
 }
 
 pub fn comment(state: &State, message: &Value, mut base: El) -> El {
-    if !state.reader.document_discussion {
-        return base;
-    }
     let id = string(message, "id").filter(|s| !s.trim().is_empty());
     let (Some(res), Some(t), Some(id)) = (resolution(message), state.reader.thread_id(), id) else {
         return base;
@@ -416,6 +522,9 @@ pub fn comment(state: &State, message: &Value, mut base: El) -> El {
         && x == &id
     {
         base = base.child(muted(format!("resolve-notice-{id}"), n));
+    }
+    if !state.reader.document_discussion {
+        return base;
     }
     let lbl = ["Resolve comment", "Reopen comment"][usize::from(res)];
     let btn = button(format!("resolve-{id}"), lbl)
@@ -490,6 +599,16 @@ mod tests {
                 ("search_threads", HD, TL),
                 ("search_threads", HX, "[]"),
                 ("adjust_thread", HX, "422"),
+                (
+                    "adjust_thread",
+                    r#"{"id":"t","message":{"id":"m","proposal":{"state":"applied","version":7,"from":"old","to":"new","start":3,"end":6}}}"#,
+                    META,
+                ),
+                (
+                    "adjust_thread",
+                    r#"{"id":"t","message":{"id":"m","proposal":{"state":"dismissed","version":7,"from":"old","to":"new","start":3,"end":6}}}"#,
+                    "422",
+                ),
                 ("adjust_thread", M1, META),
                 ("read_message", READ, R1),
                 ("adjust_thread", M0, META),
@@ -575,6 +694,13 @@ mod tests {
         };
         let cfg = rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None);
         let (c, o) = (Client::with_config(cfg), str::to_owned);
+        let change = Proposal {
+            version: 7,
+            from: "old".into(),
+            to: "new".into(),
+            start: 3,
+            end: 6,
+        };
         for (act, exp) in [
             (Follow(o("d"), true), Ok(Follows(o("d"), Following))),
             (Follow(o("d"), true), Ok(Follows(o("d"), Following))),
@@ -584,6 +710,11 @@ mod tests {
             (Discuss(o("d")), Ok(Thread(o("d"), o("t")))),
             (Discuss(o("d")), Ok(Thread(o("d"), o("t")))),
             (Discuss(o("x")), Ok(DocDenied(o("x")))),
+            (
+                Decide(o("t"), o("m"), change.clone(), true),
+                Ok(Decided(o("t"), o("m"), true)),
+            ),
+            (Decide(o("t"), o("m"), change, false), Err(DECISION_ERROR)),
             (Resolve(o("t"), o("m"), true), Ok(Resolved(o("t"), o("m")))),
             (Resolve(o("t"), o("m"), false), Ok(Resolved(o("t"), o("m")))),
             (Resolve(o("t"), o("m"), true), Err(RESOLVE_ERROR)),

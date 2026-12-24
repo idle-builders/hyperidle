@@ -740,7 +740,7 @@ pub enum Output {
     Recent(Vec<crate::ordering::Item>),
     Found(Vec<crate::find::Hit>),
     Page(Page),
-    Detail(String),
+    Detail(String, Option<crate::discussion::Proposal>),
     App(String),
 }
 
@@ -836,7 +836,10 @@ impl Query {
                         .ok_or(Failure::Other)?;
                     return Ok(Output::App(html.into()));
                 }
-                Ok(Output::Detail(details(message)))
+                Ok(Output::Detail(
+                    details(message),
+                    crate::discussion::Proposal::read(&data),
+                ))
             }
         }
     }
@@ -862,7 +865,7 @@ pub struct Reader {
     pub(crate) recent: Vec<crate::ordering::Item>,
     pub(crate) ordering: crate::ordering::List,
     page: Option<Page>,
-    detail: Option<(String, String)>,
+    detail: Option<(String, String, Option<crate::discussion::Proposal>)>,
     detail_session: Option<app::Session>,
     #[cfg(target_os = "macos")]
     app: Option<MessageApp>,
@@ -910,15 +913,18 @@ impl State {
 }
 
 impl Reader {
-    fn begin_detail(&mut self, session: &app::Session) {
-        self.detail_session = Some(session.clone());
+    pub(crate) fn close_proposal(&mut self) {
         self.detail = None;
         if matches!(self.pending, Some((Query::Detail(..), _))) {
-            self.pending = None;
+            self.pending = None
         }
         if matches!(self.queued, Some(Query::Detail(..))) {
-            self.queued = None;
+            self.queued = None
         }
+    }
+    fn begin_detail(&mut self, session: &app::Session) {
+        self.detail_session = Some(session.clone());
+        self.close_proposal();
     }
 
     pub(crate) fn loaded_thread(&self) -> Option<&str> {
@@ -1165,7 +1171,7 @@ impl State {
                 tx.clear_text_selection();
             }
             #[cfg(target_os = "macos")]
-            if result.is_err() || matches!(result, Ok(Output::Detail(_))) {
+            if result.is_err() || matches!(result, Ok(Output::Detail(..))) {
                 self.reader.app = None;
             }
             let reader = &mut self.reader;
@@ -1259,7 +1265,7 @@ impl State {
                     }
                     let thread = reader.thread.clone().unwrap();
                     reader.page = Some(page);
-                    if let Some((id, _)) = &reader.detail {
+                    if let Some((id, _, _)) = &reader.detail {
                         let still_visible = reader
                             .page
                             .as_ref()
@@ -1303,17 +1309,17 @@ impl State {
                             }
                             _ => {}
                         }
-                        reader.detail = Some((id, status.into()));
+                        reader.detail = Some((id, status.into(), None));
                     }
                     #[cfg(not(target_os = "macos"))]
                     {
                         let _ = (thread, html);
-                        reader.detail = Some((id, "App previews require macOS.".into()));
+                        reader.detail = Some((id, "App previews require macOS.".into(), None));
                     }
                 }
-                (Query::Detail(_, id), Ok(Output::Detail(body))) => {
+                (Query::Detail(_, id), Ok(Output::Detail(body, decision))) => {
                     let opening = reader.detail.is_none();
-                    reader.detail = Some((id, body));
+                    reader.detail = Some((id, body, decision));
                     if opening {
                         tx.focus("close-detail", false);
                     }
@@ -1808,19 +1814,15 @@ pub fn view(state: &State, base: El) -> El {
         })
         .child(list);
     base = base.child(controls).child(timeline);
-    if let Some((id, body)) = &reader.detail {
+    if let Some((id, body, decision)) = &reader.detail {
         let focus = format!("detail-{id}");
         base = base
             .child(button("close-detail", "Close full message").on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    s.reader.detail = None;
+                    s.reader.close_proposal();
                     #[cfg(target_os = "macos")]
                     {
                         s.reader.app = None;
-                    }
-                    s.reader.queued = None;
-                    if matches!(s.reader.pending, Some((Query::Detail(..), _))) {
-                        s.reader.pending = None;
                     }
                     tx.focus(focus.clone(), false);
                 },
@@ -1839,6 +1841,52 @@ pub fn view(state: &State, base: El) -> El {
                             .color(Color::srgb(INK)),
                     ),
             );
+        if let (Some(change), Some(thread), Some(session)) =
+            (decision, reader.thread_id(), reader.detail_session.as_ref())
+            && !session.user.is_empty()
+            && state.status.as_ref().ok() == Some(session)
+        {
+            for (key, label, apply) in [
+                ("apply-change", "Apply change", true),
+                ("dismiss-change", "Dismiss change", false),
+            ] {
+                let (t, m, expected, owner) = (
+                    thread.to_owned(),
+                    id.clone(),
+                    change.clone(),
+                    session.clone(),
+                );
+                let enabled = reader.comment.idle();
+                base = base.child(
+                    button(key, label)
+                        .disabled(!enabled)
+                        .focusable(enabled)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            if s.status.as_ref().ok() == Some(&owner)
+                                && s.reader.detail_session.as_ref() == Some(&owner)
+                                && s.reader.detail.as_ref().is_some_and(|(id, _, d)| {
+                                    id == &m && d.as_ref() == Some(&expected)
+                                })
+                                && s.reader
+                                    .message_row(&t, &m)
+                                    .is_some_and(|r| proposal(r) && expandable(r))
+                            {
+                                s.request_comment(
+                                    crate::discussion::Action::Decide(
+                                        t.clone(),
+                                        m.clone(),
+                                        expected.clone(),
+                                        apply,
+                                    ),
+                                    t.clone(),
+                                    m.clone(),
+                                    tx,
+                                );
+                            }
+                        }),
+                );
+            }
+        }
     }
     if reader.can_compose() {
         if let Some(edit) = crate::messages::view(state) {
@@ -2548,15 +2596,19 @@ fn proposal_click_requires_fresh_visible_read() {
     };
     let stale = click(&mut rt);
     let current = click(&mut rt);
-    assert!(stale.send(Ok(Output::Detail("old".into()))).is_err());
-    current.send(Ok(Output::Detail("new".into()))).unwrap();
+    assert!(stale.send(Ok(Output::Detail("old".into(), None))).is_err());
+    current
+        .send(Ok(Output::Detail("new".into(), None)))
+        .unwrap();
     rt.update(|s, tx| {
         s.poll_reader(tx);
     });
     rt.frame(1. / 60.);
     assert_eq!(rt.state.reader.detail.as_ref().unwrap().1, "new");
     let delayed = click(&mut rt);
-    delayed.send(Ok(Output::Detail("secret".into()))).unwrap();
+    delayed
+        .send(Ok(Output::Detail("secret".into(), None)))
+        .unwrap();
     rt.update(|s, tx| {
         #[cfg(target_os = "macos")]
         {
@@ -2596,7 +2648,7 @@ fn app_click_reads_fresh_and_cannot_cross_sessions() {
     assert_eq!((thread, id), ("t".into(), "m1".into()));
     assert!(rt.state.reader.app.is_some());
     rt.update(|s, _| {
-        s.reader.detail = Some(("m1".into(), "App message".into()));
+        s.reader.detail = Some(("m1".into(), "App message".into(), None));
         s.status = Ok(session("other", "person"));
         s.reconcile_message_app();
         assert!(s.reader.can_compose());
@@ -2708,4 +2760,152 @@ fn timeline_question_opens_exact_card_only_for_current_session() {
             assert!(rx.try_recv().is_err(), "{name}");
         }
     }
+}
+
+#[test]
+fn proposal_actions_require_current_full_read() {
+    let (mut rt, rx, session) = detail_fixture(
+        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
+    );
+    rt.update(|s, _| {
+        s.status = Ok(session("ws", "me"));
+        s.reader.document_discussion = true;
+    });
+    rt.frame(0.02);
+    assert!(rt.find("apply-change").is_none());
+    let (x, y) = rt.find("detail-m1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+    let app::Command::Read(_, Query::Detail(..), send) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    send.send(Ok(Output::Detail("Proposed change".into(),crate::discussion::Proposal::read(&json(r#"{"documentVersion":7,"message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap())))).unwrap();
+    rt.update(|s, tx| {
+        s.poll_reader(tx);
+    });
+    rt.frame(0.02);
+    assert!(rt.find("apply-change").is_some());
+    assert!(rt.find("dismiss-change").is_some());
+}
+
+#[cfg(test)]
+fn answer_decision(reply: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (mut bytes, mut part) = (Vec::new(), [0; 4096]);
+        while !bytes.ends_with(b"}}}") {
+            let n = stream.read(&mut part).unwrap();
+            assert_ne!(n, 0);
+            bytes.extend_from_slice(&part[..n]);
+        }
+        write!(stream, "HTTP/1.1 {reply}").unwrap();
+        let request = String::from_utf8(bytes).unwrap();
+        request.split_once("\r\n\r\n").unwrap().1.into()
+    });
+    (port, served)
+}
+
+#[test]
+fn proposal_click_decides_once_and_late_sessions_see_nothing() {
+    use rune_http::{Client, ClientConfig, ProxyConfig};
+    const DONE: &str = "200 OK\r\nContent-Length: 57\r\n\r\n{\"ok\":true,\"data\":{\"thread\":{\"id\":\"t\",\"deletedAt\":null}}}";
+    const REFUSED: &str = "422 Refused\r\nContent-Length: 58\r\n\r\n{\"ok\":false,\"problems\":[{\"code\":\"stale\",\"message\":\"old\"}]}";
+    let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+    let click = |rt: &mut rune::Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    };
+    for (key, state, reply, notice) in [
+        ("apply-change", "applied", DONE, "Change applied."),
+        ("dismiss-change", "dismissed", DONE, "Change dismissed."),
+        (
+            "apply-change",
+            "applied",
+            REFUSED,
+            "Change unconfirmed. Reopen the proposal to check.",
+        ),
+    ] {
+        for late in [false, true] {
+            let (mut rt, rx, session) = detail_fixture(
+                r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
+            );
+            rt.update(|s, _| s.status = Ok(session("ws", "me")));
+            rt.frame(0.02);
+            click(&mut rt, "detail-m1");
+            rt.frame(0.02);
+            let app::Command::Read(_, Query::Detail(..), send) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            let change = crate::discussion::Proposal::read(&json(r#"{"documentVersion":7,"message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
+            send.send(Ok(Output::Detail("Proposed change".into(), change)))
+                .unwrap();
+            rt.update(|s, tx| {
+                s.poll_reader(tx);
+            });
+            rt.frame(0.02);
+            // The second click lands before the next frame, on the same painted button.
+            click(&mut rt, key);
+            click(&mut rt, key);
+            rt.frame(0.02);
+            assert!(rt.find(key).is_none());
+            let app::Command::Screen(_, job) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(rx.try_recv().is_err());
+            let (port, served) = answer_decision(reply);
+            let mut link = session("ws", "me");
+            link.link.endpoint = crate::local::Endpoint::Local(port);
+            job(&client, &link, &|| true);
+            assert_eq!(
+                json(&served.join().unwrap()),
+                json(&format!(
+                    r#"{{"id":"t","message":{{"id":"m1","proposal":{{"state":"{state}","version":7,"from":"old","to":"new","start":3,"end":6}}}}}}"#
+                ))
+            );
+            rt.update(|s, tx| {
+                if late {
+                    s.status = Ok(session("other", "me"));
+                }
+                s.poll_reader(tx);
+            });
+            rt.frame(0.02);
+            let shown = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("resolve-notice-m1"));
+            if late {
+                assert!(shown.is_none() && rt.state.reader.page.is_none());
+            } else {
+                assert_eq!(rt.state.reader.comment.notice("m1"), Some(notice));
+                assert!(shown.is_some());
+                let focused = rt.elements().into_iter().find(|e| e.focused);
+                assert_eq!(focused.and_then(|e| e.key).as_deref(), Some("detail-m1"));
+                assert!(
+                    rx.try_iter()
+                        .all(|command| !matches!(command, app::Command::Screen(..)))
+                );
+            }
+        }
+    }
+
+    // A button painted for one session does nothing once the session changes.
+    let (mut rt, rx, session) = detail_fixture(
+        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
+    );
+    rt.update(|s, _| {
+        let me = session("ws", "me");
+        s.status = Ok(me.clone());
+        s.reader.begin_detail(&me);
+        let change = crate::discussion::Proposal::read(&json(r#"{"documentVersion":7,"message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
+        s.reader.detail = Some(("m1".into(), "Proposed change".into(), change));
+    });
+    rt.frame(0.02);
+    rt.state.status = Ok(session("other", "me"));
+    click(&mut rt, "apply-change");
+    assert!(rx.try_recv().is_err());
 }
