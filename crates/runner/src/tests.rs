@@ -1326,3 +1326,64 @@ done
 
     bridge.stop().await;
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn finder_path() {
+    const SYSTEM: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+    // Isolate HOME and PATH from concurrent tests.
+    if std::env::var_os("FINDER_PATH_TEST").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let local = home.path().join(".local/bin");
+        std::fs::create_dir_all(&local).unwrap();
+        write_script(&local, "child-tool", r#"echo "$PATH""#);
+        for name in ["fake-claude", "fake-codex"] {
+            write_script(&local, name, "echo local; child-tool");
+            write_script(home.path(), name, "echo inherited; child-tool");
+        }
+        for (source, path) in [
+            ("local", SYSTEM.to_owned()),
+            ("inherited", format!("{}:{SYSTEM}", home.path().display())),
+        ] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", path)
+                .env("FINDER_PATH_TEST", source)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let home = std::env::var("HOME").unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let source = std::env::var("FINDER_PATH_TEST").unwrap();
+    let bridge = Bridge::start(Counter {
+        calls: Arc::new(AtomicUsize::new(0)),
+    })
+    .await
+    .unwrap();
+    for (program, name) in [
+        (Program::Claude, "fake-claude"),
+        (Program::Codex, "fake-codex"),
+    ] {
+        let run = Run {
+            program,
+            space: Path::new(&home),
+            bridge: &bridge,
+        };
+        let output = run
+            .command_with_binary(Path::new(name), run.space, None)
+            .unwrap()
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{source}\n{path}:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin\n")
+        );
+    }
+    bridge.stop().await;
+}

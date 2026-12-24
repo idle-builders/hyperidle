@@ -421,6 +421,21 @@ impl Run<'_> {
                 cmd.env(name, v);
             }
         }
+        // Finder supplies only system directories. Keep explicit PATH entries first.
+        #[cfg(target_os = "macos")]
+        {
+            let mut path = std::env::var_os("PATH")
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+            if let Some(home) = std::env::var_os("HOME")
+                .filter(|h| Path::new(h).is_absolute() && !h.as_encoded_bytes().contains(&b':'))
+            {
+                path.push(":");
+                path.push(PathBuf::from(home).join(".local/bin"));
+            }
+            path.push(":/opt/homebrew/bin:/usr/local/bin");
+            cmd.env("PATH", path);
+        }
         if matches!(self.program, Program::Codex) {
             cmd.env("CODEX_HOME", space.join(".codex-owner"))
                 .env("HYPERIDLE_MCP_TOKEN", &self.bridge.token);
