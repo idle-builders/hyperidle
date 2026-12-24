@@ -3,14 +3,21 @@ use hyperidle_connect::{Account, Error, Login};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, Waker, col, text};
 use std::{
     fs,
-    io::ErrorKind,
-    os::unix::fs::DirBuilderExt,
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
 };
 use tokio::sync::oneshot;
+
+#[cfg(test)]
+#[path = "onboarding_review_tests.rs"]
+mod review_tests;
 
 const ADDRESS: &str = "Enter an HTTPS workspace address.";
 const OPEN: &str = "Couldn’t open this workspace. Check its location and try again.";
@@ -60,11 +67,20 @@ impl Welcome {
 }
 
 fn reserve(root: &Path, prefix: &str) -> Result<PathBuf> {
+    let root = crate::workspaces::root_path(root).ok_or(OPEN)?;
+    if let Ok(meta) = root.symlink_metadata()
+        && !meta.is_dir()
+    {
+        return Err(OPEN);
+    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(root)
+        .create(&root)
         .map_err(|_| OPEN)?;
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(OPEN);
+    }
     for i in 1.. {
         let path = if i == 1 {
             root.join(prefix)
@@ -78,6 +94,51 @@ fn reserve(root: &Path, prefix: &str) -> Result<PathBuf> {
         }
     }
     unreachable!()
+}
+
+fn save_shared_with(
+    root: &Path,
+    account: Account,
+    save: impl FnOnce(&Path, &hyperidle_profile::Identity, &str) -> std::io::Result<()>,
+) -> Result<PathBuf> {
+    let path = reserve(root, "Shared")?;
+    let identity = hyperidle_profile::Identity {
+        address: account.address,
+        person: account.person,
+        team: account.team,
+    };
+    if save(&path, &identity, &account.key).is_err() {
+        let _ = fs::remove_dir_all(&path);
+        return Err("Couldn’t save this sign-in. Check Keychain access and try again.");
+    }
+    Ok(path)
+}
+
+fn save_last(root: &Path, id: &str) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let (tmp, mut file) = loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = root.join(format!(".last-{pid}-{seq}"));
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)
+        {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = file
+        .write_all(id.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&tmp, root.join("last-workspace")));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 enum Choice {
@@ -114,32 +175,26 @@ fn open(s: &mut State, choice: Choice) {
     let Some(w) = s.navigation.welcome.as_mut() else {
         return;
     };
+    let allowed = match &choice {
+        Choice::Create | Choice::Existing(_) => matches!(w.step, Step::Choose),
+        Choice::Shared(_) => matches!(w.step, Step::SigningIn(_)),
+    };
+    if !allowed {
+        return;
+    }
     let root = s.profile.clone();
     s.notice = None;
     w.step = Step::Opening;
     w.worker(move |_| {
-        let path = match choice {
-            Choice::Create => reserve(&root, "Local")?,
+        let (path, created_local) = match choice {
+            Choice::Create => (reserve(&root, "Local")?, true),
             Choice::Existing(path) => {
                 if !discover(&root).iter().any(|(_, p)| p == &path) {
                     return Err(OPEN);
                 }
-                path
+                (path, false)
             }
-            Choice::Shared(a) => {
-                let path = reserve(&root, "Shared")?;
-                hyperidle_profile::save(
-                    &path,
-                    &hyperidle_profile::Identity {
-                        address: a.address,
-                        person: a.person,
-                        team: a.team,
-                    },
-                    &a.key,
-                )
-                .map_err(|_| "Couldn’t save this sign-in. Check Keychain access and try again.")?;
-                path
-            }
+            Choice::Shared(a) => (save_shared_with(&root, a, hyperidle_profile::save)?, false),
         };
         let launcher = std::env::current_exe()
             .map_err(|_| OPEN)?
@@ -150,19 +205,14 @@ fn open(s: &mut State, choice: Choice) {
             .status()
             .is_ok_and(|s| s.success())
         {
+            if created_local {
+                let _ = fs::remove_dir(&path);
+            }
             return Err(OPEN);
         }
         let lock = WindowLock::acquire(&path)?;
         let id = crate::local::marker(&path).ok_or(OPEN)?;
-        let tmp = root.join(format!(".last-{}", std::process::id()));
-        let save = || -> std::io::Result<()> {
-            use std::io::Write;
-            let mut file = fs::File::create_new(&tmp)?;
-            file.write_all(id.as_bytes())?;
-            fs::rename(&tmp, root.join("last-workspace"))
-        };
-        if save().is_err() {
-            let _ = fs::remove_file(tmp);
+        if save_last(&root, &id).is_err() {
             return Err("Couldn’t remember this workspace. Check storage and try again.");
         }
         Ok(Update::Opened(path, lock))
@@ -192,17 +242,18 @@ async fn join(address: &str, notify: &dyn Fn(Update)) -> std::result::Result<Acc
     }
 }
 
-fn submit(s: &mut State) {
+fn submit(s: &mut State, for_company: bool) {
     let Some(w) = s.navigation.welcome.as_mut() else {
         return;
     };
-    s.notice = None;
     match &w.step {
-        Step::Address if s.name.preedit().is_none() => {
+        Step::Address if !for_company && s.name.preedit().is_none() => {
+            s.notice = None;
             let Ok(address) = hyperidle_connect::address(&s.name.text) else {
                 s.notice = Some(ADDRESS);
                 return;
             };
+            s.company = Default::default();
             let (cancel, rx) = oneshot::channel();
             w.step = Step::SigningIn(cancel);
             w.worker(move |notify| {
@@ -225,7 +276,8 @@ fn submit(s: &mut State) {
                 })
             })
         }
-        Step::Company(..) if s.company.preedit().is_none() => {
+        Step::Company(..) if for_company && s.company.preedit().is_none() => {
+            s.notice = None;
             let name = s.company.text.trim();
             if !(1..=80).contains(&name.encode_utf16().count()) {
                 s.notice = Some("Enter a company name up to 80 characters.");
@@ -250,41 +302,96 @@ fn back(s: &mut State) {
         s.company = Default::default();
     }
 }
+fn leave_form(s: &mut State) {
+    if s.navigation
+        .welcome
+        .as_ref()
+        .is_some_and(|w| matches!(w.step, Step::Address | Step::Company(..)))
+    {
+        back(s);
+    }
+}
+fn cancel_sign_in(s: &mut State) {
+    if s.navigation
+        .welcome
+        .as_ref()
+        .is_some_and(|w| matches!(w.step, Step::SigningIn(_)))
+    {
+        back(s);
+    }
+}
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(w) = s.navigation.welcome.as_mut() else {
-        return false;
-    };
-    let Some(rx) = &w.updates else { return false };
-    match rx.try_recv() {
-        Err(mpsc::TryRecvError::Empty) => return false,
-        Ok(Ok(Update::Company(send))) => {
-            if let Step::SigningIn(cancel) = std::mem::replace(&mut w.step, Step::Address) {
-                w.step = Step::Company(cancel, send);
-                tx.focus("company", false);
-            }
-        }
-        Ok(Ok(Update::Joined(account))) => open(s, Choice::Shared(account)),
-        Ok(Ok(Update::Opened(profile, lock))) => {
-            let wake = w.wake.clone();
-            *s = crate::initial(profile);
-            crate::connect(s, wake, Some(lock));
-        }
-        other => {
-            let error = match other {
-                Ok(Err(e)) => e,
-                _ => OPEN,
+    let mut changed = false;
+    loop {
+        let next = {
+            let Some(w) = s.navigation.welcome.as_ref() else {
+                break;
             };
-            if matches!(w.step, Step::Opening) {
-                back(s)
-            } else {
-                w.step = Step::Address;
-                w.updates = None;
-                tx.focus("address", false);
+            let Some(rx) = &w.updates else {
+                break;
+            };
+            rx.try_recv()
+        };
+        match next {
+            Err(mpsc::TryRecvError::Empty) => break,
+            Ok(Ok(Update::Company(send))) => {
+                if let Some(w) = s.navigation.welcome.as_mut()
+                    && matches!(w.step, Step::SigningIn(_))
+                    && let Step::SigningIn(cancel) = std::mem::replace(&mut w.step, Step::Address)
+                {
+                    w.step = Step::Company(cancel, send);
+                    tx.focus("company", false);
+                    changed = true;
+                }
             }
-            s.notice = Some(error);
+            Ok(Ok(Update::Joined(account))) => {
+                if s.navigation
+                    .welcome
+                    .as_ref()
+                    .is_some_and(|w| matches!(w.step, Step::SigningIn(_)))
+                {
+                    open(s, Choice::Shared(account));
+                    changed = true;
+                }
+            }
+            Ok(Ok(Update::Opened(profile, lock))) => {
+                if let Some(w) = s.navigation.welcome.as_ref()
+                    && matches!(w.step, Step::Opening)
+                {
+                    let wake = w.wake.clone();
+                    *s = crate::initial(profile);
+                    tx.clear_text_selection();
+                    crate::connect(s, wake, Some(lock));
+                    if !tx.window_visible() {
+                        s.visibility(false);
+                    }
+                    return true;
+                }
+            }
+            other => {
+                let opening = s
+                    .navigation
+                    .welcome
+                    .as_ref()
+                    .is_some_and(|w| matches!(w.step, Step::Opening));
+                let error = match other {
+                    Ok(Err(e)) => e,
+                    _ if opening => OPEN,
+                    _ => JOIN,
+                };
+                if opening {
+                    back(s);
+                } else if let Some(w) = s.navigation.welcome.as_mut() {
+                    w.step = Step::Address;
+                    w.updates = None;
+                    tx.focus("address", false);
+                }
+                s.notice = Some(error);
+                changed = true;
+            }
         }
     }
-    true
+    changed
 }
 
 fn primary(key: &str, label: &str) -> El {
@@ -348,7 +455,9 @@ pub fn view(s: &State, w: &Welcome) -> El {
                         .px(16.)
                         .py(13.)
                         .on_press(|s: &mut State, tx: &mut Tx| {
-                            if let Some(w) = &mut s.navigation.welcome {
+                            if let Some(w) = &mut s.navigation.welcome
+                                && matches!(w.step, Step::Choose)
+                            {
                                 w.step = Step::Address;
                                 s.notice = None;
                                 tx.focus("address", false);
@@ -381,7 +490,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
                         )
                         .on_edit(|s: &mut State| &mut s.name)
                     }
-                    .on_submit(|s: &mut State, _| submit(s)),
+                    .on_submit(move |s: &mut State, _| submit(s, company)),
                 )
                 .child(
                     primary(
@@ -392,14 +501,14 @@ pub fn view(s: &State, w: &Welcome) -> El {
                             "Continue in browser"
                         },
                     )
-                    .on_press(submit),
+                    .on_press(move |s: &mut State| submit(s, company)),
                 )
-                .child(button("back", "Back").on_press(back));
+                .child(button("back", "Back").on_press(leave_form));
         }
         Step::SigningIn(_) => {
             page = page
                 .child(title("Complete sign-in in your browser."))
-                .child(button("cancel", "Cancel").on_press(back))
+                .child(button("cancel", "Cancel").on_press(cancel_sign_in))
         }
         Step::Opening => page = page.child(title("Opening workspace…")),
     }

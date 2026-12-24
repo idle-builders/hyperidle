@@ -375,7 +375,11 @@ fn launch() -> Result<(), &'static str> {
     let _window = match flag.to_str() {
         Some("--profile") => Some(local::WindowLock::acquire(&state.profile)?),
         #[cfg(target_os = "macos")]
-        Some("--welcome") if state.profile.is_absolute() => {
+        Some("--welcome") => {
+            let Some(root) = workspaces::root_path(&state.profile) else {
+                return Err(local::PROFILE);
+            };
+            state.profile = root;
             state.navigation.welcome = Some(onboarding::Welcome::new(&state.profile));
             None
         }

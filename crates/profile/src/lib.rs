@@ -158,9 +158,23 @@ fn marker(path: &Path) -> io::Result<Option<Value>> {
     }
     Ok(Some(metadata))
 }
+fn open_marker(path: &Path) -> io::Result<Option<Value>> {
+    let normalized = normalize_path(path)?;
+    let path = normalized.as_path();
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_dir() || meta.uid() != euid() {
+                return Err(invalid());
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    marker(path)
+}
 /// Read only the public profile marker. Listing workspaces must never prompt for Keychain.
 pub fn joined_address(path: &Path) -> io::Result<Option<String>> {
-    marker(path)?
+    open_marker(path)?
         .map(|data| field(&data, "address").map(str::to_owned))
         .transpose()
 }
@@ -256,18 +270,7 @@ fn bind(path: &Path, identity: &Identity, key: &str, vault: &impl Vault) -> io::
     )
 }
 fn read(path: &Path, vault: &impl Vault) -> io::Result<Option<Joined>> {
-    let normalized = normalize_path(path)?;
-    let path = normalized.as_path();
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if !meta.is_dir() || meta.uid() != euid() {
-                return Err(invalid());
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let Some(data) = marker(path)? else {
+    let Some(data) = open_marker(path)? else {
         return Ok(None);
     };
     let id = field(&data, "id")?.to_owned();

@@ -197,7 +197,7 @@ fn rejects_unsafe_paths_and_leaves_no_artifacts_on_rejected_bind() {
     let who = member("https://one.example");
     bind(&a, &who, "first-key", &vault).unwrap();
 
-    // read must reject symlinks, relative paths, root, and parent traversal.
+    // read and joined_address must reject symlinks, relative paths, root, and parent traversal.
     let link = dir.path().join("link");
     symlink(&a, &link).unwrap();
     assert!(read(&link, &vault).is_err());
@@ -205,6 +205,15 @@ fn rejects_unsafe_paths_and_leaves_no_artifacts_on_rejected_bind() {
     assert!(read(Path::new("/"), &vault).is_err());
     assert!(read(&a.join("..").join("a"), &vault).is_err());
     assert!(read(&dir.path().join("missing"), &vault).unwrap().is_none());
+    assert_eq!(
+        joined_address(&a).unwrap().as_deref(),
+        Some("https://one.example")
+    );
+    assert!(joined_address(&link).is_err());
+    assert!(joined_address(Path::new("relative")).is_err());
+    assert!(joined_address(Path::new("/")).is_err());
+    assert!(joined_address(&a.join("..").join("a")).is_err());
+    assert_eq!(joined_address(&dir.path().join("missing")).unwrap(), None);
 
     // bind on an existing private profile must not create host.lock.
     let private_dir = dir.path().join("private");

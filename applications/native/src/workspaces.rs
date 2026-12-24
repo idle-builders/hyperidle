@@ -2,17 +2,29 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
+pub(crate) fn root_path(raw: &Path) -> Option<PathBuf> {
+    if !raw.is_absolute() || raw.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    let normalized: PathBuf = raw.components().collect();
+    (normalized != Path::new("/")).then_some(normalized)
+}
+
 pub fn remember_name(profile: &Path, company: &str) {
+    let trimmed = company.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return;
+    }
     if let Ok(mut f) = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .mode(0o600)
         .open(profile.join("workspace-name"))
     {
-        let _ = f.write_all(company.trim().as_bytes());
+        let _ = f.write_all(trimmed.as_bytes());
     }
 }
 
@@ -34,13 +46,18 @@ fn label(profile: &Path) -> Option<String> {
         }
         return Some(format!("{address} · {folder}"));
     }
-    if !regular("key", 65536) {
+    if !profile
+        .join("key")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= 65536)
+    {
         return None;
     }
     let name = regular("workspace-name", 1024)
         .then(|| fs::read_to_string(profile.join("workspace-name")).ok())
         .flatten()
-        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control));
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+        .map(|s| s.trim().to_owned());
     Some(match name {
         Some(company) => format!("{company} · {folder}"),
         None => format!("{folder} · On this Mac"),
@@ -48,13 +65,16 @@ fn label(profile: &Path) -> Option<String> {
 }
 
 pub fn discover(root: &Path) -> Vec<(String, PathBuf)> {
-    if !root.is_absolute() || !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+    let Some(root) = root_path(root) else {
+        return vec![];
+    };
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return vec![];
     }
     // The initial native release stored its local profile at the support root.
-    let mut rows: Vec<_> = std::iter::once(root.to_owned())
+    let mut rows: Vec<_> = std::iter::once(root.clone())
         .chain(
-            fs::read_dir(root)
+            fs::read_dir(&root)
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -121,5 +141,35 @@ mod tests {
         fs::write(shared.join("key"), "wrong").unwrap();
         fs::write(local.join("workspace-id"), "broken").unwrap();
         assert_eq!(discover(&root).len(), 1);
+    }
+
+    #[test]
+    fn rejects_unsafe_roots_empty_keys_and_control_workspace_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("support");
+        let empty_key = root.join("EmptyKey");
+        let named = root.join("Local");
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        for p in [&empty_key, &named] {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("workspace-id"), id).unwrap();
+        }
+        fs::write(empty_key.join("key"), "").unwrap();
+        fs::write(named.join("key"), "secret").unwrap();
+        remember_name(&named, "bad\nname");
+        assert!(!named.join("workspace-name").exists());
+        fs::write(named.join("workspace-name"), "  Studio  ").unwrap();
+
+        let rows = discover(&root);
+        assert_eq!(rows, vec![("Studio · Local".into(), named.clone())]);
+
+        let link = dir.path().join("link");
+        symlink(&root, &link).unwrap();
+        assert!(discover(&link).is_empty());
+        assert!(discover(Path::new("/")).is_empty());
+        assert!(discover(&root.join("..").join("support")).is_empty());
+        assert!(root_path(Path::new("/")).is_none());
+        assert!(root_path(&root.join("..").join("support")).is_none());
+        assert_eq!(root_path(&root.join(".")), Some(root));
     }
 }
