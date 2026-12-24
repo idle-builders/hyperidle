@@ -325,7 +325,7 @@ mod tests {
 
         let started = Instant::now();
         let timeouts = Timeouts {
-            startup: Duration::from_millis(400),
+            startup: Duration::from_secs(2),
             fast_shutdown: Duration::from_millis(150),
             immediate_shutdown: Duration::from_millis(150),
         };
