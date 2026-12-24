@@ -16,3 +16,14 @@ Finder opens a private workspace in `~/Library/Application Support/HyperIdle Dev
 ```
 
 The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Distribution still requires release signing, notarization and upgrade testing.
+
+## Rehearse local archives
+
+Choose a new output directory. The script unpacks the ZIP and mounts the DMG read-only. It runs the relocated app test on both copies before saving the archives and their checksums.
+
+```sh
+tools/app-mac/archives.sh "$PWD/target/HyperIdle Development.app" "$PWD/target/Test archives"
+(cd "target/Test archives" && shasum -a 256 -c SHA256SUMS)
+```
+
+Keep these files local. The app has the development bundle identifier and an ad hoc signature. This checks archive integrity and startup. It does not exercise Gatekeeper on a download, notarization or an installed app upgrade.

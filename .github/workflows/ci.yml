@@ -109,10 +109,10 @@ jobs:
         run: target/release/hyperidle-website "$RUNNER_TEMP/site"
       - name: Build and relocate PostgreSQL
         run: tools/postgres-mac/build.sh "$RUNNER_TEMP/PostgreSQL runtime"
-      - name: Package, move and reopen the signed development app
+      - name: Package and reopen the development app from ZIP and DMG
         run: |
           tools/app-mac/build.sh "$RUNNER_TEMP/PostgreSQL runtime"
-          tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
+          tools/app-mac/archives.sh "$PWD/target/HyperIdle Development.app" "$RUNNER_TEMP/Test archives"
       - name: Check private database startup and recovery
         run: |
           export HI_POSTGRES_BIN="$RUNNER_TEMP/PostgreSQL runtime/bin"
