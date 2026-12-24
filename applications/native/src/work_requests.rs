@@ -369,6 +369,154 @@ mod tests {
         rt.frame(1. / 60.);
     }
 
+    fn made_by(id: &str, step: &str) -> TaskDetail {
+        let raw = format!(
+            r#"{{"task":{{"id":"{id}","teamId":"team","ownerAgentId":null,"title":"Ship","doneWhen":[],"state":"accepted","threadId":"th","workflowId":"right","workflowStepId":{step},"reasons":[]}},"ancestors":[],"children":[],"openBelow":{{"input":0,"review":0}}}}"#
+        );
+        TaskDetail::parse(&json(&raw).unwrap(), id).unwrap()
+    }
+
+    /// Opens the workflow of a task made by `step`, with `rows` as the server's fresh answer.
+    fn open_workflow_from_task(step: &str, status: &'static str, rows: &str) -> Runtime<State> {
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut state, jobs) = super::super::tests::state();
+        state.status.as_mut().unwrap().link.endpoint =
+            crate::local::Endpoint::Local(ln.local_addr().unwrap().port());
+        let mut rt = Runtime::new(state, crate::view, (940., 1100.), Env::new(false, 2.));
+        seed_task(&mut rt, &jobs, "t1");
+        let detail = made_by("t1", step);
+        rt.update(|s, _| s.navigation.work.detail = Some(detail));
+        rt.frame(1.);
+        click(&mut rt, "work-open-workflow");
+        let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let body = format!(r#"{{"ok":true,"data":[{rows}]}}"#);
+        let srv = thread::spawn(move || {
+            let mut sock = ln.accept().unwrap().0;
+            assert!(
+                super::super::tests::read_http(&mut sock).contains("/api/actions/search_workflows")
+            );
+            super::super::tests::write_http(&mut sock, status, &body);
+        });
+        job(&client(), &sess, &|| true);
+        srv.join().unwrap();
+        rt.update(|s, tx| {
+            s.poll_routines(tx);
+        });
+        rt.frame(1.);
+        rt.frame(1.);
+        rt
+    }
+
+    fn texts(rt: &Runtime<State>, part: &str) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .filter(|t| t.contains(part))
+            .collect()
+    }
+
+    const RIGHT: &str = r#"{"id":"right","name":"Release","paused":false,"steps":[{"id":"plan","who":{"type":"program","program":"codex"}},{"id":"build","who":{"type":"program","program":"claude"}}]}"#;
+
+    #[test]
+    fn originating_workflow_is_reloaded_focused_by_id_and_titled_once() {
+        // Same-named workflows first, enough to push the right one below the fold.
+        let rows = (0..30)
+            .map(|i| format!(r#"{{"id":"w{i}","name":"Release","paused":false,"steps":[]}},"#))
+            .collect::<String>()
+            + RIGHT;
+        let rt = open_workflow_from_task(r#""build""#, "200 OK", &rows);
+        assert_eq!(focused(&rt).as_deref(), Some("workflow-source-right"));
+        let rect = |key: &str| {
+            let mut all = rt.elements().into_iter();
+            all.find(|e| e.key.as_deref() == Some(key)).unwrap().rect
+        };
+        let (title, list) = (rect("workflow-source-right"), rect("workflows-list"));
+        assert!(
+            title[1] >= list[1] && title[1] + title[3] <= list[1] + list[3],
+            "{title:?} is outside {list:?}"
+        );
+        let titles = texts(&rt, "Release");
+        assert_eq!(titles.len(), 31, "{titles:?}");
+        assert_eq!(texts(&rt, "Release · Step"), ["Release · Step 2 · Enabled"]);
+    }
+
+    #[test]
+    fn removed_originating_step_is_named_as_unavailable() {
+        // The database clears a removed step's id and keeps the workflow's.
+        for step in ["null", r#""gone""#] {
+            let rt = open_workflow_from_task(step, "200 OK", RIGHT);
+            assert_eq!(focused(&rt).as_deref(), Some("workflow-source-right"));
+            assert_eq!(
+                texts(&rt, "Release"),
+                ["Release · Original step unavailable · Enabled"],
+                "{step}"
+            );
+        }
+    }
+
+    #[test]
+    fn removed_or_unreadable_originating_workflow_focuses_refresh() {
+        let other = r#"{"id":"wrong","name":"Release","paused":false,"steps":[]}"#;
+        for (status, notice) in [
+            ("200 OK", "The originating workflow is unavailable."),
+            (
+                "403 Forbidden",
+                "Workflows unavailable. Refresh to check current state.",
+            ),
+        ] {
+            let rt = open_workflow_from_task(r#""build""#, status, other);
+            assert_eq!(focused(&rt).as_deref(), Some("workflows-refresh"));
+            assert_eq!(texts(&rt, "unavailable"), [notice]);
+        }
+    }
+
+    #[test]
+    fn originating_workflow_ignores_unrelated_tasks_drafts_saves_and_stale_clicks() {
+        let (state, jobs) = super::super::tests::state();
+        let mut rt = Runtime::new(state, crate::view, (940., 1100.), Env::new(false, 2.));
+        seed_task(&mut rt, &jobs, "t1");
+        rt.frame(1.);
+        assert!(!has(&rt, "work-open-workflow"));
+
+        // Each change lands after the button was drawn, so the click itself must refuse.
+        let changes: [(&str, fn(&mut State)); 6] = [
+            ("unchanged", |_| {}),
+            ("draft", |s| s.navigation.work.edit.text = "Keep me".into()),
+            ("saving", |s| s.navigation.work.saving = true),
+            ("other task", |s| {
+                s.navigation.work.selected = Some("t2".into());
+                s.navigation.work.detail = Some(made_by("t2", r#""build""#));
+            }),
+            ("other source", |s| {
+                s.navigation.work.detail = Some(made_by("t1", r#""plan""#))
+            }),
+            ("other user", |s| {
+                s.status.as_mut().unwrap().user = "other".into()
+            }),
+        ];
+        for (name, change) in changes {
+            let (state, jobs) = super::super::tests::state();
+            let mut rt = Runtime::new(state, crate::view, (940., 1100.), Env::new(false, 2.));
+            seed_task(&mut rt, &jobs, "t1");
+            rt.update(|s, _| s.navigation.work.detail = Some(made_by("t1", r#""build""#)));
+            rt.frame(1.);
+            let (x, y) = rt.find("work-open-workflow").unwrap();
+            change(&mut rt.state);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 60.);
+            let opened = rt.state.navigation.destination == Destination::Workflows;
+            assert_eq!(opened, name == "unchanged", "{name}");
+            assert_eq!(jobs.try_recv().is_ok(), opened, "{name}");
+            if name == "draft" {
+                assert_eq!(rt.state.navigation.work.edit.text, "Keep me");
+            }
+        }
+    }
+
     #[test]
     fn task_outcome_and_open_conversation_roundtrip() {
         let (state, jobs) = super::super::tests::state();

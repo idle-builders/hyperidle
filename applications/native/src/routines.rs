@@ -197,6 +197,7 @@ impl Request for Action {
 
 #[derive(Default)]
 pub struct Panel {
+    source: Option<(String, Option<String>)>,
     editor: authoring::Editor,
     rows: Vec<Workflow>,
     pending: Option<Pending<Vec<Workflow>>>,
@@ -207,6 +208,14 @@ pub struct Panel {
 }
 
 impl State {
+    pub(crate) fn open_workflow_source(&mut self, source: (String, Option<String>), tx: &mut Tx) {
+        if self.open_destination(Destination::Workflows, "workflows-refresh", tx) {
+            let key = format!("workflow-source-{}", source.0);
+            self.navigation.routines.source = Some(source);
+            self.request_routines(Action::Load, Some(key), tx);
+        }
+    }
+
     pub fn load_routines(&mut self, tx: &mut Tx) {
         self.navigation.routines.editor = Default::default();
         self.request_routines(Action::Load, None, tx);
@@ -273,15 +282,24 @@ impl State {
                 if !was_updating {
                     panel.editor = Default::default();
                 }
+                if let Some((id, _)) = &panel.source
+                    && !panel.rows.iter().any(|w| w.id == *id)
+                {
+                    panel.notice = Some("The originating workflow is unavailable.");
+                }
                 if let Some(target) = restore {
                     let keep = target == "workflows-refresh"
                         || panel.rows.iter().any(|workflow| {
                             format!("workflow-{}", workflow.id) == target
+                                || format!("workflow-source-{}", workflow.id) == target
                                 || raw_steps(&workflow.raw).iter().enumerate().any(|(i, s)| {
                                     non_empty(s, "id").is_some()
                                         && format!("workflow-run-{}-{i}", workflow.id) == target
                                 })
                         });
+                    if keep && target.starts_with("workflow-source-") {
+                        tx.scroll_into_view(target.clone());
+                    }
                     tx.focus(
                         if keep {
                             target
@@ -378,18 +396,26 @@ pub fn view(state: &State, base: El) -> El {
         let paused = !workflow.paused;
         let action_label = if workflow.paused { "Resume" } else { "Pause" };
         let focus_key = key.clone();
+        let status = if workflow.paused { "Paused" } else { "Enabled" };
+        let title = match &panel.source {
+            Some((source, step)) if source == &id => {
+                // Removing a step clears its id on the task, so no id also means a removed step.
+                let step = raw_steps(&raw)
+                    .iter()
+                    .position(|row| step.is_some() && non_empty(row, "id") == step.as_deref())
+                    .map_or("Original step unavailable".into(), |index| {
+                        format!("Step {}", index + 1)
+                    });
+                text(format!("{} · {step} · {status}", workflow.name))
+                    .key(format!("workflow-source-{id}"))
+                    .focusable(true)
+            }
+            _ => text(format!("{} · {status}", workflow.name)),
+        };
         let mut item = col()
             .key(format!("workflow-row-{id}"))
             .gap(5.)
-            .child(
-                text(format!(
-                    "{} · {}",
-                    workflow.name,
-                    if workflow.paused { "Paused" } else { "Enabled" }
-                ))
-                .color(ink)
-                .wrap(),
-            )
+            .child(title.color(ink).wrap())
             .child(text(workflow.details.clone()).color(muted).wrap());
         let edit_raw = raw.clone();
         item = if can_edit {

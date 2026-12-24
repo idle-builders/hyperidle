@@ -345,6 +345,7 @@ impl PartNode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskDetail {
+    workflow: Option<(String, Option<String>)>,
     active_run_owner: bool,
     task: TaskSummary,
     owner_name: Option<String>,
@@ -449,6 +450,8 @@ impl TaskDetail {
             description,
             description_html,
             thread_id,
+            workflow: nullable_id(raw_task, "workflowId")?
+                .map(|id| (id, string(raw_task, "workflowStepId").and_then(non_empty))),
             review_message_id: nullable_id(raw_task, "reviewMessageId")?,
             done_when,
             reasons,
@@ -1603,6 +1606,39 @@ pub fn view(state: &State, base: El) -> El {
                 .child(line("Team", team_name))
                 .child(line("Owner", detail.owner_label()))
                 .child(line("Thread", thread_label));
+            if let Some(source) = detail.workflow.clone()
+                && let Ok(session) = &state.status
+            {
+                let session = session.clone();
+                let task = detail.task.id.clone();
+                let blocked = |panel: &Panel| {
+                    panel.pending.is_some()
+                        || panel.follow_pending.is_some()
+                        || panel.writing()
+                        || panel.planning.is_some()
+                        || !panel.edit.text.is_empty()
+                        || panel.edit.preedit().is_some()
+                };
+                body = body.child(
+                    button("work-open-workflow", "Open originating workflow")
+                        .disabled(blocked(p))
+                        .focusable(!blocked(p))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            let panel = &s.navigation.work;
+                            if s.navigation.destination == Destination::Work
+                                && s.navigation.same_session(&s.status)
+                                && s.status.as_ref().ok() == Some(&session)
+                                && !blocked(panel)
+                                && panel.selected.as_ref() == Some(&task)
+                                && panel.detail.as_ref().is_some_and(|d| {
+                                    d.task.id == task && d.workflow.as_ref() == Some(&source)
+                                })
+                            {
+                                s.open_workflow_source(source.clone(), tx);
+                            }
+                        }),
+                );
+            }
             if let Ok(session) = &state.status {
                 let session = session.clone();
                 let task = detail.task.id.clone();
