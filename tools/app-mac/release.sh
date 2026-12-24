@@ -2,20 +2,31 @@
 # Build and notarize a fresh pre-alpha DMG.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-: "${SIGN_IDENTITY:?}" "${APPLE_TEAM_ID:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}"
-export -n APPLE_APP_SPECIFIC_PASSWORD
+: "${SIGN_IDENTITY:?}" "${NOTARY_PROFILE:?}"
 notarize(){
-    # In an interactive shell notarytool prompts on the controlling terminal.
-    printf '%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" | xcrun notarytool submit "$1" \
-        --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --no-progress --wait
+    local response status id
+    response=$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" \
+        --output-format json --no-progress --wait)
+    status=$(plutil -extract status raw - <<<"$response")
+    if [[ $status != Accepted ]]; then
+        echo "Notarization status: $status" >&2
+        id=$(plutil -extract id raw - <<<"$response")
+        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2
+        return 1
+    fi
     xcrun stapler staple "${2:-$1}"
     xcrun stapler validate "${2:-$1}"
 }
 out=${1:?Pass a new absolute output folder}
 [[ $out == /* ]] || exit 1
 mkdir "$out"
+cleanup(){
+    if [[ -n ${work:-} ]]; then rm -rf "$work"; fi
+    rmdir "$out" 2>/dev/null || :
+}
+work=
+trap cleanup EXIT
 work=$(mktemp -d "$out/build.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
 APP_OUTPUT_DIR="$work" tools/app-mac/build.sh "${2:?Pass an absolute PostgreSQL runtime directory}"
 MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked -p hyperidle --features distribution
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -46,5 +57,5 @@ hdiutil create -quiet -fs HFS+ -format UDZO -volname 'HyperIdle Native' -srcfold
 notarize "$work/$dmg"
 hdiutil verify "$work/$dmg"
 spctl --assess --type open --context context:primary-signature --verbose "$work/$dmg"
-mv "$work/$dmg" "$out/"
-(cd "$out" && shasum -a 256 "$dmg" > SHA256SUMS)
+(cd "$work" && shasum -a 256 "$dmg" > SHA256SUMS)
+mv "$work/$dmg" "$work/SHA256SUMS" "$out/"

@@ -30,7 +30,7 @@ Keep these files local. The app has the development bundle identifier and an ad 
 
 ## Sign a fresh pre-alpha
 
-Build the PostgreSQL runtime from a clean checkout first. Supply SIGN_IDENTITY, APPLE_ID, APPLE_TEAM_ID and APPLE_APP_SPECIFIC_PASSWORD from a private environment. Run the following on an Apple silicon Mac.
+Build the PostgreSQL runtime from a clean checkout first. Once per Mac, run `xcrun notarytool store-credentials hyperidle-release` and enter your Apple credentials at the prompts. Export `NOTARY_PROFILE=hyperidle-release` and set `SIGN_IDENTITY` to your Developer ID Application signing identity with `export`. Run the following on an Apple silicon Mac.
 
 ```sh
 tools/app-mac/release.sh "$PWD/target/signed" "$PWD/target/PostgreSQL runtime"

@@ -86,7 +86,7 @@ pub fn href(raw: &str, source: &str, base: &str) -> Option<String> {
     let is_dir = target.ends_with('/') || !segments.last().is_some_and(|name| name.contains('.'));
     let kind = if is_dir { "tree" } else { "blob" };
     Some(format!(
-        "https://github.com/idle-builders/hyperidle/{kind}/main/{resolved}{suffix}"
+        "https://github.com/idle-builders/hyperidle/{kind}/rust/{resolved}{suffix}"
     ))
 }
 
@@ -217,32 +217,32 @@ mod tests {
             (
                 "../../agent-layer/agent-model.md",
                 "docs/guides/user/agents.md",
-                "blob/main/docs/agent-layer/agent-model.md",
+                "blob/rust/docs/agent-layer/agent-model.md",
             ),
             (
                 "../../../CLAUDE.md#production-and-development-files",
                 "docs/guides/developer/testing.md",
-                "blob/main/CLAUDE.md#production-and-development-files",
+                "blob/rust/CLAUDE.md#production-and-development-files",
             ),
             (
                 "../objects/",
                 "docs/product/how-knowledge-compounds.md",
-                "tree/main/docs/objects",
+                "tree/rust/docs/objects",
             ),
             (
                 "../../../.claude/",
                 "docs/guides/developer/index.md",
-                "tree/main/.claude",
+                "tree/rust/.claude",
             ),
             (
                 "./.vitepress/config.ts",
                 "docs/product/index.md",
-                "blob/main/docs/product/.vitepress/config.ts",
+                "blob/rust/docs/product/.vitepress/config.ts",
             ),
             (
                 "../product-other/index.md",
                 "docs/product/index.md",
-                "blob/main/docs/product-other/index.md",
+                "blob/rust/docs/product-other/index.md",
             ),
         ] {
             assert_eq!(
