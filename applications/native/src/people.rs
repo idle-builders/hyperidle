@@ -35,7 +35,6 @@ pub struct Team {
     members: Vec<String>,
     current: bool,
     default_runner_id: Option<String>,
-    member_ids: Vec<(String, String, bool)>,
 }
 
 pub struct Browse(pub String);
@@ -104,8 +103,6 @@ impl Request for Browse {
                         team.members.push(name.to_owned());
                         team.current |= id == session.user;
                         team.default_runner_id = team.default_runner_id.take().or(runner);
-                        team.member_ids
-                            .push((id.to_owned(), name.to_owned(), agent));
                     } else {
                         teams.push(Team {
                             id: tid.to_owned(),
@@ -113,7 +110,6 @@ impl Request for Browse {
                             members: vec![name.to_owned()],
                             current: id == session.user,
                             default_runner_id: runner,
-                            member_ids: vec![(id.to_owned(), name.to_owned(), agent)],
                         });
                     }
                 }
@@ -938,14 +934,29 @@ pub fn view(state: &State, base: El) -> El {
                 .unwrap_or(rid);
             label.push_str(&format!("\nDefault runner: {name}"));
         }
-        let members = team.member_ids.clone();
+        let id = team.id.clone();
+        let session = state.status.clone();
         rows = rows.child(
             button(
                 format!("team-conversation-{}", team.id),
                 "Start team conversation",
             )
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.start_conversation_with(members.clone(), tx)
+                if s.status != session
+                    || !s.people_ready()
+                    || s.conversation.creating
+                    || s.conversation.open
+                {
+                    return;
+                }
+                let Some(team) = s.navigation.people.teams.iter().find(|t| t.id == id) else {
+                    return;
+                };
+                let target = (team.id.clone(), team.name.clone());
+                s.start_conversation_with(vec![], tx);
+                if s.conversation.open {
+                    s.conversation.team = Some(target);
+                }
             }),
         );
         rows = rows.child(
@@ -1936,7 +1947,6 @@ pub(crate) mod tests {
                 members: vec!["Ada".into(), "Mira".into()],
                 current: true,
                 default_runner_id: None,
-                member_ids: vec![ada.clone(), mira.clone()],
             };
             p.teams.push(team);
             (p.selected, p.detail) = (
@@ -1994,6 +2004,122 @@ pub(crate) mod tests {
             rt.state.navigation.destination == Destination::Knowledge
                 && focused_key(&rt).as_deref() == Some("knowledge-close-doc")
         );
+    }
+
+    #[test]
+    fn team_click_creates_hosted_conversation_with_optional_guests_and_blocks_stale_identity() {
+        use crate::{
+            app::Command,
+            conversation::{Output, Request},
+        };
+        let (commands, jobs) = mpsc::channel();
+        let st = state_with(
+            PathBuf::new(),
+            Ok(session("w", "ada", 1)),
+            commands,
+            Default::default(),
+        );
+        let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
+        let show = |rt: &mut Runtime<State>| {
+            rt.update(|s, tx| {
+                s.open_people(tx);
+                let p = &mut s.navigation.people;
+                p.browse = None;
+                p.teams = [("t", true), ("other", false)]
+                    .map(|(id, current)| Team {
+                        id: id.into(),
+                        name: id.into(),
+                        members: vec!["Ada".into(), "Mira".into()],
+                        current,
+                        default_runner_id: None,
+                    })
+                    .into();
+            });
+            rt.frame(1. / 60.);
+            while jobs.try_recv().is_ok() {}
+        };
+        let click = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).expect(key);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 60.);
+        };
+
+        show(&mut rt);
+
+        // No guests are needed, and the team's members are not copied in.
+        click(&mut rt, "team-conversation-t");
+        assert!(rt.state.navigation.is_home() && rt.state.conversation.open);
+        assert!(rt.find("conversation-team").is_some());
+        let Command::Conversation(_, Request::Search(_), search) = jobs.try_recv().unwrap() else {
+            panic!("expected search")
+        };
+        search.send(Ok(Output::Members(vec![]))).unwrap();
+        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
+        rt.frame(1. / 60.);
+        click(&mut rt, "create-conversation");
+        let Command::Conversation(_, Request::Create(members, _, team), created) =
+            jobs.try_recv().unwrap()
+        else {
+            panic!("expected create")
+        };
+        assert_eq!((members, team), (vec![], Some("t".into())));
+        created.send(Ok(Output::Created("new".into()))).unwrap();
+        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
+        assert!(!rt.state.conversation.open && rt.state.reader.is_thread("new"));
+
+        // Any visible team can host a conversation with a guest.
+        show(&mut rt);
+        click(&mut rt, "team-conversation-other");
+        let Command::Conversation(_, Request::Search(_), search) = jobs.try_recv().unwrap() else {
+            panic!("expected search")
+        };
+        let guest = crate::conversation::Member::test_member("zoe", "Zoe", false);
+        search.send(Ok(Output::Members(vec![guest]))).unwrap();
+        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
+        rt.frame(1. / 60.);
+        click(&mut rt, "add-member-zoe");
+        click(&mut rt, "create-conversation");
+        let Command::Conversation(_, Request::Create(members, _, team), _reply) =
+            jobs.try_recv().unwrap()
+        else {
+            panic!("expected create")
+        };
+        assert_eq!((members, team), (vec!["zoe".into()], Some("other".into())));
+
+        // Neither an ordinary conversation nor a later press inherits the team.
+        rt.update(|s, tx| {
+            s.conversation = Default::default();
+            s.open_conversation(tx);
+            assert!(s.conversation.team.is_none());
+            s.cancel_conversation(tx);
+        });
+
+        // The account changes between the painted button and its press.
+        show(&mut rt);
+        let (x, y) = rt.find("team-conversation-t").unwrap();
+        rt.pointer_down(x, y);
+        rt.state.status = Ok(session("w", "mira", 1));
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert!(!rt.state.conversation.open);
+        assert!(jobs.try_recv().is_err());
+
+        // Even once the new account has the same team on screen, the old press is dropped.
+        show(&mut rt);
+        let (x, y) = rt.find("team-conversation-t").unwrap();
+        rt.pointer_down(x, y);
+        rt.update(|s, tx| {
+            let teams = std::mem::take(&mut s.navigation.people.teams);
+            s.status = Ok(session("w", "ada", 1));
+            s.open_people(tx);
+            s.navigation.people.teams = teams;
+        });
+        while jobs.try_recv().is_ok() {}
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert!(!rt.state.conversation.open);
+        assert!(jobs.try_recv().is_err());
     }
 
     #[test]
@@ -2351,10 +2477,6 @@ pub(crate) mod tests {
                     members: vec!["Ada".into(), "Mira".into()],
                     current: true,
                     default_runner_id: None,
-                    member_ids: vec![
-                        ("ada".into(), "Ada".into(), false),
-                        ("mira".into(), "Mira".into(), true)
-                    ],
                 },
                 Team {
                     id: "t-z".into(),
@@ -2362,7 +2484,6 @@ pub(crate) mod tests {
                     members: vec!["Ada".into()],
                     current: true,
                     default_runner_id: None,
-                    member_ids: vec![("ada".into(), "Ada".into(), false)],
                 },
             ]
         );
@@ -2384,10 +2505,6 @@ pub(crate) mod tests {
                 members: vec!["Ada".into(), "Mira".into()],
                 current: true,
                 default_runner_id: None,
-                member_ids: vec![
-                    ("ada".into(), "Ada".into(), false),
-                    ("mira".into(), "Mira".into(), true)
-                ],
             }]
         );
 

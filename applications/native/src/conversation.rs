@@ -120,7 +120,7 @@ pub enum Request {
     Search(String),
     SearchMentions(String),
     SearchAsk(String),
-    Create(Vec<String>, String),
+    Create(Vec<String>, String, Option<String>),
     CreateAsk(Option<String>, String),
 }
 
@@ -288,8 +288,8 @@ impl Request {
                 Ok(Output::Members(members))
             }
             Self::SearchAsk(query) => search_ask(client, link, user, &query).map(Output::Members),
-            Self::Create(members, title) => {
-                create(client, link, members, &title).map(Output::Created)
+            Self::Create(members, title, team) => {
+                create(client, link, members, &title, team.as_deref()).map(Output::Created)
             }
             Self::CreateAsk(agent, title) => {
                 create_ask(client, link, agent.as_deref(), &title).map(Output::Created)
@@ -404,6 +404,12 @@ fn post_adjust_thread(client: &Client, link: &Connection, body: Value) -> Result
         (200, Some(true)) => data
             .get("data")
             .and_then(|data| data.get("thread"))
+            .filter(|thread| {
+                body.get("host").is_none_or(|host| {
+                    string(host, "kind") == string(thread, "hostKind")
+                        && string(host, "id") == string(thread, "hostId")
+                })
+            })
             .and_then(|thread| string(thread, "id"))
             .filter(|id| !id.trim().is_empty())
             .map(str::to_owned)
@@ -433,6 +439,7 @@ pub fn create(
     link: &Connection,
     members: Vec<String>,
     title: &str,
+    team: Option<&str>,
 ) -> Result<String, Failure> {
     let mut unique = Vec::new();
     for id in members {
@@ -444,13 +451,25 @@ pub fn create(
         }
     }
     let title = title.trim();
-    if unique.is_empty() || title.encode_utf16().count() > 512 {
+    if (unique.is_empty() && team.is_none())
+        || team.is_some_and(|id| id.trim().is_empty())
+        || title.encode_utf16().count() > 512
+    {
         return Err(Failure::Unavailable);
     }
-    let mut fields = vec![(
-        "members".into(),
-        Value::Array(unique.into_iter().map(Value::from).collect()),
-    )];
+    let mut fields = vec![];
+    if !unique.is_empty() {
+        fields.push((
+            "members".into(),
+            Value::Array(unique.into_iter().map(Value::from).collect()),
+        ));
+    }
+    if let Some(team) = team {
+        fields.push((
+            "host".into(),
+            object([("kind", "team".into()), ("id", team.into())]),
+        ));
+    }
     if !title.is_empty() {
         fields.push(("title".into(), title.into()));
     }
@@ -486,6 +505,7 @@ pub struct Panel {
     owner: Option<(String, String)>,
     search: TextEdit,
     title: TextEdit,
+    pub(crate) team: Option<(String, String)>,
     pub(crate) question: Option<TextEdit>,
     results: Vec<Member>,
     selected: Vec<Member>,
@@ -586,7 +606,8 @@ impl Panel {
                     .ask_message()
                     .is_some_and(|message| crate::composer::valid_text(&message))
         } else {
-            !self.selected.is_empty() && self.selected.iter().all(|m| m.program.is_none())
+            (self.team.is_some() || !self.selected.is_empty())
+                && self.selected.iter().all(|m| m.program.is_none())
         }
     }
 
@@ -755,6 +776,7 @@ impl State {
                     .map(|member| member.id.clone())
                     .collect(),
                 panel.title.text.clone(),
+                panel.team.as_ref().map(|(id, _)| id.clone()),
             ));
         }
     }
@@ -990,6 +1012,15 @@ pub fn view(state: &State, base: El) -> El {
         })
         .color(Color::srgb(0x282622)),
     );
+    if let Some((_, name)) = &panel.team {
+        base = base.child(
+            text(format!(
+                "Team {name} · Everyone in the workspace can read this conversation."
+            ))
+            .key("conversation-team")
+            .wrap(),
+        );
+    }
     if panel.creating {
         return base.child(
             text(if ask {
@@ -1319,7 +1350,7 @@ mod tests {
         // Unknown create locks out retries, focuses Cancel, and leaves existing drafts untouched.
         rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
         rt.update(|s, _| s.create_conversation());
-        let Command::Conversation(_, Request::Create(members, title), create_reply) =
+        let Command::Conversation(_, Request::Create(members, title, None), create_reply) =
             requests.try_recv().unwrap()
         else {
             panic!("expected create request");
@@ -1363,7 +1394,7 @@ mod tests {
         rt.update(|s, tx| assert!(s.poll_conversation(tx)));
         rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
         rt.update(|s, _| s.create_conversation());
-        let Command::Conversation(_, Request::Create(_, _), ok_reply) =
+        let Command::Conversation(_, Request::Create(_, _, None), ok_reply) =
             requests.try_recv().unwrap()
         else {
             panic!("expected create");

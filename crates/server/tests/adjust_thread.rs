@@ -792,5 +792,22 @@ async fn exercise(url: &str, schema: &str) {
         assert!(view["data"].get("messages").is_none());
         assert!(view.to_string().len() < 4096);
     }
+    let (status, created) = call(json!({"host":{"kind":"team","id":"t"}})).await;
+    assert_eq!(status, 200, "{created}");
+    let team = &created["data"]["thread"];
+    assert_eq!(team["hostKind"], "team");
+    assert_eq!(team["hostId"], "t");
+    assert_eq!(team["members"], json!(["me"]));
+    assert_eq!(
+        support::action(
+            addr,
+            "open_thread",
+            Some("other-secret"),
+            json!({"id":team["id"]})
+        )
+        .await
+        .0,
+        200
+    );
     server.abort();
 }

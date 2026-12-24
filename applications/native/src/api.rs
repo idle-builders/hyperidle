@@ -154,7 +154,7 @@ mod tests {
             base: format!("http://127.0.0.1:{port}/studio"),
             person: "ada".into(),
         };
-        assert!(crate::conversation::create(&client, &c, vec!["p".into()], "Plans").is_ok());
+        assert!(crate::conversation::create(&client, &c, vec!["p".into()], "Plans", None).is_ok());
         assert!(
             server
                 .join()
@@ -201,6 +201,29 @@ mod tests {
     }
 
     #[test]
+    fn team_conversation_uses_host_and_checks_reply() {
+        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        for host in ["studio", "wrong"] {
+            let body = if host == "studio" {
+                r#"{"ok":true,"data":{"thread":{"id":"t","hostKind":"team","hostId":"studio"}}}"#
+            } else {
+                r#"{"ok":true,"data":{"thread":{"id":"t","hostKind":"team","hostId":"wrong"}}}"#
+            };
+            let (port, server) = serve_once("200 OK", "", body);
+            let result =
+                crate::conversation::create(&client, &link(port), vec![], "", Some("studio"));
+            assert_eq!(result.is_ok(), host == "studio");
+            let raw = server.join().unwrap();
+            let sent = json(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(
+                sent.get("host"),
+                json(r#"{"kind":"team","id":"studio"}"#).as_ref()
+            );
+            assert!(sent.get("members").is_none());
+        }
+    }
+
+    #[test]
     fn create_conversation_posts_members_and_uses_nested_thread_id() {
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
         let (port, server) = serve_once(
@@ -213,6 +236,7 @@ mod tests {
             &link(port),
             vec!["person".into(), "agent".into()],
             "  Plans  ",
+            None,
         );
         assert_eq!(result, Ok("new".into()));
         let raw = server.join().unwrap();
@@ -521,7 +545,7 @@ mod tests {
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
         let (port, server) = serve_once("200 OK", "", r#"{"ok":true,"data":{"thread":{"id":""}}}"#);
         assert_eq!(
-            create(&client, &link(port), vec!["p".into()], " "),
+            create(&client, &link(port), vec!["p".into()], " ", None),
             Err(Failure::Unknown)
         );
         let raw = server.join().unwrap();
@@ -529,11 +553,11 @@ mod tests {
 
         // Pre-send contract checks fail locally without hitting the server.
         assert_eq!(
-            create(&client, &link(1), vec![], "Plans"),
+            create(&client, &link(1), vec![], "Plans", None),
             Err(Failure::Unavailable)
         );
         assert_eq!(
-            create(&client, &link(1), vec!["p".into()], &"a".repeat(513)),
+            create(&client, &link(1), vec!["p".into()], &"a".repeat(513), None),
             Err(Failure::Unavailable)
         );
     }
