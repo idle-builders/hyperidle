@@ -102,7 +102,7 @@ impl Inbox {
             }
             let input = json!({"id":row.try_get::<_,&str>(1)?,"message":{"id":row.try_get::<_,&str>(0)?,"huddle":"leave"}});
             let tx = db.transaction().await?;
-            match crate::adjust::write(&tx, actor, &input, &now()).await {
+            match crate::adjust::write(&tx, actor, &input, &now(), false).await {
                 Ok(saved) => {
                     tx.commit().await?;
                     for event in saved.events {

@@ -759,5 +759,38 @@ async fn exercise(url: &str, schema: &str) {
     );
 
     server2.abort();
+    let (_, created) = call(json!({"title":"Large thread"})).await;
+    let thread = created["data"]["thread"]["id"].as_str().unwrap();
+    db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ('large-message','me',$1,'2025','plain',json_build_object('text',repeat('z',9000000))::text,'large-key')",&[&thread]).await.unwrap();
+    let metadata = async |action: &str, key: &str, body: Value| {
+        support::raw_path(
+            addr,
+            "POST",
+            &format!("/api/actions/{action}"),
+            &[
+                ("X-API-Key", key),
+                ("Content-Type", "application/json"),
+                ("X-HyperIdle-Thread-View", "metadata"),
+            ],
+            &body.to_string(),
+        )
+        .await
+    };
+    for (action, body) in [
+        ("open_thread", json!({"id":thread})),
+        ("adjust_thread", json!({"id":thread,"pinned":true})),
+    ] {
+        assert_eq!(
+            metadata(action, "outsider-secret", body.clone()).await.0,
+            422
+        );
+        let (status, view) = metadata(action, "secret", body).await;
+        assert_eq!(status, 200);
+        assert_eq!(view["data"]["thread"]["id"], thread);
+        assert_eq!(view["data"]["thread"]["pinned"], action == "adjust_thread");
+        assert!(view["data"]["members"].is_array());
+        assert!(view["data"].get("messages").is_none());
+        assert!(view.to_string().len() < 4096);
+    }
     server.abort();
 }

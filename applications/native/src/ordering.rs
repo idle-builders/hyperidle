@@ -1,6 +1,6 @@
 use crate::{
     local::Connection,
-    reader::{Failure, object, post, string},
+    reader::{Failure, object, string},
 };
 use rune_http::Client;
 use rune_json::Value;
@@ -31,7 +31,7 @@ pub fn apply_positions(
             ("id", id.as_str().into()),
             ("position", u64::from(*pos).into()),
         ]);
-        let data = post(client, link, "/api/actions/adjust_thread", body)?;
+        let data = crate::threads::call_action(client, link, "adjust_thread", body, true)?;
         let thread = data.get("thread").ok_or(Failure::Other)?;
         if string(thread, "id") != Some(id.as_str())
             || thread.get("position").and_then(Value::as_u64) != Some(u64::from(*pos))
@@ -343,6 +343,11 @@ mod tests {
             panic!()
         };
         let reqs = h.join().unwrap();
+        assert!(
+            reqs[0]
+                .to_ascii_lowercase()
+                .contains("x-hyperidle-thread-view: metadata")
+        );
         assert!(
             reqs[0].contains(r#""position":0"#)
                 && reqs[1].contains(r#""position":1"#)

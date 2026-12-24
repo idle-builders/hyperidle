@@ -245,14 +245,20 @@ pub struct Output {
 
 pub type Reply = Sender<Result<Output, Failure>>;
 
-fn call_action(
+pub(crate) fn call_action(
     client: &Client,
     link: &Connection,
     action: &str,
     body: Value,
     thread_denial: bool,
 ) -> Result<Value, Failure> {
-    let request = HttpRequest::post(format!("{}/api/actions/{action}", link.endpoint))
+    let request = HttpRequest::post(format!("{}/api/actions/{action}", link.endpoint));
+    let request = if matches!(action, "open_thread" | "adjust_thread") {
+        request.header("X-HyperIdle-Thread-View", "metadata")
+    } else {
+        request
+    };
+    let request = request
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
@@ -1599,6 +1605,11 @@ mod behavior {
                 let (mut socket, _) = listener.accept().unwrap();
                 let (headers, _) = read_http(&mut socket);
                 assert!(headers.starts_with("POST /api/actions/open_thread "));
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains("x-hyperidle-thread-view: metadata")
+                );
                 write_http(
                     &mut socket,
                     "200 OK",
@@ -1627,6 +1638,11 @@ mod behavior {
                 let (mut socket, _) = listener.accept().unwrap();
                 let (headers, body) = read_http(&mut socket);
                 assert!(headers.starts_with("POST /api/actions/adjust_thread "));
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains("x-hyperidle-thread-view: metadata")
+                );
                 assert_eq!(
                     body,
                     object([

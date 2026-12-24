@@ -81,7 +81,7 @@ pub(super) async fn create(
         )
         .await
         .map_err(|_| unavailable())?;
-        let thread = adjust::write(&tx, id, &json!({"title":"Getting started"}), &at)
+        let thread = adjust::write(&tx, id, &json!({"title":"Getting started"}), &at, false)
             .await
             .map_err(|_| unavailable())?;
         Ok((person, thread))

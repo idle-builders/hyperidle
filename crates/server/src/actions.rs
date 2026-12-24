@@ -1026,12 +1026,19 @@ fn refused(problems: Vec<Value>) -> Failure {
     )
 }
 
+fn include_history(headers: &HeaderMap) -> bool {
+    !headers
+        .get("x-hyperidle-thread-view")
+        .is_some_and(|v| v == "metadata")
+}
+
 pub(super) async fn adjust_thread(
     State(ws): State<Workspace>,
     Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let history = include_history(&headers);
     let input = action_input(headers, body, &actor, |v| {
         crate::adjust::parse(v).map_err(validation)
     })?;
@@ -1041,7 +1048,7 @@ pub(super) async fn adjust_thread(
     }
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
-    let saved = match crate::adjust::write(&tx, &actor, &input, &now()).await {
+    let saved = match crate::adjust::write(&tx, &actor, &input, &now(), history).await {
         Ok(saved) => saved,
         Err(e) => {
             tx.rollback().await.map_err(|_| unavailable())?;
@@ -1187,6 +1194,7 @@ async fn conversations(
     body: Result<Bytes, BytesRejection>,
     open: bool,
 ) -> Result<Json<Value>, Failure> {
+    let history = include_history(&headers);
     let parse = if open {
         crate::input::by_id
     } else {
@@ -1201,7 +1209,7 @@ async fn conversations(
         .start()
         .await
         .map_err(|_| unavailable())?;
-    let data = crate::conversations::search(&tx, &actor, &input, open).await;
+    let data = crate::conversations::search(&tx, &actor, &input, open, history).await;
     tx.rollback().await.map_err(|_| unavailable())?;
     drop(db);
     let Some(data) = data.map_err(|_| unavailable())? else {

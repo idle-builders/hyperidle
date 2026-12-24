@@ -118,7 +118,7 @@ Note on scope: HyperIdle has no file-attachment upload API (task `attachments` a
 ## Limits to carry into the next pass
 
 - Keep the local stack for development. No installed profiles were modified. Git plugin installation, real agent login expiry, the working week, accessibility and the upgrade path still need live checks.
-- The Work list is bounded. Searches cannot reorder incomplete results. Conversation controls still use a full thread response and can fail at the 8 MiB limit. A metadata-only action and cursor-based Work results need server work.
+- The Work list is bounded. Searches cannot reorder incomplete results. Conversation controls and reordering skip history. Document comment resolution still reads history. Cursor-based Work results need server work.
 - The thread timeline shows bounded history. Tasks, generated documents and session history live in a separate panel. Huddle participants and transcripts across page boundaries need richer read data. Verdicts include the decision and note. A review outside the window appears as “the review”.
 - Message edits use a fresh read before writing. There is still a race between that read and the write. Non-message operations without replay keys can require manual inspection after lost replies.
 - A structured or flagged review is read-only. Approval of text requires current, supported evidence. Detecting every superseded standalone card on an already-open page needs server support.

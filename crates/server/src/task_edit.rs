@@ -398,7 +398,7 @@ impl Graph<'_> {
         } else {
             json!({"host":{"kind":"team","id":next["teamId"]},"members":owner.into_iter().collect::<Vec<_>>()})
         };
-        let saved = crate::adjust::write(self.tx, self.actor, &request, self.now).await?;
+        let saved = crate::adjust::write(self.tx, self.actor, &request, self.now, false).await?;
         self.events.extend(saved.events);
         Ok(saved.view["thread"]["id"]
             .as_str()

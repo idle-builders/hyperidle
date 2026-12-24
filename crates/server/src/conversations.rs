@@ -134,6 +134,7 @@ pub async fn search(
     actor: &str,
     input: &Value,
     open: bool,
+    include_messages: bool,
 ) -> Result<Option<Value>, Error> {
     let viewer = input["member"].as_str().unwrap_or(actor);
     let mut matched = HashMap::new();
@@ -217,7 +218,9 @@ pub async fn search(
         );
     }
     if open {
-        return detail(tx, threads.remove(0), &cards).await.map(Some);
+        return detail(tx, threads.remove(0), &cards, include_messages)
+            .await
+            .map(Some);
     }
     let mut last = HashMap::new();
     for row in tx.query("SELECT DISTINCT ON(thread_id) thread_id,sender_id,payload,redacted_at FROM messages WHERE thread_id=ANY($1) AND deleted_at IS NULL ORDER BY thread_id,created_at DESC,id DESC",&[&keys]).await?{
@@ -390,6 +393,7 @@ async fn detail(
     tx: &Transaction<'_>,
     thread: Value,
     cards: &HashMap<String, Vec<Card>>,
+    include_messages: bool,
 ) -> Result<Value, Error> {
     let id = thread["id"].as_str().unwrap();
     let ids: Vec<_> = thread["members"]
@@ -401,13 +405,6 @@ async fn detail(
     let mut members = vec![];
     for row in tx.query("SELECT u.id,u.name,u.discipline,u.kind='ai' FROM unnest($1::text[]) WITH ORDINALITY AS m(id,n) JOIN users u ON u.id=m.id ORDER BY n",&[&ids]).await?{
  members.push(json!({"id":row.try_get::<_,&str>(0)?,"name":row.try_get::<_,&str>(1)?,"discipline":row.try_get::<_,Option<&str>>(2)?,"isAgent":row.try_get::<_,bool>(3)?}));
- }
-    let mut messages = vec![];
-    for row in tx.query("SELECT id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC",&[&id]).await?{
- let redacted=row.try_get::<_,Option<&str>>(6)?;
- let mut payload:Value=serde_json::from_str(row.try_get(8)?).unwrap_or(Value::Null);
- if redacted.is_some()||payload["redacted"]==true{payload=json!({"redacted":true})}
- messages.push(json!({"id":row.try_get::<_,&str>(0)?,"threadId":id,"senderId":row.try_get::<_,&str>(1)?,"type":row.try_get::<_,&str>(2)?,"clientKey":row.try_get::<_,&str>(3)?,"resolvedAt":row.try_get::<_,Option<&str>>(4)?,"deletedAt":row.try_get::<_,Option<&str>>(5)?,"redactedAt":redacted,"createdAt":row.try_get::<_,&str>(7)?,"payload":payload}));
  }
     let host_title = if thread["hostKind"] == "document" {
         tx.query_opt(
@@ -421,9 +418,23 @@ async fn detail(
         None
     };
     let head = cards.get(id).and_then(|v| v.first()).map(|c| &c.id);
-    Ok(
-        json!({"thread":thread,"messages":messages,"members":members,"headMessageId":head,"hostTitle":host_title}),
-    )
+    let mut view =
+        json!({"thread":thread,"members":members,"headMessageId":head,"hostTitle":host_title});
+    if include_messages {
+        view["messages"] = Value::Array(history(tx, id).await?);
+    }
+    Ok(view)
+}
+
+async fn history(tx: &Transaction<'_>, id: &str) -> Result<Vec<Value>, Error> {
+    let mut messages = vec![];
+    for row in tx.query("SELECT id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC",&[&id]).await?{
+ let redacted=row.try_get::<_,Option<&str>>(6)?;
+ let mut payload:Value=serde_json::from_str(row.try_get(8)?).unwrap_or(Value::Null);
+ if redacted.is_some()||payload["redacted"]==true{payload=json!({"redacted":true})}
+ messages.push(json!({"id":row.try_get::<_,&str>(0)?,"threadId":id,"senderId":row.try_get::<_,&str>(1)?,"type":row.try_get::<_,&str>(2)?,"clientKey":row.try_get::<_,&str>(3)?,"resolvedAt":row.try_get::<_,Option<&str>>(4)?,"deletedAt":row.try_get::<_,Option<&str>>(5)?,"redactedAt":redacted,"createdAt":row.try_get::<_,&str>(7)?,"payload":payload}));
+ }
+    Ok(messages)
 }
 
 const PROJECTION: &str = "json_build_object('id',id,'hostKind',host_kind,'hostId',host_id,'initiatorId',initiator_id,'title',title,'pinned',pinned,'position',position,'resolvedAt',resolved_at,'deletedAt',deleted_at,'lastActiveAt',last_active_at,'createdAt',created_at)";
@@ -433,9 +444,16 @@ pub(crate) async fn after_write(
     tx: &Transaction<'_>,
     actor: &str,
     id: &str,
+    include_messages: bool,
 ) -> Result<Value, Error> {
     let thread = thread_after_write(tx, actor, id).await?;
-    detail(tx, thread, &active(tx, &[id.to_owned()]).await?).await
+    detail(
+        tx,
+        thread,
+        &active(tx, &[id.to_owned()]).await?,
+        include_messages,
+    )
+    .await
 }
 pub(crate) async fn has_active(tx: &Transaction<'_>, id: &str) -> Result<bool, Error> {
     Ok(active(tx, &[id.to_owned()])
