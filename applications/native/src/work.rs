@@ -356,6 +356,7 @@ struct TaskDetail {
     reasons: Vec<Reason>,
     dependencies: Vec<String>,
     notes: Option<String>,
+    outcome: Option<String>,
     ancestors: Vec<TaskSummary>,
     children: Vec<PartNode>,
     open_below: OpenBelow,
@@ -400,6 +401,7 @@ impl TaskDetail {
         };
         let updated_at = nullable_text(raw_task, "updatedAt")?;
         let notes = nullable_text(raw_task, "notes")?;
+        let outcome = nullable_text(raw_task, "outcomeSummary")?;
         let done_when = raw_task
             .get("doneWhen")?
             .as_array()?
@@ -450,6 +452,7 @@ impl TaskDetail {
             reasons,
             dependencies,
             notes,
+            outcome,
             ancestors,
             children,
             open_below,
@@ -584,6 +587,23 @@ pub(crate) enum ReturnOrigin {
     Inbox(String),
     Find(String),
     Work(ListReturn),
+}
+
+pub(crate) struct ConversationReturn {
+    workspace: String,
+    user: String,
+    pub(crate) task_id: String,
+    origin: ReturnOrigin,
+    draft: String,
+}
+
+impl ConversationReturn {
+    // A reconnect replaces the session but keeps the same person and workspace.
+    pub(crate) fn owned_by(&self, status: &crate::app::Status) -> bool {
+        status
+            .as_ref()
+            .is_ok_and(|s| s.link.workspace == self.workspace && s.user == self.user)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1041,6 +1061,22 @@ impl State {
             }
         }
         self.open_work_task(id, false, tx);
+    }
+
+    pub(crate) fn return_to_task(&mut self, task: &str, tx: &mut Tx) {
+        if !self.navigation.is_home()
+            || !self
+                .reader
+                .return_work
+                .as_ref()
+                .is_some_and(|ret| ret.task_id == task && ret.owned_by(&self.status))
+        {
+            return;
+        }
+        if let Some(ret) = self.reader.return_work.take() {
+            self.reopen_work_task(ret.task_id, ret.origin, tx);
+            self.navigation.work.edit = TextEdit::new(&ret.draft);
+        }
     }
 
     pub(crate) fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
@@ -1542,6 +1578,53 @@ pub fn view(state: &State, base: El) -> El {
                 .child(line("Team", team_name))
                 .child(line("Owner", detail.owner_label()))
                 .child(line("Thread", thread_label));
+            if let Ok(session) = &state.status {
+                let session = session.clone();
+                let task = detail.task.id.clone();
+                let thread = detail.thread_id.clone();
+                body = body.child(
+                    button("work-open-conversation", "Open conversation")
+                        .disabled(p.pending.is_some())
+                        .focusable(p.pending.is_none())
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            if s.navigation.destination != Destination::Work
+                                || !s.navigation.same_session(&s.status)
+                                || s.status.as_ref().ok() != Some(&session)
+                                || session.user.is_empty()
+                            {
+                                return;
+                            }
+                            let panel = &s.navigation.work;
+                            if panel.pending.is_some()
+                                || panel.planning.is_some()
+                                || !panel.detail.as_ref().is_some_and(|d| d.thread_id == thread)
+                            {
+                                return;
+                            }
+                            let Some((id, origin)) =
+                                s.work_return_origin().filter(|(id, _)| id == &task)
+                            else {
+                                return;
+                            };
+                            let draft = panel.edit.text.clone();
+                            s.navigation.reset();
+                            s.find.clear_return();
+                            s.navigate(crate::reader::Query::Window(
+                                thread.clone(),
+                                crate::reader::Window::Latest,
+                            ));
+                            s.reader.return_work = Some(ConversationReturn {
+                                workspace: session.link.workspace.clone(),
+                                user: session.user.clone(),
+                                task_id: id,
+                                origin,
+                                draft,
+                            });
+                            tx.clear_text_selection();
+                            tx.focus("thread-back-task", false);
+                        }),
+                );
+            }
             body = body.child(lifecycle::view(state, &detail.task));
             if detail.description_html
                 && let Some(html) = detail
@@ -1587,7 +1670,12 @@ pub fn view(state: &State, base: El) -> El {
                 ));
             }
             body = body.child(standards::view(p));
-            if let Some(notes) = &detail.notes {
+            if detail.task.state == TaskState::Done {
+                body = body.child(line(
+                    "Outcome",
+                    detail.outcome.as_deref().unwrap_or("No outcome summary."),
+                ));
+            } else if let Some(notes) = &detail.notes {
                 body = body.child(line("Notes", notes));
             }
             if let Some(refs) = crate::references::view(&p.references) {

@@ -818,6 +818,7 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 #[derive(Default)]
 pub struct Reader {
+    pub(crate) return_work: Option<crate::work::ConversationReturn>,
     #[cfg(target_os = "macos")]
     pub(crate) wake: Option<rune::Waker>,
     #[cfg(target_os = "macos")]
@@ -969,6 +970,7 @@ impl State {
             wake: self.reader.wake.take(),
             thread: self.reader.thread.take(),
             document_discussion: self.reader.document_discussion,
+            return_work: self.reader.return_work.take(),
             ..Reader::default()
         };
     }
@@ -994,6 +996,11 @@ impl State {
         self.reader = Reader {
             #[cfg(target_os = "macos")]
             wake: self.reader.wake.take(),
+            return_work: self
+                .reader
+                .return_work
+                .take()
+                .filter(|ret| ret.owned_by(&self.status)),
             notice: Some(if cleared {
                 "Conversation unavailable."
             } else {
@@ -1076,6 +1083,14 @@ impl State {
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
+        if self
+            .reader
+            .return_work
+            .as_ref()
+            .is_some_and(|ret| !ret.owned_by(&self.status))
+        {
+            self.reader.return_work = None;
+        }
         if self
             .reader
             .detail_session
@@ -1388,6 +1403,15 @@ pub fn view(state: &State, base: El) -> El {
     }
     let reader = &state.reader;
     let mut base = base;
+    if let Some(ret) = &reader.return_work
+        && ret.owned_by(&state.status)
+    {
+        let task = ret.task_id.clone();
+        base = base.child(
+            button("thread-back-task", "Back to task")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.return_to_task(&task, tx)),
+        );
+    }
     if state.find.can_go_back() {
         base = base.child(button("back-to-find", "Back to search").on_press(State::show_find));
     }

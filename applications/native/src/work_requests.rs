@@ -370,6 +370,108 @@ mod tests {
     }
 
     #[test]
+    fn task_outcome_and_open_conversation_roundtrip() {
+        let (state, jobs) = super::super::tests::state();
+        let mut rt = Runtime::new(state, crate::view, (920., 880.), Env::new(false, 2.));
+        seed_task(&mut rt, &jobs, "t1");
+        for (state, summary, expected) in [
+            ("accepted", r#""Done here""#, "Notes: In progress"),
+            ("done", r#""Done here""#, "Outcome: Done here"),
+            ("done", "null", "Outcome: No outcome summary."),
+        ] {
+            let raw = format!(
+                r#"{{"task":{{"id":"t1","teamId":"team","ownerAgentId":null,"title":"Ship","doneWhen":[],"state":"{state}","threadId":"th","notes":"In progress","outcomeSummary":{summary},"reasons":[]}},"ancestors":[],"children":[],"openBelow":{{"input":0,"review":0}}}}"#
+            );
+            rt.update(|s, _| {
+                s.navigation.work.detail =
+                    Some(TaskDetail::parse(&json(&raw).unwrap(), "t1").unwrap())
+            });
+            rt.frame(1. / 60.);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(expected)),
+                "{expected}"
+            );
+        }
+        click(&mut rt, "work-open-conversation");
+        assert!(rt.state.reader.is_thread("th"));
+        assert!(rt.state.navigation.is_home());
+        rt.update(|s, _| s.thread_denied(true));
+        rt.frame(1.);
+        click(&mut rt, "thread-back-task");
+        assert_eq!(rt.state.navigation.work.selected.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn conversation_return_keeps_drafts_and_survives_reconnect_but_not_another_account() {
+        let (mut state, jobs) = super::super::tests::state();
+        let profile = std::env::temp_dir().join(crate::draft::new_key().unwrap());
+        std::fs::create_dir(&profile).unwrap();
+        state.profile = profile.clone();
+        let scope = state.status.as_ref().unwrap().scope("th");
+        let mut rt = Runtime::new(state, crate::view, (920., 880.), Env::new(false, 2.));
+        for user in ["u", "other"] {
+            rt.update(|s, _| s.status.as_mut().unwrap().user = "u".into());
+            seed_task(&mut rt, &jobs, "t1");
+            rt.update(|s, _| {
+                s.navigation.work.return_task = Some("t1".into());
+                s.navigation.work.order.loaded_query = "ship".into();
+                s.navigation.work.edit = TextEdit::new("Half a note");
+            });
+            rt.frame(1.);
+            click(&mut rt, "work-open-conversation");
+            assert_eq!(focused(&rt).as_deref(), Some("thread-back-task"));
+            let Command::Read(_, query, reply) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(matches!(
+                query,
+                crate::reader::Query::Window(id, crate::reader::Window::Latest) if id == "th"
+            ));
+            let page = json(r#"{"thread":{"id":"th","computedTitle":"Thread"},"rows":[]}"#);
+            let page = crate::reader::Page::parse(page.unwrap(), "th").unwrap();
+            reply.send(Ok(crate::reader::Output::Page(page))).unwrap();
+            rt.update(|s, tx| {
+                s.poll_reader(tx);
+            });
+            rt.frame(1.);
+            rt.update(|_, tx| tx.focus("message-draft", false));
+            rt.frame(1. / 60.);
+            if user == "u" {
+                rt.paste("Half a message");
+                rt.frame(1. / 60.);
+            }
+            rt.update(|s, _| {
+                s.suspend_reader();
+                let session = s.status.as_mut().unwrap();
+                session.link.boot = "boot-2".into();
+                session.user = user.into();
+            });
+            rt.frame(1.);
+            if user == "other" {
+                assert!(!has(&rt, "thread-back-task"));
+                rt.update(|s, tx| {
+                    s.poll_reader(tx);
+                });
+                assert!(rt.state.reader.return_work.is_none());
+                continue;
+            }
+            click(&mut rt, "thread-back-task");
+            let work = &rt.state.navigation.work;
+            assert_eq!(work.selected.as_deref(), Some("t1"));
+            assert_eq!(work.return_task.as_deref(), Some("t1"));
+            assert_eq!(work.query.text, "ship");
+            assert_eq!(work.edit.text, "Half a note");
+            let message = scope.load(&profile).unwrap().unwrap();
+            assert_eq!(message.text, "Half a message");
+            assert_eq!(focused(&rt).as_deref(), Some("work-list"));
+            while jobs.try_recv().is_ok() {}
+        }
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
     fn nested_task_return_restores_inbox_source_and_clears_stale_reload_on_search() {
         let (state, jobs) = super::super::tests::state();
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
