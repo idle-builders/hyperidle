@@ -5,8 +5,16 @@ use postgres::{Client, NoTls};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[test]
-#[ignore = "requires disposable PostgreSQL"]
-fn resume_filed_question() {
+#[ignore = "requires disposable PostgreSQL and local signed-in Claude Code"]
+fn claude() {
+    resume_filed_question("claude-code");
+}
+#[test]
+#[ignore = "requires disposable PostgreSQL and local signed-in Codex"]
+fn codex() {
+    resume_filed_question("codex");
+}
+fn resume_filed_question(program: &str) {
     assert!(std::env::var_os("CI").is_none());
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
@@ -43,8 +51,9 @@ fn resume_filed_question() {
         addr
     });
     let spaces = tempfile::tempdir().unwrap();
-    db.batch_execute(
-        "INSERT INTO agent_run_config(agent_user_id,harness_type) VALUES('bot','codex')",
+    db.execute(
+        "INSERT INTO agent_run_config(agent_user_id,harness_type) VALUES('bot',$1)",
+        &[&program],
     )
     .unwrap();
     for n in 1..=2 {
