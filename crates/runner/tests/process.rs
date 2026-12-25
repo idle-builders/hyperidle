@@ -440,3 +440,130 @@ fn live_presence_wake_and_clean_stop() {
         Box::new(|| !online("bot") && !online("owned-run")),
     );
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let remote = temp.prepare(&url, "lost_ws", Store::LocalWorkspace, "db");
+    let local = temp.prepare(&url, "lost_local", Store::Runner, "runner-db");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let addr = rt.block_on(async {
+        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        tokio::spawn(driver);
+        db.batch_execute(
+            r#"INSERT INTO users(id,name,role,kind,status,created_at,key_hash) VALUES
+               ('me','Me','founder','human','active','2025',encode(sha256('never-print-this'),'hex')),
+               ('bot','Bot','agent','ai','active','2025',encode(sha256('bot-secret'),'hex'));
+               INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025');
+               INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
+               ('me','t',true),('bot','t',false);"#,
+        )
+        .await
+        .unwrap();
+        let app = hyperidle_server::router(
+            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            "deployment",
+            "1",
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    });
+    let mut db = Client::connect(&local, NoTls).unwrap();
+    hyperidle_storage::keys::persist_agent_runner_key(
+        &mut db,
+        "bot",
+        "bot-secret",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    // An agent program that never answers.
+    let bin = tempfile::tempdir().unwrap();
+    let claude = bin.path().join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    for lost in [true, false] {
+        db.batch_execute("DELETE FROM sessions; DELETE FROM agent_session_requests")
+            .unwrap();
+        hyperidle_runner::queue::enqueue(
+            &mut db,
+            &serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"}}),
+            &format!("lost-{lost}"),
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+        let (parent, child) = UnixStream::pair().unwrap();
+        let fd = child.as_raw_fd();
+        let mut cmd = runner();
+        cmd.env("HYPERIDLE_PARENT_FD", "3")
+            .env("DATABASE_URL", &local)
+            .env("HYPERIDLE_SERVER_URL", format!("http://{addr}"))
+            .env("HYPERIDLE_SPACES_DIR", dir.path())
+            .env("HOME", bin.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .stdout(Stdio::null());
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut process = cmd.spawn().unwrap();
+        drop(child);
+        let start = Instant::now();
+        while db
+            .query("SELECT FROM sessions WHERE state='active'", &[])
+            .unwrap()
+            .is_empty()
+        {
+            if start.elapsed() > Duration::from_secs(10) {
+                process.kill().unwrap();
+                process.wait().unwrap();
+                panic!("turn did not start")
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut parent = Some(parent);
+        if lost {
+            assert_eq!(unsafe { libc::kill(process.id() as _, libc::SIGUSR1) }, 0);
+        } else {
+            parent.take();
+        }
+        let start = Instant::now();
+        while process.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(10) {
+                process.kill().unwrap();
+                process.wait().unwrap();
+                panic!("did not stop")
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(process.wait().unwrap().success(), !lost);
+        let first = db
+            .query_one(
+                "SELECT status,termination_reason FROM agent_session_requests
+                 WHERE idempotency_key=$1",
+                &[&format!("lost-{lost}")],
+            )
+            .unwrap();
+        let state = (first.get::<_, &str>(0), first.get::<_, Option<&str>>(1));
+        // Recovery counts a try only for work still marked running without a reason.
+        let expected = if lost {
+            ("running", None)
+        } else {
+            ("failed", Some("shutdown"))
+        };
+        assert_eq!(state, expected);
+    }
+}

@@ -995,6 +995,9 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
                 // A dead database's helpers notice and exit by themselves. PostgreSQL
                 // refuses to start on the same data until they have.
                 thread::sleep(Duration::from_secs(1));
+                if stopping() {
+                    return Ok(());
+                }
             }
         }
     }
@@ -1196,6 +1199,10 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         while runner.child.try_wait()?.is_none() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(25));
+        }
+        // Closing the pipe on a stuck runner would turn this into a deliberate stop after all.
+        if runner.child.try_wait()?.is_none() {
+            signal_pid(-pid, libc::SIGKILL)?;
         }
     }
     let mut runner_err = runner.shutdown().err();
