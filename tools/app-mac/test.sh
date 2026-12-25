@@ -33,6 +33,7 @@ for manifest in "$(dirname "$0")"/../../plugins/*/plugin.json; do
 done
 cd /
 codesign --verify --deep --strict "$moved"
+[[ -x $moved/$(plutil -extract BundleProgram raw "$moved/Contents/Library/LaunchAgents/login.plist") ]] || fail "Login item starts nothing"
 [[ -x $moved/Contents/MacOS/speech-helper ]] || fail "Missing speech helper"
 for permission in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
     reason=$(plutil -extract "$permission" raw "$moved/Contents/Info.plist") && [[ -n $reason ]] || fail "Missing $permission"

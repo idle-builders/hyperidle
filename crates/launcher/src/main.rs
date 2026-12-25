@@ -348,7 +348,8 @@ fn stop(path: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.is_empty() && bundle_resources().is_some() {
+    let login = args == ["login"];
+    if (args.is_empty() || login) && bundle_resources().is_some() {
         let profile = env::home_dir()
             .ok_or("Missing home folder")?
             .join("Library/Application Support")
@@ -358,7 +359,7 @@ fn main() -> Result<()> {
                 "HyperIdle Development"
             });
         return Err(Command::new(binary("hyperidle-native")?)
-            .arg("--welcome")
+            .arg(if login { "--login" } else { "--welcome" })
             .arg(profile)
             .exec()
             .into());
@@ -424,8 +425,23 @@ fn main() -> Result<()> {
         return Err("Expected a profile directory".into());
     }
     control.lock()?;
+    // A workspace the person stopped stays stopped at the next login.
+    let stopped = path.join("stopped");
     if op == "stop" {
+        if fs::symlink_metadata(path.join("workspace-id")).is_ok() {
+            File::options()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&stopped)?;
+        }
         return stop(&path);
+    }
+    if let Err(e) = fs::remove_file(&stopped)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err(e.into());
     }
     if op == "join" {
         let joined_ok = match fs::symlink_metadata(path.join("joined.json")) {

@@ -373,6 +373,8 @@ fn launch() -> Result<(), &'static str> {
     };
     let mut state = initial(PathBuf::from(profile));
     let _window = match flag.to_str() {
+        #[cfg(target_os = "macos")]
+        Some("--login") => return onboarding::start_all(&state.profile),
         Some("--profile") => Some(local::WindowLock::acquire(&state.profile)?),
         #[cfg(target_os = "macos")]
         Some("--welcome") => {
