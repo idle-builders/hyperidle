@@ -4,7 +4,21 @@ The native app becomes the same application as today's: same look, same behaviou
 
 Compared so far: 646 results of the old app. 128 are the same, 359 differ, 159 are missing. 69 things exist only in the native app. The reports were made by reading code, so each piece first confirms its rows against the running old app.
 
-One piece at a time. A piece is merged into `rust` when every row it owns is `same`, every old test scenario it owns has a Rust test, and, for screens, old and native pictures of the same data in light and dark look the same.
+The owner agreed to this order on 25 December 2026.
+
+One piece at a time. A piece is finished when every row it owns is `same`, every old test scenario it owns has a Rust test, and, for screens, old and native pictures of the same data in light and dark look the same.
+
+## How a piece is built
+
+1. The lead cuts the piece into small packages. Each has one result, its own files, the rows it closes and the check that proves it. Every piece and package is an idle task under T-hark8e.
+2. Sonnet builds a package, check first.
+3. Gemini Neon reviews it against the old code and the running old app, and fixes what it finds.
+4. The lead reviews both, makes the last fixes, runs the checks, looks at the result, and merges the package into `rust`.
+5. The package sets its rows to `same` in the reports, in the same change.
+
+Two packages run at once only when they share no files.
+
+## Order
 
 | # | Piece | Rows it owns |
 |---|---|---|
@@ -26,6 +40,8 @@ One piece at a time. A piece is merged into `rust` when every row it owns is `sa
 ## What only the native app has
 
 Stays, because the owner asked for it: creating or joining a workspace on first start, keep awake, start at login, active workspaces with Stop, repeating a change safely after a lost connection. There is no browser workspace and no move of old Electron data.
+
+Stays as the one exception to the exact copy: shared sign-in. Each Mac is signed in on its own, a logout at the sign-in provider is honored, and a person is known by their account, not their email. In the old app a second Mac signs out the first, and a new email makes a new person.
 
 Anything else a person can see that the old app does not have goes, with the piece that owns its screen. What nobody can see is code structure and may stay.
 
