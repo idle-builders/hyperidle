@@ -210,6 +210,32 @@ Every old Area G test file (53 files, 423 tests plus table-driven `test.each` lo
 | `layers/core-api/src/routes/__tests__/ws.test.ts` (6 tests: concurrent upgrade identity isolation, runner socket count, huddle signal relay/denial, last-socket huddle leave, `users` presence nudges, shutdown disconnect drain) | `crates/server/tests/huddles.rs:47`, `crates/server/tests/call_channel.rs:354`, `crates/server/tests/health.rs:330` | differs (native leaves huddles on last non-runner socket and excludes runner sockets from huddle signals — see G81, G82) |
 | `layers/core-api/src/services/__tests__/direct-thread.recipientKind.integration.test.ts` (3 tests: AI recipient → `hostKind='agent'`, human → `'user'`, second send reuses) | `crates/server/src/send_target.rs:160,289` (`resolves_send_targets`, `sole_human_matches_locale_compare_and_direct_hosts`), `crates/server/tests/send.rs:9` | same |
 
+## Found by asking both servers
+
+Package 1.3a, 799 cases across `send_message`, `adjust_thread` and `edit_task`. Every difference is in `crates/parity/open.txt`; piece 4 makes each one the same as the old server. Old paths are under `layers/core-api/` unless noted; Rust paths are under `crates/server/src/`.
+
+| Difference | Old | Rust |
+|---|---|---|
+| A parent whose parts are all done never finishes or asks to ship | `policy/src/lifecycle-propagation.ts:79-227` | `task_edit.rs:30-48` |
+| Editing a message needs `version`; answers carry an extra `version` (T-gr69wx added this, remove it) | `thread/src/thread-actions.ts:1202-1227` | `send.rs:98,639-647`, `conversations.rs:219` |
+| `members` on an existing conversation is refused, and with it the whole request (T-gr69wx, remove it) | `thread/src/thread-actions.ts:2019-2028` | `adjust.rs:86-88` |
+| Cards, questions, answers, verdicts and huddles cannot be edited (only plain text, or withdrawing an open card to plain) | `thread/src/thread-actions.ts:1532-1542` | `send.rs:630-637` |
+| A question or card cannot be resolved by hand | `thread/src/thread-actions.ts:1854-1857` | `adjust_message.rs:49-56` |
+| A verdict on a non-current card (older card, task left review/done, or task with no `reviewMessageId`) counts as `historical`, skips agent wakes and leaves `resolvedAt` unchanged | `thread/src/thread-actions.ts:1555-1568,1667-1695` | `send.rs:660-668,744-763` |
+| A card for a finished or unknown task, or rejecting a review on a task with an unfinished dependency, is refused (`not_found`/`invalid_transition`/`dependency_blocked`, rolling back the message); old ignores post-commit `edit_task` refusals | `src/actions/compose.ts:322-333,361-389` | `send.rs:350-356,375-379,402-420` |
+| An agent cannot start a new conversation with a huddle | `thread/src/thread-actions.ts:1252-1259` | `send.rs:691-694` |
+| Repeating a message with a mention and the same `clientKey` succeeds; the old server says `idempotency_conflict` | `thread/src/thread-actions.ts:1170-1197` | `send.rs:75-85` |
+| Creating a task keeps `archived` and `tokensActualJson`; old drops both on create | `task/src/task-actions.ts:1020-1045` | `task_input.rs:163,180-185` |
+| Creating with `id: ""` generates a UUID; old stores `""` | `task/src/task-actions.ts:186,683` | `task_edit.rs:529,540-548` |
+| Unknown `parentTaskId` on edit or `parentTaskId: ""` on create returns `422 parent_not_found` and huge `position` returns `400 VALIDATION_ERROR`; old fails with `500` | `task/src/task-actions.ts:694,805-821`, `framework/domain-model/src/actions/task.ts:225` | `task_edit.rs:79-81,551-562`, `task_input.rs:86-90` |
+| Unknown `teamId` fails with `503 Workspace unavailable` (no `code`); old fails with `500 INTERNAL_ERROR` | `src/middleware/error-handler.ts:36-41` | `lib.rs:384-389` |
+| Cascade kill clears `reviewMessageId` on descendants; old leaves it set | `task/src/task-actions.ts:517-524` | `task_edit.rs:276-282` |
+| Follow notice is still sent to a human asker who also follows `thread.message`; old skips anyone in `event.woke` | `user/src/follow-fire.ts:210-217` | `notices.rs:58-68` |
+| `review_requires_task` names `edit_task` instead of `create_task` | `thread/src/thread-actions.ts:1036` | `send.rs:501-502` |
+| Extra fields: `activeRunOwner`, `verdictEffect`, `matchedMessageId`, and null columns in a task's `created` change in the bell | `task/src/task-actions.ts:259,407-418,1020-1045` | `task_view.rs:91`, `send.rs:99-105,662`, `conversations.rs:243`, `task_edit.rs:475-499` |
+
+Message editing past the version check (including withdrawing a review on a dependency-blocked task) is not compared yet, because Rust refuses first with `overwrite_needs_version`.
+
 ## What was not covered
 
 - **Documents, users, workflows, plugins, global search, first-start, and join/OIDC action implementations** (`document_*`, `user_*`, `workflow_*`, `plugin_*`, `find`, `start`, `join` in `crates/server/src/`): inspected only where they touch Area G boundaries (task attachments in `open_task`, document comment anchors/proposals in `send_message`/`adjust_thread`, `user.created`/`user.changed` WS update envelopes, `sessions::stop_agents` on retire/sign-out, workflow clock/event trigger delivery, and follow notices). Their own CRUD/search rules belong to Areas E, F, and H.

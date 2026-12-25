@@ -5,18 +5,24 @@ use hyperidle_parity::{BUILDER_KEY, FINN_KEY, MAYA_KEY, load, world, write_files
 use hyperidle_storage::{Store, migrate};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     env, fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// The key that opens the server but belongs to no person.
 const TEAM_KEY: &str = "parity-team-key";
-/// Workers recording side by side, each with its own copy of the demo.
-const WORKERS: usize = 4;
+/// Workers recording / comparing side by side, each with its own copy of the demo.
+const RECORD_WORKERS: usize = 4;
+const COMPARE_WORKERS: usize = 8;
+/// A settled answer is the same this many times, this far apart.
+const SETTLE_SAME: u32 = 3;
+const SETTLE_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 struct Case {
     area: String,
@@ -106,45 +112,77 @@ async fn play(client: &reqwest::Client, address: &str, case: &Case) -> Vec<Answe
             None => ("GET", fill(step["path"].as_str().unwrap())),
         };
         let method = step["method"].as_str().unwrap_or(method);
-        let mut request =
-            client.request(method.parse().unwrap(), format!("http://{address}{path}"));
-        let key = match step["as"].as_str().unwrap() {
-            "finn" => Some(FINN_KEY),
-            "maya" => Some(MAYA_KEY),
-            "builder" => Some(BUILDER_KEY),
-            "nobody" => Some(TEAM_KEY),
-            "wrong" => Some("parity-wrong-key"),
-            "none" => None,
-            who => panic!("unknown asker {who}"),
+        // Too long to write out: each named place in the input is a text repeated.
+        let mut input = step.get("input").cloned();
+        for (pointer, long) in step["long"].as_object().into_iter().flatten() {
+            let text = long[0]
+                .as_str()
+                .unwrap()
+                .repeat(long[1].as_u64().unwrap() as usize);
+            *input.as_mut().unwrap().pointer_mut(pointer).unwrap() = text.into();
+        }
+        let send = async || {
+            let mut request =
+                client.request(method.parse().unwrap(), format!("http://{address}{path}"));
+            let key = match step["as"].as_str().unwrap() {
+                "finn" => Some(FINN_KEY),
+                "maya" => Some(MAYA_KEY),
+                "builder" => Some(BUILDER_KEY),
+                "nobody" => Some(TEAM_KEY),
+                "wrong" => Some("parity-wrong-key"),
+                "none" => None,
+                who => panic!("unknown asker {who}"),
+            };
+            if let Some(key) = key {
+                request = request.header("X-API-Key", key);
+            }
+            if let Some(run) = step.get("run") {
+                request = request.header("X-HyperIdle-Run", fill(&run.to_string()));
+            }
+            if let Some(raw) = step["raw"].as_str() {
+                request = request
+                    .header("Content-Type", step["type"].as_str().unwrap())
+                    .body(raw.to_owned());
+            } else if let Some(input) = &input {
+                request = request
+                    .header("Content-Type", "application/json")
+                    .body(fill(&input.to_string()));
+            }
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            let text = response.text().await.unwrap();
+            let body = serde_json::from_str(&text).unwrap_or_else(|_| json!({"notJson": text}));
+            Answer { status, body }
         };
-        if let Some(key) = key {
-            request = request.header("X-API-Key", key);
+        let mut answer = send().await;
+        // Both servers do some of a write's work after answering it. A read
+        // that shows it is asked until the answer has stopped changing.
+        if step["settle"] == true {
+            let mut same = 0;
+            let until = tokio::time::Instant::now() + SETTLE_LIMIT;
+            while same < SETTLE_SAME && tokio::time::Instant::now() < until {
+                tokio::time::sleep(SETTLE_EVERY).await;
+                let next = send().await;
+                same = if next.status == answer.status && next.body == answer.body {
+                    same + 1
+                } else {
+                    0
+                };
+                answer = next;
+            }
+            assert!(same == SETTLE_SAME, "{}: never settled", case.name);
         }
-        if let Some(run) = step.get("run") {
-            request = request.header("X-HyperIdle-Run", fill(&run.to_string()));
-        }
-        if let Some(raw) = step["raw"].as_str() {
-            request = request
-                .header("Content-Type", step["type"].as_str().unwrap())
-                .body(raw.to_owned());
-        } else if let Some(input) = step.get("input") {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(fill(&input.to_string()));
-        }
-        let response = request.send().await.unwrap();
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap();
-        let body = serde_json::from_str(&text).unwrap_or_else(|_| json!({"notJson": text}));
+        let body = &answer.body;
         if let Some(save) = step["save"].as_object() {
             for (name, pointer) in save {
                 let value = body.pointer(pointer.as_str().unwrap());
                 let value = value.and_then(Value::as_str);
                 // A refused write leaves nothing to carry; the answers show it.
+                saved.retain(|(known, _)| known != name);
                 saved.push((name.clone(), value.unwrap_or("missing").to_owned()));
             }
         }
-        answers.push(Answer { status, body });
+        answers.push(answer);
     }
     answers
 }
@@ -154,10 +192,47 @@ async fn play(client: &reqwest::Client, address: &str, case: &Case) -> Vec<Answe
 /// by the order they first appear.
 struct Smooth<'a> {
     demo: &'a Demo,
-    known: &'a str,
+    known: &'a HashSet<String>,
     started: OffsetDateTime,
     ended: OffsetDateTime,
     made: Vec<String>,
+}
+
+/// Returns `(hex_run, id_len)` at the start of `text`. Only random ids (UUIDs,
+/// 32/64-hex hashes/keys) are smoothed; 24-hex plugin ids and shorter hex stay literal.
+fn id_span(text: &str) -> (usize, usize) {
+    let hex = text
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        .count();
+    let len = if is_uuid(text) {
+        36
+    } else if hex == 32 || hex == 64 {
+        hex
+    } else {
+        0
+    };
+    (hex, len)
+}
+
+fn known_ids(world: &Value) -> HashSet<String> {
+    let text = world.to_string();
+    let mut ids = HashSet::new();
+    let mut at = 0;
+    while at < text.len() {
+        let (hex, len) = id_span(&text[at..]);
+        if len > 0 {
+            ids.insert(text[at..at + len].to_owned());
+            at += len;
+        } else {
+            at += if hex > 0 {
+                hex
+            } else {
+                text[at..].chars().next().unwrap().len_utf8()
+            };
+        }
+    }
+    ids
 }
 
 impl Smooth<'_> {
@@ -184,20 +259,7 @@ impl Smooth<'_> {
                 at += "0000-00-00T00:00:00.000Z".len();
                 continue;
             }
-            let hex = text[at..]
-                .bytes()
-                .take_while(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-                .count();
-            // Smooth only random ids generated during a case (UUIDs, 32-byte
-            // hex keys) and 32-hex hashes derived from them. Deterministic
-            // 24-hex plugin entity ids and shorter hex strings stay literal.
-            let length = if is_uuid(&text[at..]) {
-                36
-            } else if hex == 32 || hex == 64 {
-                hex
-            } else {
-                0
-            };
+            let (hex, length) = id_span(&text[at..]);
             if length > 0 {
                 let id = &text[at..at + length];
                 if !self.known.contains(id) {
@@ -258,7 +320,7 @@ fn is_uuid(text: &str) -> bool {
 
 fn smoothed(
     demo: &Demo,
-    known: &str,
+    known: &HashSet<String>,
     started: OffsetDateTime,
     answers: Vec<Answer>,
 ) -> Vec<(u16, Value)> {
@@ -271,8 +333,38 @@ fn smoothed(
     };
     answers
         .into_iter()
-        .map(|a| (a.status, smooth.value(&a.body)))
+        .map(|mut a| {
+            order_ties(&mut a.body, started, &smooth.made);
+            (a.status, smooth.value(&a.body))
+        })
         .collect()
+}
+
+/// One change can put several rows in the bell at the same instant. Both servers
+/// order those by random row id, so order them by what they are about.
+fn order_ties(body: &mut Value, started: OffsetDateTime, made: &[String]) {
+    let Some(rows) = body
+        .pointer_mut("/data/inbox")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for tied in rows.chunk_by_mut(|a, b| a["createdAt"] == b["createdAt"]) {
+        let made_now = tied[0]["createdAt"]
+            .as_str()
+            .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+            .is_some_and(|at| at >= started - time::Duration::SECOND);
+        if made_now {
+            tied.sort_by_key(|row| {
+                let obj = row["objectId"].as_str().unwrap_or("");
+                let key = match made.iter().position(|m| m == obj) {
+                    Some(i) => format!("<id {:04}>", i + 1),
+                    None => obj.to_owned(),
+                };
+                format!("{} {key}", row["reason"])
+            });
+        }
+    }
 }
 
 // ── recording the old server ─────────────────────────────────────────────
@@ -334,7 +426,7 @@ impl OldServer {
 
 fn record_share(old: &Path, cases: &[&Case]) -> Vec<Vec<Value>> {
     let demo = Demo::new();
-    let known = demo.world.to_string();
+    let known = known_ids(&demo.world);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = reqwest::Client::new();
     let mut server = OldServer::start(old, &demo);
@@ -366,8 +458,8 @@ fn record() {
     };
     let old = PathBuf::from(old).canonicalize().unwrap();
     let cases = cases();
-    let shares: Vec<Vec<&Case>> = (0..WORKERS)
-        .map(|worker| cases.iter().skip(worker).step_by(WORKERS).collect())
+    let shares: Vec<Vec<&Case>> = (0..RECORD_WORKERS)
+        .map(|worker| cases.iter().skip(worker).step_by(RECORD_WORKERS).collect())
         .collect();
     let answers: Vec<_> = std::thread::scope(|scope| {
         let workers: Vec<_> = shares
@@ -387,14 +479,21 @@ fn record() {
     fs::write(folder.join("version"), package["version"].as_str().unwrap()).unwrap();
     let areas: BTreeSet<_> = cases.iter().map(|c| c.area.as_str()).collect();
     for area in areas {
-        let entries: Vec<Value> = cases
+        // One case on a line: small, and a changed case is one changed line.
+        let entries: Vec<String> = cases
             .iter()
             .enumerate()
             .filter(|(_, case)| case.area == area)
-            .map(|(i, case)| json!({"case": case.name, "steps": answers[i % WORKERS][i / WORKERS]}))
+            .map(|(i, case)| {
+                json!({
+                    "case": case.name,
+                    "steps": answers[i % RECORD_WORKERS][i / RECORD_WORKERS],
+                })
+                .to_string()
+            })
             .collect();
-        let text = serde_json::to_string_pretty(&entries).unwrap();
-        fs::write(folder.join(format!("{area}.json")), text + "\n").unwrap();
+        let text = format!("[\n{}\n]\n", entries.join(",\n"));
+        fs::write(folder.join(format!("{area}.json")), text).unwrap();
     }
 }
 
@@ -471,156 +570,247 @@ fn differences(
     }
 }
 
-/// Reloads the workspace tables on an already-open async connection.
-async fn reload_workspace(db: &mut tokio_postgres::Client, world: &Value) {
-    let tables = world["workspace"].as_object().unwrap();
-    let tx = db.transaction().await.unwrap();
-    tx.batch_execute("SET LOCAL session_replication_role = replica")
-        .await
-        .unwrap();
-    let all: String = tx
-        .query_one(
-            "SELECT string_agg(quote_ident(tablename), ',') FROM pg_tables
-             WHERE schemaname = current_schema()",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    tx.batch_execute(&format!("TRUNCATE {all} RESTART IDENTITY"))
-        .await
-        .unwrap();
-    for (table, rows) in tables {
-        let columns: Vec<_> = rows[0]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(|name| format!("\"{name}\""))
-            .collect();
-        let columns = columns.join(",");
-        tx.execute(
-            &format!(
-                "INSERT INTO \"{table}\"({columns}) SELECT {columns}
-                 FROM jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb)"
-            ),
-            &[&rows.to_string()],
-        )
-        .await
-        .unwrap();
-    }
-    tx.commit().await.unwrap();
+/// Prepares one worker's schema (migrated, seeded, dirty-tracked) and resets only
+/// the tables each write case actually touched (plus any FK dependents) from `seed`.
+struct Reload {
+    restore: HashMap<String, String>,
+    dependents: HashMap<String, Vec<String>>,
 }
 
-async fn next_xid(db: &tokio_postgres::Client) -> String {
-    db.query_one("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", &[])
-        .await
-        .unwrap()
-        .get(0)
-}
-
-/// Runs one case against the Rust server on `db`, resetting the database (and
-/// plugin folder if touched) afterwards whenever the case wrote anything.
-async fn answer(
-    client: &reqwest::Client,
-    db: &std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
-    version: &str,
-    demo: &Demo,
-    case: &Case,
-) -> Vec<Answer> {
-    let before = next_xid(&*db.read().await).await;
-    let inbox = hyperidle_server::Inbox::new(db.clone());
-    // As the host starts it.
-    let app = hyperidle_server::router(inbox.clone(), TEAM_KEY, version)
-        .unwrap()
-        .layer(axum::Extension(hyperidle_server::BundledPlugins(
-            crate_dir().join("../../plugins"),
-        )))
-        .layer(axum::Extension(hyperidle_server::PluginStorage {
-            base: demo.root.join("installed-plugins"),
-            shared: false,
-        }));
-    inbox.end_abandoned_huddles().await.unwrap();
-    let (stop_clock, clock) = tokio::sync::oneshot::channel();
-    let (stop_events, events) = tokio::sync::oneshot::channel();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    let answers = {
-        let serve = async { axum::serve(listener, app).await.unwrap() };
-        let work = async {
-            let answers = play(client, &address, case).await;
-            let _ = stop_clock.send(());
-            let _ = stop_events.send(());
-            answers
-        };
-        let clock = inbox.run_workflows_until(clock);
-        let events = inbox.run_events_until(events);
-        let background = async { tokio::join!(clock, events) };
-        tokio::pin!(work, background);
-        tokio::select! {
-            _ = serve => unreachable!(),
-            (answers, _) = async { tokio::join!(&mut work, &mut background) } => answers,
+impl Reload {
+    fn setup(db: &mut postgres::Client, schema: &str, seed_schema: &str, demo: &Demo) -> Self {
+        let migrations = crate_dir().join("../../framework/db/drizzle");
+        db.batch_execute(&format!(
+            "CREATE SCHEMA {schema}; CREATE SCHEMA {seed_schema}; SET search_path TO {schema}"
+        ))
+        .unwrap();
+        migrate(db, Store::SharedWorkspace, &migrations).unwrap();
+        load(db, &demo.world, "workspace").unwrap();
+        let mut restore = HashMap::new();
+        for (table, rows) in demo.world["workspace"].as_object().unwrap() {
+            let cols = rows[0]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(",");
+            restore.insert(
+                table.clone(),
+                format!(
+                    "INSERT INTO \"{table}\"({cols}) SELECT {cols} FROM {seed_schema}.\"{table}\";"
+                ),
+            );
         }
-    };
-    let after = next_xid(&*db.read().await).await;
-    if after != before {
-        reload_workspace(&mut *db.write().await, &demo.world).await;
+        let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
+        for row in db
+            .query(
+                "SELECT p.relname, c.relname FROM pg_constraint fk
+                 JOIN pg_class c ON c.oid = fk.conrelid
+                 JOIN pg_class p ON p.oid = fk.confrelid
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE fk.contype = 'f' AND n.nspname = current_schema()",
+                &[],
+            )
+            .unwrap()
+        {
+            dependents.entry(row.get(0)).or_default().push(row.get(1));
+        }
+        let tables: Vec<String> = db
+            .query(
+                "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()
+                 AND tablename <> '__drizzle_migrations'",
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut setup_sql = String::from(
+            "CREATE TABLE _dirty(name text PRIMARY KEY);
+             CREATE FUNCTION _mark_dirty() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN INSERT INTO _dirty VALUES (TG_TABLE_NAME) ON CONFLICT DO NOTHING; RETURN NULL; END $$;",
+        );
+        for table in &tables {
+            if restore.contains_key(table) {
+                setup_sql.push_str(&format!(
+                    "CREATE TABLE {seed_schema}.\"{table}\" AS TABLE {schema}.\"{table}\";"
+                ));
+            }
+            setup_sql.push_str(&format!(
+                "CREATE TRIGGER _dirty AFTER INSERT OR UPDATE OR DELETE
+                 ON \"{table}\" FOR EACH STATEMENT EXECUTE FUNCTION _mark_dirty();"
+            ));
+        }
+        db.batch_execute(&setup_sql).unwrap();
+        Reload {
+            restore,
+            dependents,
+        }
     }
-    if case
-        .steps
-        .iter()
-        .any(|s| s["action"].as_str() == Some("edit_plugin"))
-    {
-        let _ = fs::remove_dir_all(demo.root.join("installed-plugins"));
-        for (name, body) in demo.world["files"].as_object().unwrap() {
-            if name.starts_with("installed-plugins/") {
-                let path = demo.root.join(name);
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, body.as_str().unwrap()).unwrap();
+
+    async fn reset_if_dirty(&self, db: &mut tokio_postgres::Client) {
+        let mut queue: Vec<String> = db
+            .query("SELECT name FROM _dirty", &[])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        if queue.is_empty() {
+            return;
+        }
+        let mut dirty = BTreeSet::new();
+        while let Some(table) = queue.pop() {
+            if dirty.insert(table.clone())
+                && let Some(children) = self.dependents.get(&table)
+            {
+                queue.extend(children.iter().cloned());
             }
         }
+        let list: String = dirty
+            .iter()
+            .map(|t| format!("\"{t}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut sql = format!(
+            "BEGIN; SET LOCAL session_replication_role = replica; TRUNCATE {list} RESTART IDENTITY;"
+        );
+        for table in &dirty {
+            if let Some(insert) = self.restore.get(table) {
+                sql.push_str(insert);
+            }
+        }
+        sql.push_str("DELETE FROM _dirty; COMMIT;");
+        db.batch_execute(&sql).await.unwrap();
     }
-    answers
+}
+
+/// Runs cases pulled from a shared work queue against one reused Rust server
+/// in its own PostgreSQL schema.
+fn compare_worker(
+    url: &str,
+    db_name: &str,
+    worker: usize,
+    version: &str,
+    cases: &[Case],
+    next: &AtomicUsize,
+) -> Vec<(usize, Vec<(u16, Value)>)> {
+    let demo = Demo::new();
+    let known = known_ids(&demo.world);
+    let schema = format!("w{worker}");
+    let seed_schema = format!("seed_{worker}");
+    let mut sync_cfg: postgres::Config = url.parse().unwrap();
+    sync_cfg.dbname(db_name);
+    let mut sync_db = sync_cfg.connect(postgres::NoTls).unwrap();
+    let reload = Reload::setup(&mut sync_db, &schema, &seed_schema, &demo);
+    drop(sync_db);
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let http = reqwest::Client::new();
+    runtime.block_on(async {
+        let (db, connection) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(db_name)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        let driver = tokio::spawn(connection);
+        db.batch_execute(&format!("SET search_path TO {schema}"))
+            .await
+            .unwrap();
+        let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
+        let inbox = hyperidle_server::Inbox::new(db.clone());
+        // As the host starts it.
+        let app = hyperidle_server::router(inbox.clone(), TEAM_KEY, version)
+            .unwrap()
+            .layer(axum::Extension(hyperidle_server::BundledPlugins(
+                crate_dir().join("../../plugins"),
+            )))
+            .layer(axum::Extension(hyperidle_server::PluginStorage {
+                base: demo.root.join("installed-plugins"),
+                shared: false,
+            }));
+        inbox.end_abandoned_huddles().await.unwrap();
+        let (stop_clock, clock) = tokio::sync::oneshot::channel();
+        let (stop_events, events) = tokio::sync::oneshot::channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let serve = async { axum::serve(listener, app).await.unwrap() };
+        let work = async {
+            let mut results = Vec::new();
+            loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(case) = cases.get(idx) else { break };
+                let started = OffsetDateTime::now_utc();
+                let answers = play(&http, &address, case).await;
+                results.push((idx, smoothed(&demo, &known, started, answers)));
+                reload.reset_if_dirty(&mut *db.write().await).await;
+                if case.steps.iter().any(|s| s["action"] == "edit_plugin") {
+                    let _ = fs::remove_dir_all(demo.root.join("installed-plugins"));
+                    for (name, body) in demo.world["files"].as_object().unwrap() {
+                        if name.starts_with("installed-plugins/") {
+                            let path = demo.root.join(name);
+                            fs::create_dir_all(path.parent().unwrap()).unwrap();
+                            fs::write(path, body.as_str().unwrap()).unwrap();
+                        }
+                    }
+                }
+            }
+            let _ = stop_clock.send(());
+            let _ = stop_events.send(());
+            results
+        };
+        let background = async {
+            tokio::join!(
+                inbox.run_workflows_until(clock),
+                inbox.run_events_until(events),
+            )
+        };
+        tokio::pin!(work, background);
+        let results = tokio::select! {
+            _ = serve => unreachable!(),
+            (results, _) = async { tokio::join!(&mut work, &mut background) } => results,
+        };
+        driver.abort();
+        results
+    })
 }
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn the_rust_server_answers_as_the_old_one_did() {
     let url = env::var("HYPERIDLE_TEST_PG").unwrap();
-    let demo = Demo::new();
-    let known = demo.world.to_string();
+    let cases = cases();
+    let workers = COMPARE_WORKERS.min(cases.len());
     let db_name = format!("parity_compare_{}", std::process::id());
     let mut admin = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     admin
         .batch_execute(&format!("CREATE DATABASE {db_name}"))
         .unwrap();
-    let mut config: postgres::Config = url.parse().unwrap();
-    config.dbname(&db_name);
-    let mut client = config.connect(postgres::NoTls).unwrap();
-    let migrations = crate_dir().join("../../framework/db/drizzle");
-    migrate(&mut client, Store::LocalWorkspace, &migrations).unwrap();
-    load(&mut client, &demo.world, "workspace").unwrap();
-    drop(client);
 
     let version = fs::read_to_string(crate_dir().join("recorded/version")).unwrap();
+    let next = AtomicUsize::new(0);
+    let mut answers: Vec<_> = std::thread::scope(|scope| {
+        let (url, db_name, version, cases, next) = (&url, &db_name, &version, &cases, &next);
+        let handles: Vec<_> = (0..workers)
+            .map(|w| scope.spawn(move || compare_worker(url, db_name, w, version, cases, next)))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    answers.sort_by_key(|(idx, _)| *idx);
+
+    admin
+        .batch_execute(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .unwrap();
+
     let mut diffs = Vec::new();
     let mut recorded = Map::new();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let http = reqwest::Client::new();
-    let (db, driver) = runtime.block_on(async {
-        let (db, connection) = url
-            .parse::<tokio_postgres::Config>()
-            .unwrap()
-            .dbname(&db_name)
-            .connect(tokio_postgres::NoTls)
-            .await
-            .unwrap();
-        (
-            std::sync::Arc::new(tokio::sync::RwLock::new(db)),
-            tokio::spawn(connection),
-        )
-    });
-
-    for case in cases() {
+    for (case, (_, got)) in cases.iter().zip(answers) {
         let entries = recorded.entry(case.area.clone()).or_insert_with(|| {
             let file = crate_dir().join(format!("recorded/{}.json", case.area));
             serde_json::from_str(&fs::read_to_string(file).expect("record again")).unwrap()
@@ -633,11 +823,8 @@ fn the_rust_server_answers_as_the_old_one_did() {
             .and_then(|e| e["steps"].as_array())
             .filter(|steps| steps.iter().map(|s| &s["request"]).eq(&case.steps))
             .unwrap_or_else(|| panic!("record again: {}/{}", case.area, case.name));
-        let started = OffsetDateTime::now_utc();
-        let answers = runtime.block_on(answer(&http, &db, &version, &demo, &case));
-        let answers = smoothed(&demo, &known, started, answers);
         let label = format!("{}/{}", case.area, case.name);
-        for (step, (old, (status, body))) in old.iter().zip(answers).enumerate() {
+        for (step, (old, (status, body))) in old.iter().zip(got).enumerate() {
             let status = json!(status);
             differences(
                 &label,
@@ -657,11 +844,6 @@ fn the_rust_server_answers_as_the_old_one_did() {
             );
         }
     }
-    driver.abort();
-    drop(db);
-    admin
-        .batch_execute(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
-        .unwrap();
 
     let list = crate_dir().join("open.txt");
     if env::var_os("HYPERIDLE_PARITY_ACCEPT").is_some() {
