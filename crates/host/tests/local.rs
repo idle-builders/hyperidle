@@ -590,6 +590,7 @@ fn rollback_and_supervision_failure_paths() {
     {
         let p = temp.path().join("dirty-runner");
         let bin = temp.path().join("bin-dirty-runner");
+        let observed = temp.path().join("discovery-during-drain");
         fs::create_dir_all(&bin).unwrap();
         symlink(
             real_bin.join("hyperidle-server"),
@@ -598,7 +599,11 @@ fn rollback_and_supervision_failure_paths() {
         .unwrap();
         write_executable(
             &bin.join("hyperidle-runner"),
-            "#!/bin/sh\necho ready\necho extra-log-line\ncat <&3 >/dev/null 2>&1\nexit 42\n",
+            &format!(
+                "#!/bin/sh\necho ready\necho extra-log-line\ncat <&3 >/dev/null 2>&1\nif [ -e \"{0}\" ]; then echo present > \"{1}\"; else echo absent > \"{1}\"; fi\nexit 42\n",
+                p.join("connection.json").display(),
+                observed.display(),
+            ),
         );
         let mut cmd = command(&p);
         cmd.env("HYPERIDLE_BIN_DIR", &bin);
@@ -616,46 +621,123 @@ fn rollback_and_supervision_failure_paths() {
             !status.success(),
             "dirty child exit on shutdown must not report exit 0"
         );
+        assert_eq!(
+            fs::read_to_string(&observed).unwrap().trim(),
+            "absent",
+            "connection.json must be withdrawn before draining the runner"
+        );
         for name in ["host.sock", "connection.json", "postgres/postmaster.pid"] {
             assert!(!p.join(name).exists(), "{name}");
         }
     }
 
-    // 4. Server crash stops host, withdraws discovery before runner drain, stops PG cleanly
-    {
-        let p = temp.path().join("server-crash");
-        let bin = temp.path().join("bin-server-crash");
+    // 4. A dead server or database is replaced in place. A second death within a minute stops the host.
+    for (dir, victim) in [("a", "hyperidle-server"), ("b", "bin/postgres")] {
+        // pgrep matches whole command lines, so the paths must not name a victim.
+        let p = temp.path().join(dir);
+        let bin = temp.path().join(format!("bin-{dir}"));
         fs::create_dir_all(&bin).unwrap();
         symlink(
             real_bin.join("hyperidle-server"),
             bin.join("hyperidle-server"),
         )
         .unwrap();
-        let observed = temp.path().join("discovery-during-drain");
+        write_executable(
+            &bin.join("hyperidle-runner"),
+            "#!/bin/sh\necho ready\ncat <&3 >/dev/null 2>&1\n",
+        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let (mut host, a) = start_cmd(cmd, &p);
+        api(&p, &a, "start", json!({"name":"Ada","company":"Studio"}));
+        let kill = |host: &Host| {
+            let pid = pgrep_child(host.0.id(), victim).unwrap();
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        };
+        let started = Instant::now();
+        if victim == "bin/postgres" {
+            // A runner that restarted moments ago must not hide what really died.
+            let old = pgrep_child(host.0.id(), "hyperidle-runner").unwrap();
+            assert_eq!(unsafe { libc::kill(old, libc::SIGKILL) }, 0);
+            while pgrep_child(host.0.id(), "hyperidle-runner").is_none_or(|pid| pid == old) {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        kill(&host);
+        let b = loop {
+            assert!(
+                host.0.try_wait().unwrap().is_none(),
+                "host exited after {victim} died"
+            );
+            if let Ok(raw) = fs::read(p.join("connection.json"))
+                && let Ok(b) = serde_json::from_slice::<Value>(&raw)
+                && b["bootId"] != a["bootId"]
+            {
+                break b;
+            }
+            assert!(started.elapsed() < Duration::from_secs(40));
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(a["workspaceId"], b["workspaceId"]);
+        assert_eq!(
+            api(&p, &b, "actions/open_user", json!({}))["data"]["user"]["name"],
+            "Ada"
+        );
+        kill(&host);
+        assert!(
+            !host.0.wait().unwrap().success(),
+            "repeated crash must stop"
+        );
+        // A killed database can't remove its own file. The next start handles that.
+        assert_eq!(
+            p.join("postgres/postmaster.pid").exists(),
+            victim == "bin/postgres"
+        );
+        for name in ["host.sock", "connection.json"] {
+            assert!(!p.join(name).exists(), "{name}");
+        }
+    }
+
+    // 5. The host notices a dead database by itself, and tells the runner it wasn't a stop.
+    {
+        let p = temp.path().join("c");
+        let bin = temp.path().join("bin-c");
+        fs::create_dir_all(&bin).unwrap();
+        let told = temp.path().join("told");
+        write_executable(
+            &bin.join("hyperidle-server"),
+            "#!/bin/sh\necho 127.0.0.1:9\ncat <&3 >/dev/null 2>&1\n",
+        );
         write_executable(
             &bin.join("hyperidle-runner"),
             &format!(
-                "#!/bin/sh\necho ready\ncat <&3 >/dev/null 2>&1\nif [ -e \"{}\" ]; then echo present > \"{}\"; else echo absent > \"{}\"; fi\nexit 0\n",
-                p.join("connection.json").display(),
-                observed.display(),
-                observed.display()
+                "#!/bin/sh\ntrap 'echo lost >> \"{}\"; exit 1' USR1\necho ready\nwhile kill -0 $PPID; do sleep 0.1; done\n",
+                told.display()
             ),
         );
         let mut cmd = command(&p);
         cmd.env("HYPERIDLE_BIN_DIR", &bin);
-        let (mut host, _) = start_cmd(cmd, &p);
-        let spid = pgrep_child(host.0.id(), "hyperidle-server").unwrap();
-        assert_eq!(unsafe { libc::kill(spid, libc::SIGKILL) }, 0);
-        let status = host.0.wait().unwrap();
-        assert!(!status.success(), "server crash must exit host non-zero");
-        assert_eq!(
-            fs::read_to_string(&observed).unwrap().trim(),
-            "absent",
-            "connection.json must be withdrawn before draining runner on error exit"
-        );
-        for name in ["host.sock", "connection.json", "postgres/postmaster.pid"] {
-            assert!(!p.join(name).exists(), "{name}");
+        let (host, a) = start_cmd(cmd, &p);
+        let pid = pgrep_child(host.0.id(), "bin/postgres").unwrap();
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        let started = Instant::now();
+        while !fs::read(p.join("connection.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .is_some_and(|b| b["bootId"] != a["bootId"])
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "database death went unnoticed"
+            );
+            std::thread::sleep(Duration::from_millis(50));
         }
+        assert_eq!(fs::read_to_string(&told).unwrap(), "lost\n");
+        // This runner ignores a normal stop, so don't wait for it.
+        let runner = pgrep_child(host.0.id(), "hyperidle-runner").unwrap();
+        unsafe { libc::kill(-runner, libc::SIGKILL) };
+        drop(host);
     }
 }
 

@@ -47,6 +47,8 @@ async fn temp_local_db() -> Arc<tokio_postgres::Client> {
              agent_key text,
              moved_away integer
          );
+         CREATE TEMP TABLE sessions(id text PRIMARY KEY, state text, outcome text);
+         INSERT INTO sessions VALUES('s','active',NULL);
          CREATE TEMP TABLE review_sessions(
              id text PRIMARY KEY,
              review_message_id text UNIQUE,
@@ -193,10 +195,21 @@ async fn agent_calls() {
         0
     );
 
+    // Only returned work marks the session, which keeps recovery from repeating it.
+    let outcome = async || -> Option<String> {
+        local
+            .query_one("SELECT outcome FROM sessions WHERE id='s'", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(outcome().await, None);
+
     // Questionnaire records review_sessions idempotently.
     for _ in 0..2 {
         assert_eq!(ask().await.unwrap()["message"]["id"], "ask");
     }
+    assert_eq!(outcome().await.as_deref(), Some("completed"));
     let row = local
         .query_one(
             "SELECT id, session_id, created_at FROM review_sessions WHERE review_message_id = 'ask'",

@@ -75,8 +75,32 @@ fn interrupted_turn() {
         )
         .unwrap()
     );
+    // The interrupted attempt goes back in the queue, and the last allowed one fails for good.
+    // It waits until the old program is certain to be gone.
+    assert!(
+        queue::claim(&mut db, "worker", later, 10000)
+            .unwrap()
+            .is_none()
+    );
+    let later = "2026-01-01T00:00:10.000Z";
+    let third = queue::claim(&mut db, "worker", later, 10000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (third.attempt, third.server_session.as_ref()),
+        (2, Some(&id))
+    );
+    admit(&mut db, &third, "model", &third.stream, later)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recover(&mut db, later).unwrap(), 1);
+    assert!(
+        queue::claim(&mut db, "worker", "2027-01-01T00:00:00.000Z", 10000)
+            .unwrap()
+            .is_none()
+    );
     let reports = load_pending_reports(&mut db).unwrap();
-    assert_eq!(reports.len(), 4);
+    assert_eq!(reports.len(), 6);
     let payloads: Vec<Value> = reports
         .iter()
         .map(|r| {
@@ -90,12 +114,16 @@ fn interrupted_turn() {
     assert_eq!(payloads[1]["attempt"], 1);
     assert_eq!(payloads[2]["state"], "running");
     assert_eq!(payloads[2]["attempt"], 2);
-    assert_eq!(payloads[3]["state"], "ended");
+    assert_eq!(payloads[3]["state"], "queued");
     assert_eq!(payloads[3]["attempt"], 2);
-    assert_eq!(payloads[3]["threadId"], "thread");
-    assert_eq!(payloads[3]["outcome"], "failed");
+    assert_eq!(payloads[4]["state"], "running");
+    assert_eq!(payloads[4]["attempt"], 3);
+    assert_eq!(payloads[5]["state"], "ended");
+    assert_eq!(payloads[5]["attempt"], 3);
+    assert_eq!(payloads[5]["threadId"], "thread");
+    assert_eq!(payloads[5]["outcome"], "failed");
     assert_eq!(
-        payloads[3]["failureReason"],
+        payloads[5]["failureReason"],
         "The runner stopped unexpectedly."
     );
     assert!(
@@ -940,4 +968,94 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     assert_eq!(last["outcome"], "failed");
     assert_eq!(last["attempt"], 3);
     assert_eq!(last["failureReason"], "gave up");
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn work_already_returned_is_not_repeated() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let local = temp.prepare(&url, "returned_work", Store::Runner, "runner-db");
+    let mut db = Client::connect(&local, NoTls).unwrap();
+    let at = "2026-01-01T00:00:00.000Z";
+    for end in ["crash", "stop", "program error"] {
+        let key = format!("returned-{end}");
+        let baked = json!({"sourceKind":"task","sourceId":key,"streamId":key,"taskId":key,"defaultAgentId":"bot","sourceCorrelation":{"taskId":key}});
+        queue::enqueue(&mut db, &baked, &key, at).unwrap();
+        let lease = queue::claim(&mut db, "worker", at, 10_000)
+            .unwrap()
+            .unwrap();
+        let id = admit(&mut db, &lease, "workhorse", &lease.stream, at)
+            .unwrap()
+            .unwrap();
+        // What the agent's action saves once it hands the work in.
+        db.execute(
+            "UPDATE sessions SET outcome='completed' WHERE id=$1",
+            &[&id],
+        )
+        .unwrap();
+        if end == "stop" {
+            db.execute(
+                "UPDATE agent_session_requests SET termination_reason='shutdown' WHERE id=$1",
+                &[&lease.id],
+            )
+            .unwrap();
+        }
+        if end == "crash" {
+            assert_eq!(recover(&mut db, at).unwrap(), 1);
+        } else {
+            assert!(settle(&mut db, &lease.id, &id, ResultOfTurn::Stopped, at).unwrap());
+        }
+        assert!(
+            queue::claim(&mut db, "worker", "2027-01-01T00:00:00.000Z", 10_000)
+                .unwrap()
+                .is_none(),
+            "returned work ran again after {end}"
+        );
+        let last = load_pending_reports(&mut db)
+            .unwrap()
+            .into_iter()
+            .rfind(|r| r.session_id == id)
+            .unwrap();
+        let last: Value = serde_json::from_str(&last.payload_json).unwrap();
+        assert_eq!(last["state"], "ended");
+        assert_eq!(last["outcome"], "completed");
+    }
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_stop_that_ran_out_of_time_still_resumes_after_many_tries() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let local = temp.prepare(&url, "slow_stop", Store::Runner, "runner-db");
+    let mut db = Client::connect(&local, NoTls).unwrap();
+    let at = "2026-01-01T00:00:00.000Z";
+    let baked = json!({"sourceKind":"task","sourceId":"a","streamId":"a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"}});
+    queue::enqueue(&mut db, &baked, "a", at).unwrap();
+    // Waiting out a rate limit can take more tries than a crash gets.
+    db.execute("UPDATE agent_session_requests SET attempt_count=5", &[])
+        .unwrap();
+    let lease = queue::claim(&mut db, "worker", at, 10_000)
+        .unwrap()
+        .unwrap();
+    admit(&mut db, &lease, "workhorse", &lease.stream, at)
+        .unwrap()
+        .unwrap();
+    db.execute(
+        "UPDATE agent_session_requests SET termination_reason='shutdown' WHERE id=$1",
+        &[&lease.id],
+    )
+    .unwrap();
+    assert_eq!(recover(&mut db, at).unwrap(), 1);
+    let next = queue::claim(&mut db, "worker", "2027-01-01T00:00:00.000Z", 10_000)
+        .unwrap()
+        .expect("stopped work was dropped");
+    assert_eq!(next.attempt, 5);
 }

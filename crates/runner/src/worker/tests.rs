@@ -165,17 +165,40 @@ fn single_profile_lock_and_startup_recovery() {
         Err(Error::Busy)
     ));
 
-    // Tick flushes the recovered failure report to the workspace server.
+    // The interrupted work waits for another try.
+    let retry = db
+        .query_one(
+            "SELECT status, attempt_count, server_session_id FROM agent_session_requests
+             WHERE id<>'crashed-req'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            retry.get::<_, &str>(0),
+            retry.get::<_, i32>(1),
+            retry.get::<_, &str>(2)
+        ),
+        ("pending", 1, "crashed-sess")
+    );
+    // This test only checks recovery, so don't run a real agent program.
+    db.execute(
+        "UPDATE agent_session_requests SET retry_after='2999-01-01T00:00:00.000Z' WHERE status='pending'",
+        &[],
+    )
+    .unwrap();
+
+    // Tick tells the workspace server that the work is queued, not failed.
     w1.tick().unwrap();
     let mut ws = h.ws();
-    let outcome: String = ws
+    let state: String = ws
         .query_one(
-            "SELECT outcome FROM agent_sessions WHERE id='crashed-sess'",
+            "SELECT state FROM agent_sessions WHERE id='crashed-sess'",
             &[],
         )
         .unwrap()
         .get(0);
-    assert_eq!(outcome, "failed");
+    assert_eq!(state, "queued");
 
     // Shutdown releases the profile lock so a new Worker can open.
     w1.shutdown().unwrap();
@@ -743,6 +766,64 @@ fn prompt_contains_task_context() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+fn a_program_that_fails_after_returning_its_work_is_not_retried() {
+    let h = Harness::new("returned");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+    let local = h.local.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let local = local.clone();
+            async move {
+                // What Actions::call does when the agent hands its task in.
+                let (db, io) = tokio_postgres::connect(&local, NoTls).await.unwrap();
+                tokio::spawn(io);
+                db.batch_execute("UPDATE sessions SET outcome='completed' WHERE state='active'")
+                    .await
+                    .unwrap();
+                req.gate.observe(
+                    "edit_task",
+                    &json!({"id":"task-1","state":"done"}),
+                    Some("task-1"),
+                    "bot",
+                );
+                Err(io::Error::other("Program ended before result"))
+            }
+        },
+    )
+    .unwrap();
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "returned",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(5), || {
+        worker.tick().unwrap();
+        worker.active.is_empty()
+    });
+    let rows: Vec<String> = db
+        .query("SELECT status FROM agent_session_requests", &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(rows, ["completed"]);
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn genuine_errors_do_not_strand_turns() {
     let h = Harness::new("errors");
     h.seed_basic_workspace();
@@ -1062,6 +1143,89 @@ fn genuine_errors_do_not_strand_turns() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+#[cfg(target_os = "macos")]
+fn mac_stays_awake_only_for_active_work_and_only_when_chosen() {
+    let h = Harness::new("keep_awake");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+    let root = h.spaces.path().join("Local/spaces");
+    std::fs::create_dir_all(&root).unwrap();
+    let choice = h.spaces.path().join("keep-awake");
+    let finish = CancellationToken::new();
+    let finished = finish.clone();
+    let mut worker = Worker::open_with(&h.local, h.addr, "person-key", &root, move |req| {
+        let finished = finished.clone();
+        async move {
+            tokio::select! {
+                _ = finished.cancelled() => {}
+                _ = req.cancel.cancelled() => {}
+            }
+            Ok(Turn {
+                usage: None,
+                id: "program".into(),
+                text: "Done".into(),
+            })
+        }
+    })
+    .unwrap();
+    // macOS lists who holds it awake: `pid 123(name): [...] PreventUserIdleSystemSleep named: ...`
+    let holds = || {
+        let out = std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| {
+                l.contains(&format!("pid {}(", std::process::id()))
+                    && l.contains("PreventUserIdleSystemSleep")
+            })
+            .count()
+    };
+
+    std::fs::write(&choice, "").unwrap();
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "an idle runner lets the Mac sleep");
+    std::fs::remove_file(&choice).unwrap();
+
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:awake",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "awake-1",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    assert_eq!(worker.active.len(), 1);
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "off unless chosen");
+    std::fs::write(&choice, "").unwrap();
+    worker.keep_awake();
+    worker.keep_awake();
+    assert_eq!(holds(), 1);
+    std::fs::remove_file(&choice).unwrap();
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "turning it off applies during a run");
+    std::fs::write(&choice, "").unwrap();
+    worker.keep_awake();
+    assert_eq!(holds(), 1);
+
+    finish.cancel();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        worker.active.is_empty()
+    });
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "finished work lets the Mac sleep again");
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn drain_cancellation_on_stop_handoff_and_shutdown() {
     let h = Harness::new("drain_cancel");
     h.seed_basic_workspace();
@@ -1288,10 +1452,22 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
         );
         assert_eq!(
             h.ws()
-                .query_one("SELECT outcome FROM agent_sessions WHERE id=$1", &[&sid])
+                .query_one("SELECT state FROM agent_sessions WHERE id=$1", &[&sid])
                 .unwrap()
                 .get::<_, String>(0),
-            "failed"
+            "queued"
+        );
+        // The next start picks the work up. A deliberate stop doesn't use up a try.
+        let next = db
+            .query_one(
+                "SELECT status, attempt_count FROM agent_session_requests
+                 WHERE server_session_id=$1 AND id<>$2",
+                &[&sid, id],
+            )
+            .unwrap();
+        assert_eq!(
+            (next.get::<_, &str>(0), next.get::<_, i32>(1)),
+            ("pending", 0)
         );
     }
     // Unrelated queued request stays pending for the next runner startup.

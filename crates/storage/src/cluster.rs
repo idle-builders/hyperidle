@@ -213,6 +213,10 @@ impl Cluster {
         self._socket.path()
     }
 
+    pub fn exited(&mut self) -> Result<bool> {
+        Ok(self.child.try_wait()?.is_some())
+    }
+
     pub fn runner(&self) -> Result<Client> {
         Ok(self.connect("runner")?)
     }

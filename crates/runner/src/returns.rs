@@ -51,6 +51,16 @@ impl std::fmt::Display for NotReturned {
 }
 impl std::error::Error for NotReturned {}
 
+/// The program failed, but only after it had handed the work in.
+#[derive(Debug)]
+pub(crate) struct Returned;
+impl std::fmt::Display for Returned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Program failed after returning work to HyperIdle")
+    }
+}
+impl std::error::Error for Returned {}
+
 impl Gate {
     pub(crate) fn observe(&self, name: &str, args: &Value, task: Option<&str>, agent: &str) {
         let task = task.filter(|id| !id.is_empty());

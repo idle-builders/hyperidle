@@ -23,6 +23,7 @@ mod review_tests;
 const ADDRESS: &str = "Enter an HTTPS workspace address.";
 const OPEN: &str = "Couldn’t open this workspace. Check its location and try again.";
 const JOIN: &str = "Couldn’t sign in. Check the address and try again.";
+const AWAKE: &str = "Couldn’t save this choice. Try again.";
 type Result<T> = std::result::Result<T, &'static str>;
 
 enum Step {
@@ -72,10 +73,37 @@ fn list(root: &Path) -> Vec<Workspace> {
         .collect()
 }
 
+/// One choice for this Mac. Every workspace's runner looks for this file beside its profile.
+fn awake(root: &Path) -> bool {
+    root.join("keep-awake").symlink_metadata().is_ok()
+}
+
+fn toggle_awake(s: &mut State) {
+    let choice = s.profile.join("keep-awake");
+    let Some(w) = &mut s.navigation.welcome else {
+        return;
+    };
+    let saved = if w.awake {
+        fs::remove_file(&choice)
+    } else {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&choice)
+            .map(drop)
+    };
+    // Another window may have made the same change first. Show what is saved.
+    let wanted = !w.awake;
+    w.awake = awake(&s.profile);
+    s.notice = (saved.is_err() && w.awake != wanted).then_some(AWAKE);
+}
+
 pub struct Welcome {
     list: Vec<Workspace>,
     current: Option<PathBuf>,
     refresh: Instant,
+    awake: bool,
     step: Step,
     updates: Option<mpsc::Receiver<Result<Update>>>,
     pub wake: Waker,
@@ -86,6 +114,7 @@ impl Welcome {
             list: list(root),
             current: None,
             refresh: Instant::now() + Duration::from_secs(2),
+            awake: awake(root),
             step: Step::Choose,
             updates: None,
             wake: std::sync::Arc::new(|| {}),
@@ -669,7 +698,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let now = Instant::now();
         if now >= w.refresh {
             let rows = list(&s.profile);
-            changed |= rows != w.list;
+            let awake = awake(&s.profile);
+            changed |= rows != w.list || awake != w.awake;
+            w.awake = awake;
             w.list = rows;
             w.refresh = now + Duration::from_secs(2);
         }
@@ -692,6 +723,39 @@ fn primary(key: &str, label: &str) -> El {
             text(label.to_owned())
                 .font(TextStyle::new(16., 550.))
                 .color(Color::srgb(0xffffff)),
+        )
+}
+fn keep_awake(on: bool) -> El {
+    let green = Color::srgb(0x17604f);
+    let knob = rune::el()
+        .size(18., 18.)
+        .radius(9.)
+        .fill(Color::srgb(0xffffff))
+        .absolute(if on { 20. } else { 2. }, 2.);
+    rune::row()
+        .key("keep-awake")
+        .role("switch")
+        .label("Keep this Mac awake while agents work")
+        .checked(on)
+        .focusable(true)
+        .gap(12.)
+        .py(6.)
+        .on_press(toggle_awake)
+        .child(
+            rune::el()
+                .size(40., 22.)
+                .radius(11.)
+                .fill(if on { green } else { Color::srgb(0x8d8679) })
+                .child(knob),
+        )
+        .child(
+            col()
+                .gap(2.)
+                .child(text("Keep this Mac awake while agents work").color(Color::srgb(0x282622)))
+                .child(
+                    text("Uses more battery. Closing the lid still puts it to sleep.")
+                        .color(Color::srgb(0x655e53)),
+                ),
         )
 }
 pub fn view(s: &State, w: &Welcome) -> El {
@@ -777,7 +841,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
                     }
                     list = list.child(row);
                 }
-                page = page.child(list);
+                page = page.child(list).child(keep_awake(w.awake));
             } else {
                 page = page.child(title("How would you like to get started?"))
             }
@@ -1040,4 +1104,48 @@ fn only_running_profiles_have_a_stop_action() {
     assert!(shows_stop());
     drop(lock);
     assert!(!shows_stop());
+}
+
+#[test]
+fn keep_awake_is_off_until_chosen_and_applies_to_every_workspace() {
+    use rune::{Env, Runtime};
+    let root = tempfile::tempdir().unwrap();
+    let choice = root.path().join("keep-awake");
+    let open = || {
+        let mut state = crate::initial(root.path().to_owned());
+        state.navigation.welcome = Some(Welcome::new(root.path()));
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt
+    };
+    let shown = |rt: &Runtime<State>| {
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("keep-awake") && !e.exiting)
+            .then(|| rt.state.navigation.welcome.as_ref().unwrap().awake)
+    };
+    assert_eq!(shown(&open()), None, "nothing to keep running yet");
+    let dir = reserve(root.path(), "Local").unwrap();
+    fs::write(
+        dir.join("workspace-id"),
+        "550e8400-e29b-41d4-a716-446655440000",
+    )
+    .unwrap();
+    fs::write(dir.join("key"), "demo").unwrap();
+
+    let mut rt = open();
+    assert_eq!(shown(&rt), Some(false));
+    let press = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find("keep-awake").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    };
+    press(&mut rt);
+    assert!(choice.exists());
+    assert_eq!(shown(&rt), Some(true));
+    assert_eq!(shown(&open()), Some(true), "remembered next time");
+    press(&mut rt);
+    assert!(!choice.exists());
+    assert_eq!(shown(&rt), Some(false));
 }
