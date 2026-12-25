@@ -1,5 +1,7 @@
 //! Makes a profile holding the demo company and opens the native app on it as Finn.
-//! `hyperidle-parity <empty directory>`, see `tools/parity/demo.sh`.
+//! `hyperidle-parity <empty directory>`, see `tools/parity/demo.sh`. With a moment,
+//! `hyperidle-parity <empty directory> <RFC 3339>`, the company is as of then, its rows
+//! are also written to `world.json` there, and nothing opens: `tools/parity/pictures.mjs`.
 use hyperidle_parity::{FINN_KEY, load, world, write_files};
 use hyperidle_storage::{
     Store,
@@ -7,7 +9,9 @@ use hyperidle_storage::{
     migrate,
 };
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -15,12 +19,27 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+fn parse_args(args: &[OsString]) -> Result<(PathBuf, Option<OffsetDateTime>)> {
+    match args {
+        [profile] => Ok((PathBuf::from(profile), None)),
+        [profile, moment] => {
+            let parsed = moment
+                .to_str()
+                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                .ok_or("Expected an RFC 3339 moment such as 2030-01-07T10:00:00Z")?;
+            Ok((PathBuf::from(profile), Some(parsed)))
+        }
+        _ => Err("Use: hyperidle-parity <empty directory> [RFC 3339 moment]".into()),
+    }
+}
+
 fn main() -> Result {
-    let profile = PathBuf::from(env::args_os().nth(1).ok_or("Expected an empty directory")?);
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let (profile, moment) = parse_args(&args)?;
     if !profile.is_absolute() || fs::read_dir(&profile)?.next().is_some() {
         return Err("Expected an absolute path to an empty directory".into());
     }
@@ -41,7 +60,7 @@ fn main() -> Result {
             .open(profile.join(name))?
             .write_all(text.as_bytes())?;
     }
-    let world = world(OffsetDateTime::now_utc(), &profile)?;
+    let world = world(moment.unwrap_or_else(OffsetDateTime::now_utc), &profile)?;
     write_files(&world, &profile)?;
     let cluster = Cluster::start(&postgres, &profile, Mode::Local)?;
     for (database, store, folder, mut client) in [
@@ -60,8 +79,21 @@ fn main() -> Result {
     ] {
         migrate(&mut client, store, &repo.join(folder))?;
         load(&mut client, &world, database)?;
+        if moment.is_some() && database == "workspace" {
+            // Opening a thing marks it read. A picture must not change the next one.
+            client.batch_execute(
+                "CREATE FUNCTION parity_keep() RETURNS trigger LANGUAGE plpgsql
+                     AS 'BEGIN RETURN NULL; END';
+                 CREATE TRIGGER parity_keep BEFORE UPDATE ON inbox
+                     FOR EACH ROW EXECUTE FUNCTION parity_keep()",
+            )?;
+        }
     }
     cluster.stop()?;
+    if moment.is_some() {
+        fs::write(profile.join("world.json"), world.to_string())?;
+        return Ok(());
+    }
 
     let mut host = Command::new(bin.join("hyperidle-host"))
         .arg(&profile)
@@ -88,4 +120,26 @@ fn main() -> Result {
         return Err("The app closed with an error".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_args_handles_optional_moment() {
+        let os = |s: &str| OsString::from(s);
+        let (dir, moment) = parse_args(&[os("/tmp/p")]).unwrap();
+        assert_eq!(dir, PathBuf::from("/tmp/p"));
+        assert!(moment.is_none());
+
+        let (dir, moment) = parse_args(&[os("/tmp/p"), os("2030-01-07T10:00:00Z")]).unwrap();
+        assert_eq!(dir, PathBuf::from("/tmp/p"));
+        assert_eq!(moment.unwrap().year(), 2030);
+
+        let err = parse_args(&[os("/tmp/p"), os("not-a-date")]).unwrap_err();
+        assert!(err.to_string().contains("RFC 3339"));
+        assert!(parse_args(&[]).is_err());
+        assert!(parse_args(&[os("/tmp/p"), os("2030-01-07T10:00:00Z"), os("extra")]).is_err());
+    }
 }

@@ -21,13 +21,19 @@ If the old app does something that looks wrong, copy the result and say so in yo
 
 `AGENTS.md` and `.claude/rules` describe the old TypeScript app. On this branch the Rust commands in `docs/guides/developer/commands.md` apply.
 
+## Pictures of both apps
+
+`tools/parity/pictures.sh <old checkout> <folder> [name prefix] [light|dark|narrow]` pictures the screens of `tools/parity/screens.json` in both apps, from the demo company, as Finn: `<name>-old-<look>.png`, `<name>-native-<look>.png` and `<name>-<look>.png` (old left, native right). Light and dark are 1440x900, narrow is 900x800 light, all at scale 2. It needs Node 24 and `HYPERIDLE_PG_BIN`; all screens take about three minutes, one screen under half a minute. Never commit the pictures.
+
+Both apps are as of 7 January 2030 and nothing marks anything read, so the same screen gives the same pixels on every run. A screen you build gets its native steps in `screens.json`: `click`, `hover` and `wait` take an element's key, `type` a text, `press` a key, `scroll` `[x, y, dy]`. A `wait` must name something that is only there once the screen is loaded.
+
 ## Building
 
 1. Write the check that proves the package first and see it fail for the right reason. Then build until it passes.
 2. Simple, plain Rust. Use what exists before adding. No new dependency unless the task names it. No compatibility layer, no unused code, no comments that repeat the code.
 3. Replace, never add beside: move every caller and delete the old way in the same package.
 4. Touch only the files your task names. If you need another file, say so in your report.
-5. For anything visible, look at the picture yourself, in light and dark, next to the old one. `hyperidle-native`, built with `--features rune/tooling`, takes `--snap out.png --tree out.json --size WxH --scale N --script steps.json`.
+5. For anything visible, look at the picture yourself, in light and dark, next to the old one. A debug build of `hyperidle-native`, built with `--features rune/tooling`, takes `--profile <dir> --snap out.png --tree out.json --size WxH --scale N --script steps.json`.
 6. Run `cargo fmt --all --check`, `cargo check --locked --workspace --all-targets` and the tests of every crate you touched. Say exactly what ran and what it printed.
 7. Commit on the branch you were given, with a plain message that ends with the task id. Do not push, merge, or change task records.
 8. Stop every process and delete every temporary folder you started. Never touch a running HyperIdle in `/Applications` or its data. Never print a key or token.

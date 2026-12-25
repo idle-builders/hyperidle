@@ -379,6 +379,17 @@ fn initial(profile: PathBuf) -> State {
     }
 }
 
+fn parse_launch(
+    args: &[std::ffi::OsString],
+) -> Result<(&str, &std::ffi::OsStr, &[std::ffi::OsString]), &'static str> {
+    match args {
+        [flag, profile] => Ok((flag.to_str().ok_or(local::PROFILE)?, profile, &[])),
+        #[cfg(debug_assertions)]
+        [flag, profile, rune @ ..] if flag == "--profile" => Ok(("--profile", profile, rune)),
+        _ => Err(local::PROFILE),
+    }
+}
+
 fn launch() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(debug_assertions)]
@@ -388,16 +399,15 @@ fn launch() -> Result<(), &'static str> {
         design::gallery::run(rest);
         return Ok(());
     }
-    let [flag, profile] = args.as_slice() else {
-        return Err(local::PROFILE);
-    };
+    // In debug builds, extra flags after `--profile` go to Rune (e.g. `--snap` for pictures.sh).
+    let (flag, profile, rune) = parse_launch(&args)?;
     let mut state = initial(PathBuf::from(profile));
-    let _window = match flag.to_str() {
+    let _window = match flag {
         #[cfg(target_os = "macos")]
-        Some("--login") => return onboarding::start_all(&state.profile),
-        Some("--profile") => Some(local::WindowLock::acquire(&state.profile)?),
+        "--login" => return onboarding::start_all(&state.profile),
+        "--profile" => Some(local::WindowLock::acquire(&state.profile)?),
         #[cfg(target_os = "macos")]
-        Some("--welcome") => {
+        "--welcome" => {
             let Some(root) = workspaces::root_path(&state.profile) else {
                 return Err(local::PROFILE);
             };
@@ -421,7 +431,7 @@ fn launch() -> Result<(), &'static str> {
     .color_scheme(scheme)
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
     .on_power(power)
-    .args(std::iter::empty::<String>())
+    .args(rune.iter().map(|arg| arg.to_string_lossy().into_owned()))
     .run();
     Ok(())
 }
@@ -455,6 +465,35 @@ fn main() {
     if let Err(message) = launch() {
         eprintln!("{message}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn parse_launch_accepts_profile_and_rejects_bad_args() {
+        let os = |s: &str| OsString::from(s);
+        let plain = [os("--profile"), os("/tmp/p")];
+        let (flag, profile, rune) = parse_launch(&plain).unwrap();
+        assert_eq!(flag, "--profile");
+        assert_eq!(profile, "/tmp/p");
+        assert!(rune.is_empty());
+
+        let with_rune = [os("--profile"), os("/tmp/p"), os("--snap"), os("out.png")];
+        let (flag, profile, rune) = parse_launch(&with_rune).unwrap();
+        assert_eq!(flag, "--profile");
+        assert_eq!(profile, "/tmp/p");
+        assert_eq!(rune, &[os("--snap"), os("out.png")]);
+
+        assert!(parse_launch(&[os("--login"), os("/tmp/p")]).is_ok());
+        assert!(parse_launch(&[os("--welcome"), os("/tmp/p")]).is_ok());
+        assert!(parse_launch(&[os("--login"), os("/tmp/p"), os("--snap")]).is_err());
+        assert!(parse_launch(&[os("--welcome"), os("/tmp/p"), os("--snap")]).is_err());
+        assert!(parse_launch(&[os("--profile")]).is_err());
+        assert!(parse_launch(&[]).is_err());
     }
 }
 
