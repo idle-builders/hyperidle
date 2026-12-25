@@ -361,6 +361,7 @@ pub fn node(key: impl Into<String>, n: Node) -> El {
         .key(key.into())
         .role("button")
         .focusable(true)
+        .press_on_return()
         .w_full()
         .items_start()
         .justify_start()

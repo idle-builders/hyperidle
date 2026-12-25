@@ -63,6 +63,7 @@ pub(super) fn pressable(key: impl Into<String>, label: &str) -> El {
         .role("button")
         .label(label.to_owned())
         .focusable(true)
+        .press_on_return()
         .items_center()
         .justify_center()
 }
@@ -262,6 +263,7 @@ pub fn fact_switch(key: impl Into<String>, label: &str, on: bool) -> El {
         .label(label.to_owned())
         .checked(on)
         .focusable(true)
+        .press_on_return()
         .self_start()
         .items_center()
         .gap(t.sp_2)
@@ -413,6 +415,11 @@ pub fn field(label: &str, parts: impl IntoIterator<Item = El>) -> El {
 
 /// app.css `.tbox-more`: a button that reads as an underlined link.
 pub fn link(key: impl Into<String>, label: &str) -> El {
+    underlined(key, label, theme().ink)
+}
+
+/// A [`link`] that takes `hover` under the pointer.
+pub(super) fn underlined(key: impl Into<String>, label: &str, hover: rune::Color) -> El {
     let t = theme();
     let underline = TextDecoration::underline(0..label.len()).offset(3.); // app.css .tbox-more
     pressable(key, label)
@@ -425,7 +432,7 @@ pub fn link(key: impl Into<String>, label: &str) -> El {
                 .color(t.ink_3)
                 .wrap()
                 .text_decoration(underline)
-                .group_color(t.ink)
+                .group_color(hover)
                 .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
         )
 }

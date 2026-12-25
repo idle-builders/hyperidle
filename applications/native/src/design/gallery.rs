@@ -5,11 +5,12 @@
 
 use super::controls::{self, Css, Kind, Size};
 use super::icons::{self, Format, Thing};
-use super::marks::{self, AvatarSize, Chip, Dot, Need, NeedBox, Node, NodeMark};
+use super::marks::{self, AvatarSize, Chip, Dot, Face, Need, NeedBox, Node, NodeMark};
+use super::surfaces::{self, Dialog};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, theme};
 use rune::{
     BackdropBlur, Color, Curve, Cx, Easing, El, PopupMenu, ScrollSpec, Shadow, TextEdit, TextStyle,
-    Tx, col, el, row, text,
+    Tx, col, el, row, text, text_input,
 };
 use std::{collections::HashMap, f32::consts::PI, path::PathBuf};
 
@@ -27,6 +28,11 @@ pub(super) struct Fields {
     one: TextEdit,
     grown: TextEdit,
     row: TextEdit,
+    place: TextEdit,
+    placed: TextEdit,
+    reason: TextEdit,
+    reasoned: TextEdit,
+    link: TextEdit,
 }
 
 impl Default for Fields {
@@ -38,6 +44,13 @@ impl Default for Fields {
             one: TextEdit::default(),
             grown: TextEdit::new("A first line.\nA second line.\nA third line, and the box grows."),
             row: TextEdit::default(),
+            place: TextEdit::default(),
+            placed: TextEdit::default(),
+            reason: TextEdit::default(),
+            reasoned: TextEdit::new(
+                "The numbers on the second page are from last year, so the totals do not add up.",
+            ),
+            link: TextEdit::default(),
         }
     }
 }
@@ -106,6 +119,12 @@ pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
                 .gap(t.sp_3)
                 .child(text("Marks").font(t.t_title))
                 .child(mark_states(t)),
+        )
+        .child(
+            col()
+                .gap(t.sp_3)
+                .child(text("Surfaces").font(t.t_title))
+                .child(surface_states(t, &state.fields)),
         )
 }
 
@@ -747,4 +766,328 @@ fn weights() -> El {
     col()
         .gap(t.sp_2)
         .children(all.map(|(words, weight)| sample(t, words, TextStyle::new(15., weight).lh(24.))))
+}
+
+/// A patch of page with text and colour on it, for what floats over it to blur.
+fn stage(
+    t: Theme,
+    key: &str,
+    width: f32,
+    height: f32,
+    floating: impl IntoIterator<Item = El>,
+) -> El {
+    let stripes = [t.accent, t.need, t.wait, t.diff_out_ink];
+    let lines = (height / t.t_body.line_height).ceil() as usize;
+    el().key(key.to_owned())
+        .size(width, height)
+        .fill(t.canvas)
+        .clip_x()
+        .clip_y()
+        .children((0..12).map(|i| {
+            el().size(24., height)
+                .absolute(20. + 96. * i as f32, 0.)
+                .fill(stripes[i % stripes.len()])
+        }))
+        .child(col().absolute(0., 0.).children((0..lines).map(|_| {
+            text("Behind the glass there is text that the blur softens. ".repeat(3))
+                .font(t.t_body)
+                .color(t.ink)
+        })))
+        .children(floating)
+}
+
+/// For what is not glass: a bare patch of page.
+fn patch(t: Theme, key: &str, width: f32, height: f32, inner: El) -> El {
+    el().key(key.to_owned())
+        .size(width, height)
+        .fill(t.canvas)
+        .child(inner)
+}
+
+/// Everything that floats, keyed for the pictures.
+fn surface_states(t: Theme, fields: &Fields) -> El {
+    let none = |_: &mut Gallery, _: &mut Tx| {};
+    let team_rows = [
+        ("All teams", "12 tasks", true),
+        ("Design", "4 tasks", false),
+        (
+            "A team with a very long name that has to go on to a second line",
+            "1 task",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, count, on))| {
+        surfaces::menu_row(format!("s-team-{i}"), on, name, count).on_press(none)
+    });
+    let team = col()
+        .size(280., 36.)
+        .child(surfaces::menu("Work of one team", None, team_rows));
+    let audiences = [
+        ("Everyone", "all agents get it", false),
+        ("Design", "agents marked Design", true),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, what, on))| {
+        surfaces::menu_row(format!("s-for-{i}"), on, name, what).on_press(none)
+    });
+    let note = col()
+        .px(t.sp_3)
+        .py(t.sp_2)
+        .border_sides([t.line_w, 0., 0., 0.], t.line)
+        .border_layout()
+        .child(
+            text("Which agents get it as they work. People can read every document either way.")
+                .font(t.t_meta)
+                .color(t.ink_3)
+                .wrap(),
+        );
+    let audience = col().size(200., 26.).child(surfaces::menu(
+        "Who this document is for",
+        Some(340.), // app.css .for-menu
+        audiences.chain([note]),
+    ));
+
+    let dialog = |field: &str, problem: Option<&'static str>| {
+        // Two fields on one edit would take each other's focus.
+        let (edit, bind): (&TextEdit, fn(El) -> El) = if problem.is_none() {
+            (&fields.place, |f| {
+                f.on_edit(|s: &mut Gallery| &mut s.fields.place)
+            })
+        } else {
+            (&fields.placed, |f| {
+                f.on_edit(|s: &mut Gallery| &mut s.fields.placed)
+            })
+        };
+        let body = vec![controls::field(
+            "Where",
+            [
+                bind(controls::input(edit, field, "A folder or a repository")),
+                marks::meta("The folder the plugin is in."),
+            ],
+        )];
+        surfaces::dialog(
+            Dialog {
+                title: "Add a plugin",
+                sub: "Its agents, skills and pages join the team it is added for.",
+                done: "Add",
+                aside: Some(surfaces::quiet("s-quiet", "Remove this plugin")),
+                problem,
+                body,
+            },
+            none,
+            none,
+        )
+    };
+
+    let reason = |edit: &TextEdit, bind: fn(El) -> El| {
+        col().size(480., 40.).child(surfaces::reject(
+            edit,
+            "Ada",
+            surfaces::REASON_HEIGHT,
+            bind,
+            |_: &mut Gallery, _, _: &mut Tx| {},
+            none,
+            none,
+        ))
+    };
+
+    let people = [
+        (
+            Face::Claude,
+            "CL",
+            "Claude for Ada",
+            "Writes and checks pages",
+            "2 tasks",
+        ),
+        (Face::Person, "FO", "Finn Olsen", "Design", "free"),
+        (
+            Face::Codex,
+            "CX",
+            "Codex for Finn with a very long name",
+            "Reviews everything that is about to leave the house, twice",
+            "11 tasks",
+        ),
+    ];
+    let rows = |prefix: &'static str| {
+        people
+            .iter()
+            .enumerate()
+            .map(move |(i, &(face, who, name, what, load))| {
+                let mark = marks::avatar(face, who, AvatarSize::Message);
+                surfaces::picker_row(format!("{prefix}-{i}"), i == 1, mark, name, what, load)
+                    .on_press(none)
+            })
+    };
+
+    let contents = |words: &'static str| {
+        col()
+            .padding(t.sp_4)
+            .child(text(words).font(t.t_body).color(t.ink).wrap())
+    };
+    let squares = (0..10).map(|_| el().size(26., 26.).radius(t.r_sm).fill(t.sunk));
+    let link = surfaces::doc_link_box(
+        text_input(&fields.link, t.t_meta)
+            .highlight()
+            .key("s-link-field")
+            .label("Link address")
+            .placeholder("Paste or type a link…", super::tokens::placeholder())
+            .color(t.ink_3)
+            .single_line()
+            .no_focus_ring()
+            .on_edit(|s: &mut Gallery| &mut s.fields.link),
+    );
+    let act = |key: &str, label: &str| {
+        controls::btn(Kind::Accent, Size::Small, key, label).on_press(none)
+    };
+
+    let stages = [
+        stage(t, "s-menu", 320., 220., [team.absolute(20., 8.)]),
+        stage(t, "s-for", 380., 220., [audience.absolute(20., 8.)]),
+        stage(t, "s-dialog", 900., 560., [dialog("s-dialog-where", None)]),
+        stage(
+            t,
+            "s-dialog-problem",
+            900.,
+            560.,
+            [dialog(
+                "s-dialog-where-2",
+                Some("No plugin was found in that folder."),
+            )],
+        ),
+        stage(
+            t,
+            "s-reject",
+            520.,
+            380.,
+            [reason(&fields.reason, |f| {
+                f.on_edit(|s: &mut Gallery| &mut s.fields.reason)
+            })
+            .absolute(20., 8.)],
+        ),
+        stage(
+            t,
+            "s-reject-filled",
+            520.,
+            380.,
+            [reason(&fields.reasoned, |f| {
+                f.on_edit(|s: &mut Gallery| &mut s.fields.reasoned)
+            })
+            .key("s-reject-said")
+            .absolute(20., 8.)],
+        ),
+        stage(
+            t,
+            "s-picker",
+            420.,
+            300.,
+            [col().w(380.).absolute(20., 20.).child(surfaces::picker(
+                "Hand off",
+                rows("s-who"),
+                Some(("hand off", "keep it")),
+                false,
+            ))],
+        ),
+        stage(
+            t,
+            "s-picker-inline",
+            500.,
+            260.,
+            [col().w(460.).absolute(20., 20.).child(surfaces::picker(
+                "Mention",
+                rows("s-at"),
+                None,
+                true,
+            ))],
+        ),
+        stage(
+            t,
+            "s-pal",
+            900.,
+            300.,
+            [surfaces::palette(
+                [contents("What the palette holds.")],
+                none,
+            )],
+        ),
+        stage(
+            t,
+            "s-notes",
+            640.,
+            180.,
+            [col()
+                .size(240., 180.)
+                .absolute(0., 0.)
+                .child(surfaces::notes([contents("What the notifications hold.")]))],
+        ),
+        stage(
+            t,
+            "s-pop",
+            360.,
+            140.,
+            [surfaces::pop(30., 20., [contents("What a pin holds.")])],
+        ),
+        stage(
+            t,
+            "s-icons",
+            300.,
+            120.,
+            [col().absolute(0., 0.).child(surfaces::icon_pick(squares))],
+        ),
+        stage(t, "s-link", 420., 140., [link]),
+        patch(
+            t,
+            "s-hint",
+            760.,
+            90.,
+            col().w(720.).absolute(20., 20.).child(surfaces::hint(
+                "Ada has no instructions yet. They are a document: who it is and how it should work.",
+                [act("s-hint-act", "Write its instructions")],
+            )),
+        ),
+        patch(
+            t,
+            "s-hint-skip",
+            460.,
+            140.,
+            col().w(420.).absolute(20., 20.).child(surfaces::hint(
+                "A shorter window, so the words go on to more lines and the buttons stay whole.",
+                [
+                    act("s-hint-set", "Set it up"),
+                    surfaces::hint_skip("s-hint-skip-it", "Not now").on_press(none),
+                ],
+            )),
+        ),
+        patch(
+            t,
+            "s-failed",
+            460.,
+            80.,
+            col().absolute(20., 12.).child(surfaces::failed(
+                "This task",
+                None,
+                false,
+                none,
+            )),
+        ),
+        patch(
+            t,
+            "s-failed-tried",
+            460.,
+            80.,
+            col().absolute(20., 12.).child(surfaces::failed(
+                "This document",
+                Some("It was deleted."),
+                true,
+                none,
+            )),
+        ),
+    ];
+    col()
+        .key("s-all")
+        .gap(t.sp_4)
+        .items_start()
+        .children(stages)
 }

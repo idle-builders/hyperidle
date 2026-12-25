@@ -27,3 +27,12 @@ body { width: 1200px; }
 .g-inputs { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); width: 320px; }
 .g-field { width: 480px; }
 .g-icon { display: flex; align-items: flex-start; }
+
+/* What floats, each over a patch of page with text on it. */
+.g-stage { position: relative; overflow: hidden; background: var(--canvas); }
+.g-stage > .g-stripe { position: absolute; top: 0; width: 24px; height: 100%; }
+.g-behind { position: absolute; inset: 0; font: var(--t-body); white-space: pre; }
+.g-anchor { position: absolute; }
+/* The page is the stage: the old `fixed` and `vh` are of it. */
+.g-stage .dlg-back, .g-stage .pal-back { position: absolute; }
+.g-tk-main { display: block; font: var(--t-lead); }

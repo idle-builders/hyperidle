@@ -9,6 +9,10 @@ pub mod gallery;
 pub mod icons;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod marks;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod surfaces;
+#[cfg(test)]
+mod surfaces_tests;
 #[cfg(test)]
 mod tests;
 mod tokens;

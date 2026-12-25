@@ -1,14 +1,15 @@
 // Pictures every state of the controls and marks, old beside native, light and dark, at scale 2.
-// node tools/parity/gallery/states.mjs <old app> <native binary with rune/tooling> <folder>
+// node tools/parity/gallery/states.mjs <old app> <native binary with rune/tooling> <folder> [id prefix]
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "./old.mjs";
 
-const [old, native, out] = process.argv.slice(2);
+const [old, native, out, only = ""] = process.argv.slice(2);
 const tmp = mkdtempSync(join(tmpdir(), "controls-"));
-const size = { width: 1200, height: 4200 };
+// A native window is at most 8192 pt tall, less than the whole gallery: the surfaces, at its end, are scrolled to.
+const size = { width: 1200, height: 8000 };
 const BUTTONS = ["c-btn-plain", "c-btn-accent", "c-btn-huddle", "c-btn-leave", "c-off-plain", "c-off-accent", "c-small", "c-small-accent", "c-composer", "c-record", "c-record-on", "c-row-btn", "c-change"];
 const OTHERS = ["c-tool", "c-tool-on", "c-seg", "c-seg-on", "c-chip", "c-chip-on", "c-switch", "c-switch-on", "c-link"];
 const FIELDS = ["c-in", "c-in-filled", "c-time", "c-select", "c-grow-one", "c-grow"];
@@ -21,6 +22,14 @@ const MARKS = [
 	...["26", "22", "40"].flatMap((side) => ["person", "claude", "codex", "other"].map((face) => `m-${face}-${side}`)),
 	...["m-dot", "m-dot-live", "m-dot-wait", "m-dot-done"],
 ];
+// What floats, each with its patch of page.
+const SURFACES = ["menu", "for", "dialog", "dialog-problem", "reject", "reject-filled", "picker", "picker-inline", "pal", "notes", "pop", "icons", "link", "hint", "hint-skip", "failed", "failed-tried"].map((n) => `s-${n}`);
+// state, the stage, and what in it is pointed at or focused
+const ON_SURFACES = [
+	["hover", [["s-menu", "s-team-1"], ["s-dialog", "s-quiet"], ["s-dialog", "dialog-done"], ["s-picker", "s-who-0"], ["s-failed", "failed-retry"], ["s-hint-skip", "s-hint-skip-it"]]],
+	["focus", [["s-menu", "s-team-0"], ["s-menu", "s-team-1"], ["s-dialog", "s-quiet"], ["s-picker", "s-who-1"], ["s-failed", "failed-retry"], ["s-hint-skip", "s-hint-skip-it"]]],
+	["click", [["s-dialog", "s-dialog-where"], ["s-reject", "reject-reason"], ["s-link", "s-link-field"]]],
+];
 // state, the controls and marks it is pictured on
 const STATES = [
 	["rest", [...MARKS, ...NODES]],
@@ -31,17 +40,23 @@ const STATES = [
 	["select", ["c-text"]],
 ];
 const PAD = 6;
-const { browser, page } = await open(old, size, 2);
+const { browser, page } = await open(old, { ...size, height: 12000 }, 2); // a browser's window holds it whole
+const media = await page.context().newCDPSession(page);
 const data = (png) => `data:image/png;base64,${png.toString("base64")}`;
 const around = ({ x, y, width, height }) => ({ x: x - PAD, y: y - PAD, width: width + 2 * PAD, height: height + 2 * PAD });
 
-const oldShot = async (scheme, state, id) => {
+// `on` is what in the pictured box the state is about, when it is not the box itself.
+const oldShot = async (scheme, state, id, on = id, solid = false) => {
 	await page.emulateMedia({ colorScheme: scheme });
+	await media.send("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-color-scheme", value: scheme }, { name: "prefers-reduced-transparency", value: solid ? "reduce" : "no-preference" }],
+	});
 	await page.goto("http://parity/gallery.html", { waitUntil: "networkidle" });
 	await page.evaluate(() => document.fonts.ready);
-	const target = page.locator(`#${id}`);
-	const box = await target.boundingBox();
-	const middle = [box.x + box.width / 2, box.y + box.height / 2];
+	const box = await page.locator(`#${id}`).boundingBox();
+	const target = page.locator(`#${on}`);
+	const at = await target.boundingBox();
+	const middle = [at.x + at.width / 2, at.y + at.height / 2];
 	if (state === "hover") await page.mouse.move(...middle);
 	if (state === "pressed") {
 		await page.mouse.move(...middle);
@@ -56,25 +71,28 @@ const oldShot = async (scheme, state, id) => {
 	return png;
 };
 
-const script = (state, key) => {
+const script = (state, key, below) => {
+	const scroll = below ? [{ t: 0.05, type: "wheel", x: 10, y: 10, dy: -100000 }] : [];
 	const end = { t: 1, type: "mark", name: "end" };
-	if (state === "rest") return [end];
-	if (state === "focus") return [{ t: 0.1, focus_key: key }, end];
+	if (state === "rest") return [...scroll, end];
+	if (state === "focus") return [...scroll, { t: 0.1, focus_key: key }, end];
 	const type = { hover: "move", pressed: "down", click: "tap", select: "triple-click" }[state];
-	return [{ t: 0.1, type, key }, end];
+	return [...scroll, { t: 0.1, type, key }, end];
 };
 
 // At rest one picture serves every id.
 const resting = new Map();
-const nativeSnap = (scheme, state, id) => {
+const nativeSnap = (scheme, state, id, solid, below) => {
 	const [png, tree, steps] = ["shot.png", "tree.json", "steps.json"].map((f) => join(tmp, f));
-	writeFileSync(steps, JSON.stringify(script(state, id)));
-	execFileSync(native, ["--gallery", "--theme", scheme, "--snap", png, "--tree", tree, "--size", `${size.width}x${size.height}`, "--scale", "2", "--script", steps], { stdio: "ignore" });
+	writeFileSync(steps, JSON.stringify(script(state, id, below)));
+	execFileSync(native, ["--gallery", "--theme", scheme, "--snap", png, "--tree", tree, "--size", `${size.width}x${size.height}`, "--scale", "2", "--script", steps, ...(solid ? ["--prefer", "reduce-transparency"] : [])], { stdio: "ignore" });
 	return { png: readFileSync(png), elements: JSON.parse(readFileSync(tree)).elements };
 };
-const nativeRun = (scheme, state, id) => {
-	if (state === "rest" && !resting.has(scheme)) resting.set(scheme, nativeSnap(scheme, state, id));
-	const { png, elements } = state === "rest" ? resting.get(scheme) : nativeSnap(scheme, state, id);
+const nativeRun = (scheme, state, id, on = id, solid = false) => {
+	const below = id.startsWith("s-");
+	const kept = `${scheme} ${solid} ${below}`;
+	if (state === "rest" && !resting.has(kept)) resting.set(kept, nativeSnap(scheme, state, on, solid, below));
+	const { png, elements } = state === "rest" ? resting.get(kept) : nativeSnap(scheme, state, on, solid, below);
 	const found = elements.find((e) => e.path.split("/").at(-1) === id);
 	if (!found) throw new Error(`the native gallery has no ${id}`);
 	const [x, y, width, height] = found.rect;
@@ -100,19 +118,36 @@ const sheet = async (file, rows) => {
 	await cutter.locator("table").screenshot({ path: file });
 };
 
+const wanted = (id) => id.startsWith(only);
 for (const scheme of ["light", "dark"]) {
-	for (const [name, id] of [["rest", "controls"], ["marks", "marks"]]) {
+	for (const [name, id] of [["rest", "controls"], ["marks", "marks"]].filter(([, id]) => wanted(id))) {
 		const shot = nativeRun(scheme, "rest", id);
 		writeFileSync(join(out, `${name}-old-${scheme}.png`), await oldShot(scheme, "rest", id));
 		writeFileSync(join(out, `${name}-native-${scheme}.png`), await cut(shot.png, shot.box));
 	}
 	for (const [state, ids] of STATES) {
 		const rows = [];
-		for (const id of ids) {
+		for (const id of ids.filter(wanted)) {
 			const shot = nativeRun(scheme, state, id);
 			rows.push([`${state} ${id}`, await oldShot(scheme, state, id), await cut(shot.png, shot.box)]);
 		}
-		await sheet(join(out, `${state === "rest" ? "each" : state}-${scheme}.png`), rows);
+		if (rows.length) await sheet(join(out, `${state === "rest" ? "each" : state}-${scheme}.png`), rows);
+	}
+	for (const [name, solid] of [["surfaces", false], ["surfaces-solid", true]]) {
+		const rows = [];
+		for (const id of SURFACES.filter(wanted)) {
+			const shot = nativeRun(scheme, "rest", id, id, solid);
+			rows.push([id, await oldShot(scheme, "rest", id, id, solid), await cut(shot.png, shot.box)]);
+		}
+		if (rows.length) await sheet(join(out, `${name}-${scheme}.png`), rows);
+	}
+	for (const [state, pairs] of ON_SURFACES) {
+		const rows = [];
+		for (const [id, on] of pairs.filter(([id]) => wanted(id))) {
+			const shot = nativeRun(scheme, state, id, on);
+			rows.push([`${state} ${on}`, await oldShot(scheme, state, id, on), await cut(shot.png, shot.box)]);
+		}
+		if (rows.length) await sheet(join(out, `surfaces-${state}-${scheme}.png`), rows);
 	}
 }
 await browser.close();

@@ -203,6 +203,78 @@ document.documentElement.dataset.mode = dark ? "dark" : "light";
 const looks = ["Light", "Dark", "Like this computer"]
 	.map((look) => el("g-look", `aria-pressed="${look === chosen}"`, look))
 	.join("");
+// What floats over a page: the old classes, as the old .tsx files nest them.
+const STRIPES = ["accent", "need", "wait", "diff-out-ink"];
+const stage = (id, width, height, floating) => {
+	const stripes = Array.from({ length: 12 }, (_, i) =>
+		`<div class="g-stripe" style="left: ${20 + 96 * i}px; background: var(--${STRIPES[i % 4]})"></div>`).join("");
+	const line = "Behind the glass there is text that the blur softens. ".repeat(3);
+	const behind = el("g-behind", "", Array(Math.ceil(height / 24)).fill(line).join("\n"));
+	return `<div id="${id}" class="g-stage" style="width: ${width}px; height: ${height}px">${stripes}${behind}${floating}</div>`;
+};
+// For what is not glass: a bare patch of page.
+const patch = (id, width, height, inner) =>
+	`<div id="${id}" class="g-stage" style="width: ${width}px; height: ${height}px">${inner}</div>`;
+const anchor = (left, top, width, height, inner) =>
+	`<div class="g-anchor" style="left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px">${inner}</div>`;
+const teamRow = (id, name, count, on) =>
+	`<button type="button" id="${id}" class="team-row" role="menuitem" aria-current="${on}"><span class="team-mark">${on ? "✓" : ""}</span><span class="team-name">${name}</span><span class="team-n">${count}</span></button>`;
+const teamMenu = `<div class="team-menu" role="menu">${[
+	["All teams", "12 tasks", true],
+	["Design", "4 tasks", false],
+	["A team with a very long name that has to go on to a second line", "1 task", false],
+].map((t, i) => teamRow(`s-team-${i}`, ...t)).join("")}</div>`;
+const forMenu = `<div class="team-menu for-menu" role="menu">${teamRow("s-for-0", "Everyone", "all agents get it", false)}${teamRow("s-for-1", "Design", "agents marked Design", true)}<p class="for-note">Which agents get it as they work. People can read every document either way.</p></div>`;
+const dialog = (problem) =>
+	`<div class="dlg-back" style="padding-top: ${560 * 0.08}px"><button type="button" class="dlg-scrim" tabindex="-1"></button><dialog open class="dlg"><form onsubmit="return false">` +
+	`<header class="dlg-h"><h3>Add a plugin</h3><p>Its agents, skills and pages join the team it is added for.</p></header>` +
+	`<div class="dlg-b">${el("field", "", el("field-l", "", "Where") + el("field-c", "", `<input id="${problem ? "s-dialog-where-2" : "s-dialog-where"}" class="in" placeholder="A folder or a repository">` + `<span class="meta">The folder the plugin is in.</span>`))}</div>` +
+	(problem ? `<p class="composer-problem">${problem}</p>` : "") +
+	`<footer class="dlg-f"><span class="dlg-aside"><button type="button" id="${problem ? "s-quiet-2" : "s-quiet"}" class="dlg-quiet">Remove this plugin</button></span>` +
+	`<button type="button" id="${problem ? "dialog-cancel-2" : "dialog-cancel"}" class="btn">Cancel</button><button type="submit" id="${problem ? "dialog-done-2" : "dialog-done"}" class="btn btn--accent">Add</button></footer></form></dialog></div>`;
+const reject = (id, value) =>
+	anchor(20, 8, 480, 40,
+		`<div class="reject" role="dialog"><label class="reject-h" for="${id}">Why are you rejecting this?</label><textarea id="${id}" rows="4" placeholder="What is wrong, and what should happen instead…">${value}</textarea>` +
+		`<p class="reject-to">Goes back to Ada and the session that raised this review.</p><div class="reject-act"><button type="button" class="btn">Cancel</button><button type="button" class="btn btn--accent" ${value ? "" : "disabled"}>Reject and send</button></div></div>`);
+const PEOPLE = [
+	["avatar--claude", "CL", "Claude for Ada", "Writes and checks pages", "2 tasks"],
+	["avatar--human", "FO", "Finn Olsen", "Design", "free"],
+	["avatar--codex", "CX", "Codex for Finn with a very long name", "Reviews everything that is about to leave the house, twice", "11 tasks"],
+];
+const picker = (prefix, head, keys, inline) =>
+	`<div class="picker${inline ? " picker--inline" : ""}" role="listbox"><div class="picker-head"><span>${head}</span><span>agents and people, same list</span></div>` +
+	PEOPLE.map(([face, who, name, what, load], i) =>
+		`<button type="button" id="${prefix}-${i}" class="picker-row" role="option" aria-selected="${i === 1}"><span class="avatar ${face}">${who}</span><span><span class="picker-name">${name}</span><span class="picker-what">${what}</span></span><span class="picker-load">${load}</span></button>`).join("") +
+	(keys ? `<div class="picker-foot"><span><kbd>↑↓</kbd> choose</span><span><kbd>↵</kbd> ${keys[0]}</span><span><kbd>esc</kbd> ${keys[1]}</span></div>` : "") + "</div>";
+const contents = (words) => style("padding: var(--sp-4); font: var(--t-body)", words);
+const hint = (width, words, acts) =>
+	`<div class="g-tk-main tk-main" style="position: absolute; left: 20px; top: 20px; width: ${width}px"><div class="hint"><span>${words}</span><span class="hint-acts">${acts}</span></div></div>`;
+const failed = (id, what, why) =>
+	anchor(20, 12, 420, 60, `<div class="failed" role="alert"><span>${what} did not load.<span class="failed-why">${why}</span></span><button type="button" id="${id}" class="tbox-more">Try again</button></div>`);
+const small = (id, words) => btn(id, "btn--accent", words);
+
+const surfaces = () =>
+	`<div id="s-all" class="g-col" style="gap: var(--sp-4)">${[
+		stage("s-menu", 320, 220, anchor(20, 8, 280, 36, teamMenu)),
+		stage("s-for", 380, 220, anchor(20, 8, 200, 26, forMenu)),
+		stage("s-dialog", 900, 560, dialog("")),
+		stage("s-dialog-problem", 900, 560, dialog("No plugin was found in that folder.")),
+		stage("s-reject", 520, 380, reject("reject-reason", "")),
+		stage("s-reject-filled", 520, 380, reject("reject-reason-2", "The numbers on the second page are from last year, so the totals do not add up.")),
+		stage("s-picker", 420, 300, anchor(20, 20, 380, 260, picker("s-who", "Hand off", ["hand off", "keep it"], false))),
+		stage("s-picker-inline", 500, 260, anchor(20, 20, 460, 220, picker("s-at", "Mention", undefined, true))),
+		stage("s-pal", 900, 300, `<div class="pal-back" style="padding-top: ${300 * 0.12}px"><div class="pal" role="dialog">${contents("What the palette holds.")}</div></div>`),
+		stage("s-notes", 640, 180, anchor(0, 0, 240, 180, `<div class="notes" role="dialog">${contents("What the notifications hold.")}</div>`)),
+		stage("s-pop", 360, 140, `<div class="pop" style="left: 30px; top: 20px">${contents("What a pin holds.")}</div>`),
+		stage("s-icons", 300, 120, anchor(0, 0, 300, 120, `<div class="icon-pick" role="dialog">${Array(10).fill(`<button type="button" style="background: var(--sunk)"></button>`).join("")}</div>`)),
+		stage("s-link", 420, 140, `<input id="s-link-field" class="lnk-url doc-link-box" placeholder="Paste or type a link…">`),
+		patch("s-hint", 760, 90, hint(720, "Ada has no instructions yet. They are a document: who it is and how it should work.", small("s-hint-act", "Write its instructions"))),
+		patch("s-hint-skip", 460, 140, hint(420, "A shorter window, so the words go on to more lines and the buttons stay whole.", small("s-hint-set", "Set it up") + `<button type="button" id="s-hint-skip-it" class="hint-skip">Not now</button>`)),
+		patch("s-failed", 460, 80, failed("failed-retry", "This task", "The server did not answer.")),
+		patch("s-failed-tried", 460, 80, failed("failed-retry-2", "This document", "Tried again just now. It was deleted.")),
+	].join("")}</div>`;
+sections.push(["Surfaces", surfaces]);
+
 document.body.insertAdjacentHTML(
 	"afterbegin",
 	el("g-page", "", row("var(--sp-2)", looks) +
