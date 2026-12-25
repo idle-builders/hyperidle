@@ -1,0 +1,5334 @@
+[
+  {
+    "case": "plain finn",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain maya",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "maya",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain builder",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "builder",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain nobody",
+    "steps": [
+      {
+        "body": {
+          "ok": false,
+          "problems": [
+            {
+              "code": "no_person",
+              "message": "This key belongs to no one yet. Start HyperIdle or join a team first."
+            }
+          ]
+        },
+        "request": {
+          "action": "search_users",
+          "as": "nobody",
+          "input": {}
+        },
+        "status": 403
+      }
+    ]
+  },
+  {
+    "case": "plain wrong",
+    "steps": [
+      {
+        "body": {
+          "code": "UNAUTHORIZED",
+          "error": "Missing or invalid API key"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "wrong",
+          "input": {}
+        },
+        "status": 401
+      }
+    ]
+  },
+  {
+    "case": "plain none",
+    "steps": [
+      {
+        "body": {
+          "code": "UNAUTHORIZED",
+          "error": "Missing or invalid API key"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "none",
+          "input": {}
+        },
+        "status": 401
+      }
+    ]
+  },
+  {
+    "case": "body array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received array",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": []
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received string",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": "x"
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received number",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": 1
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body boolean",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received boolean",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": true
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received null",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": null
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "unknown field",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "unrecognized_keys",
+                "keys": [
+                  "nope"
+                ],
+                "message": "Unrecognized key: \"nope\"",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "nope": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "malformed json",
+    "steps": [
+      {
+        "body": {
+          "code": "INTERNAL_ERROR",
+          "error": "Internal server error"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "raw": "{",
+          "type": "application/json"
+        },
+        "status": 500
+      }
+    ]
+  },
+  {
+    "case": "empty body",
+    "steps": [
+      {
+        "body": {
+          "code": "INTERNAL_ERROR",
+          "error": "Internal server error"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "raw": "",
+          "type": "application/json"
+        },
+        "status": 500
+      }
+    ]
+  },
+  {
+    "case": "not sent as json",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "raw": "{}",
+          "type": "text/plain"
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "read by GET",
+    "steps": [
+      {
+        "body": {
+          "code": "NOT_FOUND",
+          "error": "Not found"
+        },
+        "request": {
+          "as": "finn",
+          "path": "/api/actions/search_users"
+        },
+        "status": 404
+      }
+    ]
+  },
+  {
+    "case": "ids",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": [
+              "demo-founder",
+              "demo-agent-builder"
+            ]
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids none",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": []
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids unknown",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": [
+              "nope"
+            ]
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids system",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-0d 00:00:00.003>",
+              "discipline": null,
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "system:propagation",
+              "kind": "ai",
+              "name": "HyperIdle",
+              "ownerUserId": null,
+              "program": null,
+              "role": "system",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [],
+              "what": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": [
+              "system:propagation"
+            ]
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids run",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-0d 01:47:00.000>",
+              "discipline": null,
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-run-claude-founder",
+              "kind": "ai",
+              "name": "Claude for Finn",
+              "ownerUserId": "demo-founder",
+              "program": "claude",
+              "role": "agent",
+              "run": true,
+              "runnerConnected": false,
+              "status": "retired",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": [
+              "demo-run-claude-founder"
+            ]
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "kind human",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "kind": "human"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "kind ai",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "kind": "ai"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "team",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "teamId": "demo-team-product"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "other team",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "teamId": "demo-team-support"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "global team",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "teamId": "demo-team-olsen-labs"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "team unknown",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "teamId": "nope"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "name",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": "a"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "name other case",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": "MAYA"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "name percent",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": "%"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "name nothing",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": "zzzz"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "owner",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ownerUserId": "demo-founder"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "owner unknown",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ownerUserId": "nope"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "discipline",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "discipline": "Engineering"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "discipline unknown",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "discipline": "nope"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "limit 1",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": 1
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "limit 500",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": 500
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "runs",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-0d 01:47:00.000>",
+              "discipline": null,
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-run-claude-founder",
+              "kind": "ai",
+              "name": "Claude for Finn",
+              "ownerUserId": "demo-founder",
+              "program": "claude",
+              "role": "agent",
+              "run": true,
+              "runnerConnected": false,
+              "status": "retired",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": null
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": true
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "runs false",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": false
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "runs limit",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-0d 01:47:00.000>",
+              "discipline": null,
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-run-claude-founder",
+              "kind": "ai",
+              "name": "Claude for Finn",
+              "ownerUserId": "demo-founder",
+              "program": "claude",
+              "role": "agent",
+              "run": true,
+              "runnerConnected": false,
+              "status": "retired",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": 2,
+            "runs": true
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status active",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": "active"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status active runs",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            },
+            {
+              "agentCategory": "team",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "facilitation",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "pa_d5f7626ffb7405b49c14547e",
+              "kind": "ai",
+              "name": "Facilitation",
+              "ownerUserId": null,
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                }
+              ],
+              "what": "Keeps how we work written down."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Product",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-founder-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-founder",
+              "kind": "human",
+              "name": "Finn Olsen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "founder",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Founder. Product and pricing."
+            },
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-87d 00:00:00.000>",
+              "discipline": "Growth",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-growth",
+              "kind": "ai",
+              "name": "Growth",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Trials and pricing: numbers and experiments."
+            },
+            {
+              "agentCategory": null,
+              "avatarUrl": null,
+              "createdAt": "<load-97d 00:00:00.000>",
+              "discipline": "Support",
+              "edges": [
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-olsen-labs",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-olsen-labs"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-product",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-product"
+                },
+                {
+                  "id": "demo-org-edge-demo-human-maya-demo-team-support",
+                  "mechanism": "team",
+                  "resolvedUserIds": [],
+                  "target": "demo-team-support"
+                }
+              ],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-human-maya",
+              "kind": "human",
+              "name": "Maya Chen",
+              "ownerUserId": null,
+              "program": null,
+              "role": "member",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-olsen-labs",
+                  "isGlobal": true,
+                  "name": "Olsen Labs"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                },
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Support and ops."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": true,
+            "status": "active"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status idle",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": "idle"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status idle runs",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": true,
+            "status": "idle"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status inactive",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": "inactive"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status inactive runs",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": true,
+            "status": "inactive"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status retired",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": "retired"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "status retired runs",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-0d 01:47:00.000>",
+              "discipline": null,
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-run-claude-founder",
+              "kind": "ai",
+              "name": "Claude for Finn",
+              "ownerUserId": "demo-founder",
+              "program": "claude",
+              "role": "agent",
+              "run": true,
+              "runnerConnected": false,
+              "status": "retired",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": true,
+            "status": "retired"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "array",
+                "message": "Invalid input: expected array, received string",
+                "path": [
+                  "ids"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": "a"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "ids null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "array",
+                "message": "Invalid input: expected array, received null",
+                "path": [
+                  "ids"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "ids numbers",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "ids",
+                  0
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ids": [
+              1
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "kind unknown",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"human\"|\"ai\"",
+                "path": [
+                  "kind"
+                ],
+                "values": [
+                  "human",
+                  "ai"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "kind": "nope"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "kind number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"human\"|\"ai\"",
+                "path": [
+                  "kind"
+                ],
+                "values": [
+                  "human",
+                  "ai"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "kind": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "kind null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"human\"|\"ai\"",
+                "path": [
+                  "kind"
+                ],
+                "values": [
+                  "human",
+                  "ai"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "kind": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "teamId number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "teamId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "teamId": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "teamId null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "teamId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "teamId": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "teamId array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "teamId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "teamId": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "name number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "name"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "name null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "name"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "name array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "name"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "name empty",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "too_small",
+                "inclusive": true,
+                "message": "Too small: expected string to have >=1 characters",
+                "minimum": 1,
+                "origin": "string",
+                "path": [
+                  "name"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": ""
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "ownerUserId number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "ownerUserId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ownerUserId": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "ownerUserId null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "ownerUserId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ownerUserId": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "ownerUserId array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "ownerUserId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "ownerUserId": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "status unknown",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"active\"|\"idle\"|\"inactive\"|\"retired\"",
+                "path": [
+                  "status"
+                ],
+                "values": [
+                  "active",
+                  "idle",
+                  "inactive",
+                  "retired"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": "nope"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "status number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"active\"|\"idle\"|\"inactive\"|\"retired\"",
+                "path": [
+                  "status"
+                ],
+                "values": [
+                  "active",
+                  "idle",
+                  "inactive",
+                  "retired"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "status null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"active\"|\"idle\"|\"inactive\"|\"retired\"",
+                "path": [
+                  "status"
+                ],
+                "values": [
+                  "active",
+                  "idle",
+                  "inactive",
+                  "retired"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "discipline number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "discipline"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "discipline": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "discipline null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "discipline"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "discipline": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "discipline array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "discipline"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "discipline": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "discipline empty",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "too_small",
+                "inclusive": true,
+                "message": "Too small: expected string to have >=1 characters",
+                "minimum": 1,
+                "origin": "string",
+                "path": [
+                  "discipline"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "discipline": ""
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "number",
+                "message": "Invalid input: expected number, received string",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": "1"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "number",
+                "message": "Invalid input: expected number, received null",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit fraction",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "int",
+                "format": "safeint",
+                "message": "Invalid input: expected int, received number",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": 1.5
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit too small",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "too_small",
+                "inclusive": true,
+                "message": "Too small: expected number to be >=1",
+                "minimum": 1,
+                "origin": "number",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": 0
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit too big",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "too_big",
+                "inclusive": true,
+                "maximum": 500,
+                "message": "Too big: expected number to be <=500",
+                "origin": "number",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "limit": 501
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "runs string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "boolean",
+                "message": "Invalid input: expected boolean, received string",
+                "path": [
+                  "runs"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": "yes"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "runs null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "boolean",
+                "message": "Invalid input: expected boolean, received null",
+                "path": [
+                  "runs"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "runs": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "name underscore",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": "_"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "name backslash",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "name": "\\"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "discipline case insensitive",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-98d 00:00:00.000>",
+              "discipline": "Engineering",
+              "edges": [],
+              "hasKey": true,
+              "health": null,
+              "id": "demo-agent-builder",
+              "kind": "ai",
+              "name": "Builder",
+              "ownerUserId": "demo-founder",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "active",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-product",
+                  "isGlobal": false,
+                  "name": "Product"
+                }
+              ],
+              "what": "Builds and ships."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "discipline": "engineering"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "inactive user",
+    "steps": [
+      {
+        "body": {
+          "data": {
+            "documentIds": [
+              {
+                "id": "demo-doc-instructions-demo-agent-designer",
+                "slot": "agent_file"
+              }
+            ],
+            "follows": [],
+            "inbox": null,
+            "user": {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "status": "inactive",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            }
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "edit_user",
+          "as": "finn",
+          "input": {
+            "id": "demo-agent-designer",
+            "status": "inactive"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "agentCategory": "individual",
+              "avatarUrl": null,
+              "createdAt": "<load-81d 00:00:00.000>",
+              "discipline": "Design",
+              "edges": [],
+              "hasKey": false,
+              "health": null,
+              "id": "demo-agent-designer",
+              "kind": "ai",
+              "name": "Designer",
+              "ownerUserId": "demo-human-maya",
+              "program": null,
+              "role": "agent",
+              "run": false,
+              "runnerConnected": false,
+              "status": "inactive",
+              "teams": [
+                {
+                  "defaultRunnerId": "demo-founder",
+                  "id": "demo-team-support",
+                  "isGlobal": false,
+                  "name": "Support"
+                }
+              ],
+              "what": "Pages and copy."
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_users",
+          "as": "finn",
+          "input": {
+            "status": "inactive"
+          }
+        },
+        "status": 200
+      }
+    ]
+  }
+]

@@ -1,0 +1,96 @@
+[
+  {
+    "case": "start a conversation and open it",
+    "steps": [
+      {
+        "body": {
+          "data": {
+            "headMessageId": null,
+            "hostTitle": null,
+            "members": [
+              {
+                "discipline": "Product",
+                "id": "demo-founder",
+                "isAgent": false,
+                "name": "Finn Olsen"
+              }
+            ],
+            "messages": [],
+            "thread": {
+              "computedTitle": "Parity",
+              "createdAt": "<now>",
+              "deletedAt": null,
+              "hostId": "demo-founder",
+              "hostKind": "user",
+              "id": "<id 1>",
+              "initiatorId": "demo-founder",
+              "lastActiveAt": "<now>",
+              "members": [
+                "demo-founder"
+              ],
+              "pinned": false,
+              "position": 0,
+              "resolvedAt": null,
+              "title": "Parity"
+            }
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "adjust_thread",
+          "as": "finn",
+          "input": {
+            "title": "Parity"
+          },
+          "save": {
+            "thread": "/data/thread/id"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": {
+            "headMessageId": null,
+            "hostTitle": null,
+            "members": [
+              {
+                "discipline": "Product",
+                "id": "demo-founder",
+                "isAgent": false,
+                "name": "Finn Olsen"
+              }
+            ],
+            "messages": [],
+            "thread": {
+              "computedTitle": "Parity",
+              "createdAt": "<now>",
+              "deletedAt": null,
+              "hostId": "demo-founder",
+              "hostKind": "user",
+              "id": "<id 1>",
+              "initiatorId": "demo-founder",
+              "lastActiveAt": "<now>",
+              "members": [
+                "demo-founder"
+              ],
+              "pinned": false,
+              "position": 0,
+              "resolvedAt": null,
+              "title": "Parity"
+            }
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "open_thread",
+          "as": "finn",
+          "input": {
+            "id": "$thread"
+          }
+        },
+        "status": 200
+      }
+    ]
+  }
+]

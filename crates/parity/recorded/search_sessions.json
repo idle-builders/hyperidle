@@ -1,0 +1,1746 @@
+[
+  {
+    "case": "plain finn",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain maya",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "maya",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain builder",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "builder",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain nobody",
+    "steps": [
+      {
+        "body": {
+          "ok": false,
+          "problems": [
+            {
+              "code": "no_person",
+              "message": "This key belongs to no one yet. Start HyperIdle or join a team first."
+            }
+          ]
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "nobody",
+          "input": {}
+        },
+        "status": 403
+      }
+    ]
+  },
+  {
+    "case": "plain wrong",
+    "steps": [
+      {
+        "body": {
+          "code": "UNAUTHORIZED",
+          "error": "Missing or invalid API key"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "wrong",
+          "input": {}
+        },
+        "status": 401
+      }
+    ]
+  },
+  {
+    "case": "plain none",
+    "steps": [
+      {
+        "body": {
+          "code": "UNAUTHORIZED",
+          "error": "Missing or invalid API key"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "none",
+          "input": {}
+        },
+        "status": 401
+      }
+    ]
+  },
+  {
+    "case": "body array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received array",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": []
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received string",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": "x"
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received number",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": 1
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body boolean",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received boolean",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": true
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received null",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": null
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "unknown field",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "unrecognized_keys",
+                "keys": [
+                  "nope"
+                ],
+                "message": "Unrecognized key: \"nope\"",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "nope": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "malformed json",
+    "steps": [
+      {
+        "body": {
+          "code": "INTERNAL_ERROR",
+          "error": "Internal server error"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "raw": "{",
+          "type": "application/json"
+        },
+        "status": 500
+      }
+    ]
+  },
+  {
+    "case": "empty body",
+    "steps": [
+      {
+        "body": {
+          "code": "INTERNAL_ERROR",
+          "error": "Internal server error"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "raw": "",
+          "type": "application/json"
+        },
+        "status": 500
+      }
+    ]
+  },
+  {
+    "case": "not sent as json",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "raw": "{}",
+          "type": "text/plain"
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "read by GET",
+    "steps": [
+      {
+        "body": {
+          "code": "NOT_FOUND",
+          "error": "Not found"
+        },
+        "request": {
+          "as": "finn",
+          "path": "/api/actions/search_sessions"
+        },
+        "status": 404
+      }
+    ]
+  },
+  {
+    "case": "task finn",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "taskId": "demo-task-run-job"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "task maya",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "maya",
+          "input": {
+            "taskId": "demo-task-run-job"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "task builder",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "builder",
+          "input": {
+            "taskId": "demo-task-run-job"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "task unknown",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "taskId": "nope"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "thread",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "threadId": "demo-thread-trial-end"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "thread unknown",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "threadId": "nope"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "agent",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "agentId": "demo-run-claude-founder"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "agent without any",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "agentId": "demo-agent-builder"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "state queued",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "state": "queued"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "state running",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "state": "running"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "state ended",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "state": "ended"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "with handover notes",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "withHandoverNotes": true
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "without handover notes",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "withHandoverNotes": false
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "limit 1",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": 1
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "limit 100",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": 100
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "taskId number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "taskId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "taskId": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "taskId null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "taskId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "taskId": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "taskId array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "taskId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "taskId": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "threadId number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "threadId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "threadId": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "threadId null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "threadId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "threadId": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "threadId array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "threadId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "threadId": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "agentId number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "agentId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "agentId": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "agentId null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "agentId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "agentId": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "agentId array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "agentId"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "agentId": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "state unknown",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"queued\"|\"running\"|\"ended\"",
+                "path": [
+                  "state"
+                ],
+                "values": [
+                  "queued",
+                  "running",
+                  "ended"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "state": "nope"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "state number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"queued\"|\"running\"|\"ended\"",
+                "path": [
+                  "state"
+                ],
+                "values": [
+                  "queued",
+                  "running",
+                  "ended"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "state": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "state null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"queued\"|\"running\"|\"ended\"",
+                "path": [
+                  "state"
+                ],
+                "values": [
+                  "queued",
+                  "running",
+                  "ended"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "state": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "withHandoverNotes string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "boolean",
+                "message": "Invalid input: expected boolean, received string",
+                "path": [
+                  "withHandoverNotes"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "withHandoverNotes": "yes"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "withHandoverNotes null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "boolean",
+                "message": "Invalid input: expected boolean, received null",
+                "path": [
+                  "withHandoverNotes"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "withHandoverNotes": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "number",
+                "message": "Invalid input: expected number, received string",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": "1"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "number",
+                "message": "Invalid input: expected number, received null",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit fraction",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "int",
+                "format": "safeint",
+                "message": "Invalid input: expected int, received number",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": 1.5
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit too small",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "too_small",
+                "inclusive": true,
+                "message": "Too small: expected number to be >=1",
+                "minimum": 1,
+                "origin": "number",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": 0
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "limit too big",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "too_big",
+                "inclusive": true,
+                "maximum": 100,
+                "message": "Too big: expected number to be <=100",
+                "origin": "number",
+                "path": [
+                  "limit"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": 101
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "private thread session visibility",
+    "steps": [
+      {
+        "body": {
+          "data": {
+            "message": {
+              "clientKey": "<id 1>",
+              "createdAt": "<now>",
+              "deletedAt": null,
+              "id": "<id 2>",
+              "payload": {
+                "text": "private-sess-dm"
+              },
+              "redactedAt": null,
+              "resolvedAt": null,
+              "senderId": "demo-human-maya",
+              "threadId": "<id 3>",
+              "type": "plain"
+            },
+            "thread": {
+              "computedTitle": "Builder",
+              "createdAt": "<now>",
+              "deletedAt": null,
+              "hostId": "demo-agent-builder",
+              "hostKind": "agent",
+              "id": "<id 3>",
+              "initiatorId": "demo-human-maya",
+              "lastActiveAt": "<now>",
+              "members": [
+                "demo-human-maya",
+                "demo-agent-builder"
+              ],
+              "pinned": false,
+              "position": 0,
+              "resolvedAt": null,
+              "title": null
+            }
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "send_message",
+          "as": "maya",
+          "input": {
+            "recipients": [
+              "demo-agent-builder"
+            ],
+            "text": "private-sess-dm"
+          },
+          "save": {
+            "dm": "/data/thread/id"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": {
+            "agentId": "demo-agent-builder",
+            "attempt": 1,
+            "endedAt": null,
+            "failureReason": null,
+            "handoverNotes": null,
+            "id": "parity-sess-priv",
+            "outcome": null,
+            "queuedAt": null,
+            "startedAt": "<now>",
+            "state": "running",
+            "taskId": null,
+            "threadId": "<id 3>"
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "edit_session",
+          "as": "builder",
+          "input": {
+            "id": "parity-sess-priv",
+            "state": "running",
+            "threadId": "$dm"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {}
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "threadId": "$dm"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-agent-builder",
+              "attempt": 1,
+              "endedAt": null,
+              "failureReason": null,
+              "handoverNotes": null,
+              "id": "parity-sess-priv",
+              "outcome": null,
+              "queuedAt": null,
+              "startedAt": "<now>",
+              "state": "running",
+              "taskId": null,
+              "threadId": "<id 3>"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "maya",
+          "input": {
+            "threadId": "$dm"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "states and handover filter",
+    "steps": [
+      {
+        "body": {
+          "data": {
+            "agentId": "demo-agent-builder",
+            "attempt": 1,
+            "endedAt": null,
+            "failureReason": null,
+            "handoverNotes": null,
+            "id": "parity-sess-queued",
+            "outcome": null,
+            "queuedAt": "<now>",
+            "startedAt": null,
+            "state": "queued",
+            "taskId": "demo-task-metering",
+            "threadId": null
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "edit_session",
+          "as": "builder",
+          "input": {
+            "id": "parity-sess-queued",
+            "state": "queued",
+            "taskId": "demo-task-metering"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": {
+            "agentId": "demo-agent-builder",
+            "attempt": 1,
+            "endedAt": "<now>",
+            "failureReason": "timeout",
+            "handoverNotes": null,
+            "id": "parity-sess-no-notes",
+            "outcome": "failed",
+            "queuedAt": null,
+            "startedAt": null,
+            "state": "ended",
+            "taskId": "demo-task-metering",
+            "threadId": null
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "edit_session",
+          "as": "builder",
+          "input": {
+            "failureReason": "timeout",
+            "id": "parity-sess-no-notes",
+            "outcome": "failed",
+            "state": "ended",
+            "taskId": "demo-task-metering"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-agent-builder",
+              "attempt": 1,
+              "endedAt": null,
+              "failureReason": null,
+              "handoverNotes": null,
+              "id": "parity-sess-queued",
+              "outcome": null,
+              "queuedAt": "<now>",
+              "startedAt": null,
+              "state": "queued",
+              "taskId": "demo-task-metering",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "state": "queued"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-run-claude-founder",
+              "attempt": 1,
+              "endedAt": "<load-0d 01:29:00.000>",
+              "failureReason": null,
+              "handoverNotes": "Stripe fits best: existing account, solid docs, lowest fees.",
+              "id": "demo-sess-run-job",
+              "outcome": "completed",
+              "queuedAt": "<load-0d 01:47:00.000>",
+              "startedAt": "<load-0d 01:46:00.000>",
+              "state": "ended",
+              "taskId": "demo-task-run-job",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "withHandoverNotes": true
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "agentId": "demo-agent-builder",
+              "attempt": 1,
+              "endedAt": null,
+              "failureReason": null,
+              "handoverNotes": null,
+              "id": "parity-sess-queued",
+              "outcome": null,
+              "queuedAt": "<now>",
+              "startedAt": null,
+              "state": "queued",
+              "taskId": "demo-task-metering",
+              "threadId": null
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_sessions",
+          "as": "finn",
+          "input": {
+            "limit": 1
+          }
+        },
+        "status": 200
+      }
+    ]
+  }
+]

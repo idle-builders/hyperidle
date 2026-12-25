@@ -16,6 +16,6 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 axum = "0.8"
 hyperidle-server = { path = "../server" }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync"] }
 tempfile = "3"
 tokio-postgres = "0.7"

@@ -16,6 +16,7 @@ If the old app does something that looks wrong, copy the result and say so in yo
 | Comparison reports | `plans/rust-parity/a-` to `l-`. They were made by reading code: check a row against the old code before you rely on it |
 | Rune | the pinned revision in `applications/native/Cargo.toml`, source under `~/.cargo/git/checkouts/rune-*`. Look a method up in its `docs/api-index.md` before you use it |
 | Demo company | `crates/parity`: `tools/parity/demo.sh` opens the native app on it, tests load it with `hyperidle_parity::load` |
+| Old server's answers | `crates/parity/recorded`, made by `tools/parity/record.sh <old app>`. With `HYPERIDLE_TEST_PG` set, `cargo test -p hyperidle-parity --test compare -- --ignored the_rust` asks the Rust server the same. `open.txt` lists every known difference; whoever fixes one runs it with `HYPERIDLE_PARITY_ACCEPT=1` and checks that the list only got shorter |
 | Native app | `applications/native/src`. Server `crates/server`, runner `crates/runner`, database `crates/storage` |
 
 `AGENTS.md` and `.claude/rules` describe the old TypeScript app. On this branch the Rust commands in `docs/guides/developer/commands.md` apply.

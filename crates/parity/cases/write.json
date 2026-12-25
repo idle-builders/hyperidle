@@ -1,0 +1,3 @@
+[
+{"case": "start a conversation and open it", "steps": [{"as": "finn", "action": "adjust_thread", "input": {"title": "Parity"}, "save": {"thread": "/data/thread/id"}}, {"as": "finn", "action": "open_thread", "input": {"id": "$thread"}}]}
+]

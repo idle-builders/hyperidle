@@ -1,0 +1,3648 @@
+[
+  {
+    "case": "plain finn",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": null,
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "enabled",
+              "updatedAt": "<load-98d 00:00:00.000>",
+              "version": "1.2.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain maya",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": null,
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "enabled",
+              "updatedAt": "<load-98d 00:00:00.000>",
+              "version": "1.2.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "maya",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain builder",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": null,
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "enabled",
+              "updatedAt": "<load-98d 00:00:00.000>",
+              "version": "1.2.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "builder",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "plain nobody",
+    "steps": [
+      {
+        "body": {
+          "ok": false,
+          "problems": [
+            {
+              "code": "no_person",
+              "message": "This key belongs to no one yet. Start HyperIdle or join a team first."
+            }
+          ]
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "nobody",
+          "input": {}
+        },
+        "status": 403
+      }
+    ]
+  },
+  {
+    "case": "plain wrong",
+    "steps": [
+      {
+        "body": {
+          "code": "UNAUTHORIZED",
+          "error": "Missing or invalid API key"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "wrong",
+          "input": {}
+        },
+        "status": 401
+      }
+    ]
+  },
+  {
+    "case": "plain none",
+    "steps": [
+      {
+        "body": {
+          "code": "UNAUTHORIZED",
+          "error": "Missing or invalid API key"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "none",
+          "input": {}
+        },
+        "status": 401
+      }
+    ]
+  },
+  {
+    "case": "body array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received array",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": []
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received string",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": "x"
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received number",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": 1
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body boolean",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received boolean",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": true
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "body null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "object",
+                "message": "Invalid input: expected object, received null",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": null
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "unknown field",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "unrecognized_keys",
+                "keys": [
+                  "nope"
+                ],
+                "message": "Unrecognized key: \"nope\"",
+                "path": []
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "nope": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "malformed json",
+    "steps": [
+      {
+        "body": {
+          "code": "INTERNAL_ERROR",
+          "error": "Internal server error"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "raw": "{",
+          "type": "application/json"
+        },
+        "status": 500
+      }
+    ]
+  },
+  {
+    "case": "empty body",
+    "steps": [
+      {
+        "body": {
+          "code": "INTERNAL_ERROR",
+          "error": "Internal server error"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "raw": "",
+          "type": "application/json"
+        },
+        "status": 500
+      }
+    ]
+  },
+  {
+    "case": "not sent as json",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": null,
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "enabled",
+              "updatedAt": "<load-98d 00:00:00.000>",
+              "version": "1.2.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "raw": "{}",
+          "type": "text/plain"
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "read by GET",
+    "steps": [
+      {
+        "body": {
+          "code": "NOT_FOUND",
+          "error": "Not found"
+        },
+        "request": {
+          "as": "finn",
+          "path": "/api/actions/search_plugins"
+        },
+        "status": 404
+      }
+    ]
+  },
+  {
+    "case": "ids",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": null,
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "enabled",
+              "updatedAt": "<load-98d 00:00:00.000>",
+              "version": "1.2.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "ids": [
+              "team-habits@demo-team-olsen-labs"
+            ]
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids none",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "ids": []
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids unknown",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "ids": [
+              "nope"
+            ]
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "state enabled",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": null,
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "enabled",
+              "updatedAt": "<load-98d 00:00:00.000>",
+              "version": "1.2.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "enabled"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "state disabled",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "disabled"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "state available",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "available"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "text",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": null,
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "enabled",
+              "updatedAt": "<load-98d 00:00:00.000>",
+              "version": "1.2.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "text": "team"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "text other case",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "text": "DOCUMENT"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "text nothing",
+    "steps": [
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "text": "zzzz-nothing"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "text and state",
+    "steps": [
+      {
+        "body": {
+          "data": [
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "available",
+            "text": "skill"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "ids string",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "array",
+                "message": "Invalid input: expected array, received string",
+                "path": [
+                  "ids"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "ids": "a"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "ids null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "array",
+                "message": "Invalid input: expected array, received null",
+                "path": [
+                  "ids"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "ids": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "ids numbers",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "ids",
+                  0
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "ids": [
+              1
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "state unknown",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"enabled\"|\"disabled\"|\"available\"",
+                "path": [
+                  "state"
+                ],
+                "values": [
+                  "enabled",
+                  "disabled",
+                  "available"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "nope"
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "state number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"enabled\"|\"disabled\"|\"available\"",
+                "path": [
+                  "state"
+                ],
+                "values": [
+                  "enabled",
+                  "disabled",
+                  "available"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "state null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_value",
+                "message": "Invalid option: expected one of \"enabled\"|\"disabled\"|\"available\"",
+                "path": [
+                  "state"
+                ],
+                "values": [
+                  "enabled",
+                  "disabled",
+                  "available"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "text number",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received number",
+                "path": [
+                  "text"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "text": 1
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "text null",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received null",
+                "path": [
+                  "text"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "text": null
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "text array",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "invalid_type",
+                "expected": "string",
+                "message": "Invalid input: expected string, received array",
+                "path": [
+                  "text"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "text": [
+              "a"
+            ]
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "text empty",
+    "steps": [
+      {
+        "body": {
+          "code": "VALIDATION_ERROR",
+          "details": {
+            "issues": [
+              {
+                "code": "too_small",
+                "inclusive": true,
+                "message": "Too small: expected string to have >=1 characters",
+                "minimum": 1,
+                "origin": "string",
+                "path": [
+                  "text"
+                ]
+              }
+            ]
+          },
+          "error": "Validation failed"
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "text": ""
+          }
+        },
+        "status": 400
+      }
+    ]
+  },
+  {
+    "case": "disabled plugin",
+    "steps": [
+      {
+        "body": {
+          "data": {
+            "contributions": [
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "pa_d5f7626ffb7405b49c14547e",
+                "key": "pa_d5f7626ffb7405b49c14547e",
+                "kind": "agent",
+                "label": "Facilitation",
+                "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                "slot": null
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "pr_5a3ed54df15da893e884a746",
+                "key": "pr_5a3ed54df15da893e884a746",
+                "kind": "workflow",
+                "label": "A task finishes with a note on how it went",
+                "manifestKey": "pr_5a3ed54df15da893e884a746",
+                "slot": null
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "pr_68f4fc8d2359b620c2696a76",
+                "key": "pr_68f4fc8d2359b620c2696a76",
+                "kind": "workflow",
+                "label": "Every Friday at 16:00",
+                "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                "slot": null
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                "key": "ki_5f82535d76fcd237ec55fc1b",
+                "kind": "document",
+                "label": "Read how a task went",
+                "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                "slot": "skill"
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                "kind": "document",
+                "label": "A task finishes with a note on how it went",
+                "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                "slot": "prompt"
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                "kind": "document",
+                "label": "Every Friday at 16:00",
+                "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                "slot": "prompt"
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": "<load-14d 00:00:00.000>",
+                "detachedBy": "demo-human-maya",
+                "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                "kind": "document",
+                "label": "Facilitation — identity",
+                "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                "slot": "agent_file"
+              },
+              {
+                "agentId": null,
+                "detachedAt": "<load-6d 00:00:00.000>",
+                "detachedBy": "demo-founder",
+                "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                "key": "ki_0d9c4e2a916c190247ad4e94",
+                "kind": "document",
+                "label": "Propose a change to How we work",
+                "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                "slot": "skill"
+              }
+            ],
+            "description": "An agent that keeps how the team works written down.",
+            "disabledAt": "<now>",
+            "id": "team-habits@demo-team-olsen-labs",
+            "installedAt": "<load-98d 00:00:00.000>",
+            "installedBy": "demo-founder",
+            "name": "team-habits",
+            "scope": {
+              "kind": "team",
+              "teamId": "demo-team-olsen-labs"
+            },
+            "source": {
+              "address": "$ROOT/demo-plugins/team-habits",
+              "found": true,
+              "kind": "folder"
+            },
+            "state": "disabled",
+            "updatedAt": "<now>",
+            "version": "1.2.0"
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "edit_plugin",
+          "as": "finn",
+          "input": {
+            "id": "team-habits@demo-team-olsen-labs",
+            "state": "disabled"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": "<now>",
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "disabled",
+              "updatedAt": "<now>",
+              "version": "1.2.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {}
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "contributions": [
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pa_d5f7626ffb7405b49c14547e",
+                  "key": "pa_d5f7626ffb7405b49c14547e",
+                  "kind": "agent",
+                  "label": "Facilitation",
+                  "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_5a3ed54df15da893e884a746",
+                  "key": "pr_5a3ed54df15da893e884a746",
+                  "kind": "workflow",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "pr_5a3ed54df15da893e884a746",
+                  "slot": null
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "pr_68f4fc8d2359b620c2696a76",
+                  "key": "pr_68f4fc8d2359b620c2696a76",
+                  "kind": "workflow",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                  "slot": null
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                  "key": "ki_5f82535d76fcd237ec55fc1b",
+                  "kind": "document",
+                  "label": "Read how a task went",
+                  "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                  "slot": "skill"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "kind": "document",
+                  "label": "A task finishes with a note on how it went",
+                  "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": null,
+                  "detachedBy": null,
+                  "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "kind": "document",
+                  "label": "Every Friday at 16:00",
+                  "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                  "slot": "prompt"
+                },
+                {
+                  "agentId": "pa_d5f7626ffb7405b49c14547e",
+                  "detachedAt": "<load-14d 00:00:00.000>",
+                  "detachedBy": "demo-human-maya",
+                  "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "kind": "document",
+                  "label": "Facilitation — identity",
+                  "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                  "slot": "agent_file"
+                },
+                {
+                  "agentId": null,
+                  "detachedAt": "<load-6d 00:00:00.000>",
+                  "detachedBy": "demo-founder",
+                  "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                  "key": "ki_0d9c4e2a916c190247ad4e94",
+                  "kind": "document",
+                  "label": "Propose a change to How we work",
+                  "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                  "slot": "skill"
+                }
+              ],
+              "description": "An agent that keeps how the team works written down.",
+              "disabledAt": "<now>",
+              "id": "team-habits@demo-team-olsen-labs",
+              "installedAt": "<load-98d 00:00:00.000>",
+              "installedBy": "demo-founder",
+              "name": "team-habits",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-olsen-labs"
+              },
+              "source": {
+                "address": "$ROOT/demo-plugins/team-habits",
+                "found": true,
+                "kind": "folder"
+              },
+              "state": "disabled",
+              "updatedAt": "<now>",
+              "version": "1.2.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "disabled"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "enabled"
+          }
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "removed plugin hidden",
+    "steps": [
+      {
+        "body": {
+          "data": {
+            "contributions": [
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "pa_d5f7626ffb7405b49c14547e",
+                "key": "pa_d5f7626ffb7405b49c14547e",
+                "kind": "agent",
+                "label": "Facilitation",
+                "manifestKey": "pa_d5f7626ffb7405b49c14547e",
+                "slot": null
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "pr_5a3ed54df15da893e884a746",
+                "key": "pr_5a3ed54df15da893e884a746",
+                "kind": "workflow",
+                "label": "A task finishes with a note on how it went",
+                "manifestKey": "pr_5a3ed54df15da893e884a746",
+                "slot": null
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "pr_68f4fc8d2359b620c2696a76",
+                "key": "pr_68f4fc8d2359b620c2696a76",
+                "kind": "workflow",
+                "label": "Every Friday at 16:00",
+                "manifestKey": "pr_68f4fc8d2359b620c2696a76",
+                "slot": null
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_5f82535d76fcd237ec55fc1b",
+                "key": "ki_5f82535d76fcd237ec55fc1b",
+                "kind": "document",
+                "label": "Read how a task went",
+                "manifestKey": "ki_5f82535d76fcd237ec55fc1b",
+                "slot": "skill"
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_rp_pr_5a3ed54df15da893e884a746",
+                "key": "ki_rp_pr_5a3ed54df15da893e884a746",
+                "kind": "document",
+                "label": "A task finishes with a note on how it went",
+                "manifestKey": "ki_rp_pr_5a3ed54df15da893e884a746",
+                "slot": "prompt"
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                "key": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                "kind": "document",
+                "label": "Every Friday at 16:00",
+                "manifestKey": "ki_rp_pr_68f4fc8d2359b620c2696a76",
+                "slot": "prompt"
+              },
+              {
+                "agentId": "pa_d5f7626ffb7405b49c14547e",
+                "detachedAt": "<load-14d 00:00:00.000>",
+                "detachedBy": "demo-human-maya",
+                "entityId": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                "key": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                "kind": "document",
+                "label": "Facilitation — identity",
+                "manifestKey": "ki_af_pa_d5f7626ffb7405b49c14547e",
+                "slot": "agent_file"
+              },
+              {
+                "agentId": null,
+                "detachedAt": "<load-6d 00:00:00.000>",
+                "detachedBy": "demo-founder",
+                "entityId": "ki_0d9c4e2a916c190247ad4e94",
+                "key": "ki_0d9c4e2a916c190247ad4e94",
+                "kind": "document",
+                "label": "Propose a change to How we work",
+                "manifestKey": "ki_0d9c4e2a916c190247ad4e94",
+                "slot": "skill"
+              }
+            ],
+            "description": "An agent that keeps how the team works written down.",
+            "disabledAt": null,
+            "id": "team-habits@demo-team-olsen-labs",
+            "installedAt": "<load-98d 00:00:00.000>",
+            "installedBy": "demo-founder",
+            "name": "team-habits",
+            "scope": {
+              "kind": "team",
+              "teamId": "demo-team-olsen-labs"
+            },
+            "source": {
+              "address": "$ROOT/demo-plugins/team-habits",
+              "found": true,
+              "kind": "folder"
+            },
+            "state": "enabled",
+            "updatedAt": "<load-98d 00:00:00.000>",
+            "version": "1.2.0"
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "edit_plugin",
+          "as": "finn",
+          "input": {
+            "id": "team-habits@demo-team-olsen-labs",
+            "remove": true
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {}
+        },
+        "status": 200
+      }
+    ]
+  },
+  {
+    "case": "bundled installed for one team",
+    "steps": [
+      {
+        "body": {
+          "data": {
+            "contributions": [
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_1545188614b0edce8e6cffa0",
+                "key": "ki_1545188614b0edce8e6cffa0",
+                "kind": "document",
+                "label": "builder",
+                "manifestKey": "ki_1545188614b0edce8e6cffa0",
+                "slot": "skill"
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_ac4003c18fbe45a3dd258642",
+                "key": "ki_ac4003c18fbe45a3dd258642",
+                "kind": "document",
+                "label": "designer",
+                "manifestKey": "ki_ac4003c18fbe45a3dd258642",
+                "slot": "skill"
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_ab7c83227bb7580293e5bc55",
+                "key": "ki_ab7c83227bb7580293e5bc55",
+                "kind": "document",
+                "label": "facilitator",
+                "manifestKey": "ki_ab7c83227bb7580293e5bc55",
+                "slot": "skill"
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_a00189452c622b746b018518",
+                "key": "ki_a00189452c622b746b018518",
+                "kind": "document",
+                "label": "growth",
+                "manifestKey": "ki_a00189452c622b746b018518",
+                "slot": "skill"
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_b815316a98ee449e75b59e61",
+                "key": "ki_b815316a98ee449e75b59e61",
+                "kind": "document",
+                "label": "ops",
+                "manifestKey": "ki_b815316a98ee449e75b59e61",
+                "slot": "skill"
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_9158635913be9bee77ea6bac",
+                "key": "ki_9158635913be9bee77ea6bac",
+                "kind": "document",
+                "label": "product-manager",
+                "manifestKey": "ki_9158635913be9bee77ea6bac",
+                "slot": "skill"
+              },
+              {
+                "agentId": null,
+                "detachedAt": null,
+                "detachedBy": null,
+                "entityId": "ki_31e3423f17adb65a9a751a3c",
+                "key": "ki_31e3423f17adb65a9a751a3c",
+                "kind": "document",
+                "label": "qa-engineer",
+                "manifestKey": "ki_31e3423f17adb65a9a751a3c",
+                "slot": "skill"
+              }
+            ],
+            "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+            "disabledAt": null,
+            "id": "discipline-skills@demo-team-product",
+            "installedAt": "<now>",
+            "installedBy": "demo-founder",
+            "name": "discipline-skills",
+            "scope": {
+              "kind": "team",
+              "teamId": "demo-team-product"
+            },
+            "source": {
+              "address": "discipline-skills",
+              "found": true,
+              "kind": "bundled"
+            },
+            "state": "enabled",
+            "updatedAt": "<now>",
+            "version": "1.0.0"
+          },
+          "ok": true
+        },
+        "request": {
+          "action": "edit_plugin",
+          "as": "finn",
+          "input": {
+            "source": {
+              "kind": "bundled",
+              "name": "discipline-skills",
+              "scope": {
+                "kind": "team",
+                "teamId": "demo-team-product"
+              }
+            }
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "builder",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "designer",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "facilitator",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "growth",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "ops",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "product-manager",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "qa-engineer",
+                  "slot": "skill",
+                  "what": null
+                }
+              ],
+              "description": "Craft guidance for seven disciplines — builder, designer, product manager, QA engineer, growth, ops, facilitator.",
+              "id": "discipline-skills",
+              "name": "discipline-skills",
+              "state": "available",
+              "version": "1.0.0"
+            },
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "finn",
+          "input": {
+            "state": "available"
+          }
+        },
+        "status": 200
+      },
+      {
+        "body": {
+          "data": [
+            {
+              "adds": [
+                {
+                  "agent": null,
+                  "kind": "agent",
+                  "label": "Document Librarian",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-decay",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "document-triage",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": null,
+                  "kind": "document",
+                  "label": "post-task-retro",
+                  "slot": "skill",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Decay Sweep",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Decay Sweep",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Document Triage",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Document Triage",
+                  "slot": "prompt",
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "workflow",
+                  "label": "Post-Task Retro",
+                  "slot": null,
+                  "what": null
+                },
+                {
+                  "agent": "Document Librarian",
+                  "kind": "document",
+                  "label": "Post-Task Retro",
+                  "slot": "prompt",
+                  "what": null
+                }
+              ],
+              "description": "Document Librarian agent with decay, document triage, and post-task retro workflows.",
+              "id": "document-management",
+              "name": "document-management",
+              "state": "available",
+              "version": "1.0.0"
+            }
+          ],
+          "ok": true
+        },
+        "request": {
+          "action": "search_plugins",
+          "as": "builder",
+          "input": {
+            "state": "available"
+          }
+        },
+        "status": 200
+      }
+    ]
+  }
+]
