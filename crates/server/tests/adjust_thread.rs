@@ -1063,6 +1063,10 @@ async fn exercise(url: &str, schema: &str) {
             json!({"id":room,"addMembers":["bot"],"removeMembers":["bot"]}),
             "adjust_member_conflict",
         ),
+        (
+            json!({"id":room,"removeMembers":["bot","me","outsider"]}),
+            "adjust_members_empty",
+        ),
     ] {
         let (status, reply) = call(input).await;
         assert_eq!((status, &reply["problems"][0]["code"]), (422, &json!(code)));

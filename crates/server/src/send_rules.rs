@@ -114,6 +114,13 @@ pub fn problems(input: &Value, has_calling_thread: bool) -> Vec<Value> {
             "messageId",
         ));
     }
+    if has("version") && !has("messageId") {
+        result.push(problem(
+            "version_needs_message",
+            "A version only goes with the id of the message you are editing.",
+            "version",
+        ));
+    }
     if has("messageId") && has_recipients {
         result.push(problem(
             "overwrite_with_recipients",

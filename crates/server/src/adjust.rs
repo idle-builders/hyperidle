@@ -320,6 +320,11 @@ pub async fn write(
                 .filter(|id| !remove.contains(id)),
         );
         if next != current {
+            if next.is_empty() {
+                return Err(problem(
+                    json!({"code":"adjust_members_empty","message":"A thread keeps at least one member. Delete it instead.","path":"removeMembers"}),
+                ));
+            }
             before["members"] = json!(current);
             state["members"] = json!(next);
             after["members"] = json!(next);

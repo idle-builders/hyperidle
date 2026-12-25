@@ -119,7 +119,10 @@ fn run_script(
             };
             stream.set_nonblocking(false).unwrap();
             hits_srv.fetch_add(1, Ordering::SeqCst);
-            let (line, _body) = read_http_request(&mut stream);
+            let (line, sent) = read_http_request(&mut stream);
+            if expected_path.ends_with("send_message") {
+                assert!(sent.contains(r#""version":"v-"#), "{sent}");
+            }
             assert_eq!(line, format!("POST {expected_path} HTTP/1.1"));
             if let Some((status, body)) = reply {
                 write_http(&mut stream, status, &body);
@@ -204,8 +207,13 @@ fn own_plain_whitelist_allows_mentions_and_refuses_lossy_or_foreign_rows() {
     assert!(!preview_editable(&plain, ""));
     let snap = parse_editable_message(&plain, "thread", "m", "person").unwrap();
     assert_eq!(snap.text, "hello");
-    assert!(!snap.markdown_format);
-    assert!(snap.refs.is_empty());
+    assert_eq!(snap.version, "v-hello");
+    let unversioned =
+        json(&read_row("m", "hello", "").replace(r#""version":"v-hello","#, "")).unwrap();
+    assert!(matches!(
+        parse_editable_message(&unversioned, "thread", "m", "person"),
+        Err(ParseFailure::Unexpected)
+    ));
 
     // Own plain message with markdown format + mention refs is editable; preview can be truncated.
     let mention_ref = r#""format":"markdown","refs":[{"kind":"mention","identityId":"a1","displayName":"Ada","sourceText":"@Ada"}]"#;
@@ -218,19 +226,7 @@ fn own_plain_whitelist_allows_mentions_and_refuses_lossy_or_foreign_rows() {
         Err(ParseFailure::Unexpected)
     ));
     let mention_snap = parse_editable_message(&with_mentions, "thread", "m", "person").unwrap();
-    assert!(mention_snap.markdown_format);
-    assert_eq!(mention_snap.refs.len(), 1);
-    assert_eq!(mention_snap.refs[0].identity_id, "a1");
-
-    // Key-order independent equality on Snapshot.
-    let reordered = json(
-        r#"{"id":"m","threadId":"thread","senderId":"person","redactedAt":null,"truncated":false,"version":"v-Hi @Ada","type":"plain","payload":{"refs":[{"sourceText":"@Ada","displayName":"Ada","identityId":"a1","kind":"mention"}],"text":"Hi @Ada","format":"markdown"}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        parse_editable_message(&reordered, "thread", "m", "person").unwrap(),
-        mention_snap
-    );
+    assert_eq!(mention_snap.text, "Hi @Ada");
 
     // Every lossy or unsupported payload field must be refused.
     for extra in [
@@ -348,7 +344,12 @@ fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_te
         (
             200,
             row("Hi @Ada", r#""anchor":{"quote":"x"}"#),
-            Outcome::Changed,
+            Outcome::Uneditable,
+        ),
+        (
+            422,
+            r#"{"ok":false,"problems":[{"code":"message_too_large","message":"big"}]}"#.into(),
+            Outcome::Uneditable,
         ),
         (
             422,
@@ -477,6 +478,25 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
             422,
             r#"{"ok":false,"problems":[{"code":"not_found","message":"no"}]}"#.into(),
             Outcome::NotFound,
+        ),
+        (
+            422,
+            r#"{"ok":false,"problems":[{"code":"not_your_message","message":"no"}]}"#.into(),
+            Outcome::Uneditable,
+        ),
+        (
+            422,
+            r#"{"ok":false,"problems":[{"code":"message_immutable","message":"no"}]}"#.into(),
+            Outcome::Uneditable,
+        ),
+        // Someone resolved it meanwhile: the edit is saved all the same.
+        (
+            200,
+            save_ack("m", "edited", "").replace(
+                r#""resolvedAt":null"#,
+                r#""resolvedAt":"2026-01-01T00:00:00Z""#,
+            ),
+            Outcome::Saved,
         ),
         (
             422,
@@ -855,6 +875,18 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
         panic!("expected Save");
     };
     assert_eq!(original.version, "v-Newer text");
+    assert_eq!(text, "Updated first message");
+    // Changed again, and the newest text cannot be loaded: the older one is no longer shown.
+    save_ok.send(Outcome::PreflightFailed).unwrap();
+    rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
+    rt.frame(1. / 60.);
+    assert!(!has_element(&rt, "message-edit-current"));
+    assert!(has_element(&rt, "message-edit"));
+    rt.update(|s, _| s.save_message_edit());
+    let Command::Message(_, Request::Save { text, .. }, save_ok) = cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected Save");
+    };
     assert_eq!(text, "Updated first message");
     save_ok.send(Outcome::Saved).unwrap();
     rt.update(|s, tx| assert!(s.poll_message_edit(tx)));

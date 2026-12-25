@@ -166,7 +166,11 @@ async fn detail(
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             .is_some_and(|v| v.is_object() && v["redacted"] != true);
     let mut msg = display(&row, actor, false)?;
-    msg["version"] = json!(row.try_get::<_, &str>("version")?);
+    msg["version"] = json!(
+        live_request
+            .then(|| row.try_get::<_, &str>("version"))
+            .transpose()?
+    );
     let mut data = json!({"message":null});
     let kind = match msg["type"].as_str() {
         Some("questionnaire") => Some("answer"),

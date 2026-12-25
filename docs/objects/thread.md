@@ -31,7 +31,7 @@ From `ThreadSchema` (`actions/thread.ts`):
 
 Host is immutable after creation.
 
-A new thread lists its `members`. On an existing thread, `adjust_thread` takes `addMembers` and `removeMembers`, applied to the list as it is at that moment, so two people changing members at once keep both changes.
+A new thread lists its `members`. On an existing thread, `adjust_thread` takes `addMembers` and `removeMembers`, applied to the list as it is at that moment, so two people changing members at once keep both changes. The last member cannot be removed.
 
 The sidebar archives a thread with `adjust_thread({ id, resolved: true })`. A new message reopens it.
 An approval or answer archives the thread only when no active review or question remains. A rejection

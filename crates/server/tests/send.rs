@@ -161,6 +161,12 @@ async fn exercise(url: &str, schema: &str) {
             .1["problems"][0]["code"],
         "overwrite_needs_version"
     );
+    assert_eq!(
+        send(json!({"threadId":"t","version":now["version"],"text":"No id"}))
+            .await
+            .1["problems"][0]["code"],
+        "version_needs_message"
+    );
     let again = send(edit_to("Three", &now["version"])).await;
     assert_eq!(again.1["data"]["message"]["payload"]["text"], "Three");
     let race = json!({"recipients":["other"],"text":"@codex draft","clientKey":"ask-0001"});
