@@ -2611,3 +2611,83 @@ fn saved_comment_survives_reload_but_not_denial_and_never_loses_its_key() {
     });
     assert_eq!(rt.state.you.notice, None);
 }
+
+#[test]
+fn power_resume_reopens_only_the_same_person_and_workspace_review() {
+    use rune::PowerEvent::*;
+    for change in ["same", "account", "workspace"] {
+        let (commands, requests) = mpsc::channel();
+        let (updates, replies) = mpsc::channel();
+        let mut session = test_session(1);
+        let mut state = state_for(
+            std::env::temp_dir().join(new_key().unwrap()),
+            session.clone(),
+            commands,
+        );
+        state.updates = Some(replies);
+        let mut rt = Runtime::new(
+            state,
+            |s, _| view(s, col().w_full().h_full()),
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        let addr = ("t".to_owned(), "r1".to_owned());
+        rt.update(|s, tx| s.open_card(addr.clone(), tx));
+        let Command::You(_, Request::Card(_, Action::Open), old) = requests.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        old.send(Ok(Output::Card {
+            card: Some(Detail {
+                thread_id: "t".into(),
+                message_id: "r1".into(),
+                sender_id: "asker".into(),
+                author_name: "Asker".into(),
+                created_at: "now".into(),
+                resolution: None,
+                resolved_at: None,
+                content: Content::Questionnaire {
+                    title: "Schedule".into(),
+                    question: "When?".into(),
+                    options: vec!["Day 7".into()],
+                },
+            }),
+            record: None,
+            resolution: None,
+            outcome: None,
+        }))
+        .unwrap();
+        rt.update(|s, tx| assert!(s.poll_you(tx)));
+        assert!(rt.state.you.card.is_some());
+        // Closing the lid can lock the screen first, so the review is suspended twice.
+        for event in [ScreenLocked, WillSleep] {
+            rt.update(|s, tx| crate::power(s, event, tx));
+            assert!(matches!(requests.try_recv(), Ok(Command::Visible(false))));
+            assert!(rt.state.you.card.is_none());
+        }
+        rt.update(|s, tx| crate::power(s, DidWake { user: false }, tx));
+        assert!(requests.try_recv().is_err());
+        rt.update(|s, tx| crate::power(s, DidWake { user: true }, tx));
+        assert!(matches!(requests.try_recv(), Ok(Command::Visible(true))));
+        session.link.boot = "restart".into();
+        match change {
+            "account" => session.user = "new".into(),
+            "workspace" => session.link.workspace = "new".into(),
+            _ => {}
+        }
+        updates.send((Ok(session), None, false)).unwrap();
+        rt.update(|s, tx| {
+            crate::poll(s, 0., tx);
+        });
+        match requests.try_recv().unwrap() {
+            Command::You(_, Request::Card(a, Action::Open), _) if change == "same" => {
+                assert_eq!(a, addr)
+            }
+            Command::You(_, Request::List(None), _) if change != "same" => {
+                assert!(rt.state.you.address.is_none())
+            }
+            _ => panic!("wrong resume target for {change}"),
+        }
+        assert!(requests.try_recv().is_err());
+    }
+}

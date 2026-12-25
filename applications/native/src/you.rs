@@ -414,6 +414,7 @@ pub struct Panel {
     recovery: Vec<Address>,
     card: Option<Arc<Detail>>,
     card_owner: Option<(String, String)>,
+    suspended_owner: Option<(String, String)>,
     #[cfg(target_os = "macos")]
     preview: Option<hyperidle_viewer::Window>,
     #[cfg(target_os = "macos")]
@@ -485,10 +486,13 @@ impl State {
     pub fn suspend_you(&mut self, next: &Status) {
         #[cfg(target_os = "macos")]
         let _ = self.save_comment();
-        let same = match (&self.status, next) {
-            (Ok(current), Ok(next)) if !next.user.is_empty() => {
-                current.link.workspace == next.link.workspace && current.user == next.user
-            }
+        let owner = match &self.status {
+            Ok(s) if !s.user.is_empty() => Some((s.link.workspace.clone(), s.user.clone())),
+            Err(_) => self.you.suspended_owner.take(),
+            _ => None,
+        };
+        let same = match (&owner, next) {
+            (Some((workspace, user)), Ok(_)) => same_identity(next, workspace, user),
             (_, Err(message)) => {
                 *message != "Workspace identity changed. Close and reopen this window to reconnect."
             }
@@ -503,6 +507,7 @@ impl State {
                     return_work: self.you.return_work.clone().filter(|ret| {
                         next.is_err() || same_identity(next, &ret.workspace, &ret.user)
                     }),
+                    suspended_owner: if next.is_err() { owner } else { None },
                     address: self.you.address.clone(),
                     newer_rounds: std::mem::take(&mut self.you.newer_rounds),
                     before: self.you.before.clone(),
