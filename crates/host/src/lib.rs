@@ -33,6 +33,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
 const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -980,6 +981,27 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     } else {
         Mode::Local
     };
+    let mut last_restart: Option<Instant> = None;
+    loop {
+        match serve(&profile, mode, &bin, &assets, &pg)? {
+            End::Stopped => return Ok(()),
+            End::Revoked => return retire_profile(profile),
+            End::Lost if last_restart.is_some_and(|t| t.elapsed() < RESTART_WINDOW) => {
+                return Err("Workspace services repeatedly stopped".into());
+            }
+            // Nobody may be there to reopen the workspace, so bring it back here.
+            End::Lost => last_restart = Some(Instant::now()),
+        }
+    }
+}
+
+enum End {
+    Stopped,
+    Revoked,
+    Lost,
+}
+
+fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) -> Result<End> {
     let root = if profile.remote.is_some() {
         let root = profile.path.join("runner");
         ensure_private_dir(&root)?;
@@ -987,9 +1009,9 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     } else {
         profile.path.clone()
     };
-    let cluster = Cluster::start(&pg, &root, mode)?;
+    let cluster = Cluster::start(pg, &root, mode)?;
     if stopping() {
-        return cluster.stop();
+        return cluster.stop().map(|()| End::Stopped);
     }
     if profile.remote.is_none() {
         migrate(
@@ -999,7 +1021,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         )?;
     }
     if stopping() {
-        return cluster.stop();
+        return cluster.stop().map(|()| End::Stopped);
     }
     migrate(
         &mut cluster.runner()?,
@@ -1007,7 +1029,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         &assets.join("framework/runner-db/drizzle"),
     )?;
     if stopping() {
-        return cluster.stop();
+        return cluster.stop().map(|()| End::Stopped);
     }
     let service = |name: &str, db: &str| {
         let mut c = Command::new(bin.join(name));
@@ -1045,7 +1067,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         if let Some(err) = server_err.or(cluster_err) {
             return Err(err);
         }
-        return Ok(());
+        return Ok(End::Stopped);
     }
     let spawn = || -> Result<Service> {
         let mut cmd = service("hyperidle-runner", "runner");
@@ -1074,6 +1096,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         profile.publish(addr, &boot)?;
     }
     let mut revoked = false;
+    let mut lost = false;
     let mut last_restart = None;
     let mut run_err: Option<Box<dyn std::error::Error>> = None;
     while !stopping() {
@@ -1081,7 +1104,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             && server.child.try_wait()?.is_some()
         {
             server.stopped = true;
-            run_err = Some("Workspace server stopped".into());
+            lost = true;
             break;
         }
         if let Some(status) = runner.child.try_wait()? {
@@ -1107,7 +1130,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
                     && server.child.try_wait()?.is_some()
                 {
                     server.stopped = true;
-                    last_err = Some("Workspace server stopped".into());
+                    lost = true;
                     break;
                 }
                 match spawn() {
@@ -1126,7 +1149,9 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             if let Some(worker) = next {
                 runner = worker;
             } else if !stopping() {
-                run_err = Some(last_err.unwrap_or_else(|| "Worker did not restart".into()));
+                // The local database may be what died.
+                lost = true;
+                run_err = last_err;
                 break;
             }
         }
@@ -1156,19 +1181,22 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let server_err = server.map(Service::stop).transpose().err();
     let cluster_err = cluster.stop().err();
     if revoked {
-        retire_profile(profile)?;
-    } else {
-        drop(profile);
+        return Ok(End::Revoked);
     }
-    if let Some(err) = run_err
+    let failure = run_err
         .or(withdraw_err)
         .or(runner_err)
         .or(server_err)
-        .or(cluster_err)
-    {
-        return Err(err);
+        .or(cluster_err);
+    if lost && !stopping() {
+        // The rest was cut off by the same crash, so their exit errors are expected.
+        eprintln!("Workspace services stopped. Restarting ({failure:?})");
+        return Ok(End::Lost);
     }
-    Ok(())
+    match failure {
+        Some(err) => Err(err),
+        None => Ok(End::Stopped),
+    }
 }
 
 #[cfg(test)]

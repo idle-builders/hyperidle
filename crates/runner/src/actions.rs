@@ -203,6 +203,20 @@ impl Actions {
         }
         self.gate
             .observe(name, &args, self.context["taskId"].as_str(), &self.agent);
+        // Recovery must not repeat work the agent already handed in. The action itself
+        // succeeded, so a failed save here must not make the agent try it again.
+        if self.gate.satisfied()
+            && self
+                .local
+                .execute(
+                    "UPDATE sessions SET outcome='completed' WHERE id=$1 AND state='active' AND outcome IS NULL",
+                    &[&self.context["sessionId"].as_str()],
+                )
+                .await
+                .is_err()
+        {
+            eprintln!("Could not record returned work");
+        }
         Ok(data)
     }
 }

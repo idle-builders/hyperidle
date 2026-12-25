@@ -165,17 +165,40 @@ fn single_profile_lock_and_startup_recovery() {
         Err(Error::Busy)
     ));
 
-    // Tick flushes the recovered failure report to the workspace server.
+    // The interrupted work waits for another try.
+    let retry = db
+        .query_one(
+            "SELECT status, attempt_count, server_session_id FROM agent_session_requests
+             WHERE id<>'crashed-req'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            retry.get::<_, &str>(0),
+            retry.get::<_, i32>(1),
+            retry.get::<_, &str>(2)
+        ),
+        ("pending", 1, "crashed-sess")
+    );
+    // This test only checks recovery, so don't run a real agent program.
+    db.execute(
+        "UPDATE agent_session_requests SET retry_after='2999-01-01T00:00:00.000Z' WHERE status='pending'",
+        &[],
+    )
+    .unwrap();
+
+    // Tick tells the workspace server that the work is queued, not failed.
     w1.tick().unwrap();
     let mut ws = h.ws();
-    let outcome: String = ws
+    let state: String = ws
         .query_one(
-            "SELECT outcome FROM agent_sessions WHERE id='crashed-sess'",
+            "SELECT state FROM agent_sessions WHERE id='crashed-sess'",
             &[],
         )
         .unwrap()
         .get(0);
-    assert_eq!(outcome, "failed");
+    assert_eq!(state, "queued");
 
     // Shutdown releases the profile lock so a new Worker can open.
     w1.shutdown().unwrap();
@@ -1371,10 +1394,22 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
         );
         assert_eq!(
             h.ws()
-                .query_one("SELECT outcome FROM agent_sessions WHERE id=$1", &[&sid])
+                .query_one("SELECT state FROM agent_sessions WHERE id=$1", &[&sid])
                 .unwrap()
                 .get::<_, String>(0),
-            "failed"
+            "queued"
+        );
+        // The next start picks the work up. A deliberate stop doesn't use up a try.
+        let next = db
+            .query_one(
+                "SELECT status, attempt_count FROM agent_session_requests
+                 WHERE server_session_id=$1 AND id<>$2",
+                &[&sid, id],
+            )
+            .unwrap();
+        assert_eq!(
+            (next.get::<_, &str>(0), next.get::<_, i32>(1)),
+            ("pending", 0)
         );
     }
     // Unrelated queued request stays pending for the next runner startup.

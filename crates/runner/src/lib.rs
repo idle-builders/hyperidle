@@ -202,8 +202,29 @@ impl CodexUsage {
     }
 }
 
-struct Group(Child);
+/// Ends a program's process group once this process is gone, even after a crash. Without it
+/// the old program keeps working beside its replacement. Lives in that group, so a normal
+/// stop ends it too.
+fn guard(group: u32) -> io::Result<Child> {
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap '' TERM; read _; kill -TERM 0; sleep 3; kill -KILL 0",
+        ])
+        .process_group(i32::try_from(group).map_err(io::Error::other)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+struct Group(Child, Option<Child>);
 impl Group {
+    fn new(child: Child) -> Self {
+        // This only fails when the program has already exited.
+        let guard = child.id().and_then(|id| guard(id).ok());
+        Self(child, guard)
+    }
     fn signal(&self, signal: i32) {
         if let Some(pid) = self
             .0
@@ -251,6 +272,9 @@ impl Group {
         }
         self.signal(libc::SIGKILL);
         let _ = self.0.wait().await;
+        if let Some(guard) = &mut self.1 {
+            let _ = guard.wait().await;
+        }
     }
 }
 impl Drop for Group {
@@ -470,7 +494,7 @@ impl Run<'_> {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"));
         }
         let space = std::path::absolute(self.space)?;
-        let mut child = Group(self.command_with_binary(binary, &space, resume)?.spawn()?);
+        let mut child = Group::new(self.command_with_binary(binary, &space, resume)?.spawn()?);
         let mut stream = Stream {
             input: child.0.stdin.take().unwrap(),
             output: BufReader::new(child.0.stdout.take().unwrap()).lines(),

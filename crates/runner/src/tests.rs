@@ -98,7 +98,7 @@ async fn cancellation_stops_helpers_even_when_the_parent_exits() {
     .stdout(Stdio::piped())
     .process_group(0)
     .kill_on_drop(true);
-    let mut group = Group(cmd.spawn().unwrap());
+    let mut group = Group::new(cmd.spawn().unwrap());
     let pid = group.0.id().unwrap() as i32;
     let mut reader = BufReader::new(group.0.stdout.take().unwrap()).lines();
     assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("ready"));
@@ -116,7 +116,7 @@ async fn stop_escalates_to_sigkill_when_leader_ignores_sigterm() {
         .stdout(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    let mut group = Group(cmd.spawn().unwrap());
+    let mut group = Group::new(cmd.spawn().unwrap());
     let pid = group.0.id().unwrap() as i32;
     let mut reader = BufReader::new(group.0.stdout.take().unwrap()).lines();
     assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("ready"));
@@ -1403,4 +1403,31 @@ async fn finder_path() {
     }
     bridge.stop().await;
     std::fs::write(Path::new(&home).join(format!("{source}.done")), "ok").unwrap();
+}
+
+#[tokio::test]
+async fn program_ends_when_the_runner_is_gone() {
+    // The helper ignores TERM, like a stuck tool would.
+    let mut program = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "(trap '' TERM; sleep 60) & echo $!; wait"])
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(program.stdout.take().unwrap()).lines();
+    let helper: i32 = lines.next_line().await.unwrap().unwrap().parse().unwrap();
+    let mut guard = guard(program.id().unwrap()).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(program.try_wait().unwrap().is_none(), "guard acted early");
+
+    // The kernel closes the runner's end of this pipe however the runner dies.
+    drop(guard.stdin.take());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        program.wait().await.unwrap();
+        while unsafe { libc::kill(helper, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("program outlived the runner");
 }

@@ -5,6 +5,7 @@ use postgres::{Client, Transaction, error::SqlState};
 use serde_json::{Value, json};
 
 const SESSION_LOCK_NAMESPACE: i32 = 106_516;
+const MAX_RETRIES: i32 = 2;
 const RUNNER_STOPPED_REASON: &str = "The runner stopped unexpectedly.";
 
 fn normalize_timestamp(tx: &mut Transaction<'_>, ts: &str) -> Result<String, Error> {
@@ -36,6 +37,34 @@ pub(crate) fn lock_server_session(
     tx.query_one(
         "SELECT pg_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '') || ':' || $2))",
         &[&SESSION_LOCK_NAMESPACE, &server_session],
+    )?;
+    Ok(())
+}
+
+/// Put the same work back in the queue as a new request.
+fn requeue(
+    tx: &mut Transaction<'_>,
+    request: &str,
+    after: &str,
+    error: &str,
+    at: &str,
+    attempt: i32,
+) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO agent_session_requests(
+             id, source_kind, source_id, stream_id, task_id, agent_id, team_id, user_id,
+             prompt_mode, payload_json, source_correlation_json, idempotency_key,
+             status, attempt_count, retry_after, previous_error, server_session_id,
+             created_at, updated_at
+         )
+         SELECT gen_random_uuid()::text, source_kind, source_id, stream_id, task_id,
+                agent_id, team_id, user_id, prompt_mode, payload_json,
+                source_correlation_json, idempotency_key || ':retry:' || ($5::integer)::text,
+                'pending', $5::integer, $2, $3, coalesce(nullif(server_session_id, ''), session_id),
+                $4, $4
+         FROM agent_session_requests WHERE id = $1
+         ON CONFLICT (source_kind, source_id, idempotency_key) DO NOTHING",
+        &[&request, &after, &error, &at, &attempt],
     )?;
     Ok(())
 }
@@ -300,7 +329,11 @@ pub fn settle(
     }
 
     let Some(locked) = tx.query_opt(
-        "SELECT status, session_id, termination_reason, attempt_count, agent_id,
+        "SELECT status, session_id,
+                CASE WHEN termination_reason = 'shutdown'
+                      AND EXISTS (SELECT FROM sessions s WHERE s.id = session_id AND s.outcome = 'completed')
+                     THEN 'handoff' ELSE termination_reason END,
+                attempt_count, agent_id,
                 coalesce(nullif(server_session_id, ''), nullif(session_id, ''))
          FROM agent_session_requests WHERE id = $1 FOR UPDATE",
         &[&request],
@@ -321,7 +354,6 @@ pub fn settle(
         tx.rollback()?;
         return Err(Error::Invalid);
     }
-    let next_attempt = attempt_count.checked_add(1).ok_or(Error::Invalid)?;
     let agent_id: String = locked.try_get(4)?;
     let server_session = locked
         .try_get::<_, Option<String>>(5)?
@@ -387,9 +419,10 @@ pub fn settle(
                 None,
                 Some("RUNTIME_LOST"),
                 err_msg,
-                None,
+                // Continue on the next start. Stopping isn't a fault, so it doesn't use up a try.
+                Some((at.as_str(), RUNNER_STOPPED_REASON, attempt_count)),
                 false,
-                json!({"state": "ended", "outcome": "failed", "failureReason": RUNNER_STOPPED_REASON}),
+                json!({"state": "queued"}),
                 false,
             )
         }
@@ -460,7 +493,7 @@ pub fn settle(
                 json!({"state": "ended", "outcome": "failed", "failureReason": reason}),
                 false,
             ),
-            ResultOfTurn::Retry { after, error } => (
+            ResultOfTurn::Retry { error, .. } => (
                 End::Failed,
                 "crashed",
                 "crashed",
@@ -468,7 +501,11 @@ pub fn settle(
                 None,
                 None,
                 Some(error),
-                Some((after, error)),
+                Some((
+                    normalized_after.as_deref().ok_or(Error::Invalid)?,
+                    error,
+                    attempt_count.checked_add(1).ok_or(Error::Invalid)?,
+                )),
                 false,
                 json!({"state": "queued"}),
                 false,
@@ -515,24 +552,8 @@ pub fn settle(
     if cancel_queued {
         cancel_queued_for_server_session(&mut tx, &agent_id, &server_session, &at)?;
     }
-    if let Some((_, error)) = retry {
-        let after = normalized_after.as_deref().ok_or(Error::Invalid)?;
-        tx.execute(
-            "INSERT INTO agent_session_requests(
-                 id, source_kind, source_id, stream_id, task_id, agent_id, team_id, user_id,
-                 prompt_mode, payload_json, source_correlation_json, idempotency_key,
-                 status, attempt_count, retry_after, previous_error, server_session_id,
-                 created_at, updated_at
-             )
-             SELECT gen_random_uuid()::text, source_kind, source_id, stream_id, task_id,
-                    agent_id, team_id, user_id, prompt_mode, payload_json,
-                    source_correlation_json, idempotency_key || ':retry:' || ($5::integer)::text,
-                    'pending', $5::integer, $2, $3, coalesce(nullif(server_session_id, ''), session_id),
-                    $4, $4
-             FROM agent_session_requests WHERE id = $1
-             ON CONFLICT (source_kind, source_id, idempotency_key) DO NOTHING",
-            &[&request, &after, &error, &at, &next_attempt],
-        )?;
+    if let Some((after, error, attempt)) = retry {
+        requeue(&mut tx, request, after, error, &at, attempt)?;
     }
     if termination_reason.as_deref() != Some("ownership_lost") {
         persist_report(&mut tx, request, body, &at, true)?;
@@ -590,8 +611,13 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
     let mut recovered = 0usize;
 
     let running = tx.query(
-        "SELECT r.id, r.session_id, s.state, r.termination_reason, r.agent_id,
-                coalesce(nullif(r.server_session_id, ''), nullif(r.session_id, ''))
+        "SELECT r.id, r.session_id, s.state,
+                CASE WHEN coalesce(r.termination_reason, 'shutdown') = 'shutdown'
+                      AND s.outcome = 'completed'
+                     THEN 'handoff' ELSE r.termination_reason END,
+                r.agent_id,
+                coalesce(nullif(r.server_session_id, ''), nullif(r.session_id, '')),
+                r.attempt_count
          FROM agent_session_requests r
          LEFT JOIN sessions s ON s.id = r.session_id AND s.request_id = r.id
          WHERE r.status = 'running'
@@ -606,7 +632,8 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
         let termination_reason: Option<&str> = row.try_get(3)?;
         let agent_id: &str = row.try_get(4)?;
         let server_session: Option<&str> = row.try_get(5)?;
-        let (end, runtime_lost, sess_state, sess_outcome, report_body) =
+        let attempt: i32 = row.try_get(6)?;
+        let (end, runtime_lost, sess_state, sess_outcome, mut report_body) =
             recovery_disposition(state, termination_reason)?;
         if !queue::finish(&mut tx, request, session, end, &at)? {
             tx.rollback()?;
@@ -624,6 +651,12 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
                  WHERE id = $1 AND request_id = $2 AND state = 'active'",
                 &[&session, &request, &sess_state, &sess_outcome, &at],
             )?;
+        }
+        // Same limit as any crashed run, so work that takes the runner down can't loop forever.
+        let next = attempt + i32::from(termination_reason.is_none());
+        if runtime_lost && state == Some("active") && next <= MAX_RETRIES {
+            requeue(&mut tx, request, &at, RUNNER_STOPPED_REASON, &at, next)?;
+            report_body = Some(json!({"state": "queued"}));
         }
         if termination_reason == Some("user_done")
             && let Some(srv) = server_session
