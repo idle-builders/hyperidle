@@ -437,6 +437,10 @@ impl Worker {
             };
             bridge.stop().await;
             let saved = writeback::save(tracked, &turn_space, &root, &actions, &token).await;
+            if result.is_err() && actions.gate.satisfied() {
+                saved?;
+                return Err(io::Error::other(crate::returns::Returned));
+            }
             let turn = result?;
             saved?;
             Ok(turn)
@@ -500,6 +504,12 @@ impl Worker {
                     }
                 }
                 _ if a.cancel.is_cancelled() || shutdown || ownership_lost => ResultOfTurn::Stopped,
+                Err(e)
+                    if e.get_ref()
+                        .is_some_and(|c| c.is::<crate::returns::Returned>()) =>
+                {
+                    ResultOfTurn::Stopped
+                }
                 Ok(_) => ResultOfTurn::Failed("Missing program session id"),
                 Err(e) => {
                     let raw = e.to_string();

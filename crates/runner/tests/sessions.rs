@@ -76,6 +76,13 @@ fn interrupted_turn() {
         .unwrap()
     );
     // The interrupted attempt goes back in the queue, and the last allowed one fails for good.
+    // It waits until the old program is certain to be gone.
+    assert!(
+        queue::claim(&mut db, "worker", later, 10000)
+            .unwrap()
+            .is_none()
+    );
+    let later = "2026-01-01T00:00:10.000Z";
     let third = queue::claim(&mut db, "worker", later, 10000)
         .unwrap()
         .unwrap();
@@ -88,7 +95,7 @@ fn interrupted_turn() {
         .unwrap();
     assert_eq!(recover(&mut db, later).unwrap(), 1);
     assert!(
-        queue::claim(&mut db, "worker", later, 10000)
+        queue::claim(&mut db, "worker", "2027-01-01T00:00:00.000Z", 10000)
             .unwrap()
             .is_none()
     );
@@ -974,8 +981,8 @@ fn work_already_returned_is_not_repeated() {
     let local = temp.prepare(&url, "returned_work", Store::Runner, "runner-db");
     let mut db = Client::connect(&local, NoTls).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
-    for stops in [false, true] {
-        let key = format!("returned-{stops}");
+    for end in ["crash", "stop", "program error"] {
+        let key = format!("returned-{end}");
         let baked = json!({"sourceKind":"task","sourceId":key,"streamId":key,"taskId":key,"defaultAgentId":"bot","sourceCorrelation":{"taskId":key}});
         queue::enqueue(&mut db, &baked, &key, at).unwrap();
         let lease = queue::claim(&mut db, "worker", at, 10_000)
@@ -990,21 +997,23 @@ fn work_already_returned_is_not_repeated() {
             &[&id],
         )
         .unwrap();
-        if stops {
+        if end == "stop" {
             db.execute(
                 "UPDATE agent_session_requests SET termination_reason='shutdown' WHERE id=$1",
                 &[&lease.id],
             )
             .unwrap();
-            assert!(settle(&mut db, &lease.id, &id, ResultOfTurn::Stopped, at).unwrap());
-        } else {
+        }
+        if end == "crash" {
             assert_eq!(recover(&mut db, at).unwrap(), 1);
+        } else {
+            assert!(settle(&mut db, &lease.id, &id, ResultOfTurn::Stopped, at).unwrap());
         }
         assert!(
-            queue::claim(&mut db, "worker", at, 10_000)
+            queue::claim(&mut db, "worker", "2027-01-01T00:00:00.000Z", 10_000)
                 .unwrap()
                 .is_none(),
-            "returned work ran again (stops={stops})"
+            "returned work ran again after {end}"
         );
         let last = load_pending_reports(&mut db)
             .unwrap()
@@ -1015,4 +1024,38 @@ fn work_already_returned_is_not_repeated() {
         assert_eq!(last["state"], "ended");
         assert_eq!(last["outcome"], "completed");
     }
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_stop_that_ran_out_of_time_still_resumes_after_many_tries() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let local = temp.prepare(&url, "slow_stop", Store::Runner, "runner-db");
+    let mut db = Client::connect(&local, NoTls).unwrap();
+    let at = "2026-01-01T00:00:00.000Z";
+    let baked = json!({"sourceKind":"task","sourceId":"a","streamId":"a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"}});
+    queue::enqueue(&mut db, &baked, "a", at).unwrap();
+    // Waiting out a rate limit can take more tries than a crash gets.
+    db.execute("UPDATE agent_session_requests SET attempt_count=5", &[])
+        .unwrap();
+    let lease = queue::claim(&mut db, "worker", at, 10_000)
+        .unwrap()
+        .unwrap();
+    admit(&mut db, &lease, "workhorse", &lease.stream, at)
+        .unwrap()
+        .unwrap();
+    db.execute(
+        "UPDATE agent_session_requests SET termination_reason='shutdown' WHERE id=$1",
+        &[&lease.id],
+    )
+    .unwrap();
+    assert_eq!(recover(&mut db, at).unwrap(), 1);
+    let next = queue::claim(&mut db, "worker", "2027-01-01T00:00:00.000Z", 10_000)
+        .unwrap()
+        .expect("stopped work was dropped");
+    assert_eq!(next.attempt, 5);
 }

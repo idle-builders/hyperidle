@@ -590,6 +590,7 @@ fn rollback_and_supervision_failure_paths() {
     {
         let p = temp.path().join("dirty-runner");
         let bin = temp.path().join("bin-dirty-runner");
+        let observed = temp.path().join("discovery-during-drain");
         fs::create_dir_all(&bin).unwrap();
         symlink(
             real_bin.join("hyperidle-server"),
@@ -598,7 +599,11 @@ fn rollback_and_supervision_failure_paths() {
         .unwrap();
         write_executable(
             &bin.join("hyperidle-runner"),
-            "#!/bin/sh\necho ready\necho extra-log-line\ncat <&3 >/dev/null 2>&1\nexit 42\n",
+            &format!(
+                "#!/bin/sh\necho ready\necho extra-log-line\ncat <&3 >/dev/null 2>&1\nif [ -e \"{0}\" ]; then echo present > \"{1}\"; else echo absent > \"{1}\"; fi\nexit 42\n",
+                p.join("connection.json").display(),
+                observed.display(),
+            ),
         );
         let mut cmd = command(&p);
         cmd.env("HYPERIDLE_BIN_DIR", &bin);
@@ -616,29 +621,30 @@ fn rollback_and_supervision_failure_paths() {
             !status.success(),
             "dirty child exit on shutdown must not report exit 0"
         );
+        assert_eq!(
+            fs::read_to_string(&observed).unwrap().trim(),
+            "absent",
+            "connection.json must be withdrawn before draining the runner"
+        );
         for name in ["host.sock", "connection.json", "postgres/postmaster.pid"] {
             assert!(!p.join(name).exists(), "{name}");
         }
     }
 
     // 4. A dead server or database is replaced in place. A second death within a minute stops the host.
-    for victim in ["hyperidle-server", "postgres"] {
-        let p = temp.path().join(victim);
-        let bin = temp.path().join(format!("bin-{victim}"));
+    for (dir, victim) in [("a", "hyperidle-server"), ("b", "bin/postgres")] {
+        // pgrep matches whole command lines, so the paths must not name a victim.
+        let p = temp.path().join(dir);
+        let bin = temp.path().join(format!("bin-{dir}"));
         fs::create_dir_all(&bin).unwrap();
         symlink(
             real_bin.join("hyperidle-server"),
             bin.join("hyperidle-server"),
         )
         .unwrap();
-        let observed = temp.path().join(format!("{victim}-discovery"));
         write_executable(
             &bin.join("hyperidle-runner"),
-            &format!(
-                "#!/bin/sh\necho ready\ncat <&3 >/dev/null 2>&1\nif [ -e \"{0}\" ]; then echo present >> \"{1}\"; else echo absent >> \"{1}\"; fi\nexit 0\n",
-                p.join("connection.json").display(),
-                observed.display(),
-            ),
+            "#!/bin/sh\necho ready\ncat <&3 >/dev/null 2>&1\n",
         );
         let mut cmd = command(&p);
         cmd.env("HYPERIDLE_BIN_DIR", &bin);
@@ -648,8 +654,17 @@ fn rollback_and_supervision_failure_paths() {
             let pid = pgrep_child(host.0.id(), victim).unwrap();
             assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
         };
-        kill(&host);
         let started = Instant::now();
+        if victim == "bin/postgres" {
+            // A runner that restarted moments ago must not hide what really died.
+            let old = pgrep_child(host.0.id(), "hyperidle-runner").unwrap();
+            assert_eq!(unsafe { libc::kill(old, libc::SIGKILL) }, 0);
+            while pgrep_child(host.0.id(), "hyperidle-runner").is_none_or(|pid| pid == old) {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        kill(&host);
         let b = loop {
             assert!(
                 host.0.try_wait().unwrap().is_none(),
@@ -674,10 +689,10 @@ fn rollback_and_supervision_failure_paths() {
             !host.0.wait().unwrap().success(),
             "repeated crash must stop"
         );
+        // A killed database can't remove its own file. The next start handles that.
         assert_eq!(
-            fs::read_to_string(&observed).unwrap(),
-            "absent\nabsent\n",
-            "connection.json must be withdrawn before draining the runner"
+            p.join("postgres/postmaster.pid").exists(),
+            victim == "bin/postgres"
         );
         for name in ["host.sock", "connection.json"] {
             assert!(!p.join(name).exists(), "{name}");

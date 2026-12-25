@@ -188,7 +188,8 @@ fn main() -> Result<(), &'static str> {
                 std::process::exit(hyperidle_storage::REVOKED_EXIT);
             }
             Err(_) => {
-                let _ = worker.shutdown();
+                // Not a deliberate stop: leave the work for recovery, which limits the tries.
+                drop(worker);
                 return Err("Runner stopped unexpectedly");
             }
         }

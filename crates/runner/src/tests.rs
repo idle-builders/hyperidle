@@ -1408,22 +1408,22 @@ async fn finder_path() {
 #[tokio::test]
 async fn program_ends_when_the_runner_is_gone() {
     // The helper ignores TERM, like a stuck tool would.
-    let mut program = tokio::process::Command::new("/bin/sh")
+    let program = tokio::process::Command::new("/bin/sh")
         .args(["-c", "(trap '' TERM; sleep 60) & echo $!; wait"])
         .process_group(0)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = tokio::io::BufReader::new(program.stdout.take().unwrap()).lines();
+    let mut group = Group::new(program);
+    let mut lines = tokio::io::BufReader::new(group.0.stdout.take().unwrap()).lines();
     let helper: i32 = lines.next_line().await.unwrap().unwrap().parse().unwrap();
-    let mut guard = guard(program.id().unwrap()).unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(program.try_wait().unwrap().is_none(), "guard acted early");
+    assert!(group.0.try_wait().unwrap().is_none(), "guard acted early");
 
     // The kernel closes the runner's end of this pipe however the runner dies.
-    drop(guard.stdin.take());
+    drop(group.1.as_mut().unwrap().stdin.take());
     tokio::time::timeout(Duration::from_secs(10), async {
-        program.wait().await.unwrap();
+        group.0.wait().await.unwrap();
         while unsafe { libc::kill(helper, 0) } == 0 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

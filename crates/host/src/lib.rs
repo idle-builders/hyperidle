@@ -1009,7 +1009,8 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
     } else {
         profile.path.clone()
     };
-    let cluster = Cluster::start(pg, &root, mode)?;
+    let mut cluster = Cluster::start(pg, &root, mode)?;
+    let socket = cluster.socket_dir().to_owned();
     if stopping() {
         return cluster.stop().map(|()| End::Stopped);
     }
@@ -1039,7 +1040,7 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
             "DATABASE_URL",
             format!(
                 "host={} port=5432 user=hyperidle dbname={db}",
-                cluster.socket_dir().display()
+                socket.display()
             ),
         )
         .env("HYPERIDLE_API_KEY", &profile.key);
@@ -1100,6 +1101,11 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
     let mut last_restart = None;
     let mut run_err: Option<Box<dyn std::error::Error>> = None;
     while !stopping() {
+        // A shared workspace has no local server, so watch the database itself too.
+        if cluster.exited()? {
+            lost = true;
+            break;
+        }
         if let Some(server) = &mut server
             && server.child.try_wait()?.is_some()
         {
@@ -1126,6 +1132,10 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
                 if stopping() {
                     break;
                 }
+                if cluster.exited()? {
+                    lost = true;
+                    break;
+                }
                 if let Some(server) = &mut server
                     && server.child.try_wait()?.is_some()
                 {
@@ -1148,10 +1158,10 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
             }
             if let Some(worker) = next {
                 runner = worker;
+            } else if lost {
+                break;
             } else if !stopping() {
-                // The local database may be what died.
-                lost = true;
-                run_err = last_err;
+                run_err = Some(last_err.unwrap_or_else(|| "Worker did not restart".into()));
                 break;
             }
         }
@@ -1171,6 +1181,13 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
     }
 
     let withdraw_err = profile.withdraw_discovery().err();
+    if lost && let Ok(pid) = libc::pid_t::try_from(runner.child.id()) {
+        // Work that keeps bringing the server down must use up its tries. A clean
+        // runner shutdown would count as a deliberate stop and never run out.
+        if runner.child.try_wait()?.is_none() {
+            signal_pid(-pid, libc::SIGKILL)?;
+        }
+    }
     let mut runner_err = runner.shutdown().err();
     if profile.remote.is_some()
         && runner.child.try_wait()?.and_then(|s| s.code()) == Some(hyperidle_storage::REVOKED_EXIT)
@@ -1190,7 +1207,7 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
         .or(cluster_err);
     if lost && !stopping() {
         // The rest was cut off by the same crash, so their exit errors are expected.
-        eprintln!("Workspace services stopped. Restarting ({failure:?})");
+        eprintln!("Workspace services stopped ({failure:?})");
         return Ok(End::Lost);
     }
     match failure {

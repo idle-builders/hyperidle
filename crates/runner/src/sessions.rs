@@ -330,13 +330,13 @@ pub fn settle(
 
     let Some(locked) = tx.query_opt(
         "SELECT status, session_id,
-                CASE WHEN termination_reason = 'shutdown'
+                CASE WHEN (termination_reason = 'shutdown' OR (termination_reason IS NULL AND $2))
                       AND EXISTS (SELECT FROM sessions s WHERE s.id = session_id AND s.outcome = 'completed')
                      THEN 'handoff' ELSE termination_reason END,
                 attempt_count, agent_id,
                 coalesce(nullif(server_session_id, ''), nullif(session_id, ''))
          FROM agent_session_requests WHERE id = $1 FOR UPDATE",
-        &[&request],
+        &[&request, &matches!(result, ResultOfTurn::Stopped)],
     )?
     else {
         tx.rollback()?;
@@ -608,6 +608,13 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
     }
     let mut tx = db.transaction()?;
     let at = normalize_timestamp(&mut tx, at)?;
+    // A crashed runner's agent program can take 3 s to end. Don't start its replacement beside it.
+    let after: String = tx
+        .query_one(
+            "SELECT to_char(($1::text::timestamptz + interval '5 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
+            &[&at],
+        )?
+        .try_get(0)?;
     let mut recovered = 0usize;
 
     let running = tx.query(
@@ -654,8 +661,12 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
         }
         // Same limit as any crashed run, so work that takes the runner down can't loop forever.
         let next = attempt + i32::from(termination_reason.is_none());
-        if runtime_lost && state == Some("active") && next <= MAX_RETRIES {
-            requeue(&mut tx, request, &at, RUNNER_STOPPED_REASON, &at, next)?;
+        // A deliberate stop always resumes.
+        if runtime_lost
+            && state == Some("active")
+            && (termination_reason.is_some() || next <= MAX_RETRIES)
+        {
+            requeue(&mut tx, request, &after, RUNNER_STOPPED_REASON, &at, next)?;
             report_body = Some(json!({"state": "queued"}));
         }
         if termination_reason == Some("user_done")
