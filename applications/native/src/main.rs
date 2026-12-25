@@ -7,6 +7,7 @@ mod composer;
 mod conversation;
 mod decision;
 mod defaults;
+mod design;
 mod discussion;
 mod draft;
 mod find;
@@ -52,6 +53,7 @@ type Update = (Status, Option<&'static str>, bool);
 struct State {
     navigation: navigation::Navigation,
     profile: PathBuf,
+    look: design::Look,
     status: Status,
     notice: Option<&'static str>,
     lost: bool,
@@ -242,12 +244,18 @@ fn field(edit: &TextEdit, key: &'static str, label: &'static str) -> El {
         .w_full()
 }
 
-fn view(state: &State, _: &mut Cx<State>) -> El {
+fn view(state: &State, cx: &mut Cx<State>) -> El {
+    let theme = design::apply(
+        state.look,
+        cx.system_dark(),
+        cx.system_reduced_transparency(),
+    );
+    cx.foreground(theme.ink);
     #[cfg(target_os = "macos")]
     if let Some(w) = &state.navigation.welcome {
         return onboarding::view(state, w);
     }
-    let ink = Color::srgb(0x282622);
+    let ink = theme.ink;
     let muted = Color::srgb(0x655e53);
     let paper = Color::srgb(0xffffff);
     let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
@@ -258,7 +266,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .h_full()
         .padding(20.)
         .gap(9.)
-        .fill(Color::srgb(0xf7f5ef))
+        .fill(theme.canvas)
         .child(title);
     let base = if state.lost {
         base.child(
@@ -373,6 +381,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
 fn initial(profile: PathBuf) -> State {
     State {
         navigation: Default::default(),
+        look: design::Look::load(&profile),
         profile,
         status: Err("Connecting to workspace…"),
         notice: None,
@@ -395,6 +404,13 @@ fn initial(profile: PathBuf) -> State {
 
 fn launch() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(debug_assertions)]
+    if let [flag, rest @ ..] = args.as_slice()
+        && flag == "--gallery"
+    {
+        design::gallery::run(rest);
+        return Ok(());
+    }
     let [flag, profile] = args.as_slice() else {
         return Err(local::PROFILE);
     };
@@ -408,18 +424,24 @@ fn launch() -> Result<(), &'static str> {
             let Some(root) = workspaces::root_path(&state.profile) else {
                 return Err(local::PROFILE);
             };
+            state.look = design::Look::load(&root);
             state.profile = root;
             state.navigation.welcome = Some(onboarding::Welcome::new(&state.profile));
             None
         }
         _ => return Err(local::PROFILE),
     };
+    let scheme = state.look.scheme();
     AppSpec {
         setup: Some(setup),
         poll: Some(poll),
+        fonts: design::FONTS,
+        families: (design::FONT_UI, design::FONT_MONO),
         ..AppSpec::without_init("HyperIdle", (720., 580.), view)
     }
     .with_state(state)
+    .font_smoothing(design::SMOOTHING)
+    .color_scheme(scheme)
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
     .on_power(power)
     .args(std::iter::empty::<String>())

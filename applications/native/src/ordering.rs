@@ -304,6 +304,7 @@ mod tests {
 
     fn state() -> State {
         State {
+            look: Default::default(),
             lost: false,
             navigation: Default::default(),
             profile: Default::default(),

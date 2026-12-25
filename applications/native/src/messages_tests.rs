@@ -157,6 +157,7 @@ fn test_state(
     )
     .unwrap();
     let mut state = State {
+        look: Default::default(),
         lost: false,
         profile,
         status: Ok(session),

@@ -35,6 +35,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     let scope = session.scope("thread");
     let (commands, requests) = mpsc::channel();
     let mut state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
@@ -281,6 +282,7 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
     let scope = session.scope("thread");
     let (commands, requests) = mpsc::channel();
     let mut state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         tasks: Default::default(),

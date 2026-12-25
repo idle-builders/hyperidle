@@ -1,0 +1,346 @@
+//! Every token on one page, for development: `hyperidle-native --gallery`, with Rune's
+//! `--snap`, `--theme dark` and `--size`. `tools/parity/gallery` draws the same page from the
+//! old css; a section added here gets one there. Where CSS sizes a box around its border, the
+//! border needs `border_layout()`.
+
+use super::{FONT_MONO, FONT_UI, Look, Theme, apply, theme};
+use rune::{
+    BackdropBlur, Color, Curve, Cx, Easing, El, ScrollSpec, Shadow, TextStyle, Tx, col, el, row,
+    text,
+};
+use std::{f32::consts::PI, path::PathBuf};
+
+pub(super) struct Gallery {
+    pub look: Look,
+    pub profile: PathBuf,
+}
+
+const SECTIONS: &[(&str, fn() -> El)] = &[
+    ("Colours", colours),
+    ("Spacing", spacing),
+    ("Shape", shape),
+    ("Elevation", elevation),
+    ("Glass and scrim", glass),
+    ("Motion", motion),
+    ("Type", type_styles),
+    ("Weights", weights),
+];
+
+#[cfg(debug_assertions)]
+pub fn run(args: &[std::ffi::OsString]) {
+    let state = Gallery {
+        look: Look::default(),
+        profile: PathBuf::new(),
+    };
+    rune::App::new(rune::AppSpec {
+        fonts: super::FONTS,
+        families: (FONT_UI, FONT_MONO),
+        ..rune::AppSpec::without_init("HyperIdle gallery", (1200., 900.), view)
+    })
+    .with_state(state)
+    .font_smoothing(super::SMOOTHING)
+    .args(args.iter().map(|a| a.to_string_lossy().into_owned()))
+    .run();
+}
+
+pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
+    let t = apply(
+        state.look,
+        cx.system_dark(),
+        cx.system_reduced_transparency(),
+    );
+    cx.foreground(t.ink);
+    let looks = row()
+        .gap(t.sp_2)
+        .children(Look::ALL.map(|look| choice(t, look, look == state.look)));
+    col()
+        .w_full()
+        .h_full()
+        .fill(t.canvas)
+        .scroll(ScrollSpec::default())
+        .padding(t.sp_6)
+        .gap(t.sp_6)
+        .child(looks)
+        .children(SECTIONS.iter().map(|(title, content)| {
+            col()
+                .gap(t.sp_3)
+                .child(text(*title).font(t.t_title))
+                .child(content())
+        }))
+}
+
+fn choice(t: Theme, look: Look, chosen: bool) -> El {
+    let (fill, edge) = if chosen {
+        (t.accent_soft, t.accent)
+    } else {
+        (t.surface, t.line_strong)
+    };
+    row()
+        .key(look.label())
+        .role("button")
+        .label(look.label())
+        .focusable(true)
+        .h(30.)
+        .px(t.sp_3)
+        .items_center()
+        .radius(t.r_sm)
+        .border(t.line_w, edge)
+        .border_layout()
+        .fill(fill)
+        .child(text(look.label()).font(t.t_label))
+        .on_press(move |s: &mut Gallery, tx: &mut Tx| {
+            s.look = look;
+            look.save(&s.profile);
+            tx.set_color_scheme(look.scheme());
+        })
+}
+
+/// A token's name, small.
+fn name(t: Theme, words: &'static str) -> El {
+    text(words).font(t.t_data).color(t.ink_2)
+}
+
+fn colours() -> El {
+    let t = theme();
+    let all: [(&str, Color); 27] = [
+        ("canvas", t.canvas),
+        ("surface", t.surface),
+        ("sunk", t.sunk),
+        ("ink", t.ink),
+        ("ink-2", t.ink_2),
+        ("ink-3", t.ink_3),
+        ("line", t.line),
+        ("line-strong", t.line_strong),
+        ("accent", t.accent),
+        ("accent-soft", t.accent_soft),
+        ("accent-edge", t.accent_edge),
+        ("need", t.need),
+        ("need-wash", t.need_wash),
+        ("need-edge", t.need_edge),
+        ("hit", t.hit),
+        ("live", t.live),
+        ("wait", t.wait),
+        ("mark", t.mark),
+        ("mark-line", t.mark_line),
+        ("diff-out", t.diff_out),
+        ("diff-out-ink", t.diff_out_ink),
+        ("diff-in", t.diff_in),
+        ("diff-in-ink", t.diff_in_ink),
+        ("scrim", t.scrim),
+        ("glass", t.glass),
+        ("glass-edge", t.glass_edge),
+        ("glass-hi", t.glass_hi),
+    ];
+    col().gap(t.sp_3).children(all.chunks(7).map(|line| {
+        row().gap(t.sp_3).children(line.iter().map(|&(words, c)| {
+            col()
+                .w(152.)
+                .gap(t.sp_1)
+                .child(
+                    el().size(152., 44.)
+                        .radius(t.r_sm)
+                        .fill(c)
+                        .border(t.line_w, t.line),
+                )
+                .child(name(t, words))
+        }))
+    }))
+}
+
+fn spacing() -> El {
+    let t = theme();
+    let all = [
+        ("sp-1", t.sp_1),
+        ("sp-2", t.sp_2),
+        ("sp-3", t.sp_3),
+        ("sp-4", t.sp_4),
+        ("sp-5", t.sp_5),
+        ("sp-6", t.sp_6),
+        ("sp-7", t.sp_7),
+        ("sp-8", t.sp_8),
+        ("sp-9", t.sp_9),
+    ];
+    col().gap(t.sp_1).children(all.map(|(words, width)| {
+        row()
+            .h(20.)
+            .gap(t.sp_3)
+            .items_center()
+            .child(name(t, words).w(60.))
+            .child(el().size(width, 8.).fill(t.accent))
+    }))
+}
+
+fn shape() -> El {
+    let t = theme();
+    let square = |words, radius| {
+        col()
+            .gap(t.sp_1)
+            .child(
+                el().size(64., 64.)
+                    .radius(radius)
+                    .fill(t.surface)
+                    .border(t.line_w, t.line_strong),
+            )
+            .child(name(t, words))
+    };
+    col()
+        .gap(t.sp_3)
+        .child(
+            row()
+                .gap(t.sp_5)
+                .child(square("r-sm", t.r_sm))
+                .child(square("r", t.r))
+                .child(square("r-lg", t.r_lg)),
+        )
+        .child(
+            col()
+                .gap(t.sp_1)
+                .child(el().size(t.w_queue, 8.).fill(t.line_strong))
+                .child(name(t, "w-queue")),
+        )
+        .child(
+            col()
+                .gap(t.sp_1)
+                .child(
+                    col()
+                        .w(t.measure(t.t_body))
+                        .padding(t.sp_2)
+                        .border(t.line_w, t.line).border_layout()
+                        .child(
+                            text("A line of reading is never wider than the measure, so that the eye finds the start of the next one without losing its place.")
+                                .font(t.t_body)
+                                .wrap(),
+                        ),
+                )
+                .child(name(t, "w-measure")),
+        )
+}
+
+fn card(t: Theme, words: &'static str, layers: &[Shadow]) -> El {
+    let card = col()
+        .size(200., 80.)
+        .radius(t.r)
+        .fill(t.surface)
+        .items_center()
+        .justify_center()
+        .child(text(words).font(t.t_meta));
+    layers.iter().fold(card, |card, &s| card.box_shadow(s))
+}
+
+fn elevation() -> El {
+    let t = theme();
+    row()
+        .gap(t.sp_7)
+        .pb(t.sp_7)
+        .child(card(t, "sh-1", &t.sh_1))
+        .child(card(t, "sh-2", &t.sh_2))
+        .child(card(t, "sh-3", &t.sh_3))
+}
+
+fn glass() -> El {
+    let t = theme();
+    let stripes = [t.accent, t.need, t.wait, t.ink, t.diff_out_ink, t.live];
+    // As the old app's floating surfaces: a lit top edge over the glass, blurred behind.
+    let pane = col()
+        .size(240., 90.)
+        .absolute(40., 20.)
+        .padding(t.sp_3)
+        .radius(t.r_lg)
+        .fill(t.glass)
+        .border(t.line_w, t.glass_edge)
+        .child(text("glass, blur, edge, hi").font(t.t_label));
+    let pane = t.sh_3.iter().fold(pane, |pane, &s| pane.box_shadow(s));
+    let pane = match t.glass_blur {
+        Some((sigma, saturate)) => pane.backdrop_blur(BackdropBlur::new(sigma).saturate(saturate)),
+        None => pane,
+    };
+    let hi = el()
+        .size(240., 90.)
+        .absolute(40., 20.)
+        .radius(t.r_lg)
+        .linear_gradient(PI, [(0., t.glass_hi), (2. / 90., t.glass_hi.alpha(0.))]);
+    el().size(560., 130.)
+        .children(stripes.into_iter().enumerate().map(|(i, c)| {
+            el().size(24., 130.)
+                .absolute(16. + 52. * i as f32, 0.)
+                .fill(c)
+        }))
+        .child(pane)
+        .child(hi)
+        .child(el().size(200., 130.).absolute(340., 0.).fill(t.surface))
+        .child(
+            col()
+                .size(200., 130.)
+                .absolute(340., 0.)
+                .padding(t.sp_3)
+                .fill(t.scrim)
+                .child(text("scrim").font(t.t_label)),
+        )
+}
+
+fn motion() -> El {
+    let t = theme();
+    let [a, b, c, d] = t.ease;
+    let tap = Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d));
+    row()
+        .gap(t.sp_4)
+        .items_center()
+        .child(
+            row()
+                .key("tap")
+                .h(36.)
+                .px(t.sp_4)
+                .items_center()
+                .radius(t.r_sm)
+                .border(t.line_w, t.line_strong)
+                .border_layout()
+                .fill(t.surface)
+                .hover_fill(t.accent_soft)
+                .hover_motion(tap, tap)
+                .child(text("Point here").font(t.t_strong)),
+        )
+        .child(text("dur-tap 120ms, ease cubic-bezier(0.2, 0, 0, 1)").font(t.t_data))
+}
+
+const SAMPLE: &str = "Sphinx of black quartz, judge my vow 0123456789";
+
+fn sample(t: Theme, words: &'static str, style: TextStyle) -> El {
+    row()
+        .gap(t.sp_4)
+        .items_center()
+        .child(name(t, words).w(100.))
+        .child(text(SAMPLE).font(style))
+}
+
+fn type_styles() -> El {
+    let t = theme();
+    let all = [
+        ("t-title", t.t_title),
+        ("t-lead", t.t_lead),
+        ("t-body", t.t_body),
+        ("t-strong", t.t_strong),
+        ("t-label", t.t_label),
+        ("t-meta", t.t_meta),
+        ("t-metric", t.t_metric),
+        ("t-data", t.t_data),
+    ];
+    col()
+        .gap(t.sp_2)
+        .children(all.map(|(words, style)| sample(t, words, style)))
+        .child(text(FONT_UI).font(t.t_meta).color(t.ink_3))
+        .child(text(FONT_MONO).font(t.t_data).color(t.ink_3))
+}
+
+fn weights() -> El {
+    let t = theme();
+    let all = [
+        ("400", 400.),
+        ("500", 500.),
+        ("550", 550.),
+        ("600", 600.),
+        ("700", 700.),
+    ];
+    col()
+        .gap(t.sp_2)
+        .children(all.map(|(words, weight)| sample(t, words, TextStyle::new(15., weight).lh(24.))))
+}

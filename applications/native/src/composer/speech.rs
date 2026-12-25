@@ -523,6 +523,7 @@ echo '{"kind":"final","text":"last"}'"#,
             let scope = session.scope("thread");
             let (commands, requests) = mpsc::channel();
             let mut s = State {
+                look: Default::default(),
                 lost: false,
                 navigation: Default::default(),
                 tasks: Default::default(),

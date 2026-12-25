@@ -37,6 +37,7 @@ fn session(workspace: &str, user: &str, boot: &str) -> Session {
 
 fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> State {
     State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         messages: Default::default(),

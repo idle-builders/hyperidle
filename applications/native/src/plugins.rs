@@ -1687,6 +1687,7 @@ mod tests {
         reader: crate::reader::Reader,
     ) -> State {
         State {
+            look: Default::default(),
             lost: false,
             navigation: Default::default(),
             messages: Default::default(),

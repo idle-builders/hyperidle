@@ -1925,6 +1925,7 @@ fn select_during_refresh() {
     use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
     let page = Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"Read this sentence with care."}}]}"#).unwrap(),"t").unwrap();
     let state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
@@ -2010,6 +2011,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
     scope.save(&profile, &record).unwrap();
     let (commands, _) = mpsc::channel();
     let mut state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
@@ -2064,6 +2066,7 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
     .unwrap();
     let (reply, response) = mpsc::channel();
     let state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         profile: Default::default(),
@@ -2159,6 +2162,7 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
         user: "me".into(),
     };
     let state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         messages: Default::default(),
@@ -2305,6 +2309,7 @@ fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
     let mut folds = HashSet::new();
     folds.insert("stale-huddle".to_owned());
     let state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         messages: Default::default(),
@@ -2447,6 +2452,7 @@ fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
     )
     .unwrap();
     let state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
@@ -2568,6 +2574,7 @@ fn detail_fixture(
     )
     .unwrap();
     let state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         tasks: Default::default(),

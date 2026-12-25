@@ -1213,6 +1213,7 @@ mod tests {
 
     fn state_with(profile: std::path::PathBuf, status: Status, commands: Sender<Command>) -> State {
         State {
+            look: Default::default(),
             lost: false,
             navigation: Default::default(),
             profile,

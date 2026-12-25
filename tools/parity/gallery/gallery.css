@@ -1,0 +1,25 @@
+/* The layout of applications/native/src/design/gallery.rs; every value is a token. */
+body { width: 1200px; }
+.g-page { display: flex; flex-direction: column; gap: var(--sp-6); padding: var(--sp-6); }
+.g-section, .g-col { display: flex; flex-direction: column; align-items: flex-start; }
+.g-section { gap: var(--sp-3); }
+.g-row { display: flex; }
+.g-mid { align-items: center; }
+.g-title { font: var(--t-title); }
+.g-name { font: var(--t-data); color: var(--ink-2); }
+.g-look { display: flex; align-items: center; height: 30px; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: var(--line-w) solid var(--line-strong); background: var(--surface); font: var(--t-label); }
+.g-look[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.g-swatch { width: 152px; height: 44px; border-radius: var(--r-sm); border: var(--line-w) solid var(--line); }
+.g-square { width: 64px; height: 64px; background: var(--surface); border: var(--line-w) solid var(--line-strong); }
+.g-measure { max-width: var(--w-measure); padding: var(--sp-2); border: var(--line-w) solid var(--line); font: var(--t-body); }
+.g-card { display: flex; align-items: center; justify-content: center; width: 200px; height: 80px; border-radius: var(--r); background: var(--surface); font: var(--t-meta); }
+.g-glass { position: relative; width: 560px; height: 130px; }
+.g-glass > * { position: absolute; }
+.g-pane, .g-hi { left: 40px; top: 20px; width: 240px; height: 90px; border-radius: var(--r-lg); }
+.g-pane { padding: var(--sp-3); background: var(--glass); border: var(--line-w) solid var(--glass-edge); backdrop-filter: var(--glass-blur); box-shadow: var(--sh-3); font: var(--t-label); }
+.g-hi { background: linear-gradient(var(--glass-hi), transparent 2px); }
+.g-under, .g-scrim { left: 340px; top: 0; width: 200px; height: 130px; }
+.g-under { background: var(--surface); }
+.g-scrim { padding: var(--sp-3); background: var(--scrim); font: var(--t-label); }
+.g-tap { display: flex; align-items: center; height: 36px; padding: 0 var(--sp-4); border-radius: var(--r-sm); border: var(--line-w) solid var(--line-strong); background: var(--surface); font: var(--t-strong); transition: background var(--dur-tap) var(--ease); }
+.g-tap:hover { background: var(--accent-soft); }

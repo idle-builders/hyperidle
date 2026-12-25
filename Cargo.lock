@@ -2314,6 +2314,7 @@ dependencies = [
  "rune-a11y",
  "rune-codecs",
  "rune-core",
+ "rune-cpu-boot",
  "rune-devtools",
  "rune-edit",
  "rune-el",
@@ -2363,6 +2364,11 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
 
 [[package]]
+name = "rune-brotli"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
+
+[[package]]
 name = "rune-codecs"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
@@ -2383,6 +2389,19 @@ dependencies = [
  "rune-win32",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "rune-cpu-boot"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
+dependencies = [
+ "bytemuck",
+ "procwatch",
+ "rune-core",
+ "rune-image",
+ "rune-paint",
+ "rune-text",
 ]
 
 [[package]]
@@ -2499,6 +2518,7 @@ dependencies = [
  "rune-a11y",
  "rune-codecs",
  "rune-core",
+ "rune-cpu-boot",
  "rune-el",
  "rune-gpu",
  "rune-image",
@@ -2800,8 +2820,8 @@ source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb823
 dependencies = [
  "libc",
  "procwatch",
+ "rune-brotli",
  "rune-core",
- "rune-deflate",
  "rune-font",
  "rune-objc",
  "rune-text-types",

@@ -595,6 +595,7 @@ mod tests {
         };
         let page=Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[{"id":"old","threadId":"t","type":"huddle","createdAt":"now","payload":{"startedAt":"now","endedAt":"later"}}]}"#).unwrap(),"t").unwrap();
         let state = State {
+            look: Default::default(),
             lost: false,
             status: Ok(session.clone()),
             reader: Reader {
@@ -682,6 +683,7 @@ mod tests {
 
     fn test_state(session: app::Session, page: Page) -> State {
         State {
+            look: Default::default(),
             lost: false,
             status: Ok(session),
             reader: Reader {

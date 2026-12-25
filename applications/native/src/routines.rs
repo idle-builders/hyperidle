@@ -591,6 +591,7 @@ mod tests {
 
     fn state_with(status: Status, commands: Sender<Command>) -> State {
         State {
+            look: Default::default(),
             lost: false,
             navigation: Default::default(),
             messages: Default::default(),

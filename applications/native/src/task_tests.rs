@@ -165,6 +165,7 @@ fn document_failure_is_isolated_from_tasks_form_and_conversation_drafts() {
         review_message_id: None,
     };
     let mut state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         messages: Default::default(),
@@ -317,6 +318,7 @@ fn document_view_renders_plain_markdown_and_blocks_html_inspection() {
     use rune::{Env, Runtime};
 
     let state = State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         messages: Default::default(),
@@ -375,6 +377,7 @@ fn document_view_renders_plain_markdown_and_blocks_html_inspection() {
 
 fn test_state(tasks: Panel) -> State {
     State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         messages: Default::default(),

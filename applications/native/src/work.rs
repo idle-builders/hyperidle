@@ -1980,6 +1980,7 @@ pub(crate) mod tests {
         let (commands, jobs) = mpsc::channel();
         (
             State {
+                look: Default::default(),
                 lost: false,
                 navigation: Default::default(),
                 messages: Default::default(),

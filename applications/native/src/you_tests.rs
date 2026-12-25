@@ -94,6 +94,7 @@ fn review_json(id: &str, resolved: Option<&str>, reviewer: Option<&str>) -> Stri
 
 fn state_for(profile: std::path::PathBuf, session: Session, commands: Sender<Command>) -> State {
     State {
+        look: Default::default(),
         lost: false,
         navigation: Default::default(),
         profile,

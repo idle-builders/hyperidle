@@ -1043,6 +1043,7 @@ mod tests {
             };
             let (commands, jobs) = mpsc::channel();
             let state = State {
+                look: Default::default(),
                 lost: false,
                 navigation: Default::default(),
                 messages: Default::default(),

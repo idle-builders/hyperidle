@@ -1,0 +1,66 @@
+accent	47 109 79 1	111 188 146 1
+accent-edge	47 109 79 0.32	111 188 146 0.32
+accent-soft	47 109 79 0.1	111 188 146 0.1
+canvas	250 248 244 1	20 19 16 1
+diff-in	225 240 227 1	28 47 36 1
+diff-in-ink	47 109 79 1	111 188 146 1
+diff-out	251 230 226 1	59 32 28 1
+diff-out-ink	179 57 43 1	240 137 124 1
+dur-tap	0.12s	0.12s
+ease	cubic-bezier(0.2, 0, 0, 1)	cubic-bezier(0.2, 0, 0, 1)
+font-mono	"Space Mono", ui-monospace, SFMono-Regular, monospace	"Space Mono", ui-monospace, SFMono-Regular, monospace
+font-ui	"Space Grotesk", system-ui, -apple-system, sans-serif	"Space Grotesk", system-ui, -apple-system, sans-serif
+glass	255 255 255 0.72	29 27 22 0.72
+glass-blur	blur(16px) saturate(1.4)	blur(16px) saturate(1.4)
+glass-edge	27 26 23 0.1	245 241 232 0.1
+glass-hi	255 255 255 0.7	255 255 255 0.06
+hit	252 238 10 0.42	252 238 10 0.24
+ink	27 26 23 1	245 241 232 1
+ink-2	75 71 65 1	201 195 182 1
+ink-3	122 116 107 1	145 139 127 1
+line	229 224 215 1	46 43 36 1
+line-strong	211 204 191 1	66 61 51 1
+line-w	1px	1px
+live	47 109 79 1	111 188 146 1
+mark	222 188 97 0.6	116 97 52 0.6
+mark-line	207 179 106 1	138 116 64 1
+need	122 96 0 1	252 238 10 1
+need-edge	122 96 0 0.32	252 238 10 0.32
+need-wash	122 96 0 0.09	252 238 10 0.09
+r	8px	8px
+r-lg	12px	12px
+r-sm	6px	6px
+scrim	20 18 15 0.28	20 18 15 0.28
+sh-1	0 1 2 0 28 26 23 0.06	0 1 2 0 0 0 0 0.3
+sh-2	0 2 4 0 28 26 23 0.06; 0 8 20 0 28 26 23 0.07	0 4 14 0 0 0 0 0.36; 0 1 2 0 0 0 0 0.3
+sh-3	0 24 60 0 20 18 15 0.22; 0 2 6 0 20 18 15 0.08	0 24 60 0 20 18 15 0.22; 0 2 6 0 20 18 15 0.08
+sp-1	4px	4px
+sp-2	8px	8px
+sp-3	12px	12px
+sp-4	16px	16px
+sp-5	20px	20px
+sp-6	28px	28px
+sp-7	40px	40px
+sp-8	56px	56px
+sp-9	80px	80px
+sunk	242 239 233 1	16 15 12 1
+surface	255 255 255 1	29 27 22 1
+t-body	15px 400 24px Space Grotesk	15px 400 24px Space Grotesk
+t-data	13px 400 18.2px Space Mono	13px 400 18.2px Space Mono
+t-label	12px 500 16.2px Space Grotesk	12px 500 16.2px Space Grotesk
+t-lead	16px 400 25.6px Space Grotesk	16px 400 25.6px Space Grotesk
+t-meta	12px 400 16.2px Space Grotesk	12px 400 16.2px Space Grotesk
+t-metric	28px 600 28px Space Grotesk	28px 600 28px Space Grotesk
+t-strong	15px 550 21.75px Space Grotesk	15px 550 21.75px Space Grotesk
+t-title	20px 600 26px Space Grotesk	20px 600 26px Space Grotesk
+w-measure	72ch	72ch
+w-queue	348px	348px
+wait	168 86 15 1	224 149 79 1
+glass@solid	255 255 255 1	29 27 22 1
+glass-blur@solid	none	none
+width@400	362.421875	362.421875
+width@500	363.25	363.25
+width@550	364.078125	364.078125
+width@600	364.078125	364.078125
+width@700	364.078125	364.078125
+width@mono	373.9375	373.9375
