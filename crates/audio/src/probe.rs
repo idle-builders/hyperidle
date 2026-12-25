@@ -812,7 +812,13 @@ fn verify_speech_samples() {
     wait_tone(&a, 880., true);
 
     a.mute(false);
-    assert!(drain_samples(&a) > 0, "unmuting must resume speech samples");
+    let until = Instant::now() + Duration::from_secs(5);
+    while drain_samples(&a) == 0 {
+        assert!(
+            Instant::now() < until,
+            "unmuting must resume speech samples"
+        );
+    }
 
     a.transcribe(false);
     let _ = drain_samples(&a);

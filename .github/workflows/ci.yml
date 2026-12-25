@@ -26,7 +26,9 @@ jobs:
       - run: test -x /usr/bin/lockf
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
       - name: Limit native checks to Cargo and macOS tools
-        run: echo "PATH=$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin" >> "$GITHUB_ENV"
+        run: |
+          cargo=$(command -v cargo)
+          echo "PATH=${cargo%/*}:/usr/bin:/bin:/usr/sbin:/sbin" >> "$GITHUB_ENV"
       - name: Check the native build environment
         run: |
           test ! -e node_modules
