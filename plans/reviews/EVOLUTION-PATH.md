@@ -5,8 +5,7 @@ Shape: `LAYER-BELOW.md`. Contract: `ACTIONS.md`. Code facts: `census/`. Checked 
 at `origin/main` @ `f88b71434`.
 
 Rules from the repo: migrations full and destructive, no compat layer, no dual-write, no dead
-code left; validation before implementation; under 1,000 added lines per change or stop and
-ask (deletions never count). Each step is one PR that leaves `verify` green and the app
+code left; validation before implementation. Each step is one PR that leaves `verify` green and the app
 usable. Every step is verified the same way: the action gives the same answer to an agent
 and a human through the seam test, the governance rule is green for what the step claims,
 and the screen is looked at.

@@ -27,11 +27,10 @@ If the old app does something that looks wrong, copy the result and say so in yo
 2. Simple, plain Rust. Use what exists before adding. No new dependency unless the task names it. No compatibility layer, no unused code, no comments that repeat the code.
 3. Replace, never add beside: move every caller and delete the old way in the same package.
 4. Touch only the files your task names. If you need another file, say so in your report.
-5. If the package grows past about 600 changed lines of code, stop and propose how to split it.
-6. For anything visible, look at the picture yourself, in light and dark, next to the old one. `hyperidle-native`, built with `--features rune/tooling`, takes `--snap out.png --tree out.json --size WxH --scale N --script steps.json`.
-7. Run `cargo fmt --all --check`, `cargo check --locked --workspace --all-targets` and the tests of every crate you touched. Say exactly what ran and what it printed.
-8. Commit on the branch you were given, with a plain message that ends with the task id. Do not push, merge, or change task records.
-9. Stop every process and delete every temporary folder you started. Never touch a running HyperIdle in `/Applications` or its data. Never print a key or token.
+5. For anything visible, look at the picture yourself, in light and dark, next to the old one. `hyperidle-native`, built with `--features rune/tooling`, takes `--snap out.png --tree out.json --size WxH --scale N --script steps.json`.
+6. Run `cargo fmt --all --check`, `cargo check --locked --workspace --all-targets` and the tests of every crate you touched. Say exactly what ran and what it printed.
+7. Commit on the branch you were given, with a plain message that ends with the task id. Do not push, merge, or change task records.
+8. Stop every process and delete every temporary folder you started. Never touch a running HyperIdle in `/Applications` or its data. Never print a key or token.
 
 ## Reviewing
 
