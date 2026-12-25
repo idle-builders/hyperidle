@@ -136,7 +136,7 @@ async fn detail(
 ) -> Result<ResultBody, Error> {
     let by_key = input.get("clientKey").is_some();
     let sql = format!(
-        "SELECT {FIELDS},m.deleted_at,m.payload FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.thread_id=$1 AND {}",
+        "SELECT {FIELDS},m.deleted_at,m.payload,md5(m.payload) AS version FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.thread_id=$1 AND {}",
         if by_key {
             "m.client_key=$2 AND m.sender_id=$3"
         } else {
@@ -165,7 +165,12 @@ async fn detail(
             .try_get::<_, Option<&str>>("payload")?
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             .is_some_and(|v| v.is_object() && v["redacted"] != true);
-    let msg = display(&row, actor, false)?;
+    let mut msg = display(&row, actor, false)?;
+    msg["version"] = json!(
+        live_request
+            .then(|| row.try_get::<_, &str>("version"))
+            .transpose()?
+    );
     let mut data = json!({"message":null});
     let kind = match msg["type"].as_str() {
         Some("questionnaire") => Some("answer"),

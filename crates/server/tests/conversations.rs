@@ -193,6 +193,24 @@ fn redaction_hides_payload_and_column_redacted_text() {
             assert_eq!(row["lastMessagePreview"], Value::Null, "{id}: {row}");
             assert_eq!(row["mentionsYou"], false, "{id}: {row}");
             assert_eq!(row["need"], Value::Null, "{id}: {row}");
+            // A version is made from the text, so a hidden message has none.
+            let opened =
+                support::action(addr, "open_thread", Some("secret"), json!({"id":id})).await;
+            let message = &opened.1["data"]["messages"][0];
+            assert_eq!(message["version"], Value::Null, "{id}: {message}");
+            let read = support::raw_path(
+                addr,
+                "POST",
+                "/api/reads/read_message",
+                &[
+                    ("Content-Type", "application/json"),
+                    ("X-API-Key", "secret"),
+                ],
+                &json!({"threadId":id,"messageId":message["id"]}).to_string(),
+            )
+            .await;
+            assert_eq!(read.0, 200, "{id}: {read:?}");
+            assert_eq!(read.1["data"]["message"]["version"], Value::Null, "{id}");
         }
 
         let raw_list = listed.to_string();

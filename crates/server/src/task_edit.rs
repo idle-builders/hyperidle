@@ -389,12 +389,11 @@ impl Graph<'_> {
             {
                 return Err(missing());
             }
-            let mut members = crate::conversations::participants(r.try_get(0)?);
+            let members = crate::conversations::participants(r.try_get(0)?);
             let Some(agent) = owner.filter(|a| !members.iter().any(|m| m == a)) else {
                 return Ok(id.into());
             };
-            members.push(agent.to_owned());
-            json!({"id":id,"members":members})
+            json!({"id":id,"addMembers":[agent]})
         } else {
             json!({"host":{"kind":"team","id":next["teamId"]},"members":owner.into_iter().collect::<Vec<_>>()})
         };

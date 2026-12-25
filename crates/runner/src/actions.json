@@ -566,7 +566,7 @@
 	},
 	{
 		"name": "send_message",
-		"description": "Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to edit text or withdraw an open review by replacing it with text.",
+		"description": "Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id, and the version you read, to edit text or withdraw an open review by replacing it with text; if the message changed since, you are told instead.",
 		"inputSchema": {
 			"$schema": "http://json-schema.org/draft-07/schema#",
 			"type": "object",
@@ -584,6 +584,10 @@
 					}
 				},
 				"messageId": {
+					"type": "string",
+					"minLength": 1
+				},
+				"version": {
 					"type": "string",
 					"minLength": 1
 				},
@@ -1390,7 +1394,7 @@
 	},
 	{
 		"name": "adjust_thread",
-		"description": "Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.",
+		"description": "Adjust a conversation, new or existing: its title, who is in it (list the members of a new one; add or remove members of an existing one), whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.",
 		"inputSchema": {
 			"$schema": "http://json-schema.org/draft-07/schema#",
 			"type": "object",
@@ -1426,6 +1430,22 @@
 					]
 				},
 				"members": {
+					"minItems": 1,
+					"type": "array",
+					"items": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"addMembers": {
+					"minItems": 1,
+					"type": "array",
+					"items": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"removeMembers": {
 					"minItems": 1,
 					"type": "array",
 					"items": {

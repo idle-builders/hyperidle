@@ -16,23 +16,18 @@ const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const UNCONFIRMED: &str = "Save unconfirmed. Check the conversation before saving again.";
-const CHANGED: &str = "Message changed. Cancel and reopen the edit.";
+const CHANGED: &str = "Message changed and can no longer be edited.";
+const RELOAD_FAILED: &str =
+    "Not saved: this message was changed elsewhere. Could not load the newer text. Try again.";
+const CONFLICT: &str = "Your draft is not saved. Saving replaces the text above.";
 const CONNECTION_CHANGED: &str = "Connection changed. Reopen the edit.";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct MentionRef {
-    identity_id: String,
-    display_name: String,
-    source_text: String,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     thread: String,
     id: String,
+    version: String,
     text: String,
-    markdown_format: bool,
-    refs: Vec<MentionRef>,
 }
 
 pub enum Request {
@@ -45,6 +40,7 @@ pub enum Outcome {
     Loaded(Snapshot),
     Saved,
     Uneditable,
+    Conflict(Snapshot),
     Changed,
     NotFound,
     ThreadDenied,
@@ -73,9 +69,17 @@ struct Active {
 
 enum Stage {
     Loading,
-    Editing { original: Snapshot, edit: TextEdit },
-    Blocked { text: Option<String> },
-    Uncertain { text: String },
+    Editing {
+        original: Snapshot,
+        edit: TextEdit,
+        conflict: bool,
+    },
+    Blocked {
+        text: Option<String>,
+    },
+    Uncertain {
+        text: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,28 +173,18 @@ fn optional_null_field(fields: &[(String, Value)], key: &str) -> Result<bool, ()
     }
 }
 
-fn parse_mention_refs(value: &Value) -> Option<Vec<MentionRef>> {
-    value
-        .as_array()?
-        .iter()
-        .map(|item| {
-            let fields = item.as_object()?;
-            if fields.len() != 4 || unique_str(fields, "kind") != Some("mention") {
-                return None;
-            }
-            Some(MentionRef {
-                identity_id: unique_str(fields, "identityId")
-                    .filter(|s| !s.is_empty())?
-                    .into(),
-                display_name: unique_str(fields, "displayName")
-                    .filter(|s| !s.is_empty())?
-                    .into(),
-                source_text: unique_str(fields, "sourceText")
-                    .filter(|s| !s.is_empty())?
-                    .into(),
+fn mention_refs(value: &Value) -> bool {
+    value.as_array().is_some_and(|items| {
+        items.iter().all(|item| {
+            item.as_object().is_some_and(|fields| {
+                fields.len() == 4
+                    && unique_str(fields, "kind") == Some("mention")
+                    && ["identityId", "displayName", "sourceText"]
+                        .iter()
+                        .all(|key| unique_str(fields, key).is_some_and(|s| !s.is_empty()))
             })
         })
-        .collect()
+    })
 }
 
 fn preview_editable(row: &Value, user: &str) -> bool {
@@ -213,27 +207,25 @@ fn preview_editable(row: &Value, user: &str) -> bool {
     let Some(payload) = unique_field(fields, "payload").and_then(Value::as_object) else {
         return false;
     };
-    plain_fields(payload, false).is_some()
+    plain_text(payload, false).is_some()
 }
 
-fn plain_fields(
-    fields: &[(String, Value)],
-    allow_huddle: bool,
-) -> Option<(&str, bool, Vec<MentionRef>)> {
+/// The text of a plain message, if saving only text cannot lose anything else in it.
+fn plain_text(fields: &[(String, Value)], allow_huddle: bool) -> Option<&str> {
     let mut body = None;
     let mut markdown = false;
-    let mut refs = None;
+    let mut refs = false;
     let mut huddle = false;
     for (name, value) in fields {
         match name.as_str() {
             "text" if body.is_none() => body = Some(value.as_str()?),
             "format" if !markdown && value.as_str() == Some("markdown") => markdown = true,
-            "refs" if refs.is_none() => refs = Some(parse_mention_refs(value)?),
+            "refs" if !refs && mention_refs(value) => refs = true,
             "huddle" if allow_huddle && !huddle && !value.as_str()?.is_empty() => huddle = true,
             _ => return None,
         }
     }
-    Some((body?, markdown, refs.unwrap_or_default()))
+    body
 }
 
 fn parse_editable_message(
@@ -273,14 +265,15 @@ fn parse_editable_message(
     let payload = unique_field(fields, "payload")
         .and_then(Value::as_object)
         .ok_or(ParseFailure::Unexpected)?;
-    let (text, markdown_format, refs) =
-        plain_fields(payload, false).ok_or(ParseFailure::Uneditable)?;
+    let text = plain_text(payload, false).ok_or(ParseFailure::Uneditable)?;
     Ok(Snapshot {
         thread: thread.into(),
         id: id.into(),
+        version: unique_str(fields, "version")
+            .filter(|v| !v.is_empty())
+            .ok_or(ParseFailure::Unexpected)?
+            .into(),
         text: text.into(),
-        markdown_format,
-        refs,
     })
 }
 
@@ -312,7 +305,6 @@ fn verify_saved_message(
         || unique_str(message, "threadId") != Some(thread)
         || unique_str(message, "senderId") != Some(user)
         || unique_str(message, "type") != Some("plain")
-        || optional_null_field(message, "resolvedAt") != Ok(true)
     {
         return Outcome::Unknown;
     }
@@ -332,8 +324,8 @@ fn verify_saved_message(
     if unique_field(payload, "redacted") == Some(&Value::Bool(true)) {
         return Outcome::Changed;
     }
-    match plain_fields(payload, true) {
-        Some((body, _, _)) if body == expected_text => Outcome::Saved,
+    match plain_text(payload, true) {
+        Some(body) if body == expected_text => Outcome::Saved,
         _ => Outcome::Unknown,
     }
 }
@@ -404,13 +396,13 @@ fn exchange(
                     Err(Outcome::ThreadDenied)
                 } else if codes.contains(&"not_found") {
                     Err(Outcome::NotFound)
-                } else if codes.iter().any(|code| {
-                    matches!(
-                        *code,
-                        "message_changed" | "not_your_message" | "message_immutable"
-                    )
-                }) {
+                } else if codes.contains(&"message_changed") {
                     Err(Outcome::Changed)
+                } else if codes
+                    .iter()
+                    .any(|code| matches!(*code, "not_your_message" | "message_immutable"))
+                {
+                    Err(Outcome::Uneditable)
                 } else if codes.contains(&"text_too_long") {
                     Err(Outcome::Refused("Message is too long."))
                 } else {
@@ -436,6 +428,30 @@ fn fallback_outcome(write: bool) -> Outcome {
     }
 }
 
+fn load(client: &Client, session: &Session, thread: &str, id: &str) -> Outcome {
+    let data = match exchange(
+        client,
+        session,
+        "reads/read_message",
+        object([("threadId", thread.into()), ("messageId", id.into())]),
+        false,
+    ) {
+        Ok(data) => data,
+        Err(outcome) => return outcome,
+    };
+    let Some(message) = data
+        .as_object()
+        .and_then(|fields| unique_field(fields, "message"))
+    else {
+        return Outcome::PreflightFailed;
+    };
+    match parse_editable_message(message, thread, id, &session.user) {
+        Ok(snapshot) => Outcome::Loaded(snapshot),
+        Err(ParseFailure::Uneditable) => Outcome::Uneditable,
+        Err(ParseFailure::Unexpected) => Outcome::PreflightFailed,
+    }
+}
+
 impl Request {
     pub fn run(self, client: &Client, session: &Session, verified: impl Fn() -> bool) -> Outcome {
         if session.user.is_empty() {
@@ -446,90 +462,16 @@ impl Request {
                 if thread.is_empty() || id.is_empty() {
                     return Outcome::PreflightFailed;
                 }
-                let data = match exchange(
-                    client,
-                    session,
-                    "reads/read_message",
-                    object([
-                        ("threadId", thread.as_str().into()),
-                        ("messageId", id.as_str().into()),
-                    ]),
-                    false,
-                ) {
-                    Ok(data) => data,
-                    Err(outcome) => {
-                        return if !verified() {
-                            Outcome::AuthChanged
-                        } else {
-                            outcome
-                        };
-                    }
-                };
-                if !verified() {
-                    return Outcome::AuthChanged;
-                }
-                let Some(message) = data
-                    .as_object()
-                    .and_then(|fields| unique_field(fields, "message"))
-                else {
-                    return Outcome::PreflightFailed;
-                };
-                match parse_editable_message(message, &thread, &id, &session.user) {
-                    Ok(snapshot) => Outcome::Loaded(snapshot),
-                    Err(ParseFailure::Uneditable) => Outcome::Uneditable,
-                    Err(ParseFailure::Unexpected) => Outcome::PreflightFailed,
+                let outcome = load(client, session, &thread, &id);
+                if verified() {
+                    outcome
+                } else {
+                    Outcome::AuthChanged
                 }
             }
             Self::Save { original, text } => {
                 if !crate::composer::valid_text(&text) {
                     return Outcome::Refused("Check the message text.");
-                }
-                let data = match exchange(
-                    client,
-                    session,
-                    "reads/read_message",
-                    object([
-                        ("threadId", original.thread.as_str().into()),
-                        ("messageId", original.id.as_str().into()),
-                    ]),
-                    false,
-                ) {
-                    Ok(data) => data,
-                    Err(outcome) => {
-                        return if !verified() {
-                            Outcome::AuthChanged
-                        } else {
-                            outcome
-                        };
-                    }
-                };
-                let Some(message) = data
-                    .as_object()
-                    .and_then(|fields| unique_field(fields, "message"))
-                else {
-                    return if !verified() {
-                        Outcome::AuthChanged
-                    } else {
-                        Outcome::PreflightFailed
-                    };
-                };
-                match parse_editable_message(message, &original.thread, &original.id, &session.user)
-                {
-                    Ok(current) if current == original => {}
-                    Ok(_) | Err(ParseFailure::Uneditable) => {
-                        return if !verified() {
-                            Outcome::AuthChanged
-                        } else {
-                            Outcome::Changed
-                        };
-                    }
-                    Err(ParseFailure::Unexpected) => {
-                        return if !verified() {
-                            Outcome::AuthChanged
-                        } else {
-                            Outcome::PreflightFailed
-                        };
-                    }
                 }
                 if !verified() {
                     return Outcome::AuthChanged;
@@ -541,6 +483,7 @@ impl Request {
                     object([
                         ("threadId", original.thread.as_str().into()),
                         ("messageId", original.id.as_str().into()),
+                        ("version", original.version.as_str().into()),
                         ("text", text.as_str().into()),
                     ]),
                     true,
@@ -552,14 +495,21 @@ impl Request {
                         &session.user,
                         &text,
                     ),
+                    // Nothing was written: fetch what the message says now.
+                    Err(Outcome::Changed) => {
+                        let current = load(client, session, &original.thread, &original.id);
+                        return match current {
+                            _ if !verified() => Outcome::AuthChanged,
+                            Outcome::Loaded(current) if current.text == text => Outcome::Saved,
+                            Outcome::Loaded(current) => Outcome::Conflict(current),
+                            Outcome::Refused(_) => Outcome::Uneditable,
+                            other => other,
+                        };
+                    }
                     Err(outcome) => outcome,
                 };
-                if !verified() {
-                    if outcome == Outcome::AuthChanged {
-                        Outcome::AuthChanged
-                    } else {
-                        Outcome::Unknown
-                    }
+                if !verified() && outcome != Outcome::AuthChanged {
+                    Outcome::Unknown
                 } else {
                     outcome
                 }
@@ -700,7 +650,7 @@ impl State {
         let Some(active) = &mut self.messages.active else {
             return;
         };
-        let Stage::Editing { original, edit } = &active.stage else {
+        let Stage::Editing { original, edit, .. } = &active.stage else {
             return;
         };
         let generation = self.messages.generation.wrapping_add(1);
@@ -754,6 +704,7 @@ impl State {
                 active.stage = Stage::Editing {
                     original: snapshot,
                     edit,
+                    conflict: false,
                 };
                 active.notice = None;
                 tx.focus("message-edit", false);
@@ -812,7 +763,20 @@ impl State {
                 tx.wake_after(Duration::ZERO);
                 tx.focus("cancel-message-edit", false);
             }
-            (PendingKind::Save, Outcome::Changed | Outcome::Uneditable) => {
+            (PendingKind::Save, Outcome::Conflict(current)) => {
+                if let Stage::Editing {
+                    original, conflict, ..
+                } = &mut active.stage
+                {
+                    *original = current;
+                    *conflict = true;
+                }
+                active.notice = Some(CONFLICT);
+                self.refresh_after_send(&thread, false, tx);
+                tx.wake_after(Duration::ZERO);
+                tx.focus("message-edit", false);
+            }
+            (PendingKind::Save, Outcome::Uneditable | Outcome::Changed) => {
                 let saved = match &active.stage {
                     Stage::Editing { edit, .. } => Some(edit.text.clone()),
                     _ => None,
@@ -828,10 +792,17 @@ impl State {
                 tx.focus("message-edit", false);
             }
             (PendingKind::Save, Outcome::PreflightFailed) => {
-                active.notice = Some("Could not verify message. Try again.");
+                // The newer text could not be loaded, so stop showing an older one as current.
+                if let Stage::Editing { conflict, .. } = &mut active.stage {
+                    *conflict = false;
+                }
+                active.notice = Some(RELOAD_FAILED);
                 tx.focus("save-message-edit", false);
             }
             (PendingKind::Save, Outcome::AuthChanged) => {
+                if let Stage::Editing { conflict, .. } = &mut active.stage {
+                    *conflict = false;
+                }
                 active.notice = Some("Connection changed. Try saving again.");
                 tx.focus("cancel-message-edit", false);
             }
@@ -877,10 +848,10 @@ pub fn controls(state: &State, row: &Value, item: El) -> El {
     )
 }
 
-fn readonly_copy(body: &str) -> El {
+fn readonly_copy(key: &'static str, body: &str) -> El {
     col().h(60.).w_full().scroll(ScrollSpec::default()).child(
         text(body.to_owned())
-            .key("message-edit-readonly")
+            .key(key)
             .color(Color::srgb(INK))
             .wrap()
             .selectable(true),
@@ -914,11 +885,21 @@ pub fn view(state: &State) -> Option<El> {
             if matches!(active.pending, Some((_, PendingKind::Save, _))) =>
         {
             panel = panel
-                .child(readonly_copy(&edit.text))
+                .child(readonly_copy("message-edit-readonly", &edit.text))
                 .child(text("Saving edit…").color(muted));
         }
-        Stage::Editing { edit, .. } => {
+        Stage::Editing {
+            original,
+            edit,
+            conflict,
+        } => {
             let enabled = state.can_save_message_edit();
+            if *conflict {
+                panel = panel
+                    .child(text("This message was changed elsewhere. It now says:").color(muted))
+                    .child(readonly_copy("message-edit-current", &original.text))
+                    .child(text("Your draft:").color(muted));
+            }
             panel = panel
                 .child(
                     auto_grow(
@@ -965,7 +946,7 @@ pub fn view(state: &State) -> Option<El> {
         }
         Stage::Blocked { text: saved } => {
             if let Some(body) = saved.as_deref().filter(|s| !s.is_empty()) {
-                panel = panel.child(readonly_copy(body));
+                panel = panel.child(readonly_copy("message-edit-readonly", body));
             }
             panel = panel.child(
                 button("cancel-message-edit", "Cancel edit").on_press(State::cancel_message_edit),
@@ -973,7 +954,7 @@ pub fn view(state: &State) -> Option<El> {
         }
         Stage::Uncertain { text: saved } => {
             if !saved.is_empty() {
-                panel = panel.child(readonly_copy(saved));
+                panel = panel.child(readonly_copy("message-edit-readonly", saved));
             }
             panel = panel.child(
                 button("cancel-message-edit", "Cancel edit").on_press(State::cancel_message_edit),

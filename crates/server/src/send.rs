@@ -15,7 +15,10 @@ fn fail(code: &str, message: impl AsRef<str>) -> Error {
     problem(json!({"code":code,"message":message.as_ref()}))
 }
 fn changed() -> Error {
-    fail("message_changed", "The message changed before this write.")
+    fail(
+        "message_changed",
+        "The message changed since you read it. Open the thread again and retry.",
+    )
 }
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str().filter(|v| !v.is_empty())
@@ -90,9 +93,9 @@ async fn output(
     id: &str,
 ) -> Result<Value, Error> {
     let thread = crate::conversations::thread_after_write(tx, actor, thread_id).await?;
-    let msg=tx.query_one("SELECT sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE id=$1 AND thread_id=$2",&[&id,&thread_id]).await?;
+    let msg=tx.query_one("SELECT sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload,md5(payload) FROM messages WHERE id=$1 AND thread_id=$2",&[&id,&thread_id]).await?;
     let p: Value = serde_json::from_str(msg.try_get(7)?).map_err(|_| Error::Unavailable)?;
-    let mut data = json!({"thread":thread,"message":{"id":id,"threadId":thread_id,"senderId":msg.try_get::<_,&str>(0)?,"type":msg.try_get::<_,&str>(1)?,"clientKey":msg.try_get::<_,&str>(2)?,"resolvedAt":msg.try_get::<_,Option<&str>>(3)?,"deletedAt":msg.try_get::<_,Option<&str>>(4)?,"redactedAt":msg.try_get::<_,Option<&str>>(5)?,"createdAt":msg.try_get::<_,&str>(6)?,"payload":p}});
+    let mut data = json!({"thread":thread,"message":{"id":id,"threadId":thread_id,"senderId":msg.try_get::<_,&str>(0)?,"type":msg.try_get::<_,&str>(1)?,"clientKey":msg.try_get::<_,&str>(2)?,"resolvedAt":msg.try_get::<_,Option<&str>>(3)?,"deletedAt":msg.try_get::<_,Option<&str>>(4)?,"redactedAt":msg.try_get::<_,Option<&str>>(5)?,"createdAt":msg.try_get::<_,&str>(6)?,"version":msg.try_get::<_,&str>(8)?,"payload":p}});
     if data["message"]["type"] == "verdict"
         && matches!(
             p["verdictEffect"].as_str(),
@@ -573,7 +576,7 @@ pub async fn write(
     let mut asker = None;
     let mut historical = false;
     if let Some(id) = edit.or(reply.as_deref()) {
-        let target=tx.query_opt("SELECT type,payload,sender_id,resolved_at,deleted_at,redacted_at,thread_id FROM messages WHERE id=$1 FOR UPDATE",&[&id]).await?;
+        let target=tx.query_opt("SELECT type,payload,sender_id,resolved_at,deleted_at,redacted_at,thread_id,md5(payload) FROM messages WHERE id=$1 FOR UPDATE",&[&id]).await?;
         let missing_message = || {
             fail(
                 "not_found",
@@ -632,6 +635,15 @@ pub async fn write(
                     "message_immutable",
                     "This submitted message cannot be edited.",
                 ));
+            }
+            let Some(version) = text(input, "version") else {
+                return Err(fail(
+                    "overwrite_needs_version",
+                    "Pass the version of the message you are editing. open_thread shows it.",
+                ));
+            };
+            if version != r.try_get::<_, &str>(7)? {
+                return Err(changed());
             }
             before = Some(json!({"messageId":id,"type":old_kind,"payload":old}));
         } else {

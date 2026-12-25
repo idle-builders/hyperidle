@@ -71,7 +71,7 @@ async fn exercise(url: &str, schema: &str) {
         send(json!({"threadId":"hidden","text":"Leak"})).await.0,
         422
     );
-    let edit = send(json!({"threadId":"t","messageId":original["id"],"text":"Edited"})).await;
+    let edit = send(json!({"threadId":"t","messageId":original["id"],"version":original["version"],"text":"Edited"})).await;
     assert_eq!(
         edit.1["data"]["message"]["payload"]["text"], "Edited",
         "{edit:?}"
@@ -114,6 +114,61 @@ async fn exercise(url: &str, schema: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener.local_addr().unwrap();
     let server2 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // Two writers start from the same text: one wins, the other is told and nothing is lost.
+    let stored = &edit.1["data"]["message"];
+    let read = support::raw_path(
+        addr,
+        "POST",
+        "/api/reads/read_message",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-API-Key", "secret"),
+        ],
+        &json!({"threadId":"t","messageId":stored["id"]}).to_string(),
+    )
+    .await;
+    assert_eq!(read.1["data"]["message"]["version"], stored["version"]);
+    let opened = support::action(addr, "open_thread", Some("secret"), json!({"id":"t"})).await;
+    assert!(
+        opened.1["data"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == stored["id"] && m["version"] == stored["version"])
+    );
+    let edit_to = |text: &str, version: &Value| json!({"threadId":"t","messageId":stored["id"],"version":version,"text":text});
+    let (one, two) = tokio::join!(
+        send(edit_to("One", &stored["version"])),
+        support::action(
+            addr2,
+            "send_message",
+            Some("secret"),
+            edit_to("Two", &stored["version"])
+        )
+    );
+    let (won, lost, text) = if one.0 == 200 {
+        (one, two, "One")
+    } else {
+        (two, one, "Two")
+    };
+    assert_eq!((won.0, lost.0), (200, 422), "{won:?} {lost:?}");
+    assert_eq!(lost.1["problems"][0]["code"], "message_changed");
+    let now = &won.1["data"]["message"];
+    assert_eq!(now["payload"]["text"], text);
+    assert_eq!(
+        send(json!({"threadId":"t","messageId":stored["id"],"text":"Blind"}))
+            .await
+            .1["problems"][0]["code"],
+        "overwrite_needs_version"
+    );
+    assert_eq!(
+        send(json!({"threadId":"t","version":now["version"],"text":"No id"}))
+            .await
+            .1["problems"][0]["code"],
+        "version_needs_message"
+    );
+    let again = send(edit_to("Three", &now["version"])).await;
+    assert_eq!(again.1["data"]["message"]["payload"]["text"], "Three");
     let race = json!({"recipients":["other"],"text":"@codex draft","clientKey":"ask-0001"});
     let (a, b) = tokio::join!(
         send(race.clone()),
@@ -403,7 +458,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
             addr,
             "send_message",
             Some("bot-secret"),
-            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
+            json!({"threadId":"thr","messageId":dep_rev_id,"version":dep_rev["data"]["message"]["version"],"text":"Withdrawn"}),
         )
         .await;
         assert_eq!(st, 422, "{wd}");
@@ -435,7 +490,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
             addr,
             "send_message",
             Some("bot-secret"),
-            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
+            json!({"threadId":"thr","messageId":dep_rev_id,"version":dep_rev["data"]["message"]["version"],"text":"Withdrawn"}),
         )
         .await;
         assert_eq!(st, 200, "{wd_ok}");
@@ -602,7 +657,7 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
             addr,
             "send_message",
             Some("secret"),
-            json!({"threadId":"team_thr","messageId":msg_id,"text":"edited secret body"}),
+            json!({"threadId":"team_thr","messageId":msg_id,"version":sent["data"]["message"]["version"],"text":"edited secret body"}),
         )
         .await;
         assert_eq!(st, 200, "{edited}");

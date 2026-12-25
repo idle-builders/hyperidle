@@ -239,7 +239,7 @@ async fn exercise(url: &str, schema: &str) {
         json!({"id":id,"pinned":true}),
         json!({"id":id,"title":"Private"}),
         json!({"id":id,"position":0.0}),
-        json!({"id":id,"members":["other","me","other"]}),
+        json!({"id":id,"addMembers":["other","me","other"],"removeMembers":["outsider"]}),
         json!({"id":id,"resolved":false}),
         json!({"id":id,"deleted":false}),
     ] {
@@ -401,7 +401,8 @@ async fn exercise(url: &str, schema: &str) {
     let _ = next_ws(&mut global).await;
 
     // Removing a subscribed member while changing title sends content-free update on thread:<id> (no leak).
-    let (st, kick) = call(json!({"id":id,"members":["me"],"title":"SecretAfterKick"})).await;
+    let (st, kick) =
+        call(json!({"id":id,"removeMembers":["other"],"title":"SecretAfterKick"})).await;
     assert_eq!(st, 200, "{kick}");
     assert_eq!(
         next_ws(&mut member).await,
@@ -414,7 +415,7 @@ async fn exercise(url: &str, schema: &str) {
     }
 
     // Re-add other, subscribe, then delete with title change => content-free update, hidden from open/search.
-    assert_eq!(call(json!({"id":id,"members":["me","other"]})).await.0, 200);
+    assert_eq!(call(json!({"id":id,"addMembers":["other"]})).await.0, 200);
     let _ = next_ws(&mut global).await;
     let mut member = ws_connect(addr, "other-secret", &[&format!("thread:{id}")]).await;
 
@@ -443,7 +444,7 @@ async fn exercise(url: &str, schema: &str) {
         json!([])
     );
     assert_eq!(
-        call(json!({"id":id,"members":["me"]})).await.1["problems"][0]["code"],
+        call(json!({"id":id,"removeMembers":["other"]})).await.1["problems"][0]["code"],
         "thread_deleted"
     );
     assert_eq!(
@@ -452,7 +453,7 @@ async fn exercise(url: &str, schema: &str) {
     );
 
     // Restore makes thread openable again; second deleted:false is no-op.
-    let (st, restored) = call(json!({"id":id,"deleted":false,"members":["me","other"]})).await;
+    let (st, restored) = call(json!({"id":id,"deleted":false,"addMembers":["other"]})).await;
     assert_eq!(st, 200, "{restored}");
     assert!(restored["data"]["thread"]["deletedAt"].is_null());
     assert_eq!(
@@ -464,7 +465,7 @@ async fn exercise(url: &str, schema: &str) {
     let _ = next_ws(&mut global).await;
 
     // Self-removal on DM returns resulting ThreadView, then blocks future adjust/open.
-    let (st, left_dm) = call(json!({"id":id,"members":["other"]})).await;
+    let (st, left_dm) = call(json!({"id":id,"removeMembers":["me"]})).await;
     assert_eq!(st, 200, "{left_dm}");
     assert_eq!(left_dm["data"]["thread"]["members"], json!(["other"]));
     let _ = next_ws(&mut global).await;
@@ -512,7 +513,7 @@ async fn exercise(url: &str, schema: &str) {
     expect_no_ws(&mut global).await;
     // Even if outsider is added to participants on a private document thread, outsider still gets not_found.
     assert_eq!(
-        call(json!({"id":bot_doc_tid,"members":["me","outsider"]}))
+        call(json!({"id":bot_doc_tid,"addMembers":["outsider"]}))
             .await
             .0,
         200
@@ -1012,6 +1013,64 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(status, 422, "{reply}");
     assert_eq!(reply["problems"][0]["code"], "stale");
     assert_eq!(read_doc().await, ("😀 old tail".into(), 21));
+
+    // Two people changing members at once keep both changes, whichever is first.
+    let room = call(json!({"members":["other"]})).await.1["data"]["thread"]["id"].clone();
+    let room = room.as_str().unwrap();
+    let member_db = std::sync::Arc::new(tokio::sync::RwLock::new(connect(url, schema).await));
+    let member_app =
+        hyperidle_server::router(hyperidle_server::Inbox::new(member_db), "deployment", "1")
+            .unwrap();
+    let member_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let member_addr = member_listener.local_addr().unwrap();
+    let member_server =
+        tokio::spawn(async move { axum::serve(member_listener, member_app).await.unwrap() });
+    let gate = locker.transaction().await.unwrap();
+    gate.query_one("SELECT id FROM threads WHERE id=$1 FOR UPDATE", &[&room])
+        .await
+        .unwrap();
+    let writes = [
+        (addr, json!({"id":room,"addMembers":["bot"]})),
+        (
+            member_addr,
+            json!({"id":room,"addMembers":["outsider"],"removeMembers":["other"]}),
+        ),
+    ]
+    .map(|(to, request)| {
+        tokio::spawn(
+            async move { support::action(to, "adjust_thread", Some("secret"), request).await },
+        )
+    });
+    wait_for_lock_waiters(&observer, schema, 2).await;
+    gate.commit().await.unwrap();
+    for write in writes {
+        let (status, reply) = write.await.unwrap();
+        assert_eq!(status, 200, "{reply}");
+    }
+    let opened = support::action(addr, "open_thread", Some("secret"), json!({"id":room})).await;
+    let mut kept: Vec<String> =
+        serde_json::from_value(opened.1["data"]["thread"]["members"].clone()).unwrap();
+    kept.sort();
+    assert_eq!(kept, ["bot", "me", "outsider"]);
+    member_server.abort();
+    for (input, code) in [
+        (
+            json!({"id":room,"members":["me"]}),
+            "adjust_members_on_existing",
+        ),
+        (json!({"addMembers":["bot"]}), "adjust_members_on_new"),
+        (
+            json!({"id":room,"addMembers":["bot"],"removeMembers":["bot"]}),
+            "adjust_member_conflict",
+        ),
+        (
+            json!({"id":room,"removeMembers":["bot","me","outsider"]}),
+            "adjust_members_empty",
+        ),
+    ] {
+        let (status, reply) = call(input).await;
+        assert_eq!((status, &reply["problems"][0]["code"]), (422, &json!(code)));
+    }
 
     // Duplicate requests racing on separate connections edit once.
     let db3 = std::sync::Arc::new(tokio::sync::RwLock::new(connect(url, schema).await));

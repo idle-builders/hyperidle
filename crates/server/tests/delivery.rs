@@ -71,7 +71,7 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
     assert_eq!(
-        send(json!({"threadId":"t","messageId":id,"text":"Edited only"}))
+        send(json!({"threadId":"t","messageId":id,"version":result["data"]["message"]["version"],"text":"Edited only"}))
             .await
             .0,
         200
