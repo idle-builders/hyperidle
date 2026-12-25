@@ -1062,6 +1062,89 @@ fn genuine_errors_do_not_strand_turns() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+#[cfg(target_os = "macos")]
+fn mac_stays_awake_only_for_active_work_and_only_when_chosen() {
+    let h = Harness::new("keep_awake");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+    let root = h.spaces.path().join("Local/spaces");
+    std::fs::create_dir_all(&root).unwrap();
+    let choice = h.spaces.path().join("keep-awake");
+    let finish = CancellationToken::new();
+    let finished = finish.clone();
+    let mut worker = Worker::open_with(&h.local, h.addr, "person-key", &root, move |req| {
+        let finished = finished.clone();
+        async move {
+            tokio::select! {
+                _ = finished.cancelled() => {}
+                _ = req.cancel.cancelled() => {}
+            }
+            Ok(Turn {
+                usage: None,
+                id: "program".into(),
+                text: "Done".into(),
+            })
+        }
+    })
+    .unwrap();
+    // macOS lists who holds it awake: `pid 123(name): [...] PreventUserIdleSystemSleep named: ...`
+    let holds = || {
+        let out = std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| {
+                l.contains(&format!("pid {}(", std::process::id()))
+                    && l.contains("PreventUserIdleSystemSleep")
+            })
+            .count()
+    };
+
+    std::fs::write(&choice, "").unwrap();
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "an idle runner lets the Mac sleep");
+    std::fs::remove_file(&choice).unwrap();
+
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:awake",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "awake-1",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    assert_eq!(worker.active.len(), 1);
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "off unless chosen");
+    std::fs::write(&choice, "").unwrap();
+    worker.keep_awake();
+    worker.keep_awake();
+    assert_eq!(holds(), 1);
+    std::fs::remove_file(&choice).unwrap();
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "turning it off applies during a run");
+    std::fs::write(&choice, "").unwrap();
+    worker.keep_awake();
+    assert_eq!(holds(), 1);
+
+    finish.cancel();
+    wait_until(Duration::from_secs(3), || {
+        worker.tick().unwrap();
+        worker.active.is_empty()
+    });
+    worker.keep_awake();
+    assert_eq!(holds(), 0, "finished work lets the Mac sleep again");
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn drain_cancellation_on_stop_handoff_and_shutdown() {
     let h = Harness::new("drain_cancel");
     h.seed_basic_workspace();

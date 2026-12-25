@@ -199,6 +199,8 @@ pub struct Worker {
     active: Vec<Active>,
     db: Client,
     executor: Executor,
+    #[cfg(target_os = "macos")]
+    awake: Option<crate::awake::Awake>,
 }
 
 impl Drop for Worker {
@@ -276,6 +278,8 @@ impl Worker {
             active: vec![],
             db,
             executor,
+            #[cfg(target_os = "macos")]
+            awake: None,
         })
     }
     fn cancel_claimed(&mut self, lease: &Lease) -> Result<()> {
@@ -562,6 +566,26 @@ impl Worker {
     }
     pub fn wakeup(&self) -> Arc<tokio::sync::Notify> {
         self.live.ready.clone()
+    }
+    /// Holds off idle sleep while a turn runs, if the person chose that on the Workspaces screen.
+    pub fn keep_awake(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            // The app saves the choice beside the profiles. The first release kept its
+            // profile in that folder itself, so spaces can sit one or two levels below.
+            let wanted = !self.active.is_empty()
+                && self
+                    .root
+                    .ancestors()
+                    .skip(1)
+                    .take(2)
+                    .any(|dir| dir.join("keep-awake").symlink_metadata().is_ok());
+            if !wanted {
+                self.awake = None;
+            } else if self.awake.is_none() {
+                self.awake = crate::awake::Awake::hold();
+            }
+        }
     }
     pub fn idle_seconds(&mut self) -> Result<u64> {
         if !self.active.is_empty() {

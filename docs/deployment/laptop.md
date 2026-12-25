@@ -10,6 +10,10 @@ In the current source build, choose **Workspaces** from Home to see which worksp
 
 Use **Stop** beside a running workspace to stop its services on this Mac. For a shared workspace, the server stays online for everyone else.
 
+## Keep the Mac awake
+
+In the current source build, **Workspaces** has a **Keep this Mac awake while agents work** switch. It is off by default and applies to every workspace on this Mac. While an agent is working, the Mac doesn't go to sleep on its own; the display still can. Closing the lid, choosing Sleep or running out of battery still puts it to sleep.
+
 ## Stop from Terminal
 
 Closing the window leaves the host running. To stop a standard installation, close the window and run the following command.

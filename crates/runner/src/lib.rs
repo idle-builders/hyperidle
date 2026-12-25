@@ -728,6 +728,8 @@ pub mod retry;
 mod tests;
 
 pub mod actions;
+#[cfg(target_os = "macos")]
+mod awake;
 pub mod delivery;
 pub mod ownership;
 pub mod queue;

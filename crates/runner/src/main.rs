@@ -140,6 +140,7 @@ fn main() -> Result<(), &'static str> {
         if stop.is_cancelled() {
             break;
         }
+        worker.keep_awake();
         let wait = worker
             .idle_seconds()
             .map_err(|_| "Runner storage unavailable")?;
