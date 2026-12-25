@@ -42,7 +42,7 @@ fn read_row(id: &str, text: &str, extra_payload: &str) -> String {
         format!(",{extra_payload}")
     };
     format!(
-        r#"{{"id":"{id}","threadId":"thread","senderId":"person","authorName":"Person","createdAt":"2026-01-01T00:00:00Z","resolvedAt":null,"redactedAt":null,"truncated":false,"type":"plain","payload":{{"text":"{text}"{extra}}}}}"#
+        r#"{{"id":"{id}","threadId":"thread","senderId":"person","authorName":"Person","createdAt":"2026-01-01T00:00:00Z","resolvedAt":null,"redactedAt":null,"truncated":false,"version":"v-{text}","type":"plain","payload":{{"text":"{text}"{extra}}}}}"#
     )
 }
 
@@ -224,7 +224,7 @@ fn own_plain_whitelist_allows_mentions_and_refuses_lossy_or_foreign_rows() {
 
     // Key-order independent equality on Snapshot.
     let reordered = json(
-        r#"{"id":"m","threadId":"thread","senderId":"person","redactedAt":null,"truncated":false,"type":"plain","payload":{"refs":[{"sourceText":"@Ada","displayName":"Ada","identityId":"a1","kind":"mention"}],"text":"Hi @Ada","format":"markdown"}}"#,
+        r#"{"id":"m","threadId":"thread","senderId":"person","redactedAt":null,"truncated":false,"version":"v-Hi @Ada","type":"plain","payload":{"refs":[{"sourceText":"@Ada","displayName":"Ada","identityId":"a1","kind":"mention"}],"text":"Hi @Ada","format":"markdown"}}"#,
     )
     .unwrap();
     assert_eq!(
@@ -282,7 +282,7 @@ fn own_plain_whitelist_allows_mentions_and_refuses_lossy_or_foreign_rows() {
 }
 
 #[test]
-fn load_preflight_save_accepts_mentions_and_huddle_stamp_and_refuses_stale_without_writing() {
+fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_text() {
     let client = no_proxy_client();
     let mention_extra =
         r#""refs":[{"kind":"mention","identityId":"a1","displayName":"Ada","sourceText":"@Ada"}]"#;
@@ -305,17 +305,14 @@ fn load_preflight_save_accepts_mentions_and_huddle_stamp_and_refuses_stale_witho
         panic!("expected loaded snapshot, got {loaded:?}");
     };
 
-    // Happy path: preflight matches, save returns server-stamped mention refs + live huddle.
+    // Happy path: save returns server-stamped mention refs + live huddle.
     let saved_body = save_ack(
         "m",
         "Hi @Ada updated",
         r#""huddle":"h-live","refs":[{"kind":"mention","identityId":"a1","displayName":"Ada","sourceText":"@Ada"}]"#,
     );
     let (saved, hits) = run_script(
-        vec![
-            ("/api/reads/read_message", Some((200, loaded_body.clone()))),
-            ("/api/actions/send_message", Some((200, saved_body))),
-        ],
+        vec![("/api/actions/send_message", Some((200, saved_body)))],
         |session| {
             Request::Save {
                 original: snapshot.clone(),
@@ -325,35 +322,54 @@ fn load_preflight_save_accepts_mentions_and_huddle_stamp_and_refuses_stale_witho
         },
     );
     assert_eq!(saved, Outcome::Saved);
-    assert_eq!(hits, 2);
+    assert_eq!(hits, 1);
 
-    // Preflight refusal cases: NONE may call /api/actions/send_message!
-    let changed_text = format!(
-        r#"{{"ok":true,"data":{{"message":{}}}}}"#,
-        read_row("m", "edited elsewhere", mention_extra)
-    );
-    let changed_anchor = format!(
-        r#"{{"ok":true,"data":{{"message":{}}}}}"#,
-        read_row("m", "Hi @Ada", r#""anchor":{"quote":"x"}"#)
-    );
+    // The server refused a changed message: the save reads it again and never writes twice.
+    let row = |text: &str, extra: &str| {
+        format!(
+            r#"{{"ok":true,"data":{{"message":{}}}}}"#,
+            read_row("m", text, extra)
+        )
+    };
+    let newer = parse_editable_message(
+        &json(&read_row("m", "edited elsewhere", mention_extra)).unwrap(),
+        "thread",
+        "m",
+        "person",
+    )
+    .unwrap();
     for (status, body, expected) in [
-        (200, changed_text, Outcome::Changed),
-        (200, changed_anchor, Outcome::Changed),
+        (
+            200,
+            row("edited elsewhere", mention_extra),
+            Outcome::Conflict(newer),
+        ),
+        (200, row("new", ""), Outcome::Saved),
+        (
+            200,
+            row("Hi @Ada", r#""anchor":{"quote":"x"}"#),
+            Outcome::Changed,
+        ),
         (
             422,
             r#"{"ok":false,"problems":[{"code":"not_found","message":"gone"}]}"#.into(),
             Outcome::NotFound,
         ),
-        (
-            422,
-            r#"{"ok":false,"problems":[{"code":"message_too_large","message":"big"}]}"#.into(),
-            Outcome::Refused("This message is too large to edit."),
-        ),
         (401, "{}".into(), Outcome::AuthChanged),
         (500, "{}".into(), Outcome::PreflightFailed),
     ] {
         let (outcome, hits) = run_script(
-            vec![("/api/reads/read_message", Some((status, body)))],
+            vec![
+                (
+                    "/api/actions/send_message",
+                    Some((
+                        422,
+                        r#"{"ok":false,"problems":[{"code":"message_changed","message":"no"}]}"#
+                            .into(),
+                    )),
+                ),
+                ("/api/reads/read_message", Some((status, body))),
+            ],
             |session| {
                 Request::Save {
                     original: snapshot.clone(),
@@ -363,33 +379,27 @@ fn load_preflight_save_accepts_mentions_and_huddle_stamp_and_refuses_stale_witho
             },
         );
         assert_eq!(outcome, expected);
-        assert_eq!(hits, 1, "preflight failure must not send_message");
+        assert_eq!(hits, 2);
     }
 
-    // Verified failing after preflight blocks send_message cleanly.
-    let (outcome, hits) = run_script(
-        vec![("/api/reads/read_message", Some((200, loaded_body.clone())))],
-        |session| {
-            Request::Save {
-                original: snapshot.clone(),
-                text: "new".into(),
-            }
-            .run(&client, &session, || false)
-        },
-    );
+    // A changed connection never writes.
+    let (outcome, hits) = run_script(vec![], |session| {
+        Request::Save {
+            original: snapshot.clone(),
+            text: "new".into(),
+        }
+        .run(&client, &session, || false)
+    });
     assert_eq!(outcome, Outcome::AuthChanged);
-    assert_eq!(hits, 1);
+    assert_eq!(hits, 0);
 
     // Verified failing AFTER send_message becomes ambiguous save (Unknown), never Saved.
     let checks = AtomicUsize::new(0);
     let (outcome, hits) = run_script(
-        vec![
-            ("/api/reads/read_message", Some((200, loaded_body.clone()))),
-            (
-                "/api/actions/send_message",
-                Some((200, save_ack("m", "new", ""))),
-            ),
-        ],
+        vec![(
+            "/api/actions/send_message",
+            Some((200, save_ack("m", "new", ""))),
+        )],
         |session| {
             Request::Save {
                 original: snapshot.clone(),
@@ -401,7 +411,7 @@ fn load_preflight_save_accepts_mentions_and_huddle_stamp_and_refuses_stale_witho
         },
     );
     assert_eq!(outcome, Outcome::Unknown);
-    assert_eq!(hits, 2);
+    assert_eq!(hits, 1);
 
     // Invalid text refuses locally with zero HTTP requests.
     let (outcome, hits) = run_script(vec![], |session| {
@@ -425,11 +435,6 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
         "person",
     )
     .unwrap();
-    let preflight_ok = format!(
-        r#"{{"ok":true,"data":{{"message":{}}}}}"#,
-        read_row("m", "hello", "")
-    );
-
     // Ambiguous outcomes (dropped connection, 500, malformed 200, mismatched ack, duplicate ok).
     for reply in [
         None,
@@ -445,21 +450,15 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
             save_ack("m", "edited", "").replace(r#""ok":true"#, r#""ok":false,"ok":true"#),
         )),
     ] {
-        let (outcome, hits) = run_script(
-            vec![
-                ("/api/reads/read_message", Some((200, preflight_ok.clone()))),
-                ("/api/actions/send_message", reply),
-            ],
-            |session| {
-                Request::Save {
-                    original: original.clone(),
-                    text: "edited".into(),
-                }
-                .run(&client, &session, || true)
-            },
-        );
+        let (outcome, hits) = run_script(vec![("/api/actions/send_message", reply)], |session| {
+            Request::Save {
+                original: original.clone(),
+                text: "edited".into(),
+            }
+            .run(&client, &session, || true)
+        });
         assert_eq!(outcome, Outcome::Unknown);
-        assert_eq!(hits, 2);
+        assert_eq!(hits, 1);
     }
 
     // Definitive refusals and access denial from send_message.
@@ -478,21 +477,6 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
             422,
             r#"{"ok":false,"problems":[{"code":"not_found","message":"no"}]}"#.into(),
             Outcome::NotFound,
-        ),
-        (
-            422,
-            r#"{"ok":false,"problems":[{"code":"message_changed","message":"no"}]}"#.into(),
-            Outcome::Changed,
-        ),
-        (
-            422,
-            r#"{"ok":false,"problems":[{"code":"not_your_message","message":"no"}]}"#.into(),
-            Outcome::Changed,
-        ),
-        (
-            422,
-            r#"{"ok":false,"problems":[{"code":"message_immutable","message":"no"}]}"#.into(),
-            Outcome::Changed,
         ),
         (
             422,
@@ -519,10 +503,7 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
         ),
     ] {
         let (outcome, hits) = run_script(
-            vec![
-                ("/api/reads/read_message", Some((200, preflight_ok.clone()))),
-                ("/api/actions/send_message", Some((status, body))),
-            ],
+            vec![("/api/actions/send_message", Some((status, body)))],
             |session| {
                 Request::Save {
                     original: original.clone(),
@@ -532,7 +513,7 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
             },
         );
         assert_eq!(outcome, expected);
-        assert_eq!(hits, 2);
+        assert_eq!(hits, 1);
     }
 }
 
@@ -847,6 +828,33 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     else {
         panic!("expected Save");
     };
+    assert_eq!(text, "Updated first message");
+    // Changed elsewhere meanwhile: both texts stay visible, and saving again answers the newer one.
+    let newer = parse_editable_message(
+        &json(&read_row("m1", "Newer text", "")).unwrap(),
+        "thread",
+        "m1",
+        "person",
+    )
+    .unwrap();
+    save_ok.send(Outcome::Conflict(newer)).unwrap();
+    rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
+    rt.frame(1. / 60.);
+    assert_eq!(
+        element_text(&rt, "message-edit-current").as_deref(),
+        Some("Newer text")
+    );
+    assert_eq!(
+        element_text(&rt, "message-edit-notice").as_deref(),
+        Some(CONFLICT)
+    );
+    assert_eq!(focused_key(&rt).as_deref(), Some("message-edit"));
+    rt.update(|s, _| s.save_message_edit());
+    let Command::Message(_, Request::Save { original, text }, save_ok) = cmd_rx.try_recv().unwrap()
+    else {
+        panic!("expected Save");
+    };
+    assert_eq!(original.version, "v-Newer text");
     assert_eq!(text, "Updated first message");
     save_ok.send(Outcome::Saved).unwrap();
     rt.update(|s, tx| assert!(s.poll_message_edit(tx)));

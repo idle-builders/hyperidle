@@ -428,11 +428,11 @@ async fn detail(
 
 async fn history(tx: &Transaction<'_>, id: &str) -> Result<Vec<Value>, Error> {
     let mut messages = vec![];
-    for row in tx.query("SELECT id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC",&[&id]).await?{
+    for row in tx.query("SELECT id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload,md5(payload) FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC",&[&id]).await?{
  let redacted=row.try_get::<_,Option<&str>>(6)?;
  let mut payload:Value=serde_json::from_str(row.try_get(8)?).unwrap_or(Value::Null);
  if redacted.is_some()||payload["redacted"]==true{payload=json!({"redacted":true})}
- messages.push(json!({"id":row.try_get::<_,&str>(0)?,"threadId":id,"senderId":row.try_get::<_,&str>(1)?,"type":row.try_get::<_,&str>(2)?,"clientKey":row.try_get::<_,&str>(3)?,"resolvedAt":row.try_get::<_,Option<&str>>(4)?,"deletedAt":row.try_get::<_,Option<&str>>(5)?,"redactedAt":redacted,"createdAt":row.try_get::<_,&str>(7)?,"payload":payload}));
+ messages.push(json!({"id":row.try_get::<_,&str>(0)?,"threadId":id,"senderId":row.try_get::<_,&str>(1)?,"type":row.try_get::<_,&str>(2)?,"clientKey":row.try_get::<_,&str>(3)?,"resolvedAt":row.try_get::<_,Option<&str>>(4)?,"deletedAt":row.try_get::<_,Option<&str>>(5)?,"redactedAt":redacted,"createdAt":row.try_get::<_,&str>(7)?,"version":row.try_get::<_,&str>(9)?,"payload":payload}));
  }
     Ok(messages)
 }

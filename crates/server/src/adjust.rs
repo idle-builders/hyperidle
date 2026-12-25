@@ -16,6 +16,8 @@ pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
                 Field("host", crate::conversations::HOST, false),
                 Field("title", Nullable(&TextLimit(512, false)), false),
                 Field("members", Array(&Nonempty, true), false),
+                Field("addMembers", Array(&Nonempty, true), false),
+                Field("removeMembers", Array(&Nonempty, true), false),
                 Field("resolved", Boolean, false),
                 Field("pinned", Boolean, false),
                 Field(
@@ -80,6 +82,18 @@ pub fn problems(input: &Value) -> Vec<Value> {
     }
     if existing && input.get("host").is_some() {
         problems.push(json!({"code":"adjust_host_on_existing","message":"Host may only be set when creating a thread.","path":"host"}))
+    }
+    if existing && input.get("members").is_some() {
+        problems.push(json!({"code":"adjust_members_on_existing","message":"Members may only be listed when creating a thread. Use addMembers and removeMembers.","path":"members"}))
+    }
+    for field in ["addMembers", "removeMembers"] {
+        if !existing && input.get(field).is_some() {
+            problems.push(json!({"code":"adjust_members_on_new","message":"List the members of a new thread in members.","path":field}))
+        }
+    }
+    let (add, remove) = (ids(input, "addMembers"), ids(input, "removeMembers"));
+    if add.iter().any(|id| remove.contains(id)) {
+        problems.push(json!({"code":"adjust_member_conflict","message":"The same member cannot be both added and removed.","path":"removeMembers"}))
     }
     if let Some(msg) = input.get("message") {
         if !existing {
@@ -199,20 +213,17 @@ async fn message(
     tx.execute("UPDATE messages SET payload=coalesce($2,payload),resolved_at=CASE WHEN $3 THEN $4 ELSE resolved_at END WHERE id=$1",&[&id,&patch.get("payload").map(Value::to_string),&patch.get("resolvedAt").is_some(),&patch["resolvedAt"].as_str()]).await?;
     Ok(after)
 }
-fn members(input: &Value, actor: Option<&str>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    actor
+fn ids<'a>(input: &'a Value, field: &str) -> Vec<&'a str> {
+    input[field]
+        .as_array()
         .into_iter()
-        .chain(
-            input["members"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str),
-        )
-        .filter(|s| seen.insert(*s))
-        .map(str::to_owned)
+        .flatten()
+        .filter_map(Value::as_str)
         .collect()
+}
+fn unique<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ids.filter(|s| seen.insert(*s)).map(str::to_owned).collect()
 }
 
 pub(crate) async fn readable(
@@ -299,9 +310,22 @@ pub async fn write(
             )
             .await?
         }
+        // Applied to the list read under the lock, so another writer's change survives.
+        let (add, remove) = (ids(input, "addMembers"), ids(input, "removeMembers"));
+        let next = unique(
+            current
+                .iter()
+                .map(String::as_str)
+                .chain(add)
+                .filter(|id| !remove.contains(id)),
+        );
+        if next != current {
+            before["members"] = json!(current);
+            state["members"] = json!(next);
+            after["members"] = json!(next);
+        }
         for (field, key) in [
             ("title", "title"),
-            ("members", "members"),
             ("resolved", "resolvedAt"),
             ("pinned", "pinned"),
             ("position", "position"),
@@ -311,13 +335,6 @@ pub async fn write(
                 continue;
             };
             let new = match field {
-                "members" => {
-                    let new = members(input, None);
-                    if current.len() == new.len() && new.iter().all(|m| current.contains(m)) {
-                        continue;
-                    }
-                    json!(new)
-                }
                 "deleted" | "resolved" => json!((value == true).then_some(now)),
                 _ => value.clone(),
             };
@@ -344,7 +361,7 @@ pub async fn write(
                 json!({"code":"not_found","message":"Document not found"}),
             ));
         }
-        let members = members(input, Some(actor));
+        let members = unique(std::iter::once(actor).chain(ids(input, "members")));
         let pinned = input["pinned"].as_bool().unwrap_or(false);
         let position = input["position"].as_i64().unwrap_or(0) as i32;
         let id:String=tx.query_one("INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,title,pinned,position,last_active_at,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING id",&[&kind,&host,&actor,&json!(members).to_string(),&input["title"].as_str(),&pinned,&position,&now]).await?.try_get(0)?;

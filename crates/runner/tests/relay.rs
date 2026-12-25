@@ -66,8 +66,16 @@ impl Harness {
         }
     }
 
-    fn send(&self, key: &str, thread: &str, mut body: Value) -> String {
+    fn send(&mut self, key: &str, thread: &str, mut body: Value) -> String {
         body["threadId"] = json!(thread);
+        if let Some(id) = body["messageId"].as_str() {
+            let version: String = self
+                .ws
+                .query_one("SELECT md5(payload) FROM messages WHERE id=$1", &[&id])
+                .unwrap()
+                .get(0);
+            body["version"] = json!(version);
+        }
         let mut reply = ureq::post(format!("http://{}/api/actions/send_message", self.addr))
             .header("X-API-Key", key)
             .header("Content-Type", "application/json")

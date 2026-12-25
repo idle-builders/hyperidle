@@ -230,11 +230,7 @@ pub enum Request {
     Pin(bool),
     Resolve(bool),
     Follow(bool),
-    Member {
-        expected: Vec<String>,
-        id: String,
-        add: bool,
-    },
+    Member { id: String, add: bool },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -307,35 +303,6 @@ pub(crate) fn call_action(
 fn load_follows(client: &Client, session: &Session, id: &str) -> Result<Follows, Failure> {
     let data = call_action(client, &session.link, "open_user", object([]), false)?;
     Follows::parse(&data, &session.user, id)
-}
-
-fn membership_patch(
-    current: &[String],
-    expected: &[String],
-    user: &str,
-    target: &str,
-    add: bool,
-) -> Result<Vec<String>, Failure> {
-    let current_set: HashSet<&str> = current.iter().map(String::as_str).collect();
-    let expected_set: HashSet<&str> = expected.iter().map(String::as_str).collect();
-    if target == user
-        || target.trim().is_empty()
-        || target != target.trim()
-        || !current_set.contains(user)
-        || current_set.len() != current.len()
-        || expected_set.len() != expected.len()
-        || current_set != expected_set
-        || current_set.contains(target) == add
-    {
-        return Err(Failure::Other);
-    }
-    let mut next = current.to_vec();
-    if add {
-        next.push(target.to_owned());
-    } else {
-        next.retain(|id| id != target);
-    }
-    Ok(next)
 }
 
 fn valid_add_candidate(client: &Client, session: &Session, target: &str) -> Result<bool, Failure> {
@@ -496,11 +463,7 @@ impl Request {
                 object([("id", id.into()), ("resolved", resolved.into())]),
                 true,
             )?,
-            Self::Member {
-                expected,
-                id: target,
-                add,
-            } => {
+            Self::Member { id: target, add } => {
                 let data = call_action(
                     client,
                     link,
@@ -509,34 +472,28 @@ impl Request {
                     true,
                 )?;
                 let current = Detail::parse(&data, id, &session.user)?;
-                if current.shared_host {
+                if current.shared_host || !current.is_member || target == session.user {
                     return Err(Failure::Other);
                 }
-                let next =
-                    membership_patch(&current.member_ids, &expected, &session.user, &target, add)?;
                 if add && !valid_add_candidate(client, session, &target)? {
                     return Err(Failure::Other);
                 }
                 if !verified() {
                     return Err(Failure::Other);
                 }
+                let field = if add { "addMembers" } else { "removeMembers" };
                 let data = call_action(
                     client,
                     link,
                     "adjust_thread",
                     object([
                         ("id", id.into()),
-                        (
-                            "members",
-                            Value::Array(next.iter().map(|s| s.as_str().into()).collect()),
-                        ),
+                        (field, Value::Array(vec![target.as_str().into()])),
                     ]),
                     true,
                 )?;
                 let updated = Detail::parse(&data, id, &session.user)?;
-                if updated.member_ids.len() != next.len()
-                    || !next.iter().all(|id| updated.member_ids.contains(id))
-                {
+                if updated.member_ids.contains(&target) != add {
                     return Err(Failure::Other);
                 }
                 data
@@ -1092,7 +1049,6 @@ pub fn view(state: &State, base: El) -> El {
             let mut add_list = col().key("thread-member-add-list").gap(6.).w_full();
             for (index, (id, label)) in addable.iter().enumerate() {
                 let target = (*id).to_owned();
-                let expected = detail.member_ids.clone();
                 let next_focus = addable
                     .get(index + 1)
                     .or_else(|| index.checked_sub(1).and_then(|i| addable.get(i)))
@@ -1106,7 +1062,6 @@ pub fn view(state: &State, base: El) -> El {
                         .on_press(move |s: &mut State| {
                             s.thread_request(
                                 Request::Member {
-                                    expected: expected.clone(),
                                     id: target.clone(),
                                     add: true,
                                 },
@@ -1131,7 +1086,6 @@ pub fn view(state: &State, base: El) -> El {
             let mut remove_list = col().key("thread-member-remove-list").gap(6.).w_full();
             for (index, (id, label)) in removable.iter().enumerate() {
                 let target = (*id).to_owned();
-                let expected = detail.member_ids.clone();
                 let next_focus = removable
                     .get(index + 1)
                     .or_else(|| index.checked_sub(1).and_then(|i| removable.get(i)))
@@ -1148,7 +1102,6 @@ pub fn view(state: &State, base: El) -> El {
                     .on_press(move |s: &mut State| {
                         s.thread_request(
                             Request::Member {
-                                expected: expected.clone(),
                                 id: target.clone(),
                                 add: false,
                             },
@@ -1301,26 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn membership_patch_preserves_self_and_unrelated_members_and_refuses_stale_state() {
-        let current = vec!["u".to_owned(), "a".to_owned(), "other".to_owned()];
-        assert_eq!(
-            membership_patch(&current, &current, "u", "a", false).unwrap(),
-            vec!["u", "other"]
-        );
-        assert_eq!(
-            membership_patch(&current, &current, "u", "new", true).unwrap(),
-            vec!["u", "a", "other", "new"]
-        );
-        // Self, whitespace, already-present add, missing remove, non-member caller, and stale state are refused.
-        assert!(membership_patch(&current, &current, "u", "u", false).is_err());
-        assert!(membership_patch(&current, &current, "u", "u", true).is_err());
-        assert!(membership_patch(&current, &current, "u", " new ", true).is_err());
-        assert!(membership_patch(&current, &current, "u", "a", true).is_err());
-        assert!(membership_patch(&current, &current, "u", "missing", false).is_err());
-        assert!(membership_patch(&current[..2], &current, "u", "a", false).is_err());
-        let swapped = vec!["u".to_owned(), "a".to_owned(), "someone-else".to_owned()];
-        assert!(membership_patch(&swapped, &current, "u", "a", false).is_err());
-
+    fn members_with_the_same_name_show_their_ids() {
         let labels = disambiguated_labels([
             ("u1", "Ada (Person)".into()),
             ("u2", "Ada (Person)".into()),
@@ -1572,7 +1506,7 @@ mod behavior {
     }
 
     #[test]
-    fn membership_wire_preflights_and_posts_exact_preserved_set() {
+    fn membership_wire_sends_only_the_one_change() {
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
         let with_other = detail_with_members(
@@ -1588,8 +1522,8 @@ mod behavior {
             ],
         );
 
-        // 1. Stale state, retired candidate, unverified mid-flight, and 500 error on add.
-        for case in ["stale", "retired", "unverified", "error"] {
+        // 1. No longer a member, retired candidate, unverified mid-flight, and 500 error on add.
+        for case in ["left", "retired", "unverified", "error"] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let session = Session {
                 link: Connection {
@@ -1600,7 +1534,11 @@ mod behavior {
                 },
                 user: "u".into(),
             };
-            let initial = with_other.clone();
+            let initial = if case == "left" {
+                detail_with_members(&["other"], &[("other", "Rowan", true)])
+            } else {
+                with_other.clone()
+            };
             let server = thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
                 let (headers, _) = read_http(&mut socket);
@@ -1615,7 +1553,7 @@ mod behavior {
                     "200 OK",
                     &object([("ok", true.into()), ("data", initial)]).to_string(),
                 );
-                if case == "stale" {
+                if case == "left" {
                     listener.set_nonblocking(true).unwrap();
                     assert!(listener.accept().is_err());
                     return;
@@ -1647,10 +1585,7 @@ mod behavior {
                     body,
                     object([
                         ("id", "thread".into()),
-                        (
-                            "members",
-                            Value::Array(vec!["u".into(), "other".into(), "a".into()])
-                        )
+                        ("addMembers", Value::Array(vec!["a".into()]))
                     ])
                 );
                 write_http(&mut socket, "500 Error", "");
@@ -1659,11 +1594,6 @@ mod behavior {
             });
             assert!(
                 Request::Member {
-                    expected: if case == "stale" {
-                        vec!["u".into()]
-                    } else {
-                        vec!["u".into(), "other".into()]
-                    },
                     id: "a".into(),
                     add: true,
                 }
@@ -1673,7 +1603,7 @@ mod behavior {
             server.join().unwrap();
         }
 
-        // 2. Removal skips search_users, preserves self and unrelated members, and confirms updated set.
+        // 2. Removal skips search_users and names only the person removed.
         {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let session = Session {
@@ -1703,7 +1633,7 @@ mod behavior {
                     body,
                     object([
                         ("id", "thread".into()),
-                        ("members", Value::Array(vec!["u".into(), "other".into()]))
+                        ("removeMembers", Value::Array(vec!["a".into()]))
                     ])
                 );
                 write_http(
@@ -1721,7 +1651,6 @@ mod behavior {
                 );
             });
             let output = Request::Member {
-                expected: vec!["u".into(), "other".into(), "a".into()],
                 id: "a".into(),
                 add: false,
             }
@@ -2469,12 +2398,10 @@ mod behavior {
         rt.key(enter.clone());
         rt.key_up(enter.clone());
         rt.frame(1. / 60.);
-        let Command::Threads(_, _, Request::Member { expected, id, add }, add_reply) =
-            rx.try_recv().unwrap()
+        let Command::Threads(_, _, Request::Member { id, add }, add_reply) = rx.try_recv().unwrap()
         else {
             panic!("expected add member request");
         };
-        assert_eq!(expected, vec!["u", "other"]);
         assert_eq!(id, "u-ada-2");
         assert!(add);
 
@@ -2514,12 +2441,10 @@ mod behavior {
         rt.key(enter.clone());
         rt.key_up(enter.clone());
         rt.frame(1. / 60.);
-        let Command::Threads(_, _, Request::Member { expected, id, add }, rm_reply) =
-            rx.try_recv().unwrap()
+        let Command::Threads(_, _, Request::Member { id, add }, rm_reply) = rx.try_recv().unwrap()
         else {
             panic!("expected remove member request");
         };
-        assert_eq!(expected, vec!["u", "other", "u-ada-2"]);
         assert_eq!(id, "u-ada-2");
         assert!(!add);
         rm_reply
@@ -2538,7 +2463,7 @@ mod behavior {
             Some("thread-member-remove-other")
         );
 
-        // Mutation error (e.g. stale guard) clears detail, focuses Refresh, and preserves composer draft.
+        // Mutation error (e.g. refused by the server) clears detail, focuses Refresh, and preserves composer draft.
         rt.key(enter.clone());
         rt.key_up(enter);
         rt.frame(1. / 60.);
