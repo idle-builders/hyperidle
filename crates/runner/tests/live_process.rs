@@ -95,8 +95,8 @@ impl Process {
     }
 
     /// Holds this process and every program it started still, as sleep does.
-    /// `asleep` runs once nothing in the tree can make progress.
-    fn freeze(&self, time: Duration, asleep: impl FnOnce()) {
+    /// `asleep` runs at both ends, so work by anything that escaped the freeze fails the test.
+    fn freeze(&self, time: Duration, mut asleep: impl FnMut()) {
         struct Frozen(Vec<i32>);
         impl Drop for Frozen {
             fn drop(&mut self) {
@@ -110,22 +110,30 @@ impl Process {
         let mut frozen = Frozen(vec![root]);
         // Children keep forking until they are stopped, so look again until nothing is new.
         loop {
+            // Signals land asynchronously. Let the last ones settle before looking.
+            std::thread::sleep(Duration::from_millis(100));
             let parents: Vec<_> = frozen.0.iter().map(i32::to_string).collect();
             let found = Command::new("pgrep")
                 .args(["-P", &parents.join(",")])
                 .output()
                 .unwrap();
-            let new: Vec<i32> = String::from_utf8(found.stdout)
-                .unwrap()
-                .lines()
-                .map(|pid| pid.parse().unwrap())
-                .filter(|pid| !frozen.0.contains(pid))
-                .filter(|pid| unsafe { libc::kill(*pid, libc::SIGSTOP) } == 0)
-                .collect();
-            if new.is_empty() {
+            assert!(matches!(found.status.code(), Some(0 | 1)), "pgrep failed");
+            let known = frozen.0.len();
+            for pid in String::from_utf8(found.stdout).unwrap().lines() {
+                let pid = pid.parse().unwrap();
+                if frozen.0.contains(&pid) {
+                    continue;
+                }
+                if unsafe { libc::kill(pid, libc::SIGSTOP) } == 0 {
+                    frozen.0.push(pid);
+                } else {
+                    let error = io::Error::last_os_error();
+                    assert_eq!(error.raw_os_error(), Some(libc::ESRCH), "{error}");
+                }
+            }
+            if frozen.0.len() == known {
                 break;
             }
-            frozen.0.extend(new);
         }
         let list: Vec<_> = frozen.0.iter().map(i32::to_string).collect();
         let states = Command::new("ps")
@@ -140,6 +148,7 @@ impl Process {
         );
         asleep();
         std::thread::sleep(time);
+        asleep();
     }
 
     fn drain_stderr(&mut self) -> String {
