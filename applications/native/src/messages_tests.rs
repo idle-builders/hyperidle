@@ -877,17 +877,28 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     assert_eq!(original.version, "v-Newer text");
     assert_eq!(text, "Updated first message");
     // Changed again, and the newest text cannot be loaded: the older one is no longer shown.
-    save_ok.send(Outcome::PreflightFailed).unwrap();
-    rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
-    rt.frame(1. / 60.);
-    assert!(!has_element(&rt, "message-edit-current"));
-    assert!(has_element(&rt, "message-edit"));
-    rt.update(|s, _| s.save_message_edit());
-    let Command::Message(_, Request::Save { text, .. }, save_ok) = cmd_rx.try_recv().unwrap()
-    else {
-        panic!("expected Save");
-    };
-    assert_eq!(text, "Updated first message");
+    let mut save_ok = save_ok;
+    for failure in [Outcome::PreflightFailed, Outcome::AuthChanged] {
+        if let Some(Active {
+            stage: Stage::Editing { conflict, .. },
+            ..
+        }) = &mut rt.state.messages.active
+        {
+            *conflict = true;
+        }
+        save_ok.send(failure).unwrap();
+        rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
+        rt.frame(1. / 60.);
+        assert!(!has_element(&rt, "message-edit-current"));
+        assert!(has_element(&rt, "message-edit"));
+        rt.update(|s, _| s.save_message_edit());
+        let Command::Message(_, Request::Save { text, .. }, next) = cmd_rx.try_recv().unwrap()
+        else {
+            panic!("expected Save");
+        };
+        assert_eq!(text, "Updated first message");
+        save_ok = next;
+    }
     save_ok.send(Outcome::Saved).unwrap();
     rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
     rt.frame(1. / 60.);

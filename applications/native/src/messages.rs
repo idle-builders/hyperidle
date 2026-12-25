@@ -800,6 +800,9 @@ impl State {
                 tx.focus("save-message-edit", false);
             }
             (PendingKind::Save, Outcome::AuthChanged) => {
+                if let Stage::Editing { conflict, .. } = &mut active.stage {
+                    *conflict = false;
+                }
                 active.notice = Some("Connection changed. Try saving again.");
                 tx.focus("cancel-message-edit", false);
             }
