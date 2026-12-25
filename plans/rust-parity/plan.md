@@ -16,7 +16,7 @@ One piece at a time. A piece is finished when every row it owns is `same`, every
 4. The lead reviews both, makes the last fixes, runs the checks, looks at the result, and merges the package into `rust`.
 5. The package sets its rows to `same` in the reports, in the same change.
 
-Two packages run at once only when they share no files.
+Two packages run at once only when they share no files. Builders and reviewers follow [packages.md](packages.md).
 
 ## Order
 
