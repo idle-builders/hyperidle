@@ -347,7 +347,7 @@ fn exchange(
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = client.send(&request).map_err(|_| fallback_outcome(write))?;
+    let response = crate::transport::send(client, &request).map_err(|_| fallback_outcome(write))?;
     let status = response.status();
     match status {
         401 | 403 => return Err(Outcome::AuthChanged),

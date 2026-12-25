@@ -513,6 +513,8 @@ pub(crate) enum ApiError {
     Access,
     Denied,
     Stale,
+    /// This write key already made a different change.
+    Repeated,
     Refused,
     Unavailable,
     Invalid,
@@ -529,7 +531,7 @@ pub(crate) fn action(
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = client.send(&request).map_err(|_| ApiError::Unavailable)?;
+    let response = crate::transport::send(client, &request).map_err(|_| ApiError::Unavailable)?;
     let status = response.status();
     if matches!(status, 401 | 403) {
         return Err(ApiError::Access);
@@ -567,8 +569,11 @@ pub(crate) fn action(
                 .any(|p| matches!(string(p, "code"), Some("not_found" | "forbidden")))
             {
                 Err(ApiError::Denied)
-            } else if problems.iter().any(|p| string(p, "code") == Some("stale")) {
-                Err(ApiError::Stale)
+            } else if problems
+                .iter()
+                .any(|p| string(p, "code") == Some("write_key_reused"))
+            {
+                Err(ApiError::Repeated)
             } else {
                 Err(ApiError::Refused)
             }
@@ -675,6 +680,7 @@ pub struct Panel {
     pub(crate) query: TextEdit,
     lifecycle: lifecycle::Panel,
     edit: TextEdit,
+    adding: Option<standards::Adding>,
     saving: bool,
     team: Option<String>,
     teams: Vec<Team>,
@@ -829,16 +835,25 @@ impl Request for Load {
                 Err(ApiError::Access) => Ok(Output::AccessDenied),
                 Err(ApiError::Denied) => Ok(Output::ItemDenied(id)),
                 Err(ApiError::Invalid) => Err("Unexpected task response."),
-                Err(ApiError::Stale | ApiError::Refused | ApiError::Unavailable) => {
-                    Err(UNAVAILABLE)
-                }
+                Err(
+                    ApiError::Stale
+                    | ApiError::Repeated
+                    | ApiError::Refused
+                    | ApiError::Unavailable,
+                ) => Err(UNAVAILABLE),
             };
         }
         let user_data = match action(client, &session.link, "open_user", object([])) {
             Ok(data) => data,
             Err(ApiError::Access) => return Ok(Output::AccessDenied),
             Err(ApiError::Invalid) => return Err("Unexpected teams response."),
-            Err(ApiError::Denied | ApiError::Stale | ApiError::Refused | ApiError::Unavailable) => {
+            Err(
+                ApiError::Denied
+                | ApiError::Stale
+                | ApiError::Repeated
+                | ApiError::Refused
+                | ApiError::Unavailable,
+            ) => {
                 return Err(UNAVAILABLE);
             }
         };
@@ -888,7 +903,13 @@ impl Request for Load {
             Ok(data) => data,
             Err(ApiError::Access) => return Ok(Output::AccessDenied),
             Err(ApiError::Invalid) => return Err("Unexpected work response."),
-            Err(ApiError::Denied | ApiError::Stale | ApiError::Refused | ApiError::Unavailable) => {
+            Err(
+                ApiError::Denied
+                | ApiError::Stale
+                | ApiError::Repeated
+                | ApiError::Refused
+                | ApiError::Unavailable,
+            ) => {
                 return Err(UNAVAILABLE);
             }
         };
@@ -1395,6 +1416,7 @@ impl State {
                         *row = detail.task.clone();
                     }
                     p.edit = TextEdit::default();
+                    p.adding = None;
                     p.detail = Some(detail);
                     p.notice = None;
                 }
@@ -1958,6 +1980,7 @@ pub(crate) mod tests {
         let (commands, jobs) = mpsc::channel();
         (
             State {
+                lost: false,
                 navigation: Default::default(),
                 messages: Default::default(),
                 profile: PathBuf::new(),

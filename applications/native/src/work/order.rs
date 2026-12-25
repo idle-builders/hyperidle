@@ -137,6 +137,9 @@ fn changes(rows: &[&TaskSummary], from: usize, to: usize) -> Option<Vec<(String,
 struct Write(Vec<Value>);
 impl Request for Write {
     type Output = Output;
+    fn writes(&self) -> bool {
+        true
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Output> {
         for body in self.0 {
             match action(client, &session.link, "edit_task", body) {

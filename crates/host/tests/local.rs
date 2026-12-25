@@ -697,6 +697,13 @@ fn rollback_and_supervision_failure_paths() {
         for name in ["host.sock", "connection.json"] {
             assert!(!p.join(name).exists(), "{name}");
         }
+        // This folder never starts again, so free its shared memory here. A Mac allows only 32.
+        if let Ok(lock) = fs::read_to_string(p.join("postgres/postmaster.pid")) {
+            let id = lock.lines().nth(6).unwrap().split_whitespace().last();
+            let id = id.unwrap().parse().unwrap();
+            let freed = unsafe { libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut()) };
+            assert_eq!(freed, 0);
+        }
     }
 
     // 5. The host notices a dead database by itself, and tells the runner it wasn't a stop.

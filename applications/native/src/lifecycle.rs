@@ -73,6 +73,9 @@ struct Operation {
 }
 impl Request for Operation {
     type Output = Reply;
+    fn writes(&self) -> bool {
+        self.edit.is_some()
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Reply> {
         if let Some(edit) = self.edit {
             let body = patch(&self.id, self.version.as_deref(), &edit);
@@ -85,9 +88,9 @@ impl Request for Operation {
                     self.id,
                     "Task changed on the server. Refreshing task state.",
                 ),
-                Err(ApiError::Access | ApiError::Denied | ApiError::Refused) => {
-                    Reply::Refresh(self.id, "Change refused. Refreshing task state.")
-                }
+                Err(
+                    ApiError::Access | ApiError::Denied | ApiError::Repeated | ApiError::Refused,
+                ) => Reply::Refresh(self.id, "Change refused. Refreshing task state."),
                 Err(ApiError::Unavailable | ApiError::Invalid) => Reply::Refresh(self.id, UNKNOWN),
             });
         }
@@ -111,6 +114,9 @@ impl Request for Operation {
 struct Sessions(String, Option<String>);
 impl Request for Sessions {
     type Output = Reply;
+    fn writes(&self) -> bool {
+        self.1.is_some()
+    }
     fn run(self, _: &Client, session: &Session) -> navigation::Result<Reply> {
         let notice = self
             .1

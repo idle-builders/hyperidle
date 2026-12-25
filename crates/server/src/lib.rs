@@ -39,6 +39,7 @@ mod preview;
 mod profile;
 mod program_run;
 mod reads;
+mod receipts;
 mod report;
 mod request_rows;
 mod requests;

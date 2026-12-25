@@ -380,6 +380,9 @@ struct Install {
 
 impl Request for Install {
     type Output = InstallOutcome;
+    fn writes(&self) -> bool {
+        true
+    }
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
         let team = self.team.trim();
@@ -422,7 +425,7 @@ impl Request for Install {
                 .header("Content-Type", "application/json")
                 .timeout(Duration::from_secs(15))
                 .body(body.to_string().into_bytes());
-        let Ok(response) = client.send(&request) else {
+        let Ok(response) = crate::transport::send(client, &request) else {
             return Ok(InstallOutcome::Unknown(INSTALL_UNKNOWN));
         };
         let status = response.status();
@@ -555,6 +558,9 @@ struct Edit {
 
 impl Request for Edit {
     type Output = EditOutcome;
+    fn writes(&self) -> bool {
+        true
+    }
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
         if self.plugin.id.trim().is_empty()
@@ -571,7 +577,7 @@ impl Request for Edit {
                 .header("Content-Type", "application/json")
                 .timeout(Duration::from_secs(15))
                 .body(self.change.body(&self.plugin.id).to_string().into_bytes());
-        let Ok(response) = client.send(&request) else {
+        let Ok(response) = crate::transport::send(client, &request) else {
             return Ok(EditOutcome::Unknown(EDIT_UNKNOWN));
         };
         let status = response.status();
@@ -1681,6 +1687,7 @@ mod tests {
         reader: crate::reader::Reader,
     ) -> State {
         State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile,

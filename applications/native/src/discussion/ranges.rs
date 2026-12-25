@@ -102,6 +102,8 @@ impl Note {
         let Output::Thread(_, thread) = Action::Discuss(self.doc.clone()).run(c, s)? else {
             return Ok(Output::DocDenied(self.doc));
         };
+        // Opening the discussion may have been saved. The comment is not yet.
+        crate::transport::begin_write();
         let input = self.input(&doc.body, doc.version, &thread).ok_or(STALE)?;
         if !verified() {
             return Err(ERROR);
@@ -119,6 +121,7 @@ impl Note {
         {
             return Err(UNCERTAIN);
         }
+        crate::transport::settled();
         Ok(Output::Thread(self.doc, thread))
     }
 }

@@ -44,7 +44,9 @@ pub enum Output {
 
 pub type Reply = Sender<Result<Output, Failure>>;
 
+#[derive(Clone)]
 pub struct Submission {
+    key: crate::transport::WriteKey,
     team: String,
     program: Program,
     title: String,
@@ -104,27 +106,33 @@ impl Request {
                 .map(|()| Output::Dismissed)
                 .map_err(|_| Failure::Unavailable),
             Self::Create(input) => {
-                if let Some(record) = pending()? {
-                    return Ok(Output::Uncertain(record));
+                // Only the form that made the unconfirmed attempt can repeat it safely.
+                let key = Some(input.key.as_str().to_owned());
+                if let Some(record) = scope.load(profile).map_err(|_| Failure::Unavailable)?
+                    && record.key != key
+                {
+                    return Ok(Output::Uncertain(record.text));
                 }
                 let record = Record {
                     text: input.record(),
-                    key: None,
+                    key,
                 };
                 scope
                     .save(profile, &record)
                     .map_err(|_| Failure::Unavailable)?;
-                let result = task_api::create(
-                    link,
-                    NewTask {
-                        thread_id: thread,
-                        team_id: &input.team,
-                        program: input.program,
-                        title: &input.title,
-                        brief: &input.brief,
-                        criterion: &input.criterion,
-                    },
-                );
+                let result = input.key.write(|| {
+                    task_api::create(
+                        link,
+                        NewTask {
+                            thread_id: thread,
+                            team_id: &input.team,
+                            program: input.program,
+                            title: &input.title,
+                            brief: &input.brief,
+                            criterion: &input.criterion,
+                        },
+                    )
+                });
                 match result {
                     Err(Failure::Unknown) => Ok(Output::Uncertain(record.text)),
                     result => {
@@ -141,9 +149,12 @@ impl Request {
 
 #[derive(Default)]
 pub struct Panel {
+    key: crate::transport::WriteKey,
     thread: Option<String>,
     pending: Option<Receiver<Result<Output, Failure>>>,
     documents_pending: Option<(Option<String>, Receiver<Result<Output, Failure>>)>,
+    /// What the last create sent. Trying again sends exactly this.
+    sent: Option<Submission>,
     uncertain: Option<String>,
     confirm_dismiss: bool,
     tasks_loaded: bool,
@@ -187,6 +198,7 @@ impl Panel {
             return None;
         }
         Some(Submission {
+            key: self.key.clone(),
             team: self.teams.get(self.team)?.id.clone(),
             program: *self.programs.get(self.program)?,
             title: title.text.trim().into(),
@@ -415,6 +427,9 @@ impl State {
             }
             Ok(Output::Created(task)) => {
                 let id = task.id.clone();
+                panel.uncertain = None;
+                panel.sent = None;
+                panel.key = Default::default();
                 panel.title = TextEdit::default();
                 panel.brief = TextEdit::default();
                 panel.criterion = TextEdit::default();
@@ -431,6 +446,8 @@ impl State {
             }
             Ok(Output::Dismissed) => {
                 panel.uncertain = None;
+                panel.sent = None;
+                panel.key = Default::default();
                 panel.confirm_dismiss = false;
                 panel.storage_ready = true;
             }
@@ -748,9 +765,22 @@ pub fn view(state: &State, base: El) -> El {
     if let Some(record) = &panel.uncertain {
         body = body
             .child(label(
-                "Task creation could not be confirmed. Inspect the tasks above.",
+                "Task creation could not be confirmed. Try again. It won’t be created twice.",
             ))
             .child(label(record.clone()));
+        if let Some(sent) = panel.sent.clone() {
+            body = body.child(
+                button("task-retry", "Try again")
+                    .disabled(busy)
+                    .focusable(!busy)
+                    .on_press(move |s: &mut State| {
+                        s.task_request(Request::Create(sent.clone()));
+                        if s.tasks.pending.is_some() {
+                            s.tasks.uncertain = None;
+                        }
+                    }),
+            );
+        }
         if panel.tasks_loaded {
             let title = if panel.confirm_dismiss {
                 "Clear saved attempt"
@@ -831,6 +861,7 @@ pub fn view(state: &State, base: El) -> El {
                     .focusable(panel.input().is_some())
                     .on_press(|s: &mut State| {
                         if let Some(input) = s.tasks.input() {
+                            s.tasks.sent = Some(input.clone());
                             s.task_request(Request::Create(input));
                         }
                     }),

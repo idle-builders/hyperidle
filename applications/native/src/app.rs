@@ -64,6 +64,20 @@ fn health(client: &Client, profile: &Path) -> Status {
     Ok(Session { link, user })
 }
 
+/// Whether the workspace and person stay the same. A dropped connection changes neither.
+pub fn same_person(old: &Status, next: &Status) -> bool {
+    match (old, next) {
+        (Ok(a), Ok(b)) => {
+            !b.user.is_empty() && a.link.workspace == b.link.workspace && a.user == b.user
+        }
+        (_, Err(message)) => *message != IDENTITY_CHANGED,
+        (Err(message), Ok(b)) => *message != IDENTITY_CHANGED && !b.user.is_empty(),
+    }
+}
+
+pub const LOST: &str =
+    "A change you made before leaving a screen may not be saved. Check it before making it again.";
+
 pub fn run(
     profile: PathBuf,
     commands: Receiver<Command>,
@@ -74,6 +88,7 @@ pub fn run(
     let mut expected = None;
     let mut delay = 4;
     let mut notice = None;
+    let mut lost = None;
     let mut finished = false;
     let mut visible = true;
     loop {
@@ -100,12 +115,17 @@ pub fn run(
             wait
         };
         if updates
-            .send((status.clone(), notice, std::mem::take(&mut finished)))
+            .send((
+                status.clone(),
+                lost.take().or(notice),
+                std::mem::take(&mut finished),
+            ))
             .is_err()
         {
             break;
         }
         wake();
+        let mut left = false;
         let receive = || commands.recv().map_err(|_| RecvTimeoutError::Disconnected);
         let mut next = if visible {
             commands.recv_timeout(Duration::from_secs(wait))
@@ -144,7 +164,7 @@ pub fn run(
                         && status.as_ref() == Ok(&session)
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
-                job(&client, &session, &verified);
+                left = job(&client, &session, &verified);
                 wake();
             }
             Ok(Command::You(session, request, reply)) => {
@@ -164,7 +184,7 @@ pub fn run(
                 } else {
                     Ok(Output::Authentication)
                 };
-                let _ = reply.send(result);
+                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Conversation(session, request, reply)) => {
@@ -174,8 +194,11 @@ pub fn run(
                         && status.as_ref() == Ok(&session)
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
+                let creating = matches!(request, Request::Create(..) | Request::CreateAsk(..));
+                if creating {
+                    crate::transport::begin_write();
+                }
                 let result = if verified() {
-                    let creating = matches!(request, Request::Create(..) | Request::CreateAsk(..));
                     let result = request.run(&client, &session.link, &session.user);
                     if verified() {
                         result
@@ -187,7 +210,7 @@ pub fn run(
                 } else {
                     Err(Failure::Unavailable)
                 };
-                let _ = reply.send(result);
+                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Message(session, request, reply)) => {
@@ -196,15 +219,24 @@ pub fn run(
                         && status.as_ref() == Ok(&session)
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
+                if matches!(request, crate::messages::Request::Save { .. }) {
+                    crate::transport::begin_write();
+                }
                 let result = if verified() {
                     request.run(&client, &session, verified)
                 } else {
                     crate::messages::Outcome::AuthChanged
                 };
-                let _ = reply.send(result);
+                if result == crate::messages::Outcome::Saved {
+                    crate::transport::settled();
+                }
+                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Read(session, query, reply)) => {
+                if matches!(query, Query::Archive(..) | Query::Position(..)) {
+                    crate::transport::begin_write();
+                }
                 let result = if !session.user.is_empty()
                     && status.as_ref() == Ok(&session)
                     && health(&client, &profile).as_ref() == Ok(&session)
@@ -218,7 +250,7 @@ pub fn run(
                 } else {
                     Err(Failure::Other)
                 };
-                let _ = reply.send(result);
+                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Threads(session, id, request, reply)) => {
@@ -227,6 +259,9 @@ pub fn run(
                         && status.as_ref() == Ok(&session)
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
+                if !matches!(request, crate::threads::Request::Load) {
+                    crate::transport::begin_write();
+                }
                 let result = if verified() {
                     let result = request.run(&client, &session, &id, verified);
                     if verified() {
@@ -237,12 +272,15 @@ pub fn run(
                 } else {
                     Err(Failure::Other)
                 };
-                let _ = reply.send(result);
+                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Task(session, thread, request, reply)) => {
                 use crate::task_api::Failure;
                 let mut result = Err(Failure::Unavailable);
+                if request.is_mutation() || matches!(request, crate::task::Request::Create(_)) {
+                    crate::transport::begin_write();
+                }
                 if !session.user.is_empty()
                     && status.as_ref() == Ok(&session)
                     && health(&client, &profile).as_ref() == Ok(&session)
@@ -263,7 +301,7 @@ pub fn run(
                         });
                     }
                 }
-                let _ = reply.send(result);
+                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Deliver(session, scope, record, lookup, reply)) => {
@@ -287,11 +325,16 @@ pub fn run(
                         receipt = Receipt::Unknown;
                     }
                 }
-                let _ = reply.send(receipt);
+                left = reply.send(receipt).is_err();
                 wake();
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // The screen that would have said so is gone.
+        let unsaved = crate::transport::take_unsaved();
+        if left && unsaved {
+            lost = Some(LOST);
         }
     }
 }
@@ -329,6 +372,31 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn a_change_that_failed_after_its_screen_closed_is_reported() {
+        let (commands, jobs) = mpsc::channel();
+        let (tell, updates) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            super::run(std::env::temp_dir().join("hi-absent"), jobs, tell, || {})
+        });
+        let session = crate::work::tests::state().0.status.unwrap();
+        let told = |query| {
+            let (reply, gone) = mpsc::channel();
+            drop(gone);
+            commands
+                .send(Command::Read(session.clone(), query, reply))
+                .unwrap();
+            // The answer to the state before the command, then the one after it.
+            commands.send(Command::Visible(true)).unwrap();
+            thread::sleep(Duration::from_millis(200));
+            updates.try_iter().any(|(_, lost, _)| lost == Some(LOST))
+        };
+        assert!(!told(Query::Recent), "a read is not a change");
+        assert!(told(Query::Archive("thread".into(), true)));
+        drop(commands);
+        worker.join().unwrap();
     }
 
     #[test]

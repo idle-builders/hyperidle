@@ -92,7 +92,7 @@ fn post_edit(client: &Client, session: &Session, body: Value) -> EditReply {
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let Ok(response) = client.send(&request) else {
+    let Ok(response) = crate::transport::send(client, &request) else {
         return EditReply::Unknown;
     };
     let status = response.status();
@@ -131,6 +131,9 @@ fn post_edit(client: &Client, session: &Session, body: Value) -> EditReply {
 
 impl Request for Change {
     type Output = Outcome;
+    fn writes(&self) -> bool {
+        true
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Outcome> {
         let team = self.team.trim();
         if team.is_empty() {

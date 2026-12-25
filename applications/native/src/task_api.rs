@@ -156,7 +156,7 @@ fn call_with(
             Failure::InvalidResponse
         }
     };
-    let response = client.send(&request).map_err(|_| unavailable())?;
+    let response = crate::transport::send(client, &request).map_err(|_| unavailable())?;
     match response.status() {
         200 | 422 => {}
         400 => return Err(Failure::Rejected),

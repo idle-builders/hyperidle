@@ -259,7 +259,7 @@ pub(crate) fn call_action(
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = client.send(&request).map_err(|_| Failure::Other)?;
+    let response = crate::transport::send(client, &request).map_err(|_| Failure::Other)?;
     let status = response.status();
     if !matches!(status, 200 | 422) {
         return Err(Failure::Other);
@@ -418,6 +418,7 @@ impl Request {
                 }
                 follows
             } else {
+                crate::transport::settled();
                 current
             };
             return Ok(Output { detail, follows });
@@ -1441,6 +1442,7 @@ mod behavior {
         commands: Sender<Command>,
     ) -> State {
         State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile,

@@ -111,6 +111,9 @@ fn classify(env: &Value) -> Option<SaveOutcome> {
 }
 impl Request for Save {
     type Output = SaveOutcome;
+    fn writes(&self) -> bool {
+        true
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<SaveOutcome> {
         use SaveOutcome::*;
         let go = || -> Option<SaveOutcome> {
@@ -120,7 +123,7 @@ impl Request for Save {
                 .header("Content-Type", "application/json")
                 .timeout(Duration::from_secs(5))
                 .body(self.payload().to_string().into_bytes());
-            let resp = client.send(&req).ok()?;
+            let resp = crate::transport::send(client, &req).ok()?;
             let st = resp.status();
             match st {
                 401 | 403 => return Some(Access),

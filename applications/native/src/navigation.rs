@@ -10,12 +10,20 @@ use std::sync::{
     mpsc::{self, Receiver, Sender, TryRecvError},
 };
 
+/// The request never left this Mac.
+pub const UNSENT: &str = "Workspace unavailable. Try again.";
+
 pub type Result<T> = std::result::Result<T, &'static str>;
-pub type Job = Box<dyn FnOnce(&Client, &Session, &dyn Fn() -> bool) + Send>;
+/// Returns whether the screen that asked has gone.
+pub type Job = Box<dyn FnOnce(&Client, &Session, &dyn Fn() -> bool) -> bool + Send>;
 
 // Each screen owns its request and output; only the worker touches credentials.
 pub trait Request: Send + 'static {
     type Output: Send + 'static;
+    /// A change the person asked for happens even after they leave the screen.
+    fn writes(&self) -> bool {
+        false
+    }
     fn run(self, client: &Client, session: &Session) -> Result<Self::Output>;
     fn run_verified(
         self,
@@ -30,7 +38,7 @@ pub trait Request: Send + 'static {
     }
 }
 
-// Dropping Pending cancels a queued worker job before it touches the network
+// Dropping Pending cancels a queued read before it touches the network
 // and ensures a late reply can never reach a reset or replaced screen.
 pub struct Pending<T> {
     receive: Receiver<Result<T>>,
@@ -73,27 +81,32 @@ pub fn dispatch<R: Request>(
     let (reply, receive) = mpsc::channel();
     let alive = Arc::new(());
     let token = Arc::downgrade(&alive);
+    let writes = request.writes();
     commands
         .send(Command::Screen(
             session.clone(),
             Box::new(move |client, session, verified| {
-                if token.strong_count() == 0 {
-                    return;
+                if token.strong_count() == 0 && !writes {
+                    return false;
+                }
+                if writes {
+                    crate::transport::begin_write();
                 }
                 let result = if verified() {
                     let result = request.run_verified(client, session, verified);
                     if token.strong_count() == 0 {
-                        return;
+                        return true;
                     }
-                    if verified() {
+                    // A write keeps its own answer. The screen is reset if the person changed.
+                    if writes || verified() {
                         result
                     } else {
                         Err("Workspace changed. Try again.")
                     }
                 } else {
-                    Err("Workspace unavailable. Try again.")
+                    Err(UNSENT)
                 };
-                let _ = reply.send(result);
+                reply.send(result).is_err()
             }),
         ))
         .ok()?;
@@ -525,6 +538,41 @@ pub(crate) mod refresh_tests {
         pub(crate) fn shows(&self, text: &str) -> bool {
             self.shown().iter().any(|t| t == text)
         }
+    }
+
+    struct Answered(bool);
+    impl Request for Answered {
+        type Output = u32;
+        fn writes(&self) -> bool {
+            self.0
+        }
+        fn run(self, _: &Client, _: &Session) -> Result<u32> {
+            Err("Save not confirmed")
+        }
+    }
+    #[test]
+    fn a_write_keeps_its_own_answer_when_the_workspace_drops() {
+        let (state, jobs) = crate::work::tests::state();
+        let session = state.status.unwrap();
+        let commands = state.commands.unwrap();
+        let answer = |writes, reachable: &'static [bool]| {
+            let pending = dispatch(&commands, &session, Answered(writes)).unwrap();
+            let Command::Screen(s, job) = jobs.try_recv().unwrap() else {
+                panic!()
+            };
+            let asked = std::cell::Cell::new(0);
+            job(&Client::new(), &s, &|| {
+                asked.set(asked.get() + 1);
+                reachable[asked.get() - 1]
+            });
+            pending.recv().unwrap().unwrap_err()
+        };
+        assert_eq!(answer(true, &[true, false]), "Save not confirmed");
+        assert_eq!(
+            answer(false, &[true, false]),
+            "Workspace changed. Try again."
+        );
+        assert_eq!(answer(true, &[false]), UNSENT);
     }
 
     struct RequestNumber(u32);

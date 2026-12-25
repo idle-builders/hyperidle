@@ -1,5 +1,6 @@
 mod read_input;
 use super::*;
+use crate::receipts::{self, Receipt};
 use crate::workflows::Search;
 use axum::{
     body::Bytes,
@@ -883,6 +884,7 @@ pub(super) async fn edit_user(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let key = receipts::key(&headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::user_input::parse(v).map_err(validation)
     })?;
@@ -895,7 +897,7 @@ pub(super) async fn edit_user(
             json!({"code":"system_actor","message":"HyperIdle's own voice cannot be edited."}),
         ]));
     }
-    save_user(ws, actor, hash, input, false).await
+    save_user(ws, actor, hash, input, false, key).await
 }
 
 pub(super) async fn claim_agent(
@@ -905,7 +907,7 @@ pub(super) async fn claim_agent(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
-    save_user(ws, actor, hash, json!({"id":id,"key":"new"}), true).await
+    save_user(ws, actor, hash, json!({"id":id,"key":"new"}), true, None).await
 }
 
 async fn save_user(
@@ -914,9 +916,14 @@ async fn save_user(
     hash: String,
     input: Value,
     automatic: bool,
+    key: Option<String>,
 ) -> Result<Json<Value>, Failure> {
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let receipt = Receipt::new(key, "edit_user", &input);
+    if let Some(data) = receipt.seen(&tx, &actor).await? {
+        return Ok(Json(json!({"ok":true,"data":data})));
+    }
     let device = if ws.issuer.is_some() && input["id"].is_string() && input["key"] == "new" {
         // Take the same table lock order as logout, then hold the session until commit.
         tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
@@ -976,6 +983,7 @@ async fn save_user(
         .await
         .map_err(|_| unavailable())?;
     }
+    receipt.keep(&tx, &actor, &saved.data).await?;
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for old in saved.revoked {
@@ -1095,6 +1103,7 @@ pub(super) async fn adjust_thread(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let history = include_history(&headers);
+    let key = receipts::key(&headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::adjust::parse(v).map_err(validation)
     })?;
@@ -1104,6 +1113,10 @@ pub(super) async fn adjust_thread(
     }
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let receipt = Receipt::new(key, "adjust_thread", &input);
+    if let Some(data) = receipt.seen(&tx, &actor).await? {
+        return Ok(Json(json!({"ok":true,"data":data})));
+    }
     let saved = match crate::adjust::write(&tx, &actor, &input, &now(), history).await {
         Ok(saved) => saved,
         Err(e) => {
@@ -1114,6 +1127,7 @@ pub(super) async fn adjust_thread(
             });
         }
     };
+    receipt.keep(&tx, &actor, &saved.view).await?;
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.events {
@@ -1202,11 +1216,16 @@ pub(super) async fn edit_document(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let run = run_header(&headers);
+    let key = receipts::key(&headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::edit(v).map_err(validation)
     })?;
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let receipt = Receipt::new(key, "edit_document", &input);
+    if let Some(data) = receipt.seen(&tx, &actor).await? {
+        return Ok(Json(json!({"ok":true,"data":data})));
+    }
     let saved = match crate::document_edit::write(&tx, &actor, &input, &run, &now()).await {
         Ok(saved) => saved,
         Err(err) => {
@@ -1217,6 +1236,7 @@ pub(super) async fn edit_document(
             });
         }
     };
+    receipt.keep(&tx, &actor, &saved.view).await?;
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.events {
@@ -1283,11 +1303,16 @@ pub(super) async fn edit_task(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let key = receipts::key(&headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::task_input::parse(v).map_err(validation)
     })?;
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let receipt = Receipt::new(key, "edit_task", &input);
+    if let Some(data) = receipt.seen(&tx, &actor).await? {
+        return Ok(Json(json!({"ok":true,"data":data})));
+    }
     let saved = match crate::task_edit::write(&tx, &actor, &input, &now()).await {
         Ok(saved) => saved,
         Err(e) => {
@@ -1298,6 +1323,7 @@ pub(super) async fn edit_task(
             });
         }
     };
+    receipt.keep(&tx, &actor, &saved.saved.view).await?;
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.saved.events {
@@ -1315,11 +1341,16 @@ pub(super) async fn edit_workflow(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let key = receipts::key(&headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::workflow_input::parse(v).map_err(validation)
     })?;
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let receipt = Receipt::new(key, "edit_workflow", &input);
+    if let Some(data) = receipt.seen(&tx, &actor).await? {
+        return Ok(Json(json!({"ok":true,"data":data})));
+    }
     let saved =
         match crate::workflow_edit::write(&tx, &actor, &input, time::OffsetDateTime::now_utc())
             .await
@@ -1333,9 +1364,11 @@ pub(super) async fn edit_workflow(
                 });
             }
         };
+    let (views, effects) = saved;
+    let views = Value::Array(views);
+    receipt.keep(&tx, &actor, &views).await?;
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
-    let (views, effects) = saved;
     effects.publish(&ws.inbox);
     Ok(Json(json!({"ok":true,"data":views})))
 }
@@ -1379,6 +1412,7 @@ pub(super) async fn edit_plugin(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let key = receipts::key(&headers)?;
     let input = action_input(headers, body, &actor, |v| {
         plugin_input::parse(v).map_err(validation)
     })?;
@@ -1393,6 +1427,17 @@ pub(super) async fn edit_plugin(
             json!({"code":"unknown_team","message":format!("No team \"{team}\" to install the plugin for."),"path":"source.scope.teamId"}),
         ])
     };
+    let receipt = Receipt::new(key, "edit_plugin", &input);
+    // An answered install does not need its source again.
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    if let Some(data) = receipt.seen(&tx, &actor).await? {
+        drop(tx);
+        drop(db);
+        return installed(data, || {}).await;
+    }
+    drop(tx);
+    drop(db);
     let snapshot = if let Some(source) = input.get("source") {
         if source["kind"] != "bundled" && storage.as_ref().is_some_and(|s| s.0.shared) {
             return Err(failed(
@@ -1428,8 +1473,12 @@ pub(super) async fn edit_plugin(
     };
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(|_| unavailable())?;
-    let (mut saved, prior) = match plugin_edit::write(&tx, &actor, &input, snapshot.as_ref()).await
-    {
+    if let Some(data) = receipt.seen(&tx, &actor).await? {
+        drop(tx);
+        drop(db);
+        return installed(data, || {}).await;
+    }
+    let (saved, prior) = match plugin_edit::write(&tx, &actor, &input, snapshot.as_ref()).await {
         Ok(s) => s,
         Err(e) => {
             tx.rollback().await.map_err(|_| unavailable())?;
@@ -1458,17 +1507,29 @@ pub(super) async fn edit_plugin(
     };
     // If COMMIT loses its reply the database may already reference the snapshot.
     let kept = snapshot.map(|s| s.files.keep());
+    receipt.keep(&tx, &actor, &saved.view).await?;
     tx.commit().await.map_err(|_| unavailable())?;
     drop(db);
     for event in saved.events {
         event.publish(&ws.inbox);
     }
-    let data = tokio::task::spawn_blocking(move || {
+    installed(saved.view, move || {
         if let (Some(current), Some(old)) = (kept, retire) {
             plugin_files::remove_snapshot(&current, &old);
         }
-        plugins::decorate(&mut saved.view);
-        saved.view
+    })
+    .await
+}
+
+/// Answers with the plugin and whether its source is still there right now.
+async fn installed(
+    mut view: Value,
+    first: impl FnOnce() + Send + 'static,
+) -> Result<Json<Value>, Failure> {
+    let data = tokio::task::spawn_blocking(move || {
+        first();
+        plugins::decorate(&mut view);
+        view
     })
     .await
     .map_err(|_| unavailable())?;

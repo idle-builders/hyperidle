@@ -2169,7 +2169,7 @@ pub(crate) mod tests {
         rt.update(|s, tx| assert!(s.poll_conversation(tx)));
         rt.frame(1. / 60.);
         click(&mut rt, "create-conversation");
-        let Command::Conversation(_, Request::Create(members, _, team), created) =
+        let Command::Conversation(_, Request::Create(members, _, team, _), created) =
             jobs.try_recv().unwrap()
         else {
             panic!("expected create")
@@ -2191,7 +2191,7 @@ pub(crate) mod tests {
         rt.frame(1. / 60.);
         click(&mut rt, "add-member-zoe");
         click(&mut rt, "create-conversation");
-        let Command::Conversation(_, Request::Create(members, _, team), _reply) =
+        let Command::Conversation(_, Request::Create(members, _, team, _), _reply) =
             jobs.try_recv().unwrap()
         else {
             panic!("expected create")
@@ -2432,6 +2432,7 @@ pub(crate) mod tests {
         reader: crate::reader::Reader,
     ) -> State {
         State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile,

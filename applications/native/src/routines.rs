@@ -148,6 +148,9 @@ pub(crate) fn set_paused(
 }
 impl Request for Action {
     type Output = Vec<Workflow>;
+    fn writes(&self) -> bool {
+        !matches!(self, Self::Load)
+    }
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
         let removed = if let Self::Remove(id) = &self {
@@ -588,6 +591,7 @@ mod tests {
 
     fn state_with(status: Status, commands: Sender<Command>) -> State {
         State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile: PathBuf::new(),

@@ -50,6 +50,10 @@ One governance lint rule verifies that every declared action is projected onto a
 
 Alongside the 15 actions, agents have one extra tool: `return_status` (`layers/agent-execution/harness-registry/src/return-status-tool.ts`), which lets an agent ask whether it has satisfied the return gate.
 
+### Repeating a change safely
+
+The Rust server (`crates/server/src/receipts.rs`) accepts an `X-HyperIdle-Write` header, a UUID, on `edit_task`, `edit_document`, `edit_workflow`, `edit_user`, `edit_plugin` and `adjust_thread`. It keeps the answer for a day in `write_receipts`, in the same transaction as the change. The same person sending the same request with the same key gets that answer back and nothing changes twice; another request with that key is refused (`write_key_reused`). The Mac app sends one key per form (`applications/native/src/transport.rs`), so **Try again** after a lost connection cannot make a second copy. `send_message` has its own `clientKey`.
+
 ## Plumbing routes
 
 The routes that fall outside the action loop remain as explicit Hono route files:

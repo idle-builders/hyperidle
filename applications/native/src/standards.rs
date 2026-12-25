@@ -2,9 +2,9 @@ use super::*;
 
 const STALE: &str = "Task changed elsewhere. Refresh before saving again.";
 const REJECTED: &str = "Edit rejected. Refresh before trying again.";
-const UNCONFIRMED: &str = "Save unconfirmed. Refresh and inspect before submitting again.";
+const UNCONFIRMED: &str = "Save unconfirmed. Add it again. It won’t be added twice.";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Check,
     Review,
@@ -61,7 +61,16 @@ fn patch(task: &Value, kind: Kind, copy: &str) -> Option<Value> {
     ]))
 }
 
+/// The addition being made. Adding the same words again after a lost reply is the same write.
+pub(super) struct Adding {
+    id: String,
+    kind: Kind,
+    copy: String,
+    key: crate::transport::WriteKey,
+}
+
 struct Save {
+    key: crate::transport::WriteKey,
     id: String,
     kind: Kind,
     copy: String,
@@ -69,6 +78,9 @@ struct Save {
 
 impl Request for Save {
     type Output = Output;
+    fn writes(&self) -> bool {
+        true
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Output> {
         let open = action(
             client,
@@ -92,7 +104,14 @@ impl Request for Save {
         let Some(body) = task.and_then(|t| patch(t, self.kind, &self.copy)) else {
             return Ok(Output::SaveFailed("Task cannot be edited. Refresh first."));
         };
-        Ok(match action(client, &session.link, "edit_task", body) {
+        let saved = self
+            .key
+            .write(|| action(client, &session.link, "edit_task", body));
+        Ok(match saved {
+            // The first attempt landed, and the task just read already shows it.
+            Err(ApiError::Repeated) => TaskDetail::parse(&data, &self.id)
+                .map(Output::Saved)
+                .unwrap_or(Output::SaveFailed(UNCONFIRMED)),
             Ok(saved) => TaskDetail::parse(&saved, &self.id)
                 .map(Output::Saved)
                 .unwrap_or(Output::SaveFailed(UNCONFIRMED)),
@@ -122,10 +141,22 @@ impl State {
             return;
         };
         p.notice = None;
-        let req = Save {
+        let copy = p.edit.text.clone();
+        let key = match &p.adding {
+            Some(a) if a.id == *id && a.kind == kind && a.copy == copy => a.key.clone(),
+            _ => Default::default(),
+        };
+        p.adding = Some(Adding {
             id: id.clone(),
             kind,
-            copy: p.edit.text.clone(),
+            copy: copy.clone(),
+            key: key.clone(),
+        });
+        let req = Save {
+            key,
+            id: id.clone(),
+            kind,
+            copy,
         };
         p.pending = navigation::dispatch(tx, session, req);
         p.saving = p.pending.is_some();
@@ -263,12 +294,18 @@ mod tests {
             ),
             ("401 Unauthorized", ""),
             ("500 Internal Server Error", ""),
+            // The attempt whose reply was lost had landed.
+            (
+                "422 Unprocessable Entity",
+                r#"{"ok":false,"problems":[{"code":"write_key_reused"}]}"#,
+            ),
         ];
         for (i, (st, body)) in cases.into_iter().enumerate() {
             let (port, h) = serve(st, body);
             let mut sess = state().0.status.unwrap();
             sess.link.endpoint = crate::local::Endpoint::Local(port);
             let out = Save {
+                key: Default::default(),
                 id: "t".into(),
                 kind: Kind::Note,
                 copy: "Keep me".into(),
@@ -277,7 +314,7 @@ mod tests {
             .unwrap();
             h.join().unwrap();
             assert!(match (i, out) {
-                (0, Output::Saved(d)) => d.notes.as_deref() == Some("[now u] hello"),
+                (0 | 5, Output::Saved(d)) => d.notes.as_deref() == Some("[now u] hello"),
                 (1, Output::SaveFailed(m)) => m == STALE,
                 (2, Output::ItemDenied(id)) => id == "t",
                 (3, Output::AccessDenied) => true,
@@ -357,5 +394,19 @@ mod tests {
             (w.notice, w.detail.is_some(), w.edit.text.as_str()),
             (Some(STALE), true, "Keep me")
         );
+        // The same words again are the same addition, but only on the same task.
+        let key = |s: &State| s.navigation.work.adding.as_ref().unwrap().key.clone();
+        let (mut again, mut other) = (None, None);
+        let first = key(&rt.state);
+        rt.update(|s, _| {
+            s.save_standard(Kind::Note);
+            again = Some(key(s));
+            s.navigation.work.pending = None;
+            s.navigation.work.selected = Some("other".into());
+            s.save_standard(Kind::Note);
+            other = Some(key(s));
+        });
+        assert_eq!(again.as_ref(), Some(&first));
+        assert_ne!(other, again);
     }
 }

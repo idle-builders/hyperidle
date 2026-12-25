@@ -723,7 +723,7 @@ fn post_with(
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = client.send(&request).map_err(|_| Failure::Unexpected)?;
+    let response = crate::transport::send(client, &request).map_err(|_| Failure::Unexpected)?;
     let status = response.status();
     if !matches!(status, 200 | 422) {
         return Err(Failure::Unexpected);

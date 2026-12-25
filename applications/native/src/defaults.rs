@@ -31,7 +31,7 @@ fn post_action(
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let res = c.send(&req).map_err(|_| m[1])?;
+    let res = crate::transport::send(c, &req).map_err(|_| m[1])?;
     let st = res.status();
     if matches!(st, 401 | 403) {
         return Err(ACCESS);
@@ -76,6 +76,9 @@ pub struct Set(pub String, pub String);
 
 impl Request for Set {
     type Output = RunnerUpdated;
+    fn writes(&self) -> bool {
+        true
+    }
     fn run(self, c: &Client, s: &Session) -> navigation::Result<RunnerUpdated> {
         let (p, t) = (self.0.trim(), self.1.trim());
         (!p.is_empty() && !t.is_empty())
@@ -163,6 +166,9 @@ fn agent_routines(c: &Client, s: &Session, agent: &str) -> navigation::Result<Ve
 
 impl Request for Routines {
     type Output = (String, Vec<Routine>);
+    fn writes(&self) -> bool {
+        self.1.is_some()
+    }
     fn run(self, c: &Client, s: &Session) -> navigation::Result<Self::Output> {
         let agent = self.0.trim();
         (!agent.is_empty()).then_some(()).ok_or(NO_ROUTINES)?;

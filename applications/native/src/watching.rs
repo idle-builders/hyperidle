@@ -108,6 +108,9 @@ pub struct Follow(pub String, pub Option<bool>);
 
 impl Request for Follow {
     type Output = FollowResult;
+    fn writes(&self) -> bool {
+        self.1.is_some()
+    }
 
     fn run(self, c: &Client, s: &Session) -> navigation::Result<FollowResult> {
         let task = self.0.trim();
@@ -131,7 +134,9 @@ impl Request for Follow {
             let updated = match action(c, &s.link, "edit_user", body) {
                 Ok(d) => d,
                 Err(ApiError::Access) => return Ok(FollowResult::AccessDenied),
-                Err(ApiError::Stale | ApiError::Denied | ApiError::Refused) => return Err(REFUSED),
+                Err(
+                    ApiError::Stale | ApiError::Denied | ApiError::Repeated | ApiError::Refused,
+                ) => return Err(REFUSED),
                 Err(ApiError::Invalid) => return Err(UNEXPECTED),
                 Err(ApiError::Unavailable) => return Err(UNCERTAIN),
             };
@@ -142,6 +147,8 @@ impl Request for Follow {
             {
                 return Err(UNEXPECTED);
             }
+        } else {
+            crate::transport::settled();
         }
         Ok(FollowResult::State(task.into(), enabled))
     }

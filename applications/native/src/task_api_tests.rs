@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn create_sends_once_and_marks_lost_reply_unknown() {
+fn create_without_a_reply_is_unknown() {
     use std::{io::Read, net::TcpListener, thread};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -43,8 +43,6 @@ fn create_sends_once_and_marks_lost_reply_unknown() {
         let line = &body.get("doneWhen").unwrap().as_array().unwrap()[0];
         assert_eq!(field(line, "what"), Some("Names billing day"));
         drop(socket);
-        listener.set_nonblocking(true).unwrap();
-        (listener,)
     });
     let result = create(
         &link,
@@ -57,12 +55,8 @@ fn create_sends_once_and_marks_lost_reply_unknown() {
             criterion: "Names billing day",
         },
     );
-    let (listener,) = server.join().unwrap();
+    server.join().unwrap();
     assert_eq!(result, Err(Failure::Unknown));
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
 }
 
 #[test]
@@ -321,6 +315,7 @@ fn serve_action<R>(
         thread,
     };
     let reply = reply.map(|(s, b)| (s, b.to_owned()));
+    let reply_sent = reply.is_some();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let link = Connection {
         workspace: "w".into(),
@@ -364,10 +359,9 @@ fn serve_action<R>(
         listener
     });
     let result = run(&link);
-    assert_eq!(
-        server.join().unwrap().accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    let listener = server.join().unwrap();
+    // Only a lost reply is asked for again.
+    assert_eq!(listener.accept().is_err(), reply_sent);
     result
 }
 

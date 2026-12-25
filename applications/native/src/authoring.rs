@@ -2,7 +2,7 @@ use super::*;
 use rune::TextEdit;
 
 const CHOICES_ERR: &str = "Teams and people unavailable. Close and reopen to try again.";
-const UNKNOWN: &str = "Outcome unknown. Refresh workflows before saving again.";
+const UNKNOWN: &str = "Outcome unknown. Try again, or refresh workflows. It won’t be saved twice.";
 const NOT_LOADED: &str = "Other workflows are not loaded. Refresh to see them.";
 const TRIGGERS: &[(&str, &str)] = &[
     ("Manual", ""),
@@ -282,12 +282,15 @@ enum Out {
     Choices(Teams, Actors),
     Saved(Workflow),
 }
-struct AuthorRequest(Option<Spec>);
+struct AuthorRequest(Option<(Spec, crate::transport::WriteKey)>);
 
 impl Request for AuthorRequest {
     type Output = Out;
+    fn writes(&self) -> bool {
+        self.0.is_some()
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Out> {
-        let Some(spec) = self.0 else {
+        let Some((spec, key)) = self.0 else {
             let v = post(
                 client,
                 &session.link,
@@ -298,13 +301,16 @@ impl Request for AuthorRequest {
             let (t, a) = parse_choices(&v, &session.user)?;
             return Ok(Out::Choices(t, a));
         };
-        let d = post(
-            client,
-            &session.link,
-            "/api/actions/edit_workflow",
-            spec.payload(),
-        )
-        .map_err(|_| UNKNOWN)?;
+        let d = key
+            .write(|| {
+                post(
+                    client,
+                    &session.link,
+                    "/api/actions/edit_workflow",
+                    spec.payload(),
+                )
+            })
+            .map_err(|_| UNKNOWN)?;
         if !d
             .as_array()
             .is_some_and(|r| r.len() == 1 && spec.confirms(&r[0]))
@@ -320,6 +326,7 @@ impl Request for AuthorRequest {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    key: crate::transport::WriteKey,
     pub(super) open: bool,
     pub(super) uncertain: bool,
     name: TextEdit,
@@ -529,8 +536,9 @@ impl State {
             self.ed().notice = Some("Choose team and actor, and enter name and trigger.");
             return;
         };
+        let key = self.ed().key.clone();
         if let (Ok(s), Some(c)) = (&self.status, &self.commands)
-            && let Some(p) = navigation::dispatch(c, s, AuthorRequest(Some(spec)))
+            && let Some(p) = navigation::dispatch(c, s, AuthorRequest(Some((spec, key))))
         {
             (self.ed().notice, self.ed().pending) = (None, Some((true, p)));
         } else {
@@ -645,7 +653,7 @@ pub(super) fn view(state: &State) -> El {
     } else {
         "New one-step workflow"
     };
-    form = form.child(text(heading));
+    form = form.child(crate::reader::note(heading));
     if let Some((saving, _)) = &e.pending {
         let msg = if *saving {
             "Saving workflow…"
@@ -938,10 +946,23 @@ pub(super) fn view(state: &State) -> El {
             ed.who = Some(who.clone())
         }));
     }
+    let retry = e.uncertain && e.pending.is_none();
     form.child(
-        button("workflow-save", "Save workflow")
-            .aria_disabled(locked || e.choices_failed)
-            .on_press(State::save_author),
+        button(
+            "workflow-save",
+            if retry { "Try again" } else { "Save workflow" },
+        )
+        .aria_disabled(locked && !retry || e.choices_failed)
+        .on_press(|s: &mut State| {
+            let uncertain = s.ed().uncertain;
+            if s.ed().pending.is_none() {
+                s.ed().uncertain = false;
+            }
+            s.save_author();
+            if s.ed().pending.is_none() {
+                s.ed().uncertain = uncertain;
+            }
+        }),
     )
     .child(
         button("workflow-cancel", "Cancel")
@@ -1022,6 +1043,7 @@ mod tests {
             };
             let (commands, jobs) = mpsc::channel();
             let state = State {
+                lost: false,
                 navigation: Default::default(),
                 messages: Default::default(),
                 profile: Default::default(),

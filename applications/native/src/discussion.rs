@@ -124,6 +124,7 @@ fn sync_follow(
     } else if !en && (!active.is_empty() || !paused.is_empty()) {
         object([("remove", arr(&[active, paused].concat()))])
     } else {
+        crate::transport::settled();
         return Ok(Output::Follows(doc, st));
     };
     let b = object([("id", s.user.as_str().into()), ("follows", patch)]);
@@ -210,6 +211,9 @@ pub enum Output {
 
 impl Request for Action {
     type Output = Output;
+    fn writes(&self) -> bool {
+        !matches!(self, Self::Load(_) | Self::Discuss(_))
+    }
     fn run_verified(
         self,
         c: &Client,
@@ -770,6 +774,7 @@ mod tests {
         }
         let (tx, jobs) = mpsc::channel();
         let state = State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile: Default::default(),

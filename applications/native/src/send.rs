@@ -129,7 +129,7 @@ fn exchange_message(
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(Value::Object(fields).to_string().into_bytes());
-    let Ok(response) = client.send(&request) else {
+    let Ok(response) = crate::transport::send(client, &request) else {
         return Receipt::Unknown;
     };
     let status = response.status();

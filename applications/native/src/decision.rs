@@ -356,7 +356,7 @@ fn post(client: &Client, session: &Session, path: &str, body: &str) -> Result<Va
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.as_bytes().to_vec());
-    let response = client.send(&request).map_err(|_| Outcome::Unknown)?;
+    let response = crate::transport::send(client, &request).map_err(|_| Outcome::Unknown)?;
     let status = response.status();
     match status {
         401 | 403 => return Err(Outcome::Authentication),

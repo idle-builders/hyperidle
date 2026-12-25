@@ -233,8 +233,14 @@ impl Group {
             .filter(|id| *id > 0)
         {
             // Every launch owns a new process group, including any helper processes.
-            unsafe {
-                libc::kill(-pid, signal);
+            // A helper being started right now can miss the signal, so a kill is
+            // repeated until nobody is left to receive it.
+            for _ in 0..50 {
+                let gone = unsafe { libc::kill(-pid, signal) } != 0;
+                if gone || signal != libc::SIGKILL {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
     }

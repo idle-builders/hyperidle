@@ -149,7 +149,7 @@ async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<
             return Err("Missing workspace schema");
         }
     }
-    db.batch_execute("SELECT id,key_hash,runner_device_hash,oidc_issuer,oidc_subject FROM users LIMIT 0; SELECT user_id,key_hash,issuer,subject,sid,issued FROM device_sessions LIMIT 0; SELECT issuer,subject,sid,issued FROM provider_logouts LIMIT 0; SELECT step_id FROM pending_workflow_events LIMIT 0; SELECT next_run_at FROM workflow_steps LIMIT 0").await.map_err(|_|"Workspace migrations required")?;
+    db.batch_execute("SELECT id,key_hash,runner_device_hash,oidc_issuer,oidc_subject FROM users LIMIT 0; SELECT user_id,key_hash,issuer,subject,sid,issued FROM device_sessions LIMIT 0; SELECT issuer,subject,sid,issued FROM provider_logouts LIMIT 0; SELECT step_id FROM pending_workflow_events LIMIT 0; SELECT next_run_at FROM workflow_steps LIMIT 0; SELECT key FROM write_receipts LIMIT 0").await.map_err(|_|"Workspace migrations required")?;
     db.execute("INSERT INTO users(id,name,kind,role,status,created_at) VALUES('system:propagation','HyperIdle','ai','system','active',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ON CONFLICT(id) DO NOTHING",&[]).await.map_err(|_|"Cannot initialize workspace")?;
     let inbox = Inbox::new(Arc::new(RwLock::new(db)));
     let (mut app, shared) = match sign_in {

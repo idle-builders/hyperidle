@@ -120,8 +120,13 @@ pub enum Request {
     Search(String),
     SearchMentions(String),
     SearchAsk(String),
-    Create(Vec<String>, String, Option<String>),
-    CreateAsk(Option<String>, String),
+    Create(
+        Vec<String>,
+        String,
+        Option<String>,
+        crate::transport::WriteKey,
+    ),
+    CreateAsk(Option<String>, String, crate::transport::WriteKey),
 }
 
 #[derive(Debug, PartialEq)]
@@ -288,12 +293,12 @@ impl Request {
                 Ok(Output::Members(members))
             }
             Self::SearchAsk(query) => search_ask(client, link, user, &query).map(Output::Members),
-            Self::Create(members, title, team) => {
-                create(client, link, members, &title, team.as_deref()).map(Output::Created)
-            }
-            Self::CreateAsk(agent, title) => {
-                create_ask(client, link, agent.as_deref(), &title).map(Output::Created)
-            }
+            Self::Create(members, title, team, key) => key
+                .write(|| create(client, link, members, &title, team.as_deref()))
+                .map(Output::Created),
+            Self::CreateAsk(agent, title, key) => key
+                .write(|| create_ask(client, link, agent.as_deref(), &title))
+                .map(Output::Created),
         }
     }
 }
@@ -385,7 +390,7 @@ fn post_adjust_thread(client: &Client, link: &Connection, body: Value) -> Result
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = client.send(&request).map_err(|_| Failure::Unknown)?;
+    let response = crate::transport::send(client, &request).map_err(|_| Failure::Unknown)?;
     let status = response.status();
     if matches!(status, 400 | 401 | 403) {
         return Err(Failure::Unavailable);
@@ -501,6 +506,7 @@ pub fn create_ask(
 
 #[derive(Default)]
 pub struct Panel {
+    key: crate::transport::WriteKey,
     pub open: bool,
     owner: Option<(String, String)>,
     search: TextEdit,
@@ -767,7 +773,11 @@ impl State {
                 .program
                 .is_none()
                 .then(|| panel.selected[0].id.clone());
-            self.request_conversation(Request::CreateAsk(target, panel.ask_title()));
+            self.request_conversation(Request::CreateAsk(
+                target,
+                panel.ask_title(),
+                panel.key.clone(),
+            ));
         } else {
             self.request_conversation(Request::Create(
                 panel
@@ -777,6 +787,7 @@ impl State {
                     .collect(),
                 panel.title.text.clone(),
                 panel.team.as_ref().map(|(id, _)| id.clone()),
+                panel.key.clone(),
             ));
         }
     }
@@ -976,8 +987,8 @@ impl State {
             Err(Failure::Unknown) => {
                 panel.unknown = true;
                 panel.notice =
-                    Some("Could not confirm creation. Check Recent for the conversation.");
-                tx.focus("cancel-conversation", false);
+                    Some("Could not confirm creation. Try again. It won’t be created twice.");
+                tx.focus("retry-conversation", false);
             }
             Err(Failure::Unavailable) => {
                 panel.notice = Some(if creating {
@@ -1041,6 +1052,13 @@ pub fn view(state: &State, base: El) -> El {
         );
     }
     if panel.unknown {
+        base = base.child(
+            button("retry-conversation", "Try again").on_press(|s: &mut State| {
+                if std::mem::take(&mut s.conversation.unknown) {
+                    s.create_conversation();
+                }
+            }),
+        );
         if let Some(question) = &panel.question
             && !question.text.trim().is_empty()
         {
@@ -1195,6 +1213,7 @@ mod tests {
 
     fn state_with(profile: std::path::PathBuf, status: Status, commands: Sender<Command>) -> State {
         State {
+            lost: false,
             navigation: Default::default(),
             profile,
             status,
@@ -1350,7 +1369,7 @@ mod tests {
         // Unknown create locks out retries, focuses Cancel, and leaves existing drafts untouched.
         rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
         rt.update(|s, _| s.create_conversation());
-        let Command::Conversation(_, Request::Create(members, title, None), create_reply) =
+        let Command::Conversation(_, Request::Create(members, title, None, _), create_reply) =
             requests.try_recv().unwrap()
         else {
             panic!("expected create request");
@@ -1366,7 +1385,7 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(rt.state.conversation.unknown);
         assert!(!rt.state.conversation.ready());
-        assert_eq!(focused_key(&rt).as_deref(), Some("cancel-conversation"));
+        assert_eq!(focused_key(&rt).as_deref(), Some("retry-conversation"));
         rt.update(|s, _| s.create_conversation());
         assert!(requests.try_recv().is_err());
 
@@ -1394,7 +1413,7 @@ mod tests {
         rt.update(|s, tx| assert!(s.poll_conversation(tx)));
         rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
         rt.update(|s, _| s.create_conversation());
-        let Command::Conversation(_, Request::Create(_, _, None), ok_reply) =
+        let Command::Conversation(_, Request::Create(_, _, None, _), ok_reply) =
             requests.try_recv().unwrap()
         else {
             panic!("expected create");

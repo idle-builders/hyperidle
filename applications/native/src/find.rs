@@ -411,6 +411,7 @@ mod tests {
 
         let (commands, jobs) = mpsc::channel();
         let state = State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile: PathBuf::new(),

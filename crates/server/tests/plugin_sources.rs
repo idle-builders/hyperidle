@@ -591,6 +591,39 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     assert!(Path::new(&snap1).is_dir());
     assert_eq!(entries(&base).len(), 1);
 
+    // Repeating an answered install needs neither its source nor a second snapshot.
+    let input = json!({
+        "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
+    })
+    .to_string();
+    let keyed = async || {
+        let headers = [
+            ("Content-Type", "application/json"),
+            ("X-API-Key", "secret"),
+            ("X-HyperIdle-Write", "00000000-0000-4000-8000-000000000001"),
+        ];
+        support::raw_path(addr, "POST", "/api/actions/edit_plugin", &headers, &input).await
+    };
+    let first = keyed().await;
+    assert_eq!(first.0, 200, "{first:?}");
+    let away = tmp.path().join("away");
+    fs::rename(&src, &away).unwrap();
+    let kept = entries(&base);
+    let mut again = keyed().await;
+    // Only whether the source is still there is read afresh.
+    assert_eq!(again.1["data"]["source"]["found"], false);
+    again.1["data"]["source"]["found"] = true.into();
+    assert_eq!(again, first);
+    assert_eq!(entries(&base), kept);
+    fs::rename(&away, &src).unwrap();
+    let snap1: String = db
+        .read()
+        .await
+        .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
+        .await
+        .unwrap()
+        .get(0);
+
     // Reinstall v2.0.0: creates a new snapshot and removes old snapshot (no unneeded snapshot retained).
     write_manifest(&src, sample_manifest("evolver", "2.0.0"));
     fs::write(src.join("skills/s/SKILL.md"), "v2 body").unwrap();

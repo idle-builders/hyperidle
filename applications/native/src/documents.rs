@@ -1,12 +1,14 @@
 use super::*;
 use crate::local::{Connection, json};
+use crate::reader::note;
 use rune_http::Request as HttpRequest;
 use std::time::Duration;
 
 const CONFLICT: &str =
     "Version conflict. Your draft is here. Compare it with the latest revision before saving.";
 const REFUSED: &str = "Save refused. Draft kept.";
-const UNCERTAIN: &str = "Save outcome uncertain. Draft kept. Refresh before trying again.";
+const UNCERTAIN: &str = "Save outcome uncertain. Draft kept. Try again. It won’t be saved twice.";
+const ALREADY: &str = "An earlier version of this draft was saved. Search to open it.";
 const NOT_FOUND: &str = "Document unavailable. Draft kept.";
 const ARCHIVED: &str = "Archived documents must be reopened before editing. Draft kept.";
 const COMPARE_DENIED: &str = "Document unavailable. Your draft is here.";
@@ -47,6 +49,7 @@ pub(super) fn child_team(doc: &DocumentView) -> Option<&str> {
 
 #[derive(Default)]
 pub struct Editor {
+    key: crate::transport::WriteKey,
     parent: Option<String>,
     pub(super) active: bool,
     title: TextEdit,
@@ -114,7 +117,7 @@ fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Res
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = client.send(&request).map_err(|_| UNCERTAIN)?;
+    let response = crate::transport::send(client, &request).map_err(|_| UNCERTAIN)?;
     let status = response.status();
     if matches!(status, 400 | 401 | 403) {
         return Err(REFUSED);
@@ -137,7 +140,12 @@ fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Res
                 .and_then(Value::as_array)
                 .filter(|p| !p.is_empty() && p.iter().all(|item| string(item, "code").is_some()))
                 .ok_or(UNCERTAIN)?;
-            if problems.iter().any(|p| string(p, "code") == Some("stale")) {
+            if problems
+                .iter()
+                .any(|p| string(p, "code") == Some("write_key_reused"))
+            {
+                Err(ALREADY)
+            } else if problems.iter().any(|p| string(p, "code") == Some("stale")) {
                 Err(CONFLICT)
             } else if problems
                 .iter()
@@ -160,6 +168,7 @@ fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Res
 }
 
 pub struct Save {
+    key: crate::transport::WriteKey,
     parent: Option<String>,
     target: Option<(String, u64)>,
     title: String,
@@ -232,8 +241,12 @@ impl Save {
 }
 impl Request for Save {
     type Output = DocumentView;
+    fn writes(&self) -> bool {
+        true
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<DocumentView> {
-        let data = post_edit(client, &session.link, self.payload()?)?;
+        let body = self.payload()?;
+        let data = self.key.write(|| post_edit(client, &session.link, body))?;
         self.ack(&data).map_err(|_| UNCERTAIN)
     }
 }
@@ -267,7 +280,7 @@ impl Request for Compare {
                 .to_string()
                 .into_bytes(),
         );
-        let response = client.send(&request).map_err(|_| UNAVAILABLE)?;
+        let response = crate::transport::send(client, &request).map_err(|_| UNAVAILABLE)?;
         let status = response.status();
         if matches!(status, 401 | 403) {
             return Ok(CompareOutcome::AccessDenied(self.0));
@@ -389,6 +402,7 @@ impl State {
             return;
         }
         e.target = Some((doc.id.clone(), doc.version));
+        e.key = Default::default();
         e.blocked = false;
         e.compare = None;
         e.notice =
@@ -512,6 +526,7 @@ impl State {
             return;
         }
         let request = Save {
+            key: e.key.clone(),
             parent: e.parent.clone(),
             target: e.target.clone(),
             title: e.title.text.clone(),
@@ -624,7 +639,7 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
             }
             Err(message) => {
                 p.editor.notice = Some(message);
-                p.editor.blocked = true;
+                p.editor.blocked = message != navigation::UNSENT;
                 p.editor.latest = None;
                 p.editor.compare = match message {
                     CONFLICT => Some(CompareReason::Conflict),
@@ -660,13 +675,13 @@ pub fn view(panel: &Panel) -> El {
     let e = &panel.editor;
     let mut page = col().key("document-editor").gap(8.).w_full();
     if let Some(message) = e.notice {
-        page = page.child(text(message).wrap());
+        page = page.child(note(message));
     }
     if !e.active {
         return page;
     }
     if e.saving.is_some() {
-        return page.child(text("Saving… Draft kept until confirmed."));
+        return page.child(note("Saving… Draft kept until confirmed."));
     }
     page = page
         .child(
@@ -676,17 +691,18 @@ pub fn view(panel: &Panel) -> El {
         .child(
             rune::text_input(&e.body, TextStyle::new(15., 400.))
                 .key("document-edit-body")
+                .color(rune::Color::srgb(crate::reader::INK))
                 .label("Markdown body")
                 .w_full()
                 .h(160.)
                 .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.body),
         );
     if e.parent.is_some() {
-        page = page.child(text("This document will use the parent’s team.").wrap());
+        page = page.child(note("This document will use the parent’s team."));
     } else if e.target.is_none() {
-        page = page.child(text("Team"));
+        page = page.child(note("Team"));
         if e.loading.is_some() {
-            page = page.child(text("Loading teams…"));
+            page = page.child(note("Loading teams…"));
         }
         for team in &e.teams {
             let id = team.id.clone();
@@ -713,7 +729,7 @@ pub fn view(panel: &Panel) -> El {
         }
     }
     if e.comparing.is_some() {
-        page = page.child(text("Loading latest revision…"));
+        page = page.child(note("Loading latest revision…"));
     }
     if e.comparable() {
         if let Some(doc) = &e.latest {
@@ -724,13 +740,13 @@ pub fn view(panel: &Panel) -> El {
             };
             page = page
                 .child(
-                    text(format!("Latest revision {} · {}", doc.version, doc.title))
+                    note(format!("Latest revision {} · {}", doc.version, doc.title))
                         .key("document-latest-title")
                         .selectable(true)
                         .wrap(),
                 )
                 .child(
-                    text(latest_body)
+                    note(latest_body)
                         .key("document-latest-body")
                         .selectable(true)
                         .wrap(),
@@ -747,6 +763,17 @@ pub fn view(panel: &Panel) -> El {
             button("document-compare", "Compare with latest revision")
                 .on_press(State::compare_document),
         );
+    }
+    if e.blocked && e.notice == Some(UNCERTAIN) && e.latest.is_none() {
+        page = page.child(button("document-retry", "Try again").on_press(
+            |s: &mut State, tx: &mut Tx| {
+                let e = &mut s.navigation.knowledge.editor;
+                if e.saving.is_none() && e.comparing.is_none() && e.notice == Some(UNCERTAIN) {
+                    e.blocked = false;
+                    s.save_knowledge(tx);
+                }
+            },
+        ));
     }
     if !e.blocked {
         page = page.child(button("document-save", "Save Markdown").on_press(State::save_knowledge));
@@ -778,6 +805,7 @@ mod tests {
     #[test]
     fn edit_payload_and_ack_require_the_opened_version() {
         let save = Save {
+            key: Default::default(),
             parent: None,
             target: Some(("d".into(), 4)),
             title: "Title".into(),
@@ -809,6 +837,7 @@ mod tests {
                 .is_err()
         );
         let create = Save {
+            key: Default::default(),
             parent: None,
             target: None,
             title: "New".into(),
@@ -823,6 +852,7 @@ mod tests {
             Some("markdown")
         );
         let child = Save {
+            key: Default::default(),
             parent: Some("parent".into()),
             ..create
         };
@@ -937,6 +967,7 @@ mod behavior {
         assert!(jobs.try_recv().is_err());
 
         let uncertain = Save {
+            key: Default::default(),
             parent: None,
             target: Some(("doc".into(), 4)),
             title: "Title".into(),

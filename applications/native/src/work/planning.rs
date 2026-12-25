@@ -1,11 +1,12 @@
 use super::*;
 
-const UNCERTAIN: &str = "Save not confirmed. Reload work before trying again.";
+const UNCERTAIN: &str = "Save not confirmed. Try again. It won’t be saved twice.";
 const STALE: &str = "This task changed since you opened it. Reload work before trying again.";
 const REJECTED: &str = "Workspace declined these changes. Check the parent or dependencies.";
 
 #[derive(Default)]
 pub(super) struct Draft {
+    key: crate::transport::WriteKey,
     id: Option<String>,
     version: Option<String>,
     parent: Option<String>,
@@ -80,19 +81,25 @@ impl Draft {
     }
 }
 
-struct Save(Value);
+struct Save(Value, crate::transport::WriteKey);
 
 impl Request for Save {
     type Output = SaveOutcome;
+    fn writes(&self) -> bool {
+        true
+    }
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<SaveOutcome> {
         let expected = string(&self.0, "id").map(str::to_owned);
-        let data = match action(client, &session.link, "edit_task", self.0) {
+        let data = match self
+            .1
+            .write(|| action(client, &session.link, "edit_task", self.0))
+        {
             Ok(data) => data,
             Err(ApiError::Access) => return Ok((true, ACCESS_DENIED)),
             Err(ApiError::Denied) => return Ok((true, ITEM_UNAVAILABLE)),
             Err(ApiError::Stale) => return Ok((true, STALE)),
-            Err(ApiError::Refused) => return Ok((false, REJECTED)),
+            Err(ApiError::Repeated | ApiError::Refused) => return Ok((false, REJECTED)),
             Err(ApiError::Unavailable | ApiError::Invalid) => return Ok((true, UNCERTAIN)),
         };
         let valid = data
@@ -222,13 +229,23 @@ impl State {
         }
         d.sent = true;
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            d.pending = navigation::dispatch(commands, session, Save(body));
+            d.pending = navigation::dispatch(commands, session, Save(body, d.key.clone()));
         }
         d.notice = Some(if d.pending.is_some() {
             "Saving…"
         } else {
             UNCERTAIN
         });
+    }
+}
+
+fn retry(s: &mut State) {
+    if let Some(d) = &mut s.navigation.work.planning
+        && d.pending.is_none()
+        && d.notice == Some(UNCERTAIN)
+    {
+        d.sent = false;
+        s.save_plan();
     }
 }
 
@@ -289,6 +306,10 @@ pub(super) fn view(state: &State, page: El) -> El {
         )
     };
     if d.sent {
+        form = form.child(line("Title", &d.title.text));
+        if d.pending.is_none() && d.notice == Some(UNCERTAIN) {
+            form = form.child(button("plan-retry", "Try again").on_press(retry));
+        }
         if d.pending.is_none() {
             form = form.child(
                 button("plan-reload", "Reload work").on_press(|s: &mut State| {
@@ -475,6 +496,107 @@ pub(super) fn view(state: &State, page: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_task_survives_a_lost_reply_and_a_dropped_connection() {
+        use crate::{app::Command, transport};
+        const SAVED: &str = r#"{"ok":true,"data":{"task":{"id":"t","teamId":"team","ownerAgentId":null,"title":"Ship","description":null,"doneWhen":[],"state":"proposed","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"2026"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}}"#;
+        let (mut s, jobs) = super::super::tests::state();
+        let (tell, updates) = std::sync::mpsc::channel();
+        s.updates = Some(updates);
+        s.open_work(&mut Tx::default());
+        s.navigation.work.pending = None;
+        s.navigation.work.planning = Some(Draft {
+            team: "team".into(),
+            title: TextEdit::new("Ship"),
+            ..Default::default()
+        });
+        while jobs.try_recv().is_ok() {}
+        s.save_plan();
+        s.save_plan();
+        let (port, server) = transport::serve(vec![None, None, None, Some((200, SAVED))]);
+        let online = s.status.clone();
+        let mut session = online.clone().unwrap();
+        session.link.endpoint = crate::local::Endpoint::Local(port);
+        let run = || {
+            let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
+                panic!("expected a save");
+            };
+            job(&transport::client(), &session, &|| true)
+        };
+        assert!(!run());
+        assert!(transport::take_unsaved());
+
+        // The connection drops before the screen hears back, then returns.
+        for status in [Err(crate::api::OFFLINE), online.clone()] {
+            tell.send((status, None, false)).unwrap();
+            crate::poll(&mut s, 0., &mut Tx::default());
+        }
+        let draft = s.navigation.work.planning.as_ref().unwrap();
+        assert_eq!(draft.title.text, "Ship");
+        assert_eq!(draft.notice, Some(UNCERTAIN));
+        assert!(draft.is_locked(), "the words of a retry cannot change");
+
+        retry(&mut s);
+        assert!(!run());
+        assert!(poll(&mut s));
+        let draft = s.navigation.work.planning.as_ref().unwrap();
+        assert_eq!(draft.notice, Some("Saved. Reload work to see changes."));
+        let seen = server.join().unwrap();
+        let key = |r: &String| transport::header(r, "X-HyperIdle-Write").map(str::to_owned);
+        let body = |r: &String| r.split_once("\r\n\r\n").unwrap().1.to_owned();
+        for r in &seen {
+            assert_eq!((key(r), body(r)), (key(&seen[0]), body(&seen[0])));
+        }
+
+        // Another person never sees it.
+        tell.send((Err(crate::app::IDENTITY_CHANGED), None, false))
+            .unwrap();
+        crate::poll(&mut s, 0., &mut Tx::default());
+        assert!(s.navigation.work.planning.is_none());
+    }
+
+    #[test]
+    fn a_save_outlives_its_screen_and_says_when_it_failed() {
+        use crate::{app, transport};
+        let (mut s, jobs) = super::super::tests::state();
+        let (tell, updates) = std::sync::mpsc::channel();
+        s.updates = Some(updates);
+        s.open_work(&mut Tx::default());
+        let app::Command::Screen(session, search) = jobs.try_recv().unwrap() else {
+            panic!("expected a search");
+        };
+        s.navigation.work.planning = Some(Draft {
+            team: "team".into(),
+            title: TextEdit::new("Ship"),
+            ..Default::default()
+        });
+        s.save_plan();
+        s.save_plan();
+        let app::Command::Screen(_, save) = jobs.try_recv().unwrap() else {
+            panic!("expected a save");
+        };
+        s.close_screen(&mut Tx::default());
+        let client = transport::client();
+        assert!(!search(&client, &session, &|| panic!("a read is dropped")));
+        let (port, server) = transport::serve(vec![Some((422, "{}"))]);
+        let mut session = session;
+        session.link.endpoint = crate::local::Endpoint::Local(port);
+        assert!(save(&client, &session, &|| true), "nobody is waiting");
+        assert!(transport::take_unsaved());
+        assert!(server.join().unwrap()[0].contains("Ship"));
+
+        tell.send((s.status.clone(), Some(app::LOST), false))
+            .unwrap();
+        crate::poll(&mut s, 0., &mut Tx::default());
+        let mut rt = rune::Runtime::new(s, crate::view, (900., 600.), rune::Env::new(false, 2.));
+        rt.frame(1.);
+        let (x, y) = rt.find("lost-dismiss").expect("shown on any screen");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.);
+        assert!(!rt.state.lost);
+    }
 
     #[test]
     fn title_edit_preserves_html_and_other_task_fields() {

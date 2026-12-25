@@ -595,6 +595,7 @@ mod tests {
         };
         let page=Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[{"id":"old","threadId":"t","type":"huddle","createdAt":"now","payload":{"startedAt":"now","endedAt":"later"}}]}"#).unwrap(),"t").unwrap();
         let state = State {
+            lost: false,
             status: Ok(session.clone()),
             reader: Reader {
                 thread: Some("t".into()),
@@ -681,6 +682,7 @@ mod tests {
 
     fn test_state(session: app::Session, page: Page) -> State {
         State {
+            lost: false,
             status: Ok(session),
             reader: Reader {
                 wake: Some(std::sync::Arc::new(|| {})),

@@ -16,7 +16,7 @@ use std::{
 
 const LIMIT: usize = 40;
 const RUN_MS: i64 = 5 * 60_000;
-const INK: u32 = 0x282622;
+pub const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const INVALID: &str = "Unexpected workspace response.";
 const ARCHIVE_UNCONFIRMED: &str = "Conversation change unconfirmed. Refresh to check.";
@@ -697,7 +697,7 @@ pub(crate) fn post_with_header(
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = client.send(&request).map_err(|_| Failure::Other)?;
+    let response = crate::transport::send(client, &request).map_err(|_| Failure::Other)?;
     let status = response.status();
     if matches!(status, 401 | 403 | 404) {
         return Err(Failure::Other);
@@ -876,7 +876,7 @@ pub struct Reader {
     scrolled_up: bool,
     folds: HashSet<String>,
     matched: Option<String>,
-    thread: Option<String>,
+    pub(crate) thread: Option<String>,
     pub(crate) recent: Vec<crate::ordering::Item>,
     pub(crate) ordering: crate::ordering::List,
     page: Option<Page>,
@@ -1467,6 +1467,11 @@ impl State {
     }
 }
 
+/// Plain words on the page. Without a colour Rune draws them white.
+pub fn note(words: impl Into<String>) -> El {
+    text(words.into()).color(Color::srgb(INK)).wrap()
+}
+
 pub fn button(key: impl Into<String>, label: &str) -> El {
     el().key(key.into())
         .role("button")
@@ -1920,6 +1925,7 @@ fn select_during_refresh() {
     use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
     let page = Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"Read this sentence with care."}}]}"#).unwrap(),"t").unwrap();
     let state = State {
+        lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
         you: Default::default(),
@@ -2004,6 +2010,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
     scope.save(&profile, &record).unwrap();
     let (commands, _) = mpsc::channel();
     let mut state = State {
+        lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
         you: Default::default(),
@@ -2057,6 +2064,7 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
     .unwrap();
     let (reply, response) = mpsc::channel();
     let state = State {
+        lost: false,
         navigation: Default::default(),
         profile: Default::default(),
         status: Err(""),
@@ -2151,6 +2159,7 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
         user: "me".into(),
     };
     let state = State {
+        lost: false,
         navigation: Default::default(),
         messages: Default::default(),
         tasks: Default::default(),
@@ -2296,6 +2305,7 @@ fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
     let mut folds = HashSet::new();
     folds.insert("stale-huddle".to_owned());
     let state = State {
+        lost: false,
         navigation: Default::default(),
         messages: Default::default(),
         profile: Default::default(),
@@ -2437,6 +2447,7 @@ fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
     )
     .unwrap();
     let state = State {
+        lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
         you: Default::default(),
@@ -2557,6 +2568,7 @@ fn detail_fixture(
     )
     .unwrap();
     let state = State {
+        lost: false,
         navigation: Default::default(),
         tasks: Default::default(),
         you: Default::default(),

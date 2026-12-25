@@ -4,15 +4,14 @@ use crate::{
     field,
     local::json,
     navigation::{self, Destination, Pending, Request},
-    reader::{button, object, post, string},
+    reader::{button, note, object, post, string},
 };
-use rune::{El, TextEdit, Tx, col, text};
+use rune::{El, TextEdit, Tx, col};
 use rune_http::{Client, Request as HttpRequest};
 use rune_json::Value;
 use std::time::Duration;
 
-const FAILED: &str =
-    "Save not confirmed. Draft kept. Close and reopen to check before saving again.";
+const FAILED: &str = "Save not confirmed. Draft kept. Try again. It won’t be saved twice.";
 const WORKSPACE_UNAVAILABLE: &str = "Workspace unavailable. Try again.";
 
 #[derive(Clone, Default)]
@@ -24,6 +23,8 @@ type Directory = (Vec<crate::people::Person>, Vec<crate::people::Team>);
 
 #[derive(Default)]
 pub struct Panel {
+    key: crate::transport::WriteKey,
+    status: Option<&'static str>,
     placement: Placement,
     choices: Vec<crate::people::Team>,
     directory: Option<Pending<Directory>>,
@@ -54,6 +55,11 @@ impl Panel {
 
     pub(crate) fn is_open(&self) -> bool {
         self.opened
+    }
+
+    /// A sent change stays as it was sent until its result is known.
+    fn open_field(&mut self, field: fn(&mut Self) -> &mut TextEdit) -> Option<&mut TextEdit> {
+        (!self.locked && self.saving.is_none()).then(|| field(self))
     }
 
     pub(crate) fn has_preedit(&self) -> bool {
@@ -158,7 +164,7 @@ fn post_edit(client: &Client, session: &Session, body: Value) -> EditReply {
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let Ok(response) = client.send(&request) else {
+    let Ok(response) = crate::transport::send(client, &request) else {
         return EditReply::Unknown;
     };
     let status = response.status();
@@ -206,6 +212,7 @@ fn nullable(value: &str) -> Value {
 }
 
 struct Save {
+    key: crate::transport::WriteKey,
     placement: Placement,
     target: Option<String>,
     agent: bool,
@@ -218,6 +225,9 @@ struct Save {
 
 impl Request for Save {
     type Output = SaveOutcome;
+    fn writes(&self) -> bool {
+        true
+    }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<SaveOutcome> {
         let name = self.name.trim();
         let role = self.role.trim();
@@ -274,7 +284,7 @@ impl Request for Save {
             fields.push(("status", status.into()));
         }
         let body = Value::Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect());
-        match post_edit(client, session, body) {
+        match self.key.write(|| post_edit(client, session, body)) {
             EditReply::Ok(data) => {
                 let Some(user) = data.get("user") else {
                     return Ok(SaveOutcome::Unknown);
@@ -362,7 +372,9 @@ impl State {
             p.notice = Some("Profile cannot be edited.");
             return;
         }
+        p.status = status;
         let request = Save {
+            key: p.key.clone(),
             placement: p.placement.clone(),
             target: p.target.clone(),
             agent: p.agent,
@@ -453,23 +465,25 @@ pub fn view(state: &State) -> El {
         return page;
     }
     page = page
-        .child(text(if p.agent { "Agent" } else { "Your profile" }))
+        .child(note(if p.agent { "Agent" } else { "Your profile" }))
         .child(
             button("settings-close", "Close editor")
                 .on_press(|s: &mut State, _: &mut Tx| s.close_settings()),
         );
     if p.loading.is_some() {
-        return page.child(text("Loading profile…"));
+        return page.child(note("Loading profile…"));
     }
     if p.loaded {
         page = page
             .child(
-                field(&p.name, "settings-name", "Name")
-                    .on_edit(|s: &mut State| &mut s.navigation.people.settings.name),
+                field(&p.name, "settings-name", "Name").on_edit_opt(|s: &mut State| {
+                    s.navigation.people.settings.open_field(|p| &mut p.name)
+                }),
             )
             .child(
-                field(&p.role, "settings-role", "Role")
-                    .on_edit(|s: &mut State| &mut s.navigation.people.settings.role),
+                field(&p.role, "settings-role", "Role").on_edit_opt(|s: &mut State| {
+                    s.navigation.people.settings.open_field(|p| &mut p.role)
+                }),
             )
             .child(
                 field(
@@ -481,12 +495,20 @@ pub fn view(state: &State) -> El {
                         "What you do"
                     },
                 )
-                .on_edit(|s: &mut State| &mut s.navigation.people.settings.what),
+                .on_edit_opt(|s: &mut State| {
+                    s.navigation.people.settings.open_field(|p| &mut p.what)
+                }),
             );
         if p.agent {
             page = page.child(
-                field(&p.discipline, "settings-discipline", "Discipline")
-                    .on_edit(|s: &mut State| &mut s.navigation.people.settings.discipline),
+                field(&p.discipline, "settings-discipline", "Discipline").on_edit_opt(
+                    |s: &mut State| {
+                        s.navigation
+                            .people
+                            .settings
+                            .open_field(|p| &mut p.discipline)
+                    },
+                ),
             );
         }
         if p.target.is_none() && !p.locked && p.saving.is_none() {
@@ -506,9 +528,9 @@ pub fn view(state: &State) -> El {
                 .team
                 .as_ref()
                 .map_or("Default team", |(_, name)| name.as_str());
-            page = page.child(text(format!("Team: {team}")).wrap());
+            page = page.child(note(format!("Team: {team}")).wrap());
             if p.directory.is_some() {
-                page = page.child(text("Loading teams…"));
+                page = page.child(note("Loading teams…"));
             } else if p.choices.is_empty() {
                 let ready = ready.clone();
                 page = page.child(button("settings-teams", "Choose team").on_press(
@@ -546,7 +568,7 @@ pub fn view(state: &State) -> El {
                     ));
                 }
             }
-            page = page.child(text(if p.placement.mine {
+            page = page.child(note(if p.placement.mine {
                 "Works for you"
             } else {
                 "Works for the team"
@@ -579,7 +601,18 @@ pub fn view(state: &State) -> El {
             }
         }
         if p.saving.is_some() {
-            page = page.child(text("Saving…"));
+            page = page.child(note("Saving…"));
+        } else if p.locked && p.notice == Some(FAILED) {
+            page = page.child(
+                button("settings-retry", "Try again").on_press(|s: &mut State| {
+                    let p = &mut s.navigation.people.settings;
+                    if p.saving.is_none() && p.notice == Some(FAILED) {
+                        p.locked = false;
+                        let status = p.status;
+                        s.save_profile(status);
+                    }
+                }),
+            );
         } else if !p.locked {
             page = page.child(
                 button("settings-save", "Save")
@@ -600,7 +633,7 @@ pub fn view(state: &State) -> El {
         }
     }
     if let Some(message) = p.notice {
-        page = page.child(text(message).wrap());
+        page = page.child(note(message).wrap());
     }
     page
 }
@@ -660,6 +693,7 @@ mod tests {
                 );
             });
             let result = Save {
+                key: Default::default(),
                 placement: Placement {
                     team: Some(("t".into(), "Studio".into())),
                     mine,
@@ -724,6 +758,7 @@ mod tests {
         let client = test_client();
         assert_eq!(
             Save {
+                key: Default::default(),
                 placement: Default::default(),
                 target: None,
                 agent: true,
@@ -796,6 +831,7 @@ mod tests {
                 write_http(&mut socket, http_status, reply);
             });
             let result = Save {
+                key: Default::default(),
                 placement: Default::default(),
                 target: Some("agent".into()),
                 agent: true,
@@ -813,6 +849,7 @@ mod tests {
         let s = session("w", "self", 1);
         assert_eq!(
             Save {
+                key: Default::default(),
                 placement: Default::default(),
                 target: Some("self".into()),
                 agent: false,
@@ -827,6 +864,7 @@ mod tests {
         );
         assert_eq!(
             Save {
+                key: Default::default(),
                 placement: Default::default(),
                 target: Some("self".into()),
                 agent: false,

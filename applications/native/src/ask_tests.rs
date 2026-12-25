@@ -37,6 +37,7 @@ fn session(workspace: &str, user: &str, boot: &str) -> Session {
 
 fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> State {
     State {
+        lost: false,
         navigation: Default::default(),
         messages: Default::default(),
         profile,
@@ -176,7 +177,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
     assert_eq!(focused_key(&rt).as_deref(), Some("create-conversation"));
     click(&mut rt, "create-conversation");
 
-    let Command::Conversation(_, Request::CreateAsk(target, title), create_reply) =
+    let Command::Conversation(_, Request::CreateAsk(target, title, _), create_reply) =
         requests.try_recv().unwrap()
     else {
         panic!("expected CreateAsk");
@@ -323,7 +324,7 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
     rt.frame(1. / 60.);
     click(&mut rt, "create-conversation");
 
-    let Command::Conversation(_, Request::CreateAsk(target, title), create_reply) =
+    let Command::Conversation(_, Request::CreateAsk(target, title, _), create_reply) =
         requests.try_recv().unwrap()
     else {
         panic!("expected CreateAsk for program");
@@ -455,7 +456,7 @@ fn cancel_ask_and_unknown_create_restore_focus_preserve_query_and_handle_ime() {
     rt.frame(1. / 60.);
     click(&mut rt, "add-member-program:codex");
     click(&mut rt, "create-conversation");
-    let Command::Conversation(_, Request::CreateAsk(None, _), create_reply) =
+    let Command::Conversation(_, Request::CreateAsk(None, _, _), create_reply) =
         requests.try_recv().unwrap()
     else {
         panic!("expected CreateAsk");
@@ -463,7 +464,7 @@ fn cancel_ask_and_unknown_create_restore_focus_preserve_query_and_handle_ime() {
     create_reply.send(Err(Failure::Unknown)).unwrap();
     rt.update(|s, tx| assert!(s.poll_conversation(tx)));
     rt.frame(1. / 60.);
-    assert_eq!(focused_key(&rt).as_deref(), Some("cancel-conversation"));
+    assert_eq!(focused_key(&rt).as_deref(), Some("retry-conversation"));
     assert!(!has_key(&rt, "create-conversation"));
     assert!(
         rt.elements()
@@ -519,7 +520,7 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
     rt.frame(1. / 60.);
     click(&mut rt, "add-member-agent-1");
     click(&mut rt, "create-conversation");
-    let Command::Conversation(_, Request::CreateAsk(Some(_), _), create_reply) =
+    let Command::Conversation(_, Request::CreateAsk(Some(_), _, _), create_reply) =
         requests.try_recv().unwrap()
     else {
         panic!("expected CreateAsk");
@@ -789,7 +790,7 @@ fn worker_create_ask_blocks_mid_request_identity_change_and_keeps_401_unavailabl
     cmd_tx
         .send(Command::Conversation(
             s1.clone(),
-            Request::CreateAsk(None, "Q".into()),
+            Request::CreateAsk(None, "Q".into(), Default::default()),
             reply_tx,
         ))
         .unwrap();
@@ -805,7 +806,7 @@ fn worker_create_ask_blocks_mid_request_identity_change_and_keeps_401_unavailabl
     cmd_tx
         .send(Command::Conversation(
             s1,
-            Request::CreateAsk(None, "Q".into()),
+            Request::CreateAsk(None, "Q".into(), Default::default()),
             reply_tx,
         ))
         .unwrap();

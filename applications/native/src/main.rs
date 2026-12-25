@@ -54,6 +54,7 @@ struct State {
     profile: PathBuf,
     status: Status,
     notice: Option<&'static str>,
+    lost: bool,
     pending: bool,
     name: TextEdit,
     company: TextEdit,
@@ -147,6 +148,10 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         .as_ref()
         .and_then(|updates| updates.try_recv().ok())
     {
+        if notice == Some(app::LOST) {
+            state.lost = true;
+            changed = true;
+        }
         let next_notice = if state.pending && !finished {
             state.notice
         } else {
@@ -164,11 +169,19 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         if state.status != status {
             state.suspend_conversation(&status);
             state.suspend_you(&status);
+            // A dropped connection keeps open forms for when it returns.
+            let same = app::same_person(&state.status, &status);
+            let tasks = std::mem::take(&mut state.tasks);
             state.suspend_reader();
+            if same {
+                state.tasks = tasks;
+            }
             if !state.navigation.is_home() {
                 tx.clear_text_selection();
             }
-            state.suspend_screens();
+            if !same {
+                state.suspend_screens();
+            }
             state.suspend_composer(&status);
             state.suspend_message_edit(&status);
         }
@@ -247,6 +260,19 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .gap(9.)
         .fill(Color::srgb(0xf7f5ef))
         .child(title);
+    let base = if state.lost {
+        base.child(
+            rune::row()
+                .gap(9.)
+                .child(text(app::LOST).color(ink).wrap())
+                .child(
+                    reader::button("lost-dismiss", "Dismiss")
+                        .on_press(|s: &mut State| s.lost = false),
+                ),
+        )
+    } else {
+        base
+    };
     match &state.status {
         Err(message) => base.child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
@@ -350,6 +376,7 @@ fn initial(profile: PathBuf) -> State {
         profile,
         status: Err("Connecting to workspace…"),
         notice: None,
+        lost: false,
         pending: false,
         name: TextEdit::default(),
         company: TextEdit::default(),

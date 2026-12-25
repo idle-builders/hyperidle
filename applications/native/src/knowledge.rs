@@ -1271,6 +1271,7 @@ pub(crate) mod tests {
         reader: crate::reader::Reader,
     ) -> State {
         State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile,

@@ -326,6 +326,7 @@ impl Request for Update {
                 // The server accepts duplicates, and this follow may have been added elsewhere.
                 let current = Load.run(client, session)?;
                 if current.general(event).is_some() {
+                    crate::transport::settled();
                     return Ok(current);
                 }
                 if !verified() {
@@ -386,6 +387,9 @@ impl Request for Update {
 struct DisplayInbox(Option<Mutation>);
 impl Request for DisplayInbox {
     type Output = InboxData;
+    fn writes(&self) -> bool {
+        self.0.is_some()
+    }
     fn run(self, c: &Client, s: &Session) -> navigation::Result<InboxData> {
         self.run_verified(c, s, &|| true)
     }
@@ -938,6 +942,7 @@ pub(crate) mod tests {
         reader: crate::reader::Reader,
     ) -> State {
         State {
+            lost: false,
             navigation: Default::default(),
             messages: Default::default(),
             profile,

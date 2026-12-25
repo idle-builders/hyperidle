@@ -37,8 +37,39 @@ fn pending_or_uncertain_creation_cannot_be_submitted() {
     panel.brief.text = "Brief".into();
     panel.criterion.text = "Criterion".into();
     assert!(panel.input().is_some());
+    let sent = panel.input().unwrap();
+    let key = sent.key.clone();
     panel.uncertain = Some("Original request".into());
     assert!(panel.input().is_none());
+
+    // Trying again needs neither the team list nor the form.
+    panel.thread = Some("thread".into());
+    panel.sent = Some(sent);
+    panel.teams.clear();
+    panel.title.text = "Changed".into();
+    let (mut state, jobs) = crate::work::tests::state();
+    state.tasks = panel;
+    state.reader.thread = Some("thread".into());
+    let mut rt = rune::Runtime::new(
+        state,
+        |s: &State, _| view(s, col().w_full().h_full()),
+        (900., 900.),
+        rune::Env::new(false, 2.),
+    );
+    rt.frame(1.);
+    let (x, y) = rt.find("task-retry").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.);
+    let mut asked = std::iter::from_fn(|| jobs.try_recv().ok());
+    let input = asked
+        .find_map(|job| match job {
+            crate::app::Command::Task(_, _, Request::Create(input), _) => Some(input),
+            _ => None,
+        })
+        .expect("the same request is sent");
+    assert_eq!((input.key, input.title.as_str()), (key, "Title"));
+    assert_eq!(input.team, "team");
 }
 
 #[test]
@@ -70,6 +101,7 @@ fn saved_attempt_blocks_creation_after_reopen() {
         )
         .unwrap();
     let output = Request::Create(Submission {
+        key: Default::default(),
         team: "team".into(),
         program: Program::Codex,
         title: "Title".into(),
@@ -133,6 +165,7 @@ fn document_failure_is_isolated_from_tasks_form_and_conversation_drafts() {
         review_message_id: None,
     };
     let mut state = State {
+        lost: false,
         navigation: Default::default(),
         messages: Default::default(),
         profile: profile.clone(),
@@ -284,6 +317,7 @@ fn document_view_renders_plain_markdown_and_blocks_html_inspection() {
     use rune::{Env, Runtime};
 
     let state = State {
+        lost: false,
         navigation: Default::default(),
         messages: Default::default(),
         profile: Default::default(),
@@ -341,6 +375,7 @@ fn document_view_renders_plain_markdown_and_blocks_html_inspection() {
 
 fn test_state(tasks: Panel) -> State {
     State {
+        lost: false,
         navigation: Default::default(),
         messages: Default::default(),
         profile: Default::default(),
