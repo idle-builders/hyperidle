@@ -1,10 +1,10 @@
+use crate::design::controls::{Css, button, input};
 use crate::{
     State,
     app::{Command, IDENTITY_CHANGED, Status},
     draft::Record,
-    field,
     local::{Connection, json},
-    reader::{Query, Window, button, object, post, string},
+    reader::{Query, Window, object, post, string},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request as HttpRequest};
@@ -1066,14 +1066,14 @@ pub fn view(state: &State, base: El) -> El {
                 text(question.text.clone())
                     .color(Color::srgb(0x282622))
                     .wrap()
-                    .selectable(true),
+                    .select_text(),
             );
         }
         return base;
     }
     if let Some(question) = &panel.question {
         base = base.child(
-            field(question, "ask-question", "Question")
+            input(question, "ask-question", "Question")
                 .on_edit_opt(|s: &mut State| {
                     (!s.conversation.creating && !s.conversation.unknown)
                         .then_some(&mut s.conversation.question)
@@ -1098,7 +1098,7 @@ pub fn view(state: &State, base: El) -> El {
     }
     base = base
         .child(
-            field(&panel.title, "conversation-title", "Title (optional)")
+            input(&panel.title, "conversation-title", "Title (optional)")
                 .on_edit_opt(|s: &mut State| {
                     (!s.conversation.creating && !s.conversation.unknown)
                         .then_some(&mut s.conversation.title)
@@ -1109,7 +1109,7 @@ pub fn view(state: &State, base: El) -> El {
             row()
                 .gap(8.)
                 .child(
-                    field(
+                    input(
                         &panel.search,
                         "conversation-search",
                         if ask {
@@ -1175,7 +1175,7 @@ pub fn view(state: &State, base: El) -> El {
             if ask { "Ask" } else { "Create conversation" },
         )
         .focusable(ready)
-        .disabled(!ready)
+        .off(!ready)
         .on_press(|s: &mut State| s.create_conversation()),
     );
     base.child(

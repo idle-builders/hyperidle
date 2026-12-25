@@ -1,8 +1,9 @@
+use crate::design::controls::{Css, button};
 use crate::{
     State,
     app::{Command, IDENTITY_CHANGED, Session, Status},
     local::json,
-    reader::{button, object, string},
+    reader::{object, string},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, auto_grow, col, row, text, text_input};
 use rune_http::{Client, Request as HttpRequest};
@@ -841,7 +842,7 @@ pub fn controls(state: &State, row: &Value, item: El) -> El {
     item.child(
         button(format!("edit-{id}"), "Edit")
             .focusable(enabled)
-            .disabled(!enabled)
+            .off(!enabled)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.open_message_edit(thread.clone(), id_owned.clone(), tx);
             }),
@@ -854,7 +855,7 @@ fn readonly_copy(key: &'static str, body: &str) -> El {
             .key(key)
             .color(Color::srgb(INK))
             .wrap()
-            .selectable(true),
+            .select_text(),
     )
 }
 
@@ -904,6 +905,7 @@ pub fn view(state: &State) -> Option<El> {
                 .child(
                     auto_grow(
                         text_input(edit, TextStyle::new(15., 400.))
+                            .highlight()
                             .key("message-edit")
                             .label("Edit message")
                             .return_inserts_newline(true)
@@ -932,7 +934,7 @@ pub fn view(state: &State) -> Option<El> {
                         .child(
                             button("save-message-edit", "Save edit")
                                 .focusable(enabled)
-                                .disabled(!enabled)
+                                .off(!enabled)
                                 .on_press(|s: &mut State| s.save_message_edit()),
                         )
                         .child(

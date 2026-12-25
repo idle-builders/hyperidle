@@ -40,8 +40,9 @@ mod work;
 mod workspaces;
 mod you;
 
+use crate::design::controls::{Css, accent, button, input};
 use app::{Command, Status};
-use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, el, text, text_input};
+use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, text};
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
@@ -231,33 +232,19 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn field(edit: &TextEdit, key: &'static str, label: &'static str) -> El {
-    text_input(edit, TextStyle::new(15., 400.))
-        .single_line()
-        .key(key)
-        .label(label)
-        .placeholder(label, Color::srgb(0x655e53))
-        .color(Color::srgb(0x282622))
-        .padding(10.)
-        .radius(6.)
-        .fill(Color::srgb(0xffffff))
-        .w_full()
-}
-
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     let theme = design::apply(
         state.look,
         cx.system_dark(),
         cx.system_reduced_transparency(),
     );
-    cx.foreground(theme.ink);
+    design::controls::defaults(cx, theme);
     #[cfg(target_os = "macos")]
     if let Some(w) = &state.navigation.welcome {
         return onboarding::view(state, w);
     }
     let ink = theme.ink;
     let muted = Color::srgb(0x655e53);
-    let paper = Color::srgb(0xffffff);
     let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
     #[cfg(target_os = "macos")]
     let title = onboarding::header(state, title);
@@ -273,10 +260,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             rune::row()
                 .gap(9.)
                 .child(text(app::LOST).color(ink).wrap())
-                .child(
-                    reader::button("lost-dismiss", "Dismiss")
-                        .on_press(|s: &mut State| s.lost = false),
-                ),
+                .child(button("lost-dismiss", "Dismiss").on_press(|s: &mut State| s.lost = false)),
         )
     } else {
         base
@@ -351,26 +335,19 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .color(ink),
             )
             .child(
-                field(&state.name, "name", "Your name")
+                input(&state.name, "name", "Your name")
                     .on_edit(|s: &mut State| &mut s.name)
                     .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("company", false)),
             )
             .child(
-                field(&state.company, "company", "Company name")
+                input(&state.company, "company", "Company name")
                     .on_edit(|s: &mut State| &mut s.company)
                     .on_submit(|s: &mut State, _| s.submit()),
             )
             .child(
-                el().key("start")
-                    .role("button")
-                    .label(label)
+                accent("start", label)
                     .focusable(enabled)
-                    .disabled(!enabled)
-                    .px(14.)
-                    .py(10.)
-                    .radius(7.)
-                    .fill(Color::srgb(if enabled { 0x17604f } else { 0xe9e5dc }))
-                    .child(text(label).color(if enabled { paper } else { muted }))
+                    .off(!enabled)
                     .on_press(|s: &mut State| s.submit()),
             )
             .child(text(state.notice.unwrap_or("")).color(muted).wrap())

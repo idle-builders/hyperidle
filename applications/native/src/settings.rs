@@ -1,10 +1,10 @@
+use crate::design::controls::{accent, button, input};
 use crate::{
     State,
     app::Session,
-    field,
     local::json,
     navigation::{self, Destination, Pending, Request},
-    reader::{button, note, object, post, string},
+    reader::{note, object, post, string},
 };
 use rune::{El, TextEdit, Tx, col};
 use rune_http::{Client, Request as HttpRequest};
@@ -476,17 +476,17 @@ pub fn view(state: &State) -> El {
     if p.loaded {
         page = page
             .child(
-                field(&p.name, "settings-name", "Name").on_edit_opt(|s: &mut State| {
+                input(&p.name, "settings-name", "Name").on_edit_opt(|s: &mut State| {
                     s.navigation.people.settings.open_field(|p| &mut p.name)
                 }),
             )
             .child(
-                field(&p.role, "settings-role", "Role").on_edit_opt(|s: &mut State| {
+                input(&p.role, "settings-role", "Role").on_edit_opt(|s: &mut State| {
                     s.navigation.people.settings.open_field(|p| &mut p.role)
                 }),
             )
             .child(
-                field(
+                input(
                     &p.what,
                     "settings-what",
                     if p.agent {
@@ -501,7 +501,7 @@ pub fn view(state: &State) -> El {
             );
         if p.agent {
             page = page.child(
-                field(&p.discipline, "settings-discipline", "Discipline").on_edit_opt(
+                input(&p.discipline, "settings-discipline", "Discipline").on_edit_opt(
                     |s: &mut State| {
                         s.navigation
                             .people
@@ -615,7 +615,7 @@ pub fn view(state: &State) -> El {
             );
         } else if !p.locked {
             page = page.child(
-                button("settings-save", "Save")
+                accent("settings-save", "Save")
                     .on_press(|s: &mut State, _: &mut Tx| s.save_profile(None)),
             );
             if p.agent && p.target.is_some() {

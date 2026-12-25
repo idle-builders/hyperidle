@@ -1,4 +1,5 @@
-use crate::{State, field, local::WindowLock, reader::button, workspaces::discover};
+use crate::design::controls::{Css, accent, button, fact_switch, hint, input};
+use crate::{State, local::WindowLock, workspaces::discover};
 use hyperidle_connect::{Account, Error, Login};
 use hyperidle_login::{self as login, Login as AtLogin};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, Waker, col, text};
@@ -222,7 +223,7 @@ pub fn header(s: &State, title: El) -> El {
     rune::row().gap(16.).child(title).child(
         button("workspaces", "Workspaces")
             .focusable(enabled)
-            .disabled(!enabled)
+            .off(!enabled)
             .on_press(choose),
     )
 }
@@ -763,58 +764,6 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
-fn primary(key: &str, label: &str) -> El {
-    rune::el()
-        .key(key.to_owned())
-        .label(label.to_owned())
-        .role("button")
-        .focusable(true)
-        .px(16.)
-        .py(13.)
-        .radius(8.)
-        .fill(Color::srgb(0x17604f))
-        .child(
-            text(label.to_owned())
-                .font(TextStyle::new(16., 550.))
-                .color(Color::srgb(0xffffff)),
-        )
-}
-fn switch(
-    key: &'static str,
-    label: &'static str,
-    detail: &'static str,
-    on: bool,
-    press: fn(&mut State),
-) -> El {
-    let green = Color::srgb(0x17604f);
-    let knob = rune::el()
-        .size(18., 18.)
-        .radius(9.)
-        .fill(Color::srgb(0xffffff))
-        .absolute(if on { 20. } else { 2. }, 2.);
-    rune::row()
-        .key(key)
-        .role("switch")
-        .label(label)
-        .checked(on)
-        .focusable(true)
-        .gap(12.)
-        .py(6.)
-        .on_press(press)
-        .child(
-            rune::el()
-                .size(40., 22.)
-                .radius(11.)
-                .fill(if on { green } else { Color::srgb(0x8d8679) })
-                .child(knob),
-        )
-        .child(
-            col()
-                .gap(2.)
-                .child(text(label).color(Color::srgb(0x282622)))
-                .child(text(detail).color(Color::srgb(0x655e53))),
-        )
-}
 pub fn view(s: &State, w: &Welcome) -> El {
     let muted = Color::srgb(0x655e53);
     let ink = Color::srgb(0x282622);
@@ -857,10 +806,8 @@ pub fn view(s: &State, w: &Welcome) -> El {
                         .map(|(_, who)| who.address.clone());
                     let mut row = rune::row().w_full().gap(8.).child(
                         button(format!("workspace-{i}"), &label)
-                            .fill(Color::srgb(0xffffff))
                             .grow(1.)
                             .shrink()
-                            .padding(12.)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 if let Some(server) = &address {
                                     if let Some(w) = &mut s.navigation.welcome
@@ -898,49 +845,51 @@ pub fn view(s: &State, w: &Welcome) -> El {
                     }
                     list = list.child(row);
                 }
-                page = page.child(list).child(switch(
-                    "keep-awake",
-                    "Keep this Mac awake while agents work",
-                    "Uses more battery. Closing the lid still puts it to sleep.",
-                    w.awake,
-                    toggle_awake,
-                ));
+                page = page
+                    .child(list)
+                    .child(
+                        fact_switch(
+                            "keep-awake",
+                            "Keep this Mac awake while agents work",
+                            w.awake,
+                        )
+                        .on_press(toggle_awake),
+                    )
+                    .child(hint(
+                        "Uses more battery. Closing the lid still puts it to sleep.",
+                    ));
                 if let Some(login) = w.login {
-                    page = page.child(switch(
-                        "at-login",
-                        "Start at login",
-                        if login == AtLogin::Blocked {
+                    page = page
+                        .child(
+                            fact_switch("at-login", "Start at login", login == AtLogin::On)
+                                .on_press(toggle_login),
+                        )
+                        .child(hint(if login == AtLogin::Blocked {
                             "Turned off in System Settings. Press to open Login Items."
                         } else {
                             "Agents work in the background. Workspaces you stopped stay stopped."
-                        },
-                        login == AtLogin::On,
-                        toggle_login,
-                    ));
+                        }));
                 }
             } else {
                 page = page.child(title("How would you like to get started?"))
             }
             page = page
                 .child(
-                    primary("create", "Create a workspace")
+                    accent("create", "Create a workspace")
                         .on_press(|s: &mut State| open(s, Choice::Create)),
                 )
                 .child(text("Start a new workspace on this Mac.").color(muted))
-                .child(
-                    button("join", "Join a shared workspace")
-                        .px(16.)
-                        .py(13.)
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            if let Some(w) = &mut s.navigation.welcome
-                                && matches!(w.step, Step::Choose)
-                            {
-                                w.step = Step::Address;
-                                s.notice = None;
-                                tx.focus("address", false);
-                            }
-                        }),
-                )
+                .child(button("join", "Join a shared workspace").on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        if let Some(w) = &mut s.navigation.welcome
+                            && matches!(w.step, Step::Choose)
+                        {
+                            w.step = Step::Address;
+                            s.notice = None;
+                            tx.focus("address", false);
+                        }
+                    },
+                ))
                 .child(
                     text("Use your team’s server address to sign in.")
                         .color(muted)
@@ -957,10 +906,10 @@ pub fn view(s: &State, w: &Welcome) -> El {
                 }))
                 .child(
                     if company {
-                        field(&s.company, "company", "Company name")
+                        input(&s.company, "company", "Company name")
                             .on_edit(|s: &mut State| &mut s.company)
                     } else {
-                        field(
+                        input(
                             &s.name,
                             "address",
                             "Workspace address, e.g. team.example.com",
@@ -970,7 +919,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
                     .on_submit(move |s: &mut State, _| submit(s, company)),
                 )
                 .child(
-                    primary(
+                    accent(
                         "continue",
                         if company {
                             "Join workspace"
@@ -1290,9 +1239,9 @@ fn login_switch_shows_what_macos_allows() {
         let on = shown.map(|row| {
             let track = elements
                 .iter()
-                .find(|e| e.rect[2..] == [40., 22.] && e.rect[1] > row.rect[1])
+                .find(|e| e.rect[2..] == [26., 15.] && e.rect[1] >= row.rect[1])
                 .unwrap();
-            track.fill == Color::srgb(0x17604f)
+            track.fill == crate::design::Theme::light().ink_2
         });
         assert_eq!(on, checked, "{login:?}");
         assert_eq!(

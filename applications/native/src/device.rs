@@ -1,6 +1,7 @@
 use super::{
-    Client, INK, MUTED, Pending, Request, Session, State, Value, button, navigation, object, string,
+    Client, INK, MUTED, Pending, Request, Session, State, Value, navigation, object, string,
 };
+use crate::design::controls::{Css, button};
 use rune::{Color, El, FileDialogOptions, Tx, col, text};
 use std::{
     collections::HashSet,
@@ -336,7 +337,7 @@ pub(super) fn view(p: &Panel) -> El {
                 )
                 .child(
                     button("device-add", "Link a folder…")
-                        .disabled(p.picking)
+                        .off(p.picking)
                         .focusable(!p.picking)
                         .on_press(pick),
                 );

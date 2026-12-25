@@ -1,8 +1,9 @@
+use crate::design::controls::{Css, button};
 use crate::{
     State,
     app::Session,
     navigation::{self, Destination, Pending, Request},
-    reader::{button, object, post, string},
+    reader::{object, post, string},
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_http::Client;
@@ -645,7 +646,7 @@ pub fn view(state: &State, base: El) -> El {
         .child(button("inbox-back", "Back").on_press(State::close_screen))
         .child(
             button("inbox-refresh", "Refresh")
-                .disabled(busy)
+                .off(busy)
                 .focusable(!busy)
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     s.inbox_request(None, Some("inbox-refresh".into()), Some(tx));
@@ -654,7 +655,7 @@ pub fn view(state: &State, base: El) -> El {
     if has_unread {
         controls = controls.child(
             button("inbox-mark-all-read", "Mark all read")
-                .disabled(busy)
+                .off(busy)
                 .focusable(!busy)
                 .on_press(State::mark_all_inbox_read),
         );
@@ -689,7 +690,7 @@ pub fn view(state: &State, base: El) -> El {
                     let message_id = message_id.clone();
                     content = content.child(
                         button(format!("source-{}", item.id), "Open source")
-                            .disabled(busy)
+                            .off(busy)
                             .focusable(!busy)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 s.open_inbox_source(thread_id.clone(), message_id.clone(), tx);
@@ -701,7 +702,7 @@ pub fn view(state: &State, base: El) -> El {
                     let key = format!("source-{}", item.id);
                     content = content.child(
                         button(key.clone(), "Open source")
-                            .disabled(busy)
+                            .off(busy)
                             .focusable(!busy)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 s.open_inbox_object(source.clone(), key.clone(), tx);
@@ -722,7 +723,7 @@ pub fn view(state: &State, base: El) -> El {
                 let id = item.id.clone();
                 content = content.child(
                     button(format!("read-{}", item.id), "Mark read")
-                        .disabled(busy)
+                        .off(busy)
                         .focusable(!busy)
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             s.inbox_request(
@@ -766,7 +767,7 @@ pub fn view(state: &State, base: El) -> El {
             let focus_key = format!("follow-{}", follow.id);
             content = content.child(
                 button(focus_key.clone(), if paused { "Resume" } else { "Pause" })
-                    .disabled(busy)
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.inbox_request(
@@ -787,7 +788,7 @@ pub fn view(state: &State, base: El) -> El {
             let key = format!("follow-add-{event}");
             content = content.child(
                 button(key.clone(), &format!("Notify me: {label}"))
-                    .disabled(busy)
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.inbox_request(

@@ -1,7 +1,8 @@
+use crate::design::controls::{button, input};
 use crate::{
-    State, field,
+    State,
     local::{Connection, json},
-    reader::{Failure, Query, Window, button},
+    reader::{Failure, Query, Window},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request};
@@ -315,7 +316,7 @@ pub fn view(state: &State, base: El) -> El {
             row()
                 .gap(8.)
                 .child(
-                    field(
+                    input(
                         &find.edit,
                         "find-query",
                         "Find work, knowledge and conversations",

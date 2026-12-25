@@ -60,6 +60,55 @@ const sections = [
 		col("var(--sp-2)", [400, 500, 550, 600, 700].map((w) => sample(w, `${w} 15px/24px var(--font-ui)`)).join(""))],
 ];
 
+// The controls, with the old app's own classes. The ids are the native keys.
+const btn = (id, cls, words, attrs = "") =>
+	`<button type="button" id="${id}" class="btn ${cls}" ${attrs}>${words}</button>`;
+const line = (inner) => el("g-line", "", inner);
+const buttons = (prefix, off) =>
+	line([["plain", "", "Button"], ["accent", "btn--accent", "Approve"], ["huddle", "btn--huddle", "Huddle"], ["leave", "btn--leave", "Leave"]]
+		.map(([name, cls, words]) => btn(`${prefix}-${name}`, cls, words, off))
+		.join(""));
+const within = (cls, inner) => el(cls, `style="display: contents"`, inner);
+const pressed = (cls, id, words, on) =>
+	`<button type="button" id="${id}" class="${cls}" aria-pressed="${on}">${words}</button>`;
+const fact = (id, words, on) =>
+	`<button type="button" id="${id}" class="fact-switch" role="switch" aria-checked="${on}"><span class="fact-knob"></span>${words}</button>`;
+const select = (id, chosen) =>
+	`<select id="${id}" class="in">${["day", "week", "month"].map((o) => `<option ${o === chosen ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+const area = (id, placeholder, value = "", cls = "") =>
+	`<textarea id="${id}" class="fld-in ${cls}" rows="1" placeholder="${placeholder}">${value}</textarea>`;
+const controls = () =>
+	`<div id="controls" class="g-col" style="gap: var(--sp-4)">${[
+		buttons("c-btn", ""),
+		buttons("c-off", "disabled"),
+		line(
+			within("tbox-acts", btn("c-small", "", "Small") + btn("c-small-accent", "btn--accent", "Save")) +
+				within("composer-row", btn("c-composer", "btn--accent", "Send", 'style="margin: 0"') +
+					btn("c-record", "composer-record", "Record", 'aria-pressed="false" style="margin: 0"') +
+					btn("c-record-on", "composer-record", "Stop", 'aria-pressed="true" style="margin: 0"')) +
+				within("in-row", btn("c-row-btn", "", "In a row")) +
+				within("chg-f", btn("c-change", "btn--accent", "Apply")),
+		),
+		line(pressed("tool", "c-tool", "Use", false) + pressed("tool", "c-tool-on", "Comment", true)),
+		`<div class="seg" role="group">${pressed("", "c-seg", "find", false) + pressed("", "c-seg-on", "ask", true) + pressed("", "c-seg-last", "both", false)}</div>`,
+		el("chips", "", pressed("", "c-chip", "Monday", false) + pressed("", "c-chip-on", "Tuesday", true) + pressed("", "c-chip-last", "Wednesday", false)),
+		line(fact("c-switch", "Mentions of you", false) + fact("c-switch-on", "Replies to you", true)),
+		el("g-inputs", "",
+			`<input id="c-in" class="in" placeholder="Search people or teams">` +
+			`<input id="c-in-filled" class="in" value="Ada Lovelace">` +
+			`<input id="c-time" class="in in--time" value="08:00">` +
+			select("c-select", "week") +
+			el("in-row", "", `<input id="c-row-in" class="in" placeholder="Add a person">` + btn("c-row-add", "", "Add")) +
+			area("c-grow-one", "Reply", "", "fld-in--one") +
+			area("c-grow", "Say what is wrong", "A first line.\nA second line.\nA third line, and the box grows.")),
+		el("g-field", "", el("field", "",
+			el("field-l", "", "Tell me when") +
+			el("field-c", "", select("c-field-select", "day") + el("field-h", "", "Things that happen count anywhere you can see.")))),
+		line(`<button type="button" id="c-link" class="tbox-more">Show all 12</button><kbd>Tab</kbd><kbd>esc</kbd><code>npm run test</code>`),
+		`<div id="c-text" style="font: var(--t-body)">Select these words to see the highlight.</div>`,
+	].join("")}</div>`;
+sections.push(["Controls", controls]);
+
 // ?look=Dark: the choice the native buttons make.
 const chosen = new URLSearchParams(location.search).get("look") ?? "Like this computer";
 const dark = chosen === "Dark" || (chosen === "Like this computer" && matchMedia("(prefers-color-scheme: dark)").matches);

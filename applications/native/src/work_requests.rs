@@ -1,5 +1,6 @@
 use super::*;
 use crate::asks::{self, Kind, Page};
+use crate::design::controls::{Css, button};
 
 const REQUESTS_UNAVAILABLE: &str = "Requests unavailable. Try again.";
 
@@ -124,11 +125,11 @@ pub(super) fn poll(p: &mut super::Panel) -> bool {
 }
 
 pub(super) fn view(p: &super::Panel, detail: &TaskDetail) -> El {
-    let busy = p.requests.pending.is_some();
+    let busy = p.requests.pending.is_some() || p.writing();
     let same_task = p.requests.task_id.as_deref() == Some(detail.task.id.as_str());
-    let mut body = col().gap(6.).child(
+    let mut body = col().w_full().gap(6.).child(
         button("work-requests", "Open requests in conversation")
-            .disabled(busy)
+            .off(busy)
             .focusable(!busy)
             .on_press(|s: &mut State, _: &mut Tx| s.load_work_requests(false)),
     );
@@ -142,7 +143,7 @@ pub(super) fn view(p: &super::Panel, detail: &TaskDetail) -> El {
         if p.requests.older {
             body = body.child(
                 button("work-requests-newest", "Newest requests")
-                    .disabled(busy)
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(|s: &mut State, _: &mut Tx| s.load_work_requests(false)),
             );
@@ -163,12 +164,10 @@ pub(super) fn view(p: &super::Panel, detail: &TaskDetail) -> El {
             } else {
                 format!("{kind} · {title}")
             };
-            body = body.child(crate::you::route_button(
-                format!("work-request-{id}"),
-                &label,
-                &item.thread_id,
-                id,
-            ));
+            body = body.child(
+                crate::you::route_button(format!("work-request-{id}"), &label, &item.thread_id, id)
+                    .off(p.writing()),
+            );
         }
         if seen.is_empty() {
             body = body.child(muted("No matching requests on this page."));
@@ -176,7 +175,7 @@ pub(super) fn view(p: &super::Panel, detail: &TaskDetail) -> El {
         if page.next.is_some() {
             body = body.child(
                 button("work-requests-older", "Older requests")
-                    .disabled(busy)
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(|s: &mut State, _: &mut Tx| s.load_work_requests(true)),
             );

@@ -158,6 +158,7 @@ fn the_look_is_kept_in_the_profile() {
     let state = gallery::Gallery {
         look: Look::System,
         profile: profile.clone(),
+        fields: Default::default(),
     };
     let mut rt = Runtime::new(state, gallery::view, (1200., 900.), Env::new(false, 2.));
     rt.frame(0.);
@@ -215,4 +216,137 @@ fn text_is_as_wide_as_the_browser_makes_it() {
             "{face}: {measured} here, {browser} in the browser"
         );
     }
+}
+
+#[test]
+fn field_focus_and_growing_scroll() {
+    use super::controls;
+    use rune::{Key, KeyEvent, Mods, TextEdit, col, row};
+
+    struct S {
+        show_a: bool,
+        a: TextEdit,
+        b: TextEdit,
+        one: TextEdit,
+        tall: TextEdit,
+        cb_hits: usize,
+        submitted: bool,
+    }
+    let key = |k| KeyEvent {
+        key: k,
+        mods: Mods::default(),
+    };
+    let elem = |rt: &Runtime<S>, suffix: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.path.ends_with(suffix))
+            .unwrap()
+    };
+    let click = |rt: &mut Runtime<S>, suffix: &str| {
+        let r = elem(rt, suffix).rect;
+        rt.pointer_down(r[0] + 10., r[1] + 10.);
+        rt.pointer_up(r[0] + 10., r[1] + 10.);
+    };
+    fn view(s: &S, cx: &mut rune::Cx<S>) -> rune::El {
+        let t = apply(Look::Light, false, false);
+        controls::defaults(cx, t);
+        let mut root =
+            col()
+                .w(320.)
+                .h(600.)
+                .gap(8.)
+                .on_key_preview(|s: &mut S, ev: &KeyEvent, _| {
+                    if matches!(ev.key, Key::Escape) {
+                        s.show_a = !s.show_a;
+                        return true;
+                    }
+                    false
+                });
+        if s.show_a {
+            root = root.child(
+                row().key("p1").child(
+                    controls::input(&s.a, "same", "First")
+                        .on_edit(|s: &mut S| &mut s.a)
+                        .on_focus_change(|s: &mut S, _, _| s.cb_hits += 1),
+                ),
+            );
+        }
+        root.child(
+            row().key("p2").child(
+                controls::input(&s.b, "same", "Second")
+                    .on_edit(|s: &mut S| &mut s.b)
+                    .on_submit(|s: &mut S, _| s.submitted = true),
+            ),
+        )
+        .child(controls::growing(&s.one, "g-one", "Reply", true, |f| {
+            f.on_edit(|s: &mut S| &mut s.one)
+        }))
+        .child(controls::growing(
+            &s.tall,
+            "g-tall",
+            "Details",
+            false,
+            |f| f.on_edit(|s: &mut S| &mut s.tall),
+        ))
+    }
+    let long = (1..=16)
+        .map(|i| format!("Line {i} with enough words to wrap cleanly inside the 320 pt box."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let t = Theme::light();
+    let mut rt = Runtime::new(
+        S {
+            show_a: true,
+            a: TextEdit::default(),
+            b: TextEdit::new("Long single line ".repeat(10)),
+            one: TextEdit::default(),
+            tall: TextEdit::new(long),
+            cb_hits: 0,
+            submitted: false,
+        },
+        view,
+        (400., 600.),
+        Env::new(false, 2.),
+    );
+    rt.frame(0.);
+    // Two fields share key "same": clicking the first lights only the first and preserves on_focus_change.
+    click(&mut rt, "p1/same");
+    rt.frame(0.1);
+    assert!(rt.state.a.focused && !rt.state.b.focused && rt.state.cb_hits > 0);
+    assert_eq!(elem(&rt, "p1/same").fill, t.surface);
+    assert_eq!(elem(&rt, "p2/same").fill, t.canvas);
+    // Unmounting the focused field and remounting it later while another field has focus never leaves stale styling.
+    rt.key(key(Key::Escape));
+    rt.frame(0.2);
+    rt.frame(0.6);
+    click(&mut rt, "p2/same");
+    rt.frame(0.7);
+    rt.key(key(Key::Escape));
+    rt.frame(0.8);
+    rt.frame(0.9);
+    assert!(!rt.state.a.focused && rt.state.b.focused);
+    assert_eq!(elem(&rt, "p1/same").fill, t.canvas);
+    assert_eq!(elem(&rt, "p2/same").fill, t.surface);
+    // Single-line input keeps 34 pt height and submits on Enter.
+    assert!((elem(&rt, "p2/same").rect[3] - 34.).abs() < 1.);
+    rt.key(key(Key::Enter));
+    rt.frame(1.0);
+    assert!(rt.state.submitted);
+    // Growing box starts one line tall, caps at 220 pt when tall, scrolls on wheel, and accepts newlines.
+    let (one_h, tall_box) = (elem(&rt, "g-one-box").rect[3], elem(&rt, "g-tall-box"));
+    assert!((one_h - 42.).abs() < 1. && (tall_box.rect[3] - 220.).abs() < 1.);
+    assert!(elem(&rt, "g-tall").rect[3] > 220. && tall_box.scroll_axes[1]);
+    rt.wheel(tall_box.rect[0] + 20., tall_box.rect[1] + 20., -180.);
+    rt.frame(1.1);
+    rt.frame(1.5);
+    assert!(elem(&rt, "g-tall").scrolled[1] > 0.);
+    click(&mut rt, "g-one");
+    rt.frame(1.6);
+    for k in [Key::Text("hi".into()), Key::Enter, Key::Text("next".into())] {
+        rt.key(key(k));
+    }
+    rt.frame(1.7);
+    assert_eq!(rt.state.one.text, "hi\nnext");
+    assert_eq!(elem(&rt, "g-one-box").fill, t.surface);
+    assert!(elem(&rt, "g-one-box").rect[3] > one_h + 15.);
 }

@@ -2,12 +2,12 @@
 mod device;
 #[path = "profiles.rs"]
 mod profiles;
+use crate::design::controls::{Css, accent, button, input};
 use crate::{
     State,
     app::Session,
-    field,
     navigation::{self, Destination, Pending, Request},
-    reader::{Failure, button, object, post, string},
+    reader::{Failure, object, post, string},
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
 use rune_http::Client;
@@ -802,7 +802,7 @@ pub fn view(state: &State, base: El) -> El {
                         "people-agent-routines",
                         &format!("Open {} routines", person.name),
                     )
-                    .disabled(busy)
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(move |s: &mut State| s.load_agent_routines(id.clone(), None)),
                 );
@@ -832,7 +832,7 @@ pub fn view(state: &State, base: El) -> El {
                     let session = state.status.clone();
                     detail_box = detail_box.child(
                         button("routine-create", "Add routine")
-                            .aria_disabled(busy)
+                            .aria_off(busy)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 if s.status != session || !s.agent_selected(&agent) {
                                     return;
@@ -865,7 +865,7 @@ pub fn view(state: &State, base: El) -> El {
                                         routine.name
                                     ),
                                 )
-                                .aria_disabled(busy)
+                                .aria_off(busy)
                                 .on_press(move |s: &mut State| {
                                     if s.status == session {
                                         s.load_agent_routines(
@@ -881,7 +881,7 @@ pub fn view(state: &State, base: El) -> El {
                             let doc = doc.clone();
                             detail_box = detail_box.child(
                                 button(format!("routine-prompt-{}-{i}", routine.id), "Open prompt")
-                                    .aria_disabled(busy)
+                                    .aria_off(busy)
                                     .on_press(move |s: &mut State, tx: &mut Tx| {
                                         if s.status == session
                                             && s.agent_selected(&agent)
@@ -908,7 +908,7 @@ pub fn view(state: &State, base: El) -> El {
         {
             let m = vec![(p.id.clone(), p.name.clone(), p.agent)];
             detail_box = detail_box.child(
-                button("person-conversation", "Start conversation").on_press(
+                accent("person-conversation", "Start conversation").on_press(
                     move |s: &mut State, tx: &mut Tx| s.start_conversation_with(m.clone(), tx),
                 ),
             );
@@ -925,8 +925,8 @@ pub fn view(state: &State, base: El) -> El {
         {
             let busy = panel.identity.is_some();
             detail_box = detail_box.child(
-                button("profile-start-identity", "Start Identity / About")
-                    .disabled(busy)
+                accent("profile-start-identity", "Start Identity / About")
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(State::start_identity),
             );
@@ -957,7 +957,7 @@ pub fn view(state: &State, base: El) -> El {
     {
         rows = rows
             .child(
-                field(&panel.team_name, "team-name", "Team name (new or existing)")
+                input(&panel.team_name, "team-name", "Team name (new or existing)")
                     .on_edit(|s: &mut State| &mut s.navigation.people.team_name),
             )
             .child(
@@ -1028,7 +1028,7 @@ pub fn view(state: &State, base: El) -> El {
                     format!("runner-{tid}-{pid}"),
                     &format!("Use {} as {} runner", person.name, team.name),
                 )
-                .disabled(dis)
+                .off(dis)
                 .focusable(!dis)
                 .on_press(move |s: &mut State| s.set_default_runner(pid.clone(), tid.clone())),
             );
@@ -1103,7 +1103,7 @@ pub fn view(state: &State, base: El) -> El {
             row()
                 .gap(8.)
                 .child(
-                    field(&panel.query, "people-query", "Search people or teams")
+                    input(&panel.query, "people-query", "Search people or teams")
                         .on_edit(|s: &mut State| &mut s.navigation.people.query)
                         .on_submit(|s: &mut State, tx: &mut Tx| {
                             tx.clear_text_selection();

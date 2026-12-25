@@ -1,3 +1,4 @@
+use crate::design::controls::{button, chip};
 use crate::{
     local::Connection,
     reader::{Failure, object, string},
@@ -149,27 +150,9 @@ pub struct List {
 pub fn view(state: &crate::State, rows: &[Item]) -> rune::El {
     use crate::{
         State,
-        reader::{Query, Window, button},
+        reader::{Query, Window},
     };
-    use rune::{Color, El, col, el, row, text};
-    let tab = |k: &str, l: &str, on: bool| -> El {
-        let fill = Color::srgb(if on { 0x17604f } else { 0xe9e5dc });
-        let fg = Color::srgb(if on { 0xffffff } else { 0x282622 });
-        let a11y = if on {
-            format!("{l}, selected")
-        } else {
-            l.into()
-        };
-        el().key(k)
-            .role("button")
-            .label(a11y)
-            .focusable(true)
-            .px(10.)
-            .py(7.)
-            .radius(6.)
-            .fill(fill)
-            .child(text(l).color(fg).wrap())
-    };
+    use rune::{Color, col, row, text};
     let list = &state.reader.ordering;
     let items = ordered(rows, list.mine, list.archived);
     let n_pin = if list.mine {
@@ -181,21 +164,22 @@ pub fn view(state: &crate::State, rows: &[Item]) -> rune::El {
     let pages = items.len().div_ceil(PAGE).max(1);
     let requested_page = list.page;
     let page = list.page.min(pages - 1);
-    let b_in = tab("order-inbox", "Inbox", !list.mine && !list.archived)
+    let b_in = chip("order-inbox", "Inbox", !list.mine && !list.archived)
         .on_press(|s: &mut State| s.reader.ordering = List::default());
-    let b_my = tab("order-mine", "My order", list.mine).on_press(|s: &mut State| {
+    let b_my = chip("order-mine", "My order", list.mine).on_press(|s: &mut State| {
         s.reader.ordering = List {
             mine: true,
             ..List::default()
         }
     });
-    let b_ar =
-        tab("order-archived", "Archived", !list.mine && list.archived).on_press(|s: &mut State| {
+    let b_ar = chip("order-archived", "Archived", !list.mine && list.archived).on_press(
+        |s: &mut State| {
             s.reader.ordering = List {
                 archived: true,
                 ..List::default()
             }
-        });
+        },
+    );
     let mut out = col()
         .gap(7.)
         .w_full()

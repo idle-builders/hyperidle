@@ -1,5 +1,8 @@
-//! The design system: the tokens, the fonts and the chosen look.
+//! The design system: the tokens, the fonts, the chosen look and the controls.
 
+// The screens rebuilt later take up the controls only the gallery draws today.
+#[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
+pub mod controls;
 #[cfg(any(debug_assertions, test))]
 pub mod gallery;
 #[cfg(test)]
@@ -28,7 +31,6 @@ thread_local! {
 }
 
 /// The theme of the frame being drawn.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub fn theme() -> Theme {
     THEME.get()
 }

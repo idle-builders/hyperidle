@@ -1,8 +1,8 @@
+use crate::design::controls::{Css, accent, button, input};
 use crate::{
     State,
     app::{Command, Session},
     draft::Record,
-    reader::button,
     task_api::{self, Failure, NewTask, Program, Status, Task, Team},
 };
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
@@ -533,7 +533,7 @@ pub(crate) fn session_rows(
             let stop = stop.clone();
             body = body.child(
                 button(format!("{prefix}{id}"), "Stop session")
-                    .disabled(disabled)
+                    .off(disabled)
                     .focusable(!disabled)
                     .on_press(move |s: &mut State| {
                         stop(s, id.clone());
@@ -623,7 +623,7 @@ pub fn view(state: &State, base: El) -> El {
             "thread-documents",
             "Load / refresh documents and artifacts (up to 20)",
         )
-        .disabled(documents_busy)
+        .off(documents_busy)
         .focusable(!documents_busy)
         .on_press(|s: &mut State| {
             s.documents_request(None);
@@ -651,7 +651,7 @@ pub fn view(state: &State, base: El) -> El {
             let inspect_id = id.clone();
             body = body.child(
                 button(format!("document-{id}"), "Inspect plain Markdown")
-                    .disabled(documents_busy)
+                    .off(documents_busy)
                     .focusable(!documents_busy)
                     .on_press(move |s: &mut State| {
                         s.documents_request(Some(inspect_id.clone()));
@@ -666,7 +666,7 @@ pub fn view(state: &State, base: El) -> El {
                 body = body.child(
                     text(display.to_owned())
                         .key(format!("document-body-{id}"))
-                        .selectable(true)
+                        .select_text()
                         .w_full()
                         .wrap()
                         .color(rune::Color::srgb(0x282622)),
@@ -685,7 +685,7 @@ pub fn view(state: &State, base: El) -> El {
     body = session_rows(
         body.child(
             button("thread-history", "Thread sessions (up to 40)")
-                .disabled(busy)
+                .off(busy)
                 .focusable(!busy)
                 .on_press(|s: &mut State| {
                     if s.tasks.pending.is_none() {
@@ -723,7 +723,7 @@ pub fn view(state: &State, base: El) -> El {
         let id = status.task.id.clone();
         body = body.child(
             button("task-history", "Session history (up to 40)")
-                .disabled(busy)
+                .off(busy)
                 .focusable(!busy)
                 .on_press(move |s: &mut State| {
                     if s.tasks.pending.is_none() {
@@ -742,8 +742,8 @@ pub fn view(state: &State, base: El) -> El {
             let id = status.task.id.clone();
             let accept = matches!(status.task.state.as_str(), "proposed" | "hold");
             body = body.child(
-                button("task-start", &format!("Start run · {}", program.key()))
-                    .disabled(mutate_disabled)
+                accent("task-start", &format!("Start run · {}", program.key()))
+                    .off(mutate_disabled)
                     .focusable(!mutate_disabled)
                     .on_press(move |s: &mut State| {
                         if s.tasks.pending.is_none() && !s.tasks.mutation_uncertain {
@@ -771,7 +771,7 @@ pub fn view(state: &State, base: El) -> El {
         if let Some(sent) = panel.sent.clone() {
             body = body.child(
                 button("task-retry", "Try again")
-                    .disabled(busy)
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(move |s: &mut State| {
                         s.task_request(Request::Create(sent.clone()));
@@ -789,7 +789,7 @@ pub fn view(state: &State, base: El) -> El {
             };
             body = body.child(
                 button("task-dismiss", title)
-                    .disabled(busy)
+                    .off(busy)
                     .focusable(!busy)
                     .on_press(|s: &mut State| {
                         if s.tasks.pending.is_some() || !s.tasks.tasks_loaded {
@@ -841,23 +841,23 @@ pub fn view(state: &State, base: El) -> El {
         }
         body = body
             .child(
-                crate::field(&panel.title, "task-title", "Title").on_edit_opt(|s: &mut State| {
+                input(&panel.title, "task-title", "Title").on_edit_opt(|s: &mut State| {
                     s.tasks.pending.is_none().then_some(&mut s.tasks.title)
                 }),
             )
             .child(
-                crate::field(&panel.brief, "task-brief", "Brief").on_edit_opt(|s: &mut State| {
+                input(&panel.brief, "task-brief", "Brief").on_edit_opt(|s: &mut State| {
                     s.tasks.pending.is_none().then_some(&mut s.tasks.brief)
                 }),
             )
             .child(
-                crate::field(&panel.criterion, "task-criterion", "Done when").on_edit_opt(
+                input(&panel.criterion, "task-criterion", "Done when").on_edit_opt(
                     |s: &mut State| s.tasks.pending.is_none().then_some(&mut s.tasks.criterion),
                 ),
             )
             .child(
                 button("task-create", "Create and assign")
-                    .disabled(panel.input().is_none())
+                    .off(panel.input().is_none())
                     .focusable(panel.input().is_some())
                     .on_press(|s: &mut State| {
                         if let Some(input) = s.tasks.input() {

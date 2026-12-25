@@ -1,9 +1,10 @@
 pub(crate) mod ranges;
+use crate::design::controls::{Css, button};
 use crate::{
     State,
     app::Session,
     navigation::{self, Destination, Pending, Request},
-    reader::{Failure, Query, Window, button, object, post, string},
+    reader::{Failure, Query, Window, object, post, string},
 };
 use rune::{Color, El, Tx, col, text};
 use rune_http::Client;
@@ -529,7 +530,7 @@ pub fn document(panel: &Panel, id: &str, commentable: bool) -> El {
     let mk = |k, l, a: Action| {
         let busy = busy || (matches!(a, Discuss(_)) && commentable && panel.draft.attempted(id));
         button(k, l)
-            .disabled(busy)
+            .off(busy)
             .focusable(!busy)
             .on_press(move |s: &mut State, tx: &mut Tx| s.request_discussion(a.clone(), tx))
     };
@@ -572,7 +573,7 @@ pub fn comment(state: &State, message: &Value, mut base: El) -> El {
     }
     let lbl = ["Resolve comment", "Reopen comment"][usize::from(res)];
     let btn = button(format!("resolve-{id}"), lbl)
-        .disabled(dis)
+        .off(dis)
         .focusable(!dis);
     base.child(btn.on_press(move |s: &mut State, tx: &mut Tx| {
         s.request_comment_resolve(t.clone(), id.clone(), !res, tx)

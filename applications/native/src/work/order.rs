@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{button, chip};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Meta {
@@ -247,15 +248,13 @@ pub(super) fn controls(p: &Panel) -> El {
         ("work-order", "My order", true),
     ] {
         let on = p.order.custom == custom;
-        bar = bar.child(
-            filter_button(key.into(), label, on)
-                .press_on_return()
-                .on_press(move |s: &mut State, _: &mut Tx| {
-                    if s.navigation.work.query.preedit().is_none() {
-                        s.navigation.work.order.custom = custom;
-                    }
-                }),
-        );
+        bar = bar.child(chip(key, label, on).press_on_return().on_press(
+            move |s: &mut State, _: &mut Tx| {
+                if s.navigation.work.query.preedit().is_none() {
+                    s.navigation.work.order.custom = custom;
+                }
+            },
+        ));
     }
     bar
 }

@@ -1,0 +1,464 @@
+//! The old app's controls, one function each. A caller adds `.on_press` (or `.on_edit`) itself,
+//! and dims a control that can't be used with [`Css::off`], not with `El::disabled`.
+//!
+//! A `select` opens the Mac's own menu, as the browser does for the old app: its `.on_press`
+//! calls `tx.popup_menu(PopupMenu::picker(options, current), key, …)`.
+
+use super::{Theme, theme};
+use rune::{
+    Align, Cursor, Curve, Cx, Easing, El, ScrollSpec, SelectionStyle, Shape, Spring,
+    TextDecoration, TextEdit, TextStyle, col, el, row, text, text_input,
+};
+
+/// What `body` and the global rules of app.css set for every control. The root view calls it.
+pub fn defaults<S>(cx: &mut Cx<S>, t: Theme) {
+    cx.foreground(t.ink);
+    cx.focus_ring(2., 2., t.accent); // app.css :focus-visible
+    cx.press_cursor(Cursor::Pointer);
+}
+
+/// What the old css says about any element.
+pub trait Css {
+    /// Unusable and dimmed, app.css `.btn:disabled`.
+    fn off(self, off: bool) -> El;
+    /// Dimmed, but still reachable by keyboard.
+    fn aria_off(self, off: bool) -> El;
+    /// A field's highlight, app.css `::selection`.
+    fn highlight(self) -> El;
+    /// Text a person can select, highlighted the same way.
+    fn select_text(self) -> El;
+}
+
+impl Css for El {
+    fn highlight(self) -> El {
+        let t = theme();
+        self.selection_style(SelectionStyle::new(t.accent_soft).ink(t.ink))
+    }
+
+    fn select_text(self) -> El {
+        self.selectable(true).highlight()
+    }
+
+    fn off(self, off: bool) -> El {
+        dim(self.disabled(off), off)
+    }
+
+    fn aria_off(self, off: bool) -> El {
+        dim(self.aria_disabled(off), off)
+    }
+}
+
+fn dim(control: El, off: bool) -> El {
+    if off {
+        control.opacity(0.45).cursor(Cursor::NotAllowed) // app.css .btn:disabled
+    } else {
+        control
+    }
+}
+
+/// The pointer and keyboard frame every pressable control shares.
+fn pressable(key: impl Into<String>, label: &str) -> El {
+    row()
+        .key(key.into())
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .items_center()
+        .justify_center()
+}
+
+fn words(label: &str, style: TextStyle, color: rune::Color) -> El {
+    text(label.to_owned())
+        .font(style)
+        .color(color)
+        .align(Align::Center)
+        .wrap()
+}
+
+fn tap(t: Theme) -> Curve {
+    let [a, b, c, d] = t.ease;
+    Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Plain,
+    Accent,
+    Huddle,
+    Leave,
+}
+
+/// Where the button sits, which sets its height.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Size {
+    Normal,
+    /// app.css `.tbox-acts`, `.fld-acts` and `.hint-acts`.
+    Small,
+    /// app.css `.composer-row`.
+    Composer,
+    /// app.css `.in-row`.
+    Row,
+    /// app.css `.chg-f`.
+    Change,
+}
+
+pub fn button(key: impl Into<String>, label: &str) -> El {
+    btn(Kind::Plain, Size::Normal, key, label)
+}
+
+pub fn accent(key: impl Into<String>, label: &str) -> El {
+    btn(Kind::Accent, Size::Normal, key, label)
+}
+
+pub fn btn(kind: Kind, size: Size, key: impl Into<String>, label: &str) -> El {
+    let (button, font, ink) = btn_box(kind, size, key, label);
+    button.child(words(label, font, ink))
+}
+
+/// The `.btn` without what is written in it, and how to write it.
+fn btn_box(
+    kind: Kind,
+    size: Size,
+    key: impl Into<String>,
+    label: &str,
+) -> (El, TextStyle, rune::Color) {
+    let t = theme();
+    let (fill, ink, edge, hover) = match kind {
+        Kind::Plain => (t.surface, t.ink, t.line_strong, t.ink_3),
+        Kind::Accent | Kind::Huddle => (t.accent_soft, t.accent, t.accent_edge, t.accent),
+        Kind::Leave => (t.surface, t.ink_2, t.line_strong, t.ink_3),
+    };
+    let (height, pad, font) = match size {
+        Size::Normal => (36., t.sp_4, t.t_strong), // app.css .btn
+        Size::Small => (30., t.sp_3, t.t_label),   // app.css .tbox-acts .btn
+        Size::Composer => (32., t.sp_4, t.t_strong), // app.css .composer-row .btn
+        Size::Row => (34., t.sp_4, t.t_strong),    // app.css .in-row .btn
+        Size::Change => (28., t.sp_3, t.t_label),  // app.css .chg-f .btn
+    };
+    let mut button = pressable(key, label)
+        .gap(t.sp_2)
+        .min_h(height)
+        .px(pad)
+        .radius(t.r_sm)
+        .border(t.line_w, edge)
+        .border_layout()
+        .fill(fill)
+        .hover_border(hover)
+        .hover_motion(tap(t), tap(t));
+    if kind == Kind::Accent {
+        button = button.box_shadow(t.inset_hi());
+    }
+    let button = t
+        .sh_1
+        .iter()
+        .fold(button, |button, &s| button.box_shadow(s));
+    (button, font, ink)
+}
+
+/// app.css `.composer-record`: a dot says the microphone is on.
+pub fn record(key: impl Into<String>, label: &str, on: bool) -> El {
+    let t = theme();
+    let (button, font, ink) = btn_box(Kind::Plain, Size::Composer, key, label);
+    let button = if on {
+        button.child(el().size(8., 8.).radius(4.).fill(t.live)) // app.css .composer-record
+    } else {
+        button
+    };
+    button.checked(on).child(words(label, font, ink))
+}
+
+/// app.css `.tool`.
+pub fn tool(key: impl Into<String>, label: &str, on: bool) -> El {
+    let t = theme();
+    let (fill, ink, edge) = if on {
+        (t.accent_soft, t.accent, t.accent_edge)
+    } else {
+        (t.surface, t.ink_2, t.line)
+    };
+    pressable(key, label)
+        .checked(on)
+        .min_h(26.) // app.css .tool
+        .px(t.sp_3)
+        .radius(t.r_sm)
+        .border(t.line_w, edge)
+        .border_layout()
+        .fill(fill)
+        .child(words(label, t.t_label, ink))
+}
+
+/// The tray of a segmented control; its children are [`seg_button`]s.
+pub fn seg(name: &str) -> El {
+    let t = theme();
+    row()
+        .role("group")
+        .label(name.to_owned())
+        .self_start()
+        .padding(2.) // app.css .seg
+        .radius(t.r_sm)
+        .fill(t.sunk)
+}
+
+pub fn seg_button(key: impl Into<String>, label: &str, on: bool) -> El {
+    let t = theme();
+    let mut font = t.t_label;
+    let mut button = pressable(key, label)
+        .checked(on)
+        .min_h(28.) // app.css .seg button
+        .px(t.sp_3)
+        .radius(t.r_sm - 1.); // app.css .seg button
+    if on {
+        font.weight = 600.; // app.css .seg button[aria-pressed="true"]
+        button = t
+            .sh_1
+            .iter()
+            .fold(button.fill(t.surface), |button, &s| button.box_shadow(s));
+    }
+    let ink = if on { t.ink } else { t.ink_3 };
+    button.child(text(label.to_owned()).font(font).color(ink))
+}
+
+/// The line of choice chips; its children are [`chip`]s.
+pub fn chips() -> El {
+    row().flex_wrap().gap(theme().sp_1)
+}
+
+pub fn chip(key: impl Into<String>, label: &str, on: bool) -> El {
+    let t = theme();
+    let (edge, ink) = if on {
+        (t.ink_2, t.ink)
+    } else {
+        (t.line, t.ink_2)
+    };
+    let chip = pressable(key, label)
+        .checked(on)
+        .min_h(28.) // app.css .chips button
+        .px(t.sp_2)
+        .radius(t.r_sm)
+        .border(t.line_w, edge)
+        .border_layout()
+        .child(words(label, t.t_label, ink));
+    if on { chip.fill(t.sunk) } else { chip }
+}
+
+/// app.css `.fact-switch`. With no words, give it a `.label`.
+pub fn fact_switch(key: impl Into<String>, label: &str, on: bool) -> El {
+    let t = theme();
+    let knob = el()
+        .absolute(2., 2.) // app.css .fact-knob::after
+        .size(11., 11.) // app.css .fact-knob::after
+        .radius(5.5) // app.css .fact-knob::after
+        .fill(t.surface)
+        .offset(if on { 11. } else { 0. }, 0.) // app.css .fact-switch[aria-checked="true"]
+        .offset_motion(tap(t));
+    let track = el()
+        .size(26., 15.) // app.css .fact-knob
+        .radius(8.) // app.css .fact-knob
+        .fill(if on { t.ink_2 } else { t.line_strong })
+        .motion(Spring::new(t.dur_tap, 0.))
+        .child(knob);
+    let switch = row()
+        .key(key.into())
+        .role("switch")
+        .label(label.to_owned())
+        .checked(on)
+        .focusable(true)
+        .self_start()
+        .items_center()
+        .gap(t.sp_2)
+        .radius(t.r_sm)
+        .child(track);
+    if label.is_empty() {
+        switch
+    } else {
+        switch.child(text(label.to_owned()).font(t.t_meta).color(t.ink_2).wrap())
+    }
+}
+
+fn field_colors(focused: bool, t: Theme) -> (rune::Color, rune::Color) {
+    if focused {
+        (t.ink_3, t.surface)
+    } else {
+        (t.line_strong, t.canvas)
+    }
+}
+
+fn field_text(edit: &TextEdit, key: &str, label: &str, t: Theme) -> El {
+    text_input(edit, t.t_body)
+        .highlight()
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .placeholder(label, super::tokens::placeholder())
+        .color(t.ink)
+        .w_full()
+        .no_focus_ring()
+}
+
+/// app.css `.in`: one line of text.
+pub fn input(edit: &TextEdit, key: &str, label: &str) -> El {
+    let t = theme();
+    let (edge, fill) = field_colors(edit.focused, t);
+    field_text(edit, key, label, t)
+        .single_line()
+        .align_y(Align::Center)
+        .min_h(34.) // app.css .in
+        .px(t.sp_3)
+        .radius(t.r_sm)
+        .border(t.line_w, edge)
+        .border_layout()
+        .fill(fill)
+}
+
+/// app.css `.in--time`.
+pub fn time(edit: &TextEdit, key: &str, label: &str) -> El {
+    input(edit, key, label).w(theme().t_body.size * 4.75) // app.css .in--time
+}
+
+/// app.css `.fld-in`: grows with its text up to 220 pt, then scrolls. `one` starts one line tall.
+pub fn growing(
+    edit: &TextEdit,
+    key: &str,
+    label: &str,
+    one: bool,
+    bind: impl FnOnce(El) -> El,
+) -> El {
+    let t = theme();
+    let min_h = if one { 36. } else { 64. }; // app.css .fld-in
+    let (edge, fill) = field_colors(edit.focused, t);
+    let field = bind(
+        field_text(edit, key, label, t)
+            .return_inserts_newline(true)
+            .min_h(min_h - 2. * t.line_w)
+            .px(t.sp_3)
+            .py(t.sp_2)
+            .animate_edit_layout(),
+    );
+    col()
+        .key(format!("{key}-box"))
+        .w_full()
+        .min_h(min_h)
+        .max_h(220.) // app.css .fld-in
+        .radius(t.r_sm)
+        .border(t.line_w, edge)
+        .border_layout()
+        .fill(fill)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(field)
+}
+
+/// app.css `select.in`, closed, showing the chosen option. As in the browser, it is as wide as
+/// its longest option needs.
+pub fn select(key: impl Into<String>, label: &str, value: &str, options: &[&str]) -> El {
+    let t = theme();
+    let longest = options
+        .iter()
+        .copied()
+        .chain(std::iter::once(value))
+        .map(|option| rune::text::measure(option, &[], t.t_body, None).0)
+        .fold(0., f32::max);
+    let width = longest + 35.; // the browser's select around app.css select.in
+    let chevron = vec![[0., 0.], [3.5, 3.5], [7., 0.]]; // the browser's select arrow
+    let arrow = el()
+        .absolute(width - 11.5, 14.5) // the browser's select arrow
+        .size(7., 3.5) // the browser's select arrow
+        .shape(Shape::new().stroke(chevron, 2., t.ink)); // the browser's select arrow
+    pressable(key, label)
+        .role("combobox")
+        .a11y_value(value.to_owned())
+        .self_start()
+        .justify_start()
+        .w(width)
+        .min_h(34.) // app.css .in
+        .px(12.) // the browser's select around app.css select.in
+        .radius(t.r_sm)
+        .border(t.line_w, t.line_strong)
+        .border_layout()
+        .fill(t.canvas)
+        .no_focus_ring()
+        .focus_border(t.ink_3)
+        .focus_fill(t.surface)
+        .child(text(value.to_owned()).font(t.t_body).color(t.ink))
+        .child(arrow)
+}
+
+/// app.css `.in-row`: a field and what goes with it on one line.
+pub fn in_row() -> El {
+    row().w_full().items_center().gap(theme().sp_2)
+}
+
+/// app.css `.field`: what it is on the left, the controls and their help on the right.
+pub fn field(label: &str, parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    row()
+        .w_full()
+        .items_baseline()
+        .gap(t.sp_4)
+        .child(
+            text(label.to_owned())
+                .font(t.t_label)
+                .color(t.ink_2)
+                .w(104.) // app.css .field
+                .wrap(),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .items_start()
+                .gap(t.sp_2)
+                .children(parts),
+        )
+}
+
+/// app.css `.field-h`.
+pub fn hint(words: &str) -> El {
+    let t = theme();
+    text(words.to_owned()).font(t.t_meta).color(t.ink_3).wrap()
+}
+
+/// app.css `.tbox-more`: a button that reads as an underlined link.
+pub fn link(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    let underline = TextDecoration::underline(0..label.len()).offset(3.); // app.css .tbox-more
+    pressable(key, label)
+        .self_start()
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .child(
+            text(label.to_owned())
+                .font(t.t_meta)
+                .color(t.ink_3)
+                .wrap()
+                .text_decoration(underline)
+                .group_color(t.ink)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
+        )
+}
+
+/// app.css `kbd`: a keyboard key.
+pub fn kbd(name: &str) -> El {
+    let t = theme();
+    el().self_start()
+        .px(5.) // app.css kbd
+        .radius(4.) // app.css kbd
+        .border_sides([t.line_w, t.line_w, 2., t.line_w], t.line) // app.css kbd
+        .border_layout()
+        .fill(t.surface)
+        .child(text(name.to_owned()).font(t.t_label).color(t.ink_3))
+}
+
+/// app.css `code`, inline.
+pub fn code(words: &str) -> El {
+    let t = theme();
+    el().self_start()
+        .px(t.sp_1)
+        .radius(t.r_sm)
+        .fill(t.sunk)
+        .child(
+            text(words.to_owned())
+                .font(t.t_data)
+                .color(t.ink)
+                .select_text(),
+        )
+}

@@ -1,10 +1,10 @@
 mod speech;
+use crate::design::controls::{Css, accent, button};
 use crate::{
     State,
     app::Command,
     conversation::{Failure, Member, Output, Request},
     draft::{Record, Scope, new_key},
-    reader::button,
     send::Receipt,
 };
 use rune::{
@@ -688,6 +688,7 @@ pub fn view(state: &State) -> El {
             .child(
                 auto_grow(
                     text_input(&composer.edit, TextStyle::new(15., 400.))
+                        .highlight()
                         .key("message-draft")
                         .label("Message")
                         .placeholder("Write a message…", muted)
@@ -730,9 +731,9 @@ pub fn view(state: &State) -> El {
             )
             .child(
                 speech::controls(state, row().gap(8.)).child(
-                    button("send-message", "Send")
+                    accent("send-message", "Send")
                         .focusable(enabled)
-                        .disabled(!enabled)
+                        .off(!enabled)
                         .on_press(|s: &mut State| s.submit_message()),
                 ),
             );
@@ -783,7 +784,7 @@ pub fn view(state: &State) -> El {
                 .h(44.)
                 .w_full()
                 .scroll(rune::ScrollSpec::default())
-                .child(text(record.text.clone()).wrap().selectable(true)),
+                .child(text(record.text.clone()).wrap().select_text()),
         );
         let busy = state
             .delivery
@@ -813,12 +814,12 @@ pub fn view(state: &State) -> El {
                     .gap(8.)
                     .child(
                         button("retry-message", "Retry")
-                            .disabled(state.delivery.is_some())
+                            .off(state.delivery.is_some())
                             .on_press(|s: &mut State| s.retry_message()),
                     )
                     .child(
                         button("discard-message", label)
-                            .disabled(state.delivery.is_some())
+                            .off(state.delivery.is_some())
                             .on_press(|s: &mut State| s.discard_message()),
                     ),
             );

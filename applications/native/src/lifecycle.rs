@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{button, input};
 
 const STOP_UNKNOWN: &str = "Stop unconfirmed. Check session history.";
 const UNKNOWN: &str = "Outcome unknown. Refresh task state before another change.";
@@ -367,7 +368,7 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
     );
     if p.picker {
         out = out.child(
-            field(&p.query, "lifecycle-query", "Find agent by name")
+            input(&p.query, "lifecycle-query", "Find agent by name")
                 .on_edit(|s: &mut State| &mut s.navigation.work.lifecycle.query),
         );
         let mut shown = 0usize;

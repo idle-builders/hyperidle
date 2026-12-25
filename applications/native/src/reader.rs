@@ -1,11 +1,12 @@
 #[cfg(target_os = "macos")]
 mod huddle;
 mod rich;
+use crate::design::controls::{Css, button};
 use crate::{
     State, app,
     local::{Connection, json},
 };
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
@@ -1472,18 +1473,6 @@ pub fn note(words: impl Into<String>) -> El {
     text(words.into()).color(Color::srgb(INK)).wrap()
 }
 
-pub fn button(key: impl Into<String>, label: &str) -> El {
-    el().key(key.into())
-        .role("button")
-        .label(label.to_owned())
-        .focusable(true)
-        .px(10.)
-        .py(7.)
-        .radius(6.)
-        .fill(Color::srgb(0xe9e5dc))
-        .child(text(label.to_owned()).color(Color::srgb(INK)).wrap())
-}
-
 pub fn view(state: &State, base: El) -> El {
     if state.conversation.open {
         return crate::conversation::view(state, base);
@@ -1626,7 +1615,7 @@ pub fn view(state: &State, base: El) -> El {
         item = item.child(
             rich::render(state, message)
                 .key(format!("body-{id}"))
-                .selectable(true)
+                .select_text()
                 .w_full()
                 .wrap()
                 .color(Color::srgb(INK)),
@@ -1770,7 +1759,7 @@ pub fn view(state: &State, base: El) -> El {
                 let mut item = col().key(format!("message-{id}")).w_full().gap(4.).child(
                     text(wording)
                         .key(format!("body-{id}"))
-                        .selectable(true)
+                        .select_text()
                         .w_full()
                         .wrap()
                         .color(Color::srgb(MUTED)),
@@ -1856,7 +1845,7 @@ pub fn view(state: &State, base: El) -> El {
                     .scroll(ScrollSpec::default())
                     .child(
                         text(body.clone())
-                            .selectable(true)
+                            .select_text()
                             .wrap()
                             .color(Color::srgb(INK)),
                     ),
@@ -1879,7 +1868,7 @@ pub fn view(state: &State, base: El) -> El {
                 let enabled = reader.comment.idle();
                 base = base.child(
                     button(key, label)
-                        .disabled(!enabled)
+                        .off(!enabled)
                         .focusable(enabled)
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             if s.status.as_ref().ok() == Some(&owner)

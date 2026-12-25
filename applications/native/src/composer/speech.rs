@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod imp {
     use super::super::*;
+    use crate::design::controls::{Css, record};
     use std::{
         io::{self, BufRead, BufReader},
         os::unix::fs::PermissionsExt,
@@ -336,7 +337,7 @@ mod imp {
                     return panel;
                 }
                 panel.child(
-                    button("dictate", "Record")
+                    record("dictate", "Record", false)
                         .on_press(move |s: &mut State| s.start_speech(&scope)),
                 )
             }
@@ -344,15 +345,11 @@ mod imp {
             Some(c) if c.stopped_at.is_none() => {
                 let id = c.id;
                 panel.child(
-                    button("dictate", "Stop")
+                    record("dictate", "Stop", true)
                         .on_press(move |s: &mut State| s.stop_speech(&scope, id)),
                 )
             }
-            Some(_) => panel.child(
-                button("dictate", "Stopping…")
-                    .disabled(true)
-                    .focusable(false),
-            ),
+            Some(_) => panel.child(record("dictate", "Stopping…", true).off(true)),
         }
     }
 

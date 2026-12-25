@@ -1,12 +1,12 @@
+use crate::design::controls::{button, input};
 use crate::{
     State,
     app::Session,
-    field,
     knowledge::{DocumentView, Format},
     local::json,
     navigation::{self, Pending, Request},
     people::{Browse, Person, Team},
-    reader::{button, object, string},
+    reader::{object, string},
 };
 use rune::{El, TextEdit, Tx, col, text};
 use rune_http::{Client, Request as HttpRequest};
@@ -366,7 +366,7 @@ pub fn view(panel: &crate::knowledge::Panel) -> El {
     };
     u = u
         .child(
-            field(&p.icon, "document-icon-edit", "Icon (up to 16 characters)")
+            input(&p.icon, "document-icon-edit", "Icon (up to 16 characters)")
                 .on_edit(|s: &mut State| &mut s.navigation.knowledge.sharing.icon)
                 .on_submit(si),
         )
@@ -378,9 +378,9 @@ pub fn view(panel: &crate::knowledge::Panel) -> El {
             Icon(String::new()),
         ));
     }
-    let tf = field(&p.title, "document-title-edit", "Title")
+    let tf = input(&p.title, "document-title-edit", "Title")
         .on_edit(|s: &mut State| &mut s.navigation.knowledge.sharing.title);
-    let df = field(&p.discipline, "document-discipline", "Discipline")
+    let df = input(&p.discipline, "document-discipline", "Discipline")
         .on_edit(|s: &mut State| &mut s.navigation.knowledge.sharing.discipline);
     u = u
         .child(tf.on_submit(st))

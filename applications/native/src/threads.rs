@@ -1,10 +1,11 @@
+use crate::design::controls::{Css, button, input};
 use crate::{
     State,
     app::{Command, Session},
     conversation,
     local::{Connection, json},
     navigation,
-    reader::{Failure, button, object, string},
+    reader::{Failure, object, string},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request as HttpRequest};
@@ -914,7 +915,7 @@ pub fn view(state: &State, base: El) -> El {
         .child(
             button("thread-controls-refresh", "Refresh details")
                 .focusable(!busy)
-                .disabled(busy)
+                .off(busy)
                 .on_press(|s: &mut State| {
                     s.thread_request(Request::Load, Some("thread-controls-refresh".into()));
                 }),
@@ -924,8 +925,8 @@ pub fn view(state: &State, base: El) -> El {
     let controls = controls.child(
         button("thread-mark-seen", "Mark seen")
             .focusable(seen_ready)
-            .disabled(!seen_ready)
-            .aria_disabled(panel.seen.is_some())
+            .off(!seen_ready)
+            .aria_off(panel.seen.is_some())
             .press_on_return()
             .on_press(|s: &mut State| s.mark_thread_seen()),
     );
@@ -1000,7 +1001,7 @@ pub fn view(state: &State, base: El) -> El {
                     .key("thread-member-search-row")
                     .gap(8.)
                     .child(
-                        crate::field(
+                        input(
                             &panel.member_search,
                             "thread-member-search",
                             "Search people and agents",
@@ -1021,7 +1022,7 @@ pub fn view(state: &State, base: El) -> El {
                     .child(
                         button("thread-member-search-run", "Search")
                             .focusable(!busy)
-                            .disabled(busy)
+                            .off(busy)
                             .press_on_return()
                             .on_press(|s: &mut State| s.search_thread_members()),
                     ),
@@ -1058,7 +1059,7 @@ pub fn view(state: &State, base: El) -> El {
                 add_list = add_list.child(
                     button(format!("thread-member-add-{id}"), &format!("Add {label}"))
                         .focusable(!busy)
-                        .disabled(busy)
+                        .off(busy)
                         .press_on_return()
                         .on_press(move |s: &mut State| {
                             s.thread_request(
@@ -1098,7 +1099,7 @@ pub fn view(state: &State, base: El) -> El {
                         &format!("Remove {label}"),
                     )
                     .focusable(!busy)
-                    .disabled(busy)
+                    .off(busy)
                     .press_on_return()
                     .on_press(move |s: &mut State| {
                         s.thread_request(
@@ -1133,7 +1134,7 @@ pub fn view(state: &State, base: El) -> El {
         body = body
             .child(text(title_note).color(Color::srgb(MUTED)).wrap())
             .child(
-                crate::field(&panel.title, "thread-title", "Conversation title")
+                input(&panel.title, "thread-title", "Conversation title")
                     .on_edit_opt(|s: &mut State| {
                         s.reader
                             .controls
@@ -1161,13 +1162,13 @@ pub fn view(state: &State, base: El) -> El {
                 .child(
                     button("thread-title-save", "Save title")
                         .focusable(save_ready)
-                        .disabled(!save_ready)
+                        .off(!save_ready)
                         .on_press(|s: &mut State| s.save_thread_title()),
                 )
                 .child(
                     button("thread-title-clear", "Clear title")
                         .focusable(clear_ready)
-                        .disabled(!clear_ready)
+                        .off(!clear_ready)
                         .on_press(|s: &mut State| {
                             s.thread_request(
                                 Request::Title(String::new()),
@@ -1184,7 +1185,7 @@ pub fn view(state: &State, base: El) -> El {
                 .child(
                     button("thread-pin", if pinned { "Unpin" } else { "Pin" })
                         .focusable(!busy)
-                        .disabled(busy)
+                        .off(busy)
                         .on_press(move |s: &mut State| {
                             s.thread_request(Request::Pin(!pinned), Some("thread-pin".into()));
                         }),
@@ -1195,7 +1196,7 @@ pub fn view(state: &State, base: El) -> El {
                         if resolved { "Reopen" } else { "Resolve" },
                     )
                     .focusable(!busy)
-                    .disabled(busy)
+                    .off(busy)
                     .on_press(move |s: &mut State| {
                         s.thread_request(
                             Request::Resolve(!resolved),
@@ -1209,7 +1210,7 @@ pub fn view(state: &State, base: El) -> El {
                         if following { "Unfollow" } else { "Follow" },
                     )
                     .focusable(follow_ready)
-                    .disabled(!follow_ready)
+                    .off(!follow_ready)
                     .on_press(move |s: &mut State| {
                         s.thread_request(Request::Follow(!following), Some("thread-follow".into()));
                     }),

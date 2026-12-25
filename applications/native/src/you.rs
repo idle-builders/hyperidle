@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod pins;
+use crate::design::controls::{Css, accent, button};
 use crate::{
     State,
     app::{Command, Session, Status},
@@ -10,7 +11,6 @@ use crate::{
     decision::{Decision, Effect, Outcome, Target},
     draft::Record,
     local::json,
-    reader::button,
 };
 use rune::{El, ScrollSpec, TextEdit, Tx, col};
 use rune_http::Client;
@@ -1385,7 +1385,7 @@ pub fn view(state: &State, mut base: El) -> El {
                         content = content.child(
                             button(format!("option-{index}"), option)
                                 .focusable(enabled)
-                                .disabled(!enabled)
+                                .off(!enabled)
                                 .on_press(move |s: &mut State| {
                                     s.send_you(Decision::Option(choice.clone()))
                                 }),
@@ -1402,7 +1402,7 @@ pub fn view(state: &State, mut base: El) -> El {
                     let enabled = panel.can_open_conversation();
                     content = content.child(
                         button("review-conversation", "Open conversation")
-                            .disabled(!enabled)
+                            .off(!enabled)
                             .focusable(enabled)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 let Some(c) = source.upgrade() else { return };
@@ -1509,7 +1509,7 @@ pub fn view(state: &State, mut base: El) -> El {
                         }
                         content = content.child(
                             text(part.body.clone())
-                                .selectable(true)
+                                .select_text()
                                 .font(rune::TextStyle::new(16., 400.)),
                         );
                     }
@@ -1595,7 +1595,7 @@ pub fn view(state: &State, mut base: El) -> El {
                 content = content.child(
                     button("retry-reply", "Retry same reply")
                         .focusable(enabled)
-                        .disabled(!enabled)
+                        .off(!enabled)
                         .on_press(|s: &mut State| s.retry_you()),
                 );
             } else {
@@ -1607,7 +1607,7 @@ pub fn view(state: &State, mut base: El) -> El {
                     .child(
                         button("check-reply", "Check delivery")
                             .focusable(enabled)
-                            .disabled(!enabled)
+                            .off(!enabled)
                             .on_press(|s: &mut State| s.act_you(Action::Open)),
                     );
             }
@@ -1615,7 +1615,7 @@ pub fn view(state: &State, mut base: El) -> El {
                 .child(
                     button("discard-reply", "Discard local reply")
                         .focusable(enabled)
-                        .disabled(!enabled)
+                        .off(!enabled)
                         .on_press(|s: &mut State| s.act_you(Action::Discard)),
                 )
                 .child(text("A discarded reply may already have arrived.").wrap());
@@ -1628,9 +1628,9 @@ pub fn view(state: &State, mut base: El) -> El {
                 content = content
                     .child(text("Your verdict is final for this version.").wrap())
                     .child(
-                        button("approve", "Approve this version")
+                        accent("approve", "Approve this version")
                             .focusable(enabled)
-                            .disabled(!enabled)
+                            .off(!enabled)
                             .on_press(|s: &mut State| s.send_you(Decision::Approve)),
                     );
             }
@@ -1638,6 +1638,7 @@ pub fn view(state: &State, mut base: El) -> El {
                 .child(
                     rune::auto_grow(
                         rune::text_input(&panel.edit, rune::TextStyle::new(15., 400.))
+                            .highlight()
                             .indent_with_tab(false)
                             .color(rune::Color::srgb(0x282622))
                             .key("request-input")
@@ -1668,7 +1669,7 @@ pub fn view(state: &State, mut base: El) -> El {
                         },
                     )
                     .focusable(can_submit)
-                    .disabled(!can_submit)
+                    .off(!can_submit)
                     .on_press(|s: &mut State| s.send_you(s.input_decision())),
                 );
             if panel.edit.text.encode_utf16().count() > 2048 {
@@ -1689,7 +1690,7 @@ pub fn view(state: &State, mut base: El) -> El {
             content = content.child(
                 button("newest-requests", "Newest requests")
                     .focusable(!busy)
-                    .disabled(busy)
+                    .off(busy)
                     .on_press(|s: &mut State| s.page_list(None)),
             );
         }
@@ -1709,7 +1710,7 @@ pub fn view(state: &State, mut base: El) -> El {
                 content = content.child(
                     button("older-requests", "Older requests")
                         .focusable(!busy)
-                        .disabled(busy)
+                        .off(busy)
                         .on_press(move |s: &mut State| s.page_list(Some(next.clone()))),
                 );
             }
@@ -1718,7 +1719,7 @@ pub fn view(state: &State, mut base: El) -> El {
     base.child(
         button("refresh-requests", "Refresh")
             .focusable(!busy)
-            .disabled(busy)
+            .off(busy)
             .on_press(|s: &mut State| s.resume_you()),
     )
     .child(

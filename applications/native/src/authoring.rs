@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{Css, accent, button, input};
 use rune::TextEdit;
 
 const CHOICES_ERR: &str = "Teams and people unavailable. Close and reopen to try again.";
@@ -596,7 +597,7 @@ impl State {
 
 fn pick(key: String, label: &str, disabled: bool, f: impl Fn(&mut Editor) + 'static) -> El {
     button(key, label)
-        .aria_disabled(disabled)
+        .aria_off(disabled)
         .on_press(move |s: &mut State| {
             if can_edit(s) {
                 f(s.ed());
@@ -644,7 +645,7 @@ pub(super) fn view(state: &State) -> El {
     if !e.open {
         return form.child(
             button("workflow-new", "New workflow")
-                .aria_disabled(locked)
+                .aria_off(locked)
                 .on_press(|s: &mut State, tx: &mut Tx| s.open_author(None, tx)),
         );
     }
@@ -663,7 +664,7 @@ pub(super) fn view(state: &State) -> El {
         form = form.child(text(msg).color(muted));
     }
     let field = |edit, key, label, i: u8| {
-        crate::field(edit, key, label).on_edit_opt(move |s: &mut State| {
+        input(edit, key, label).on_edit_opt(move |s: &mut State| {
             can_edit(s).then(|| match i {
                 0 => &mut s.ed().name,
                 1 => &mut s.ed().prompt,
@@ -677,7 +678,7 @@ pub(super) fn view(state: &State) -> El {
     if e.can_append() {
         form = form.child(
             button("workflow-append", "Add later step")
-                .aria_disabled(locked || e.choices_failed)
+                .aria_off(locked || e.choices_failed)
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     if !can_edit(s) || s.ed().choices_failed || !s.ed().can_append() {
                         return;
@@ -739,6 +740,7 @@ pub(super) fn view(state: &State) -> El {
         if step.trigger == 3 {
             form = form.child(
                 rune::text_input(&e.schedules[i], TextStyle::new(15., 400.))
+                    .highlight()
                     .key(format!("chain-schedule-{i}"))
                     .label(format!("Step {} schedule (cron)", i + 2))
                     .on_edit_opt(move |s: &mut State| {
@@ -831,7 +833,7 @@ pub(super) fn view(state: &State) -> El {
                     format!("chain-remove-{i}"),
                     &format!("Remove step {}", i + 2),
                 )
-                .aria_disabled(locked)
+                .aria_off(locked)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     if !can_edit(s) || i >= s.ed().tail.len() || s.ed().step_referenced(i) {
                         return;
@@ -851,6 +853,7 @@ pub(super) fn view(state: &State) -> El {
         }
         form = form.child(
             rune::text_input(&e.chain_prompts[i], TextStyle::new(15., 400.))
+                .highlight()
                 .key(format!("workflow-chain-prompt-{i}"))
                 .label(format!("Step {} prompt", i + 2))
                 .on_edit_opt(move |s: &mut State| {
@@ -948,11 +951,11 @@ pub(super) fn view(state: &State) -> El {
     }
     let retry = e.uncertain && e.pending.is_none();
     form.child(
-        button(
+        accent(
             "workflow-save",
             if retry { "Try again" } else { "Save workflow" },
         )
-        .aria_disabled(locked && !retry || e.choices_failed)
+        .aria_off(locked && !retry || e.choices_failed)
         .on_press(|s: &mut State| {
             let uncertain = s.ed().uncertain;
             if s.ed().pending.is_none() {
@@ -966,7 +969,7 @@ pub(super) fn view(state: &State) -> El {
     )
     .child(
         button("workflow-cancel", "Cancel")
-            .aria_disabled(matches!(e.pending, Some((true, _))))
+            .aria_off(matches!(e.pending, Some((true, _))))
             .on_press(|s: &mut State, tx: &mut Tx| s.ed().close(tx)),
     )
 }

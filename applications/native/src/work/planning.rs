@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{Css, button, chip, input};
 
 const UNCERTAIN: &str = "Save not confirmed. Try again. It won’t be saved twice.";
 const STALE: &str = "This task changed since you opened it. Reload work before trying again.";
@@ -367,19 +368,20 @@ pub(super) fn view(state: &State, page: El) -> El {
                 }
             } else {
                 form = form.child(
-                    filter_button(format!("plan-team-{id}"), &team.name, d.team == id)
+                    chip(format!("plan-team-{id}"), &team.name, d.team == id)
                         .on_press(move |s: &mut State| with_draft(s, |d| d.team = id.clone())),
                 );
             }
         }
         form = form.child(
-            field(&d.title, "plan-title", "Title")
+            input(&d.title, "plan-title", "Title")
                 .on_edit(|s: &mut State| &mut s.navigation.work.planning.as_mut().unwrap().title),
         );
         form = form.child(if d.html {
             col().gap(5.).w_full().child(heading("HTML source")).child(
                 rune::auto_grow(
                     rune::text_input(&d.brief, TextStyle::new(15., 400.))
+                        .highlight()
                         .label("HTML source")
                         .key("plan-brief")
                         .indent_with_tab(false)
@@ -404,7 +406,7 @@ pub(super) fn view(state: &State, page: El) -> El {
                 .padding(8.),
             )
         } else {
-            field(&d.brief, "plan-brief", "Brief")
+            input(&d.brief, "plan-brief", "Brief")
                 .on_edit(|s: &mut State| &mut s.navigation.work.planning.as_mut().unwrap().brief)
         });
         let mut parts = Vec::new();

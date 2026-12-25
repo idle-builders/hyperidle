@@ -6,13 +6,13 @@ mod planning;
 mod requests;
 #[path = "standards.rs"]
 mod standards;
+use crate::design::controls::{Css, button, chip, input};
 use crate::{
     State,
     app::Session,
-    field,
     local::{Connection, json},
     navigation::{self, Destination, Pending, Request},
-    reader::{button, object, string},
+    reader::{object, string},
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_http::{Client, Request as HttpRequest};
@@ -23,8 +23,6 @@ const LIMIT: usize = 100;
 const MAX_DEPTH: usize = 32;
 const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
-const ACTIVE: u32 = 0x17604f;
-const PAPER: u32 = 0xffffff;
 const UNAVAILABLE: &str = "Work unavailable. Try again.";
 const ACCESS_DENIED: &str = "Work access unavailable.";
 const ITEM_UNAVAILABLE: &str = "Work item unavailable.";
@@ -1510,27 +1508,6 @@ fn muted(copy: impl Into<String>) -> El {
     text(copy.into()).color(Color::srgb(MUTED)).wrap()
 }
 
-fn filter_button(key: String, label: &str, active: bool) -> El {
-    let a11y = if active {
-        format!("{label}, selected")
-    } else {
-        label.to_owned()
-    };
-    el().key(key)
-        .role("button")
-        .label(a11y)
-        .focusable(true)
-        .px(10.)
-        .py(7.)
-        .radius(6.)
-        .fill(Color::srgb(if active { ACTIVE } else { 0xe9e5dc }))
-        .child(
-            text(label.to_owned())
-                .color(Color::srgb(if active { PAPER } else { INK }))
-                .wrap(),
-        )
-}
-
 fn task_button(key_prefix: &str, task: &TaskSummary, from_list: bool, extra: Option<String>) -> El {
     let id = task.id.clone();
     let label = match extra {
@@ -1620,7 +1597,7 @@ pub fn view(state: &State, base: El) -> El {
             row()
                 .gap(8.)
                 .child(
-                    field(&p.query, "work-query", "Search work")
+                    input(&p.query, "work-query", "Search work")
                         .on_edit(|s: &mut State| &mut s.navigation.work.query)
                         .on_submit(|s: &mut State, tx: &mut Tx| s.submit_work_search(tx)),
                 )
@@ -1630,14 +1607,14 @@ pub fn view(state: &State, base: El) -> El {
                 ),
         );
     let mut filters = row().gap(6.).child(
-        filter_button("work-all".into(), "All teams", p.team.is_none())
+        chip("work-all", "All teams", p.team.is_none())
             .on_press(|s: &mut State, tx: &mut Tx| s.select_work_team(None, tx)),
     );
     for team in &p.teams {
         let id = team.id.clone();
         let active = p.team.as_deref() == Some(team.id.as_str());
         filters = filters.child(
-            filter_button(format!("work-team-{id}"), &team.name, active).on_press(
+            chip(format!("work-team-{id}"), &team.name, active).on_press(
                 move |s: &mut State, tx: &mut Tx| s.select_work_team(Some(id.clone()), tx),
             ),
         );
@@ -1685,7 +1662,7 @@ pub fn view(state: &State, base: El) -> El {
                     "Back to results"
                 },
             )
-            .disabled(p.writing())
+            .off(p.writing())
             .focusable(!p.writing())
             .on_press(|s: &mut State, tx: &mut Tx| s.close_work_detail(tx)),
         );
@@ -1722,7 +1699,7 @@ pub fn view(state: &State, base: El) -> El {
             };
             body = body.child(
                 button("work-follow", follow_label)
-                    .disabled(follow_busy)
+                    .off(follow_busy)
                     .focusable(!follow_busy)
                     .on_press(State::follow_work),
             );
@@ -1730,18 +1707,17 @@ pub fn view(state: &State, base: El) -> El {
                 body = body.child(muted(message).key("work-follow-notice"));
             }
             if let Some(message) = &detail.review_message_id {
-                body = body.child(el().disabled(p.writing()).child(crate::you::route_button(
-                    "work-review",
-                    "Open linked review",
-                    &detail.thread_id,
-                    message,
-                )));
+                body = body.child(
+                    crate::you::route_button(
+                        "work-review",
+                        "Open linked review",
+                        &detail.thread_id,
+                        message,
+                    )
+                    .off(p.writing()),
+                );
             }
-            body = body.child(
-                el().w_full()
-                    .disabled(p.writing())
-                    .child(requests::view(p, detail)),
-            );
+            body = body.child(requests::view(p, detail));
             let team_name = p
                 .teams
                 .iter()
@@ -1774,7 +1750,7 @@ pub fn view(state: &State, base: El) -> El {
                 };
                 body = body.child(
                     button("work-open-workflow", "Open originating workflow")
-                        .disabled(blocked(p))
+                        .off(blocked(p))
                         .focusable(!blocked(p))
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             let panel = &s.navigation.work;
@@ -1798,7 +1774,7 @@ pub fn view(state: &State, base: El) -> El {
                 let thread = detail.thread_id.clone();
                 body = body.child(
                     button("work-open-conversation", "Open conversation")
-                        .disabled(p.pending.is_some() || p.writing())
+                        .off(p.pending.is_some() || p.writing())
                         .focusable(p.pending.is_none() && !p.writing())
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             if s.navigation.destination != Destination::Work

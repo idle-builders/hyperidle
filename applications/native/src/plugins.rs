@@ -1,10 +1,10 @@
+use crate::design::controls::{accent, button, input};
 use crate::{
     State,
     app::Session,
-    field,
     local::json,
     navigation::{self, Destination, Pending, Request},
-    reader::{button, object, post, string},
+    reader::{object, post, string},
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
 use rune_http::{Client, Request as HttpRequest};
@@ -1151,7 +1151,7 @@ pub fn view(state: &State, base: El) -> El {
         if panel.can_install(plugin).is_some() {
             let id = plugin.id.clone();
             item = item.child(
-                button(format!("install-{}", plugin.id), "Install bundled")
+                accent(format!("install-{}", plugin.id), "Install bundled")
                     .on_press(move |s: &mut State| s.install_plugin(id.clone())),
             );
         }
@@ -1242,7 +1242,7 @@ pub fn view(state: &State, base: El) -> El {
             row()
                 .gap(8.)
                 .child(
-                    field(&panel.query, "plugins-query", "Search plugins")
+                    input(&panel.query, "plugins-query", "Search plugins")
                         .on_edit(|s: &mut State| &mut s.navigation.plugins.query)
                         .on_submit(|s: &mut State, _: &mut Tx| s.refresh_plugins()),
                 )
@@ -1294,7 +1294,7 @@ pub fn view(state: &State, base: El) -> El {
     }
     let [_, _, _, placeholder, hint] = panel.source_kind.meta();
     let mut source_row = row().key("plugins-source-row").gap(8.).child(
-        field(&panel.source_address, "plugins-source-address", placeholder)
+        input(&panel.source_address, "plugins-source-address", placeholder)
             .on_edit(|s: &mut State| &mut s.navigation.plugins.source_address)
             .on_submit(|s: &mut State, _: &mut Tx| s.install_plugin_source()),
     );

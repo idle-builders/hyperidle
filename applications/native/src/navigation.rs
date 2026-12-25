@@ -1,7 +1,7 @@
+use crate::design::controls::button;
 use crate::{
     State,
     app::{Command, Session, Status},
-    reader::button,
 };
 use rune::{El, Tx, row};
 use rune_http::Client;

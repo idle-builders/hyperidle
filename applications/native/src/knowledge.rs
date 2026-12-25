@@ -1,11 +1,11 @@
 #[path = "documents.rs"]
 mod documents;
+use crate::design::controls::{Css, button, input};
 use crate::{
     State,
     app::Session,
-    field,
     navigation::{self, Destination, Pending, Request},
-    reader::{Failure, button, object, post, string},
+    reader::{Failure, object, post, string},
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_http::Client;
@@ -781,7 +781,7 @@ fn tree_view(panel: &Panel) -> El {
             .shrink()
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_knowledge_document(id.clone(), tx));
         if selected {
-            item = item.fill(Color::srgb(0xd8d1c2));
+            item = item.fill(crate::design::theme().sunk);
         }
         let mut line = row().key(format!("document-row-{}", doc.id)).w_full();
         if depth > 0 {
@@ -804,7 +804,7 @@ fn detail_view(panel: &Panel) -> El {
     if panel.opened.is_some() {
         detail = detail.child(
             button("document-mark-seen", "Mark seen")
-                .aria_disabled(panel.seen.is_some())
+                .aria_off(panel.seen.is_some())
                 .press_on_return()
                 .on_press(State::mark_document_seen),
         );
@@ -916,7 +916,7 @@ fn detail_view(panel: &Panel) -> El {
             } else {
                 let body = text(doc.body.clone())
                     .key(format!("document-body-{}", doc.id))
-                    .selectable(true)
+                    .select_text()
                     .color(ink)
                     .wrap();
                 detail = detail.child(if commentable {
@@ -1035,7 +1035,7 @@ pub fn view(state: &State, base: El) -> El {
                 .key("knowledge-search-row")
                 .gap(8.)
                 .child(
-                    field(&panel.query, "knowledge-query", "Search knowledge")
+                    input(&panel.query, "knowledge-query", "Search knowledge")
                         .on_edit(|s: &mut State| &mut s.navigation.knowledge.query)
                         .on_submit(|s: &mut State, tx: &mut Tx| s.search_knowledge(tx)),
                 )

@@ -23,3 +23,6 @@ body { width: 1200px; }
 .g-scrim { padding: var(--sp-3); background: var(--scrim); font: var(--t-label); }
 .g-tap { display: flex; align-items: center; height: 36px; padding: 0 var(--sp-4); border-radius: var(--r-sm); border: var(--line-w) solid var(--line-strong); background: var(--surface); font: var(--t-strong); transition: background var(--dur-tap) var(--ease); }
 .g-tap:hover { background: var(--accent-soft); }
+.g-line { display: flex; align-items: flex-start; gap: var(--sp-3); }
+.g-inputs { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); width: 320px; }
+.g-field { width: 480px; }

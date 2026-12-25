@@ -3,16 +3,41 @@
 //! old css; a section added here gets one there. Where CSS sizes a box around its border, the
 //! border needs `border_layout()`.
 
+use super::controls::{self, Css, Kind, Size};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, theme};
 use rune::{
-    BackdropBlur, Color, Curve, Cx, Easing, El, ScrollSpec, Shadow, TextStyle, Tx, col, el, row,
-    text,
+    BackdropBlur, Color, Curve, Cx, Easing, El, PopupMenu, ScrollSpec, Shadow, TextEdit, TextStyle,
+    Tx, col, el, row, text,
 };
 use std::{f32::consts::PI, path::PathBuf};
 
 pub(super) struct Gallery {
     pub look: Look,
     pub profile: PathBuf,
+    pub fields: Fields,
+}
+
+/// What the pictured fields hold.
+pub(super) struct Fields {
+    empty: TextEdit,
+    filled: TextEdit,
+    time: TextEdit,
+    one: TextEdit,
+    grown: TextEdit,
+    row: TextEdit,
+}
+
+impl Default for Fields {
+    fn default() -> Fields {
+        Fields {
+            empty: TextEdit::default(),
+            filled: TextEdit::new("Ada Lovelace"),
+            time: TextEdit::new("08:00"),
+            one: TextEdit::default(),
+            grown: TextEdit::new("A first line.\nA second line.\nA third line, and the box grows."),
+            row: TextEdit::default(),
+        }
+    }
 }
 
 const SECTIONS: &[(&str, fn() -> El)] = &[
@@ -31,6 +56,7 @@ pub fn run(args: &[std::ffi::OsString]) {
     let state = Gallery {
         look: Look::default(),
         profile: PathBuf::new(),
+        fields: Fields::default(),
     };
     rune::App::new(rune::AppSpec {
         fonts: super::FONTS,
@@ -49,7 +75,7 @@ pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
         cx.system_dark(),
         cx.system_reduced_transparency(),
     );
-    cx.foreground(t.ink);
+    controls::defaults(cx, t);
     let looks = row()
         .gap(t.sp_2)
         .children(Look::ALL.map(|look| choice(t, look, look == state.look)));
@@ -67,6 +93,158 @@ pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
                 .child(text(*title).font(t.t_title))
                 .child(content())
         }))
+        .child(
+            col()
+                .gap(t.sp_3)
+                .child(text("Controls").font(t.t_title))
+                .child(control_states(t, &state.fields)),
+        )
+}
+
+const OPTIONS: [&str; 3] = ["day", "week", "month"];
+
+/// Every control, at rest, on and disabled. Each has a key for the pictures of the states
+/// that need a pointer or a keyboard.
+fn control_states(t: Theme, fields: &Fields) -> El {
+    let line = || row().gap(t.sp_3).items_start();
+    let buttons = |prefix: &str, off: bool| {
+        line().children(
+            [
+                (Kind::Plain, "plain", "Button"),
+                (Kind::Accent, "accent", "Approve"),
+                (Kind::Huddle, "huddle", "Huddle"),
+                (Kind::Leave, "leave", "Leave"),
+            ]
+            .map(|(kind, name, words)| {
+                controls::btn(kind, Size::Normal, format!("{prefix}-{name}"), words).off(off)
+            }),
+        )
+    };
+    let heights = line()
+        .child(controls::btn(Kind::Plain, Size::Small, "c-small", "Small"))
+        .child(controls::btn(
+            Kind::Accent,
+            Size::Small,
+            "c-small-accent",
+            "Save",
+        ))
+        .child(controls::btn(
+            Kind::Accent,
+            Size::Composer,
+            "c-composer",
+            "Send",
+        ))
+        .child(controls::record("c-record", "Record", false))
+        .child(controls::record("c-record-on", "Stop", true))
+        .child(controls::btn(
+            Kind::Plain,
+            Size::Row,
+            "c-row-btn",
+            "In a row",
+        ))
+        .child(controls::btn(
+            Kind::Accent,
+            Size::Change,
+            "c-change",
+            "Apply",
+        ));
+    let tools = line()
+        .child(controls::tool("c-tool", "Use", false))
+        .child(controls::tool("c-tool-on", "Comment", true));
+    let seg = controls::seg("Mode").children([
+        controls::seg_button("c-seg", "find", false),
+        controls::seg_button("c-seg-on", "ask", true),
+        controls::seg_button("c-seg-last", "both", false),
+    ]);
+    let chips = controls::chips().children([
+        controls::chip("c-chip", "Monday", false),
+        controls::chip("c-chip-on", "Tuesday", true),
+        controls::chip("c-chip-last", "Wednesday", false),
+    ]);
+    let switches = line()
+        .child(controls::fact_switch("c-switch", "Mentions of you", false))
+        .child(controls::fact_switch("c-switch-on", "Replies to you", true));
+    let inputs = col()
+        .w(320.)
+        .gap(t.sp_2)
+        .items_start()
+        .child(
+            controls::input(&fields.empty, "c-in", "Search people or teams")
+                .on_edit(|s: &mut Gallery| &mut s.fields.empty),
+        )
+        .child(
+            controls::input(&fields.filled, "c-in-filled", "Name")
+                .on_edit(|s: &mut Gallery| &mut s.fields.filled),
+        )
+        .child(
+            controls::time(&fields.time, "c-time", "Time")
+                .on_edit(|s: &mut Gallery| &mut s.fields.time),
+        )
+        .child(
+            controls::select("c-select", "How often", "week", &OPTIONS).on_press(
+                |_: &mut Gallery, tx: &mut Tx| {
+                    tx.popup_menu(
+                        PopupMenu::picker(OPTIONS.map(|o| (o, o)), "week"),
+                        "c-select",
+                        |_: &mut Gallery, _, _| {},
+                    )
+                },
+            ),
+        )
+        .child(
+            controls::in_row()
+                .child(
+                    controls::input(&fields.row, "c-row-in", "Add a person")
+                        .on_edit(|s: &mut Gallery| &mut s.fields.row),
+                )
+                .child(controls::btn(Kind::Plain, Size::Row, "c-row-add", "Add")),
+        )
+        .child(controls::growing(
+            &fields.one,
+            "c-grow-one",
+            "Reply",
+            true,
+            |f| f.on_edit(|s: &mut Gallery| &mut s.fields.one),
+        ))
+        .child(controls::growing(
+            &fields.grown,
+            "c-grow",
+            "Say what is wrong",
+            false,
+            |f| f.on_edit(|s: &mut Gallery| &mut s.fields.grown),
+        ));
+    let field = col().w(480.).child(controls::field(
+        "Tell me when",
+        [
+            controls::select("c-field-select", "When", "day", &OPTIONS),
+            controls::hint("Things that happen count anywhere you can see."),
+        ],
+    ));
+    let words = line()
+        .child(controls::link("c-link", "Show all 12"))
+        .child(controls::kbd("Tab"))
+        .child(controls::kbd("esc"))
+        .child(controls::code("npm run test"));
+    let select = text("Select these words to see the highlight.")
+        .key("c-text")
+        .font(t.t_body)
+        .self_start()
+        .select_text();
+    col()
+        .key("controls")
+        .gap(t.sp_4)
+        .items_start()
+        .child(buttons("c-btn", false))
+        .child(buttons("c-off", true))
+        .child(heights)
+        .child(tools)
+        .child(seg)
+        .child(chips)
+        .child(switches)
+        .child(inputs)
+        .child(field)
+        .child(words)
+        .child(select)
 }
 
 fn choice(t: Theme, look: Look, chosen: bool) -> El {

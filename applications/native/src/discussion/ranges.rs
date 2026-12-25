@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{Css, button};
 use crate::knowledge::{DocumentView, Format};
 use rune::{TextEdit, TextStyle};
 use std::ops::Range;
@@ -205,6 +206,7 @@ pub(crate) fn annotate(body: El, doc: &DocumentView, p: &Panel) -> El {
         .child(text(quote).key("range-quote").wrap());
     let field = |edit: &TextEdit, key: &str, label: &str| {
         rune::text_input(edit, TextStyle::new(15., 400.))
+            .highlight()
             .key(key.to_owned())
             .label(label.to_owned())
             .w_full()
@@ -259,7 +261,7 @@ pub(crate) fn annotate(body: El, doc: &DocumentView, p: &Panel) -> El {
                 "Send comment"
             },
         )
-        .disabled(busy)
+        .off(busy)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             if !s.navigation.same_session(&s.status)
                 || s.navigation.destination != Destination::Knowledge
@@ -308,18 +310,16 @@ pub(crate) fn annotate(body: El, doc: &DocumentView, p: &Panel) -> El {
     if let Some(send) = send {
         form = form.child(send);
     }
-    form.child(
-        button("range-cancel", "Cancel comment")
-            .disabled(busy)
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                let p = &mut s.navigation.knowledge.discussion;
-                if p.pending.is_none() {
-                    p.draft = Default::default();
-                    p.notice = None;
-                    tx.clear_text_selection();
-                }
-            }),
-    )
+    form.child(button("range-cancel", "Cancel comment").off(busy).on_press(
+        |s: &mut State, tx: &mut Tx| {
+            let p = &mut s.navigation.knowledge.discussion;
+            if p.pending.is_none() {
+                p.draft = Default::default();
+                p.notice = None;
+                tx.clear_text_selection();
+            }
+        },
+    ))
 }
 #[cfg(test)]
 mod tests {

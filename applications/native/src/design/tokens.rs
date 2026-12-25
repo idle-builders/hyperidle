@@ -9,6 +9,11 @@ use rune::{Color, Shadow, TextStyle};
 pub const FONT_UI: &str = r#""Space Grotesk Light", "System Font", "Hiragino Sans", "Lucida Grande", system-ui, -apple-system, sans-serif"#;
 pub const FONT_MONO: &str = r#""Space Mono", ui-monospace, SFMono-Regular, monospace"#;
 
+/// The browser's own `::placeholder` grey, light and dark: the old app's fields never set one.
+pub fn placeholder() -> Color {
+    Color::srgb(0x757575)
+}
+
 #[derive(Clone, Copy)]
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub struct Theme {
@@ -253,5 +258,15 @@ impl Theme {
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn measure(&self, style: TextStyle) -> f32 {
         rune::text::measure("0", &[], style, None).0 * self.w_measure
+    }
+
+    /// `inset 0 1px 0 var(--glass-hi)`, app.css `.btn--accent`.
+    pub fn inset_hi(&self) -> Shadow {
+        Shadow {
+            y: self.line_w,
+            color: self.glass_hi,
+            inset: true,
+            ..Shadow::default()
+        }
     }
 }

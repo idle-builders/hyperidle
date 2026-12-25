@@ -1,9 +1,10 @@
+use crate::design::controls::{Css, button};
 use crate::{
     State,
     app::Session,
     knowledge::{DocumentView, Format, Open, OpenOutcome},
     navigation::{self, Pending, Request},
-    reader::{button, object, post, string},
+    reader::{object, post, string},
 };
 use rune::{Color, El, TextStyle, Tx, col, text};
 use rune_http::Client;
@@ -156,7 +157,7 @@ pub fn view(p: &Panel) -> Option<El> {
     }
     if let Some(d) = &p.opened {
         let doc = if d.format == Format::Markdown {
-            say(&d.body, ink).key("reference-markdown").selectable(true)
+            say(&d.body, ink).key("reference-markdown").select_text()
         } else {
             say("HTML or unsupported document. Metadata only.", muted).key("reference-refusal")
         };

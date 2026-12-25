@@ -1,10 +1,11 @@
 #[path = "authoring.rs"]
 mod authoring;
+use crate::design::controls::{Css, button};
 use crate::{
     State,
     app::Session,
     navigation::{self, Destination, Pending, Request},
-    reader::{button, object, post, string},
+    reader::{object, post, string},
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_http::Client;
@@ -363,7 +364,7 @@ pub fn view(state: &State, base: El) -> El {
                 .child(button("workflows-back", "Back").on_press(State::close_screen))
                 .child(
                     button("workflows-refresh", "Refresh")
-                        .aria_disabled(busy || author_busy)
+                        .aria_off(busy || author_busy)
                         .on_press(|s: &mut State, tx: &mut Tx| {
                             if s.navigation.routines.pending.is_none()
                                 && !s.navigation.routines.editor.pending()
@@ -424,7 +425,7 @@ pub fn view(state: &State, base: El) -> El {
         item = if can_edit {
             item.child(
                 button(format!("workflow-edit-{id}"), "Edit workflow")
-                    .aria_disabled(busy || author_busy || uncertain)
+                    .aria_off(busy || author_busy || uncertain)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.open_author(Some(edit_raw.clone()), tx)
                     }),
@@ -444,7 +445,7 @@ pub fn view(state: &State, base: El) -> El {
                         format!("workflow-prompt-{id}-{i}"),
                         &format!("Step {} prompt document", i + 1),
                     )
-                    .aria_disabled(busy || author_busy)
+                    .aria_off(busy || author_busy)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         if !s.navigation.same_session(&s.status) {
                             s.suspend_screens();
@@ -464,7 +465,7 @@ pub fn view(state: &State, base: El) -> El {
                 let run_focus = run_key.clone();
                 item = item.child(
                     button(run_key, &format!("Run step {}", i + 1))
-                        .aria_disabled(busy || author_busy || uncertain)
+                        .aria_off(busy || author_busy || uncertain)
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             s.request_routines(
                                 Action::Run(sid.clone()),
@@ -482,7 +483,7 @@ pub fn view(state: &State, base: El) -> El {
                 .child(text("Remove this workflow?"))
                 .child(
                     button(format!("workflow-confirm-remove-{id}"), "Confirm remove")
-                        .aria_disabled(busy || author_busy || uncertain)
+                        .aria_off(busy || author_busy || uncertain)
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             s.request_routines(
                                 Action::Remove(remove_id.clone()),
@@ -502,7 +503,7 @@ pub fn view(state: &State, base: El) -> El {
         } else {
             item = item.child(
                 button(format!("workflow-remove-{id}"), "Remove workflow")
-                    .aria_disabled(busy || author_busy || uncertain)
+                    .aria_off(busy || author_busy || uncertain)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         if authoring::can_edit(s) {
                             s.navigation.routines.removing = Some(remove_id.clone());
@@ -515,7 +516,7 @@ pub fn view(state: &State, base: El) -> El {
             item.child(
                 button(key, action_label)
                     .label(format!("{action_label} {}", workflow.name))
-                    .aria_disabled(busy || author_busy || uncertain)
+                    .aria_off(busy || author_busy || uncertain)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.request_routines(
                             Action::Set(id.clone(), paused),

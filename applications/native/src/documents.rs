@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{Css, accent, button, input};
 use crate::local::{Connection, json};
 use crate::reader::note;
 use rune_http::Request as HttpRequest;
@@ -685,11 +686,12 @@ pub fn view(panel: &Panel) -> El {
     }
     page = page
         .child(
-            field(&e.title, "document-edit-title", "Title")
+            input(&e.title, "document-edit-title", "Title")
                 .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.title),
         )
         .child(
             rune::text_input(&e.body, TextStyle::new(15., 400.))
+                .highlight()
                 .key("document-edit-body")
                 .color(rune::Color::srgb(crate::reader::INK))
                 .label("Markdown body")
@@ -742,13 +744,13 @@ pub fn view(panel: &Panel) -> El {
                 .child(
                     note(format!("Latest revision {} · {}", doc.version, doc.title))
                         .key("document-latest-title")
-                        .selectable(true)
+                        .select_text()
                         .wrap(),
                 )
                 .child(
                     note(latest_body)
                         .key("document-latest-body")
-                        .selectable(true)
+                        .select_text()
                         .wrap(),
                 )
                 .child(
@@ -776,7 +778,7 @@ pub fn view(panel: &Panel) -> El {
         ));
     }
     if !e.blocked {
-        page = page.child(button("document-save", "Save Markdown").on_press(State::save_knowledge));
+        page = page.child(accent("document-save", "Save Markdown").on_press(State::save_knowledge));
     }
     page.child(
         button("document-discard", "Discard draft / close").on_press(

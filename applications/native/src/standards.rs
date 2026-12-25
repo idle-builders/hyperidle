@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{button, input};
 
 const STALE: &str = "Task changed elsewhere. Refresh before saving again.";
 const REJECTED: &str = "Edit rejected. Refresh before trying again.";
@@ -168,7 +169,7 @@ impl State {
 
 pub(super) fn view(p: &Panel) -> El {
     let mut form = col().gap(6.).child(
-        field(&p.edit, "work-edit", "Add criterion, reason or note")
+        input(&p.edit, "work-edit", "Add criterion, reason or note")
             .on_edit(|s: &mut State| &mut s.navigation.work.edit),
     );
     if p.pending.is_none() && !p.edit.text.trim().is_empty() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::controls::{Css, button};
 use crate::send::{Pin, Point, Receipt};
 
 pub(super) const UNCERTAIN_NOTICE: &str = "Delivery uncertain. Retry sends the same comment.";
@@ -459,7 +460,7 @@ pub(super) fn view(
     let Some((which, point)) = &draft.selected else {
         return content.child(
             button(format!("pin-{}", part.id), "Comment on element")
-                .disabled(!enabled)
+                .off(!enabled)
                 .focusable(enabled)
                 .on_press(move |s: &mut State| show(s, false)),
         );
@@ -469,7 +470,7 @@ pub(super) fn view(
     }
     content = content.child(
         button("pin-show", "Show element")
-            .disabled(!enabled)
+            .off(!enabled)
             .focusable(enabled)
             .on_press(move |s: &mut State| show(s, true)),
     );
@@ -503,7 +504,7 @@ pub(super) fn flag_view(
     let enabled = panel.reply.is_none() && !panel.blocked;
     content.child(
         button(format!("flag-reply-{}", flag.id), "Reply to flag")
-            .disabled(!enabled)
+            .off(!enabled)
             .focusable(enabled)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 if !s.you.open
@@ -548,6 +549,7 @@ fn editor(panel: &Panel, session: &Session, card: &Arc<Detail>, mut content: El)
         .child(text(format!("Comment on {}", point.label())).wrap())
         .child(
             rune::text_input(&draft.input, rune::TextStyle::new(15., 400.))
+                .highlight()
                 .key("pin-text")
                 .w_full()
                 .label("Comment")
@@ -588,13 +590,13 @@ fn editor(panel: &Panel, session: &Session, card: &Arc<Detail>, mut content: El)
                     "Send comment"
                 },
             )
-            .disabled(!ready)
+            .off(!ready)
             .focusable(ready)
             .on_press(move |s: &mut State| s.send_pin(&send_src, &send_ws, &send_user, &send_id)),
         )
         .child(
             button("pin-cancel", "Cancel comment")
-                .disabled(!enabled)
+                .off(!enabled)
                 .focusable(enabled)
                 .on_press(move |s: &mut State| {
                     if !s.you.open

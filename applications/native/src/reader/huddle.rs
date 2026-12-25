@@ -1,5 +1,6 @@
 mod speech;
 use super::*;
+use crate::design::controls::{Kind, Size, btn};
 use hyperidle_audio::Call;
 use hyperidle_connect::huddle::Channel;
 use serde_json::Value as Json;
@@ -152,7 +153,7 @@ pub(super) fn controls(state: &State, mut base: El) -> El {
         let expected_session = session.clone();
         let expected_thread = id.clone();
         return base.child(
-            button("leave-huddle", label).on_press(move |s: &mut State| {
+            btn(Kind::Leave, Size::Normal, "leave-huddle", label).on_press(move |s: &mut State| {
                 s.leave_huddle(&expected_session, &expected_thread, active_id);
             }),
         );
@@ -173,9 +174,11 @@ pub(super) fn controls(state: &State, mut base: El) -> El {
     };
     let expected_session = session.clone();
     let expected_thread = id.clone();
-    base.child(button(key, label).on_press(move |s: &mut State| {
-        s.start_huddle(&expected_session, &expected_thread, join.as_deref())
-    }))
+    base.child(
+        btn(Kind::Huddle, Size::Normal, key, label).on_press(move |s: &mut State| {
+            s.start_huddle(&expected_session, &expected_thread, join.as_deref())
+        }),
+    )
 }
 
 async fn run(
