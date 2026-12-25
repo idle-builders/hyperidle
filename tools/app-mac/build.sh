@@ -16,6 +16,8 @@ bin="$contents/MacOS"
 resources="$contents/Resources"
 mkdir -p "$bin" "$resources"
 cp tools/app-mac/Info.plist "$contents/"
+mkdir -p "$contents/Library/LaunchAgents"
+cp tools/app-mac/login.plist "$contents/Library/LaunchAgents/"
 for program in hyperidle hyperidle-{native,host,server,runner}; do
     install -m 755 "$out/release/$program" "$bin/"
 done

@@ -40,6 +40,7 @@ mv "$work/HyperIdle Development.app" "$app"
 contents="$app/Contents"
 install -m 755 "${CARGO_TARGET_DIR:-target}/release/hyperidle" "$contents/MacOS/hyperidle"
 plutil -replace CFBundleIdentifier -string com.hyperidle.native "$contents/Info.plist"
+plutil -replace Label -string com.hyperidle.native.login "$contents/Library/LaunchAgents/login.plist"
 plutil -replace CFBundleName -string 'HyperIdle Native' "$contents/Info.plist"
 sign=(codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY")
 for item in "$contents"/Resources/postgres/{lib/*.dylib,bin/*} "$contents"/MacOS/*; do

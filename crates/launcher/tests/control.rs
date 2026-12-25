@@ -216,8 +216,11 @@ fn concurrent_open_reopen_and_stop() {
     let lock = File::open(p.join("host.lock")).unwrap();
     lock.try_lock().unwrap();
     drop(lock);
+    // Login leaves it stopped until the person starts it again.
+    assert!(p.join("stopped").exists());
 
     checked(&p, cmd(&p, "start").output().unwrap());
+    assert!(!p.join("stopped").exists());
     let b = read_connection(&p);
     assert_ne!(a["bootId"], b["bootId"]);
     assert_eq!(a["workspaceId"], b["workspaceId"]);

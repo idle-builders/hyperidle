@@ -15,7 +15,7 @@ First launch opens the workspace chooser. Later launches reopen the last workspa
 "target/HyperIdle Development.app/Contents/MacOS/hyperidle" stop "$HOME/Library/Application Support/HyperIdle Development/Local"
 ```
 
-The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Use the release script below for distribution.
+The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Use the release script below for distribution. macOS ties **Start at login** to the signature, so after a rebuild it may refuse to start an ad hoc build at login. A Developer ID build keeps working across updates.
 
 ## Rehearse local archives
 

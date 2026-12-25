@@ -1,5 +1,6 @@
 use crate::{State, field, local::WindowLock, reader::button, workspaces::discover};
 use hyperidle_connect::{Account, Error, Login};
+use hyperidle_login::{self as login, Login as AtLogin};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, Waker, col, text};
 use std::{
     fs,
@@ -23,7 +24,7 @@ mod review_tests;
 const ADDRESS: &str = "Enter an HTTPS workspace address.";
 const OPEN: &str = "Couldn’t open this workspace. Check its location and try again.";
 const JOIN: &str = "Couldn’t sign in. Check the address and try again.";
-const AWAKE: &str = "Couldn’t save this choice. Try again.";
+const CHOICE: &str = "Couldn’t save this choice. Try again.";
 type Result<T> = std::result::Result<T, &'static str>;
 
 enum Step {
@@ -96,7 +97,56 @@ fn toggle_awake(s: &mut State) {
     // Another window may have made the same change first. Show what is saved.
     let wanted = !w.awake;
     w.awake = awake(&s.profile);
-    s.notice = (saved.is_err() && w.awake != wanted).then_some(AWAKE);
+    s.notice = (saved.is_err() && w.awake != wanted).then_some(CHOICE);
+}
+
+fn toggle_login(s: &mut State) {
+    let Some(w) = &mut s.navigation.welcome else {
+        return;
+    };
+    if w.login == Some(AtLogin::Blocked) {
+        s.notice = None;
+        return login::open_settings();
+    }
+    let on = w.login != Some(AtLogin::On);
+    login::set(on);
+    w.login = login::status();
+    let saved = matches!(
+        (on, w.login),
+        (true, Some(AtLogin::On | AtLogin::Blocked)) | (false, Some(AtLogin::Off))
+    );
+    s.notice = (!saved).then_some(CHOICE);
+}
+
+/// What macOS runs at login: every workspace the person did not stop, without a window.
+/// The network is often not up yet, and a shared workspace needs it, so keep trying a while.
+pub fn start_all(root: &Path) -> Result<()> {
+    let end = Instant::now() + Duration::from_secs(600);
+    start_with(
+        root,
+        |path| launcher("resume", path),
+        || {
+            std::thread::sleep(Duration::from_secs(10));
+            Instant::now() < end
+        },
+    )
+}
+
+fn start_with(
+    root: &Path,
+    mut start: impl FnMut(&Path) -> bool,
+    mut again: impl FnMut() -> bool,
+) -> Result<()> {
+    let mut left: Vec<_> = list(root).into_iter().map(|w| w.path).collect();
+    loop {
+        left.retain(|path| !start(path));
+        if left.is_empty() {
+            return Ok(());
+        }
+        if !again() {
+            return Err(OPEN);
+        }
+    }
 }
 
 pub struct Welcome {
@@ -104,6 +154,7 @@ pub struct Welcome {
     current: Option<PathBuf>,
     refresh: Instant,
     awake: bool,
+    login: Option<AtLogin>,
     step: Step,
     updates: Option<mpsc::Receiver<Result<Update>>>,
     pub wake: Waker,
@@ -115,6 +166,7 @@ impl Welcome {
             current: None,
             refresh: Instant::now() + Duration::from_secs(2),
             awake: awake(root),
+            login: login::status(),
             step: Step::Choose,
             updates: None,
             wake: std::sync::Arc::new(|| {}),
@@ -699,8 +751,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         if now >= w.refresh {
             let rows = list(&s.profile);
             let awake = awake(&s.profile);
-            changed |= rows != w.list || awake != w.awake;
+            let login = login::status();
+            changed |= rows != w.list || awake != w.awake || login != w.login;
             w.awake = awake;
+            w.login = login;
             w.list = rows;
             w.refresh = now + Duration::from_secs(2);
         }
@@ -725,7 +779,13 @@ fn primary(key: &str, label: &str) -> El {
                 .color(Color::srgb(0xffffff)),
         )
 }
-fn keep_awake(on: bool) -> El {
+fn switch(
+    key: &'static str,
+    label: &'static str,
+    detail: &'static str,
+    on: bool,
+    press: fn(&mut State),
+) -> El {
     let green = Color::srgb(0x17604f);
     let knob = rune::el()
         .size(18., 18.)
@@ -733,14 +793,14 @@ fn keep_awake(on: bool) -> El {
         .fill(Color::srgb(0xffffff))
         .absolute(if on { 20. } else { 2. }, 2.);
     rune::row()
-        .key("keep-awake")
+        .key(key)
         .role("switch")
-        .label("Keep this Mac awake while agents work")
+        .label(label)
         .checked(on)
         .focusable(true)
         .gap(12.)
         .py(6.)
-        .on_press(toggle_awake)
+        .on_press(press)
         .child(
             rune::el()
                 .size(40., 22.)
@@ -751,11 +811,8 @@ fn keep_awake(on: bool) -> El {
         .child(
             col()
                 .gap(2.)
-                .child(text("Keep this Mac awake while agents work").color(Color::srgb(0x282622)))
-                .child(
-                    text("Uses more battery. Closing the lid still puts it to sleep.")
-                        .color(Color::srgb(0x655e53)),
-                ),
+                .child(text(label).color(Color::srgb(0x282622)))
+                .child(text(detail).color(Color::srgb(0x655e53))),
         )
 }
 pub fn view(s: &State, w: &Welcome) -> El {
@@ -841,7 +898,26 @@ pub fn view(s: &State, w: &Welcome) -> El {
                     }
                     list = list.child(row);
                 }
-                page = page.child(list).child(keep_awake(w.awake));
+                page = page.child(list).child(switch(
+                    "keep-awake",
+                    "Keep this Mac awake while agents work",
+                    "Uses more battery. Closing the lid still puts it to sleep.",
+                    w.awake,
+                    toggle_awake,
+                ));
+                if let Some(login) = w.login {
+                    page = page.child(switch(
+                        "at-login",
+                        "Start at login",
+                        if login == AtLogin::Blocked {
+                            "Turned off in System Settings. Press to open Login Items."
+                        } else {
+                            "Agents work in the background. Workspaces you stopped stay stopped."
+                        },
+                        login == AtLogin::On,
+                        toggle_login,
+                    ));
+                }
             } else {
                 page = page.child(title("How would you like to get started?"))
             }
@@ -1148,4 +1224,83 @@ fn keep_awake_is_off_until_chosen_and_applies_to_every_workspace() {
     press(&mut rt);
     assert!(!choice.exists());
     assert_eq!(shown(&rt), Some(false));
+}
+
+#[test]
+fn login_keeps_trying_only_the_workspaces_that_did_not_start() {
+    let root = tempfile::tempdir().unwrap();
+    let add = |name: &str| {
+        let dir = reserve(root.path(), name).unwrap();
+        fs::write(
+            dir.join("workspace-id"),
+            "550e8400-e29b-41d4-a716-446655440000",
+        )
+        .unwrap();
+        fs::write(dir.join("key"), "demo").unwrap();
+        dir
+    };
+    let (broken, offline, works) = (add("Broken"), add("Offline"), add("Works"));
+    let mut tried = vec![];
+    let mut waits = 0;
+    let result = start_with(
+        root.path(),
+        |path| {
+            tried.push(path.to_owned());
+            path == works || path == offline && tried.len() > 3
+        },
+        || {
+            waits += 1;
+            waits < 3
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        tried,
+        [&broken, &offline, &works, &broken, &offline, &broken].map(Clone::clone)
+    );
+}
+
+#[test]
+fn login_switch_shows_what_macos_allows() {
+    use rune::{Env, Runtime};
+    let root = tempfile::tempdir().unwrap();
+    let dir = reserve(root.path(), "Local").unwrap();
+    fs::write(
+        dir.join("workspace-id"),
+        "550e8400-e29b-41d4-a716-446655440000",
+    )
+    .unwrap();
+    fs::write(dir.join("key"), "demo").unwrap();
+    for (login, checked) in [
+        (None, None),
+        (Some(AtLogin::Off), Some(false)),
+        (Some(AtLogin::On), Some(true)),
+        (Some(AtLogin::Blocked), Some(false)),
+    ] {
+        let mut state = crate::initial(root.path().to_owned());
+        let mut welcome = Welcome::new(root.path());
+        welcome.login = login;
+        state.navigation.welcome = Some(welcome);
+        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        let elements = rt.elements();
+        let shown = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("at-login"));
+        let on = shown.map(|row| {
+            let track = elements
+                .iter()
+                .find(|e| e.rect[2..] == [40., 22.] && e.rect[1] > row.rect[1])
+                .unwrap();
+            track.fill == Color::srgb(0x17604f)
+        });
+        assert_eq!(on, checked, "{login:?}");
+        assert_eq!(
+            elements.iter().any(|e| e
+                .text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("Turned off in System Settings"))),
+            login == Some(AtLogin::Blocked)
+        );
+    }
 }

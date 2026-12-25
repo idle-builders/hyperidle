@@ -17,7 +17,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "Expected hyperidle start|open|stop /absolute/profile or hyperidle join /absolute/profile address [company]";
+const USAGE: &str = "Expected hyperidle start|open|stop|resume /absolute/profile or hyperidle join /absolute/profile address [company]";
 const MAX_PROFILE_FILE_BYTES: u64 = 64 * 1024;
 
 fn euid() -> u32 {
@@ -348,7 +348,8 @@ fn stop(path: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.is_empty() && bundle_resources().is_some() {
+    let login = args == ["login"];
+    if (args.is_empty() || login) && bundle_resources().is_some() {
         let profile = env::home_dir()
             .ok_or("Missing home folder")?
             .join("Library/Application Support")
@@ -358,7 +359,7 @@ fn main() -> Result<()> {
                 "HyperIdle Development"
             });
         return Err(Command::new(binary("hyperidle-native")?)
-            .arg("--welcome")
+            .arg(if login { "--login" } else { "--welcome" })
             .arg(profile)
             .exec()
             .into());
@@ -368,7 +369,7 @@ fn main() -> Result<()> {
     };
     let Some(op) = op.to_str().filter(|op| match *op {
         "join" => matches!(extra.len(), 1 | 2),
-        "start" | "open" | "stop" => extra.is_empty(),
+        "start" | "open" | "stop" | "resume" => extra.is_empty(),
         _ => false,
     }) else {
         return Err(USAGE.into());
@@ -384,7 +385,7 @@ fn main() -> Result<()> {
         None
     };
     let mut created = Vec::new();
-    if op == "stop" {
+    if matches!(op, "stop" | "resume") {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Ok(meta) if !meta.is_dir() || meta.uid() != euid() => {
@@ -424,8 +425,27 @@ fn main() -> Result<()> {
         return Err("Expected a profile directory".into());
     }
     control.lock()?;
+    let stopped = path.join("stopped");
     if op == "stop" {
-        return stop(&path);
+        stop(&path)?;
+        if fs::symlink_metadata(path.join("workspace-id")).is_ok() {
+            File::options()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&stopped)?;
+        }
+        return Ok(());
+    }
+    // Login resumes only what the person left running. Decide under the lock, so a stop
+    // that is still finishing counts.
+    if op == "resume"
+        && [&stopped, &path.join("signed-out")]
+            .iter()
+            .any(|mark| fs::symlink_metadata(mark).is_ok())
+    {
+        return Ok(());
     }
     if op == "join" {
         let joined_ok = match fs::symlink_metadata(path.join("joined.json")) {
@@ -458,6 +478,11 @@ fn main() -> Result<()> {
         }
     }
     ensure(&path)?;
+    if let Err(e) = fs::remove_file(&stopped)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err(e.into());
+    }
     drop(control);
     if let Some(window) = window {
         return Err(Command::new(window)
