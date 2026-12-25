@@ -1,0 +1,21 @@
+[package]
+name = "hyperidle-parity"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# Development only: the demo company for tests and side-by-side checks. Nothing that ships uses it.
+[dependencies]
+hyperidle-storage = { path = "../storage" }
+libc = "0.2"
+postgres = "0.19"
+serde_json = "1"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+
+[dev-dependencies]
+axum = "0.8"
+hyperidle-server = { path = "../server" }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tempfile = "3"
+tokio-postgres = "0.7"

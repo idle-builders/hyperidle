@@ -1042,6 +1042,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-parity"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hyperidle-server",
+ "hyperidle-storage",
+ "libc",
+ "postgres",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "hyperidle-profile"
 version = "0.1.0"
 dependencies = [
