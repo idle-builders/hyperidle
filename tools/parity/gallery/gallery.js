@@ -109,6 +109,92 @@ const controls = () =>
 	].join("")}</div>`;
 sections.push(["Controls", controls]);
 
+// The icons and small marks, the svgs as the old .tsx files write them.
+const keyed = (id, inner) => `<span id="${id}" class="g-icon">${inner}</span>`;
+const svg = (view, size, attrs, inner) => `<svg ${size} viewBox="0 0 ${view} ${view}" ${attrs} aria-hidden="true">${inner}</svg>`;
+const sized = (n) => `width="${n}" height="${n}"`;
+const stroke = (width, more = 'stroke-linecap="round" stroke-linejoin="round"') => `fill="none" stroke="currentColor" stroke-width="${width}" ${more}`;
+const NEEDS = {
+	input: '<circle cx="8" cy="8" r="6.6"/><path d="M6.2 6.3a1.85 1.85 0 1 1 2.7 1.65c-.55.3-.9.65-.9 1.3"/><circle cx="8" cy="11.3" r="0.6" fill="currentColor"/>',
+	review: '<path d="M1.5 8s2.4-4.3 6.5-4.3S14.5 8 14.5 8s-2.4 4.3-6.5 4.3S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/>',
+};
+const need = (kind) => `<span class="need">${svg(16, sized(14), stroke(1.5), NEEDS[kind])}</span>`;
+const dotAt = (y) => `<circle cx="2.75" cy="${y}" r="0.9" fill="currentColor" stroke="none"/>`;
+const FORMATS = {
+	heading: '<path d="M3.5 3v10M12.5 3v10M3.5 8h9"/>',
+	list: `<path d="M6.5 4h7.5M6.5 8h7.5M6.5 12h7.5"/>${dotAt(4)}${dotAt(8)}${dotAt(12)}`,
+	checklist: '<rect x="1.75" y="2.25" width="4" height="4" rx="1"/><path d="M2.9 4.3l.8.8 1.3-1.5"/><rect x="1.75" y="9.75" width="4" height="4" rx="1"/><path d="M8.5 4.25h5.5M8.5 11.75h5.5"/>',
+	table: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M1.75 6.5h12.5M6.25 2.75v10.5M10.25 2.75v10.5"/>',
+	quote: '<path d="M3 3v10M6.5 5h7.5M6.5 8h7.5M6.5 11h4.5"/>',
+	code: '<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/>',
+	bold: '<path d="M4.5 2.75h4.25a2.6 2.6 0 0 1 0 5.2H4.5zM4.5 7.95h5a2.65 2.65 0 0 1 0 5.3h-5z" stroke-width="1.9"/>',
+	italic: '<path d="M7 2.75h5.5M3.5 13.25H9M9.75 2.75l-3.5 10.5"/>',
+	link: '<path d="M6.9 9.1a2.6 2.6 0 0 0 3.7 0l2.1-2.1a2.6 2.6 0 0 0-3.7-3.7l-.7.7M9.1 6.9a2.6 2.6 0 0 0-3.7 0L3.3 9a2.6 2.6 0 0 0 3.7 3.7l.7-.7"/>',
+	mention: '<text x="8" y="12" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor" stroke="none">@</text>',
+};
+const THINGS = {
+	document: '<path d="M4 1.75h5.5l2.5 2.5v10H4zM9.5 1.75v2.5H12"/>',
+	app: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M1.75 5.75h12.5M4 4.25h.01M5.75 4.25h.01"/>',
+	question: '<path d="M6 6.2a2 2 0 1 1 2.9 1.8c-.6.3-.9.7-.9 1.4"/><circle cx="8" cy="12" r="0.6" fill="currentColor"/>',
+	review: NEEDS.review,
+};
+const path = (d, width, more = "") => `<path d="${d}" ${stroke(width, more)}/>`;
+const ROUND = 'stroke-linecap="round" stroke-linejoin="round"';
+const wait = '<svg class="nd-wait" viewBox="0 0 18 8" aria-hidden="true"><path d="M1 4h12" stroke-dasharray="2 3"/><path d="M12 1l4 3-4 3"/></svg>';
+const others = [
+	["m-chevron", `<span class="team-btn" style="display: contents">${svg(12, "", "", path("M3 4.5l3 3 3-3", 1.4, ROUND))}</span>`],
+	["m-bubble", `<span style="display: flex; color: var(--ink-2)">${svg(16, sized(14), stroke(1.4, ""), '<path d="M3 2.5h10a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7.5L4.5 14v-3H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1z" stroke-linejoin="round"/>')}</span>`],
+	["m-team", svg(14, 'class="doc-ic"', "", path("M5 6.2a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM1.5 12c0-2 1.6-3.5 3.5-3.5S8.5 10 8.5 12M9.6 6.4a1.7 1.7 0 1 0 0-3.4M10.4 8.6c1.3.3 2.1 1.6 2.1 3.4", 1.1, 'stroke-linecap="round"'))],
+	["m-document", svg(14, 'class="doc-ic"', "", path("M3 1.5h5l3 3v8H3z M8 1.5v3h3", 1.1, 'stroke-linejoin="round"'))],
+	["m-archive", `<span style="display: flex; color: var(--ink-3)">${svg(14, 'class="nrow-act-ic"', "", path("M2 3h10v2.2H2zM3 5.2v6.3h8V5.2M5.5 7.8h3", 1.15, ROUND))}</span>`],
+	["m-bell", `<span class="bell" style="display: contents">${svg(16, "", "", path("M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.5 14h3", 1.3, ROUND))}</span>`],
+	...Object.entries(THINGS).map(([name, inner]) => [`m-thing-${name}`, svg(16, `class="att-ic" ${sized(14)} style="margin: 0"`, stroke(1.3), inner)]),
+	["m-wait", wait],
+];
+const chip = (id, cls, words) => keyed(id, `<span class="chip ${cls}">${words}</span>`);
+const FACES = [["person", "avatar--human", "FO"], ["claude", "avatar--claude", "CL"], ["codex", "avatar--codex", "CX"], ["other", "avatar--gemini", "GE"]];
+const SIDES = [["26", "", ""], ["22", "cm-av", ""], ["40", "", "who-title"]];
+const nd = (id, mark, title, words, { cls = "", pressed = false, inside = "", away = [], kids = 0 } = {}) =>
+	`<button type="button" id="${id}" class="nd ${cls}" aria-pressed="${pressed}"><span class="nd-mark">${mark}</span><span class="nd-text"><span class="nd-name">${title}</span><span class="nd-sub">${words}${inside}</span>${away.map((a) => `<span class="nd-away">${wait}${a}</span>`).join("")}</span>${kids ? `<span class="nd-kids">${kids} ›</span>` : ""}</button>`;
+const inside = (kind, n) => `<span class="nd-in">${need(kind)}${n}</span>`;
+const marks = () =>
+	`<div id="marks" class="g-col" style="gap: var(--sp-4)">${[
+		line([
+			keyed("m-need-input", need("input")),
+			keyed("m-need-review", need("review")),
+			keyed("m-need-row", `<span class="nrow-mark" style="display: contents">${need("input")}</span>`),
+			keyed("m-need-att", `<span class="att" style="display: contents">${need("review")}</span>`),
+			keyed("m-need-inside-input", `<span class="nd-in">${need("input")}</span>`),
+			keyed("m-need-inside-review", `<span class="nd-in">${need("review")}</span>`),
+		].join("")),
+		line(Object.entries(FORMATS).map(([name, inner]) =>
+			keyed(`m-${name}`, `<span style="display: flex; font: var(--t-label); color: var(--ink-2)">${svg(16, sized(16), stroke(1.4), inner)}</span>`)).join("")),
+		line(others.map(([id, inner]) => keyed(id, inner)).join("")),
+		line([
+			keyed("m-meta", '<span class="meta">Ada · 09:12</span>'),
+			chip("m-chip", "", "Plain"),
+			chip("m-chip-flag", "chip--flag", "Needs review"),
+			chip("m-chip-quiet", "chip--quiet", "Thread"),
+			chip("m-chip-app", "chip--app", "App"),
+			'<button type="button" id="m-chip-button" class="chip chip--quiet">Document</button>',
+		].join("")),
+		line(SIDES.flatMap(([side, cls, wrap]) => FACES.map(([name, face, who]) =>
+			keyed(`m-${name}-${side}`, `<span class="${wrap}" style="display: contents"><span class="avatar ${face} ${cls}">${who}</span></span>`))).join("")),
+		line(["", "live", "wait", "done"].map((k) => keyed(`m-dot${k && `-${k}`}`, `<span class="dot ${k && `dot--${k}`}"></span>`)).join("")),
+		`<div class="g-col" style="gap: var(--sp-2); width: 320px; align-items: stretch">${[
+			nd("n-open", "○", "Write the launch note", "Ada · to do"),
+			nd("n-running", '<span class="avatar nd-av">AL</span>', "Draft the pricing page and check every number on it", "Claude is on it · 2 docs"),
+			nd("n-need", need("input"), "Pick the plan names", "Needs input", { inside: inside("input", 2) + inside("review", 1), away: ["after Write the launch note", "Publish comes after"], kids: 3 }),
+			nd("n-head", "◐", "Launch", "2 of 5 done", { cls: "nd--head", kids: 5 }),
+			nd("n-done", "✓", "Choose the colours", "Done", { cls: "nd--done" }),
+			nd("n-stopped", "■", "Old landing page", "Stopped"),
+			nd("n-path", "◐", "Website", "1 of 3 done", { cls: "nd--head nd--path" }),
+			nd("n-pressed", "○", "Write the launch note", "Ada · to do", { pressed: true }),
+			nd("n-more", "✓", "4 earlier, done", "Show them", { cls: "nd--more" }),
+		].join("")}</div>`,
+	].join("")}</div>`;
+sections.push(["Marks", marks]);
+
 // ?look=Dark: the choice the native buttons make.
 const chosen = new URLSearchParams(location.search).get("look") ?? "Like this computer";
 const dark = chosen === "Dark" || (chosen === "Like this computer" && matchMedia("(prefers-color-scheme: dark)").matches);

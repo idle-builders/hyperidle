@@ -5,6 +5,10 @@
 pub mod controls;
 #[cfg(any(debug_assertions, test))]
 pub mod gallery;
+#[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
+pub mod icons;
+#[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
+pub mod marks;
 #[cfg(test)]
 mod tests;
 mod tokens;

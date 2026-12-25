@@ -4,12 +4,14 @@
 //! border needs `border_layout()`.
 
 use super::controls::{self, Css, Kind, Size};
+use super::icons::{self, Format, Thing};
+use super::marks::{self, AvatarSize, Chip, Dot, Need, NeedBox, Node, NodeMark};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, theme};
 use rune::{
     BackdropBlur, Color, Curve, Cx, Easing, El, PopupMenu, ScrollSpec, Shadow, TextEdit, TextStyle,
     Tx, col, el, row, text,
 };
-use std::{f32::consts::PI, path::PathBuf};
+use std::{collections::HashMap, f32::consts::PI, path::PathBuf};
 
 pub(super) struct Gallery {
     pub look: Look,
@@ -98,6 +100,12 @@ pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
                 .gap(t.sp_3)
                 .child(text("Controls").font(t.t_title))
                 .child(control_states(t, &state.fields)),
+        )
+        .child(
+            col()
+                .gap(t.sp_3)
+                .child(text("Marks").font(t.t_title))
+                .child(mark_states(t)),
         )
 }
 
@@ -217,7 +225,7 @@ fn control_states(t: Theme, fields: &Fields) -> El {
         "Tell me when",
         [
             controls::select("c-field-select", "When", "day", &OPTIONS),
-            controls::hint("Things that happen count anywhere you can see."),
+            marks::meta("Things that happen count anywhere you can see."),
         ],
     ));
     let words = line()
@@ -245,6 +253,224 @@ fn control_states(t: Theme, fields: &Fields) -> El {
         .child(field)
         .child(words)
         .child(select)
+}
+
+/// Every icon and small mark, keyed for the pictures.
+fn mark_states(t: Theme) -> El {
+    let line = || row().gap(t.sp_3).items_start();
+    let keyed = |key: &'static str, mark: El| row().key(key).self_start().child(mark);
+    let needs = line().children(
+        [
+            ("m-need-input", Need::Input, NeedBox::Plain),
+            ("m-need-review", Need::Review, NeedBox::Plain),
+            ("m-need-row", Need::Input, NeedBox::Row),
+            ("m-need-att", Need::Review, NeedBox::Attached),
+            ("m-need-inside-input", Need::Input, NeedBox::Inside),
+            ("m-need-inside-review", Need::Review, NeedBox::Inside),
+        ]
+        .map(|(key, kind, place)| keyed(key, marks::need(kind, place))),
+    );
+    let formats = line().children(
+        [
+            ("m-heading", Format::Heading),
+            ("m-list", Format::List),
+            ("m-checklist", Format::Checklist),
+            ("m-table", Format::Table),
+            ("m-quote", Format::Quote),
+            ("m-code", Format::Code),
+            ("m-bold", Format::Bold),
+            ("m-italic", Format::Italic),
+            ("m-link", Format::Link),
+            ("m-mention", Format::Mention),
+        ]
+        .map(|(key, kind)| keyed(key, icons::format(kind))),
+    );
+    let others = line().children(
+        [
+            ("m-chevron", icons::chevron()),
+            ("m-bubble", icons::bubble()),
+            ("m-team", icons::team()),
+            ("m-document", icons::document()),
+            ("m-archive", icons::archive()),
+            ("m-bell", icons::bell()),
+            ("m-thing-document", icons::thing(Thing::Document)),
+            ("m-thing-app", icons::thing(Thing::App)),
+            ("m-thing-question", icons::thing(Thing::Question)),
+            ("m-thing-review", icons::thing(Thing::Review)),
+            ("m-wait", icons::wait()),
+        ]
+        .map(|(key, mark)| keyed(key, mark)),
+    );
+    let chips = line()
+        .child(keyed("m-meta", marks::meta("Ada · 09:12")))
+        .child(keyed("m-chip", marks::chip(Chip::Plain, "Plain")))
+        .child(keyed(
+            "m-chip-flag",
+            marks::chip(Chip::Flag, "Needs review"),
+        ))
+        .child(keyed("m-chip-quiet", marks::chip(Chip::Quiet, "Thread")))
+        .child(keyed("m-chip-app", marks::chip(Chip::App, "App")))
+        .child(marks::chip_button("m-chip-button", "Document"));
+    let run = |name, program| marks::Sender {
+        name,
+        run: true,
+        program: Some(program),
+        ..marks::Sender::default()
+    };
+    let people = HashMap::from([
+        (
+            "person",
+            marks::Sender {
+                name: "Finn Olsen",
+                human: true,
+                ..marks::Sender::default()
+            },
+        ),
+        ("claude", run("Claude for Finn", "claude")),
+        ("codex", run("Codex for Finn", "codex")),
+        ("other", run("Gemini for Finn", "gemini")),
+    ]);
+    let ids = ["person", "claude", "codex", "other"];
+    let look = marks::sender_looks(&ids, &people, "person");
+    let avatars = line().children(
+        [
+            ("26", AvatarSize::Message),
+            ("22", AvatarSize::Small),
+            ("40", AvatarSize::Title),
+        ]
+        .into_iter()
+        .flat_map(|(side, size)| {
+            ids.map(|id| {
+                let sender = look(id);
+                row()
+                    .key(format!("m-{id}-{side}"))
+                    .self_start()
+                    .child(marks::avatar(sender.face, &sender.who, size))
+            })
+        }),
+    );
+    let dots = line().children(
+        [
+            ("m-dot", Dot::Plain),
+            ("m-dot-live", Dot::Live),
+            ("m-dot-wait", Dot::Wait),
+            ("m-dot-done", Dot::Done),
+        ]
+        .map(|(key, kind)| keyed(key, marks::dot(kind))),
+    );
+    let nodes = [
+        (
+            "n-open",
+            Node {
+                title: "Write the launch note",
+                words: "Ada · to do",
+                pressed: Some(false),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-running",
+            Node {
+                mark: NodeMark::Running("AL"),
+                title: "Draft the pricing page and check every number on it",
+                words: "Claude is on it · 2 docs",
+                pressed: Some(false),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-need",
+            Node {
+                mark: NodeMark::Need(Need::Input),
+                title: "Pick the plan names",
+                words: "Needs input",
+                pressed: Some(false),
+                inside: &[(Need::Input, 2), (Need::Review, 1)],
+                away: &["after Write the launch note", "Publish comes after"],
+                hidden: Some(3),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-head",
+            Node {
+                mark: NodeMark::Half,
+                title: "Launch",
+                words: "2 of 5 done",
+                head: true,
+                pressed: Some(false),
+                hidden: Some(5),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-done",
+            Node {
+                mark: NodeMark::Done,
+                title: "Choose the colours",
+                words: "Done",
+                done: true,
+                pressed: Some(false),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-stopped",
+            Node {
+                mark: NodeMark::Stopped,
+                title: "Old landing page",
+                words: "Stopped",
+                pressed: Some(false),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-path",
+            Node {
+                mark: NodeMark::Half,
+                title: "Website",
+                words: "1 of 3 done",
+                head: true,
+                path: true,
+                pressed: Some(false),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-pressed",
+            Node {
+                title: "Write the launch note",
+                words: "Ada · to do",
+                pressed: Some(true),
+                ..Node::default()
+            },
+        ),
+        (
+            "n-more",
+            Node {
+                mark: NodeMark::Done,
+                title: "4 earlier, done",
+                words: "Show them",
+                more: true,
+                ..Node::default()
+            },
+        ),
+    ];
+    let nodes = col()
+        .w(320.) // app.css .st-kids
+        .gap(t.sp_2)
+        .children(nodes.map(|(key, node)| marks::node(key, node)));
+    col()
+        .key("marks")
+        .gap(t.sp_4)
+        .items_start()
+        .child(needs)
+        .child(formats)
+        .child(others)
+        .child(chips)
+        .child(avatars)
+        .child(dots)
+        .child(nodes)
 }
 
 fn choice(t: Theme, look: Look, chosen: bool) -> El {

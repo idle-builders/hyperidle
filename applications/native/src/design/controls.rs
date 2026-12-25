@@ -57,7 +57,7 @@ fn dim(control: El, off: bool) -> El {
 }
 
 /// The pointer and keyboard frame every pressable control shares.
-fn pressable(key: impl Into<String>, label: &str) -> El {
+pub(super) fn pressable(key: impl Into<String>, label: &str) -> El {
     row()
         .key(key.into())
         .role("button")
@@ -409,12 +409,6 @@ pub fn field(label: &str, parts: impl IntoIterator<Item = El>) -> El {
                 .gap(t.sp_2)
                 .children(parts),
         )
-}
-
-/// app.css `.field-h`.
-pub fn hint(words: &str) -> El {
-    let t = theme();
-    text(words.to_owned()).font(t.t_meta).color(t.ink_3).wrap()
 }
 
 /// app.css `.tbox-more`: a button that reads as an underlined link.

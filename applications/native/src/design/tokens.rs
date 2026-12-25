@@ -260,6 +260,11 @@ impl Theme {
         rune::text::measure("0", &[], style, None).0 * self.w_measure
     }
 
+    /// app.css `.avatar--claude`: 16% of the wait colour over what is behind it.
+    pub fn claude_wash(&self) -> Color {
+        self.wait.alpha(0.16)
+    }
+
     /// `inset 0 1px 0 var(--glass-hi)`, app.css `.btn--accent`.
     pub fn inset_hi(&self) -> Shadow {
         Shadow {

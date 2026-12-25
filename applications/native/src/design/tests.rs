@@ -1,6 +1,9 @@
+use super::icons::{self, Format};
+use super::marks::{self, Chip, Face, Need, Node, NodeMark, Sender, sender_looks};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, gallery, theme};
+use rune::a11y::{Role, Toggled};
 use rune::{Color, ColorScheme, Env, Runtime, Shadow, TextStyle};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn colour(c: Color) -> String {
     let byte = |linear: f32| {
@@ -349,4 +352,474 @@ fn field_focus_and_growing_scroll() {
     assert_eq!(rt.state.one.text, "hi\nnext");
     assert_eq!(elem(&rt, "g-one-box").fill, t.surface);
     assert!(elem(&rt, "g-one-box").rect[3] > one_h + 15.);
+}
+
+/// senders.test.ts "runs of one name are numbered by when they first spoke, with their
+/// discipline and whether they ended".
+#[test]
+fn runs_of_one_name_are_numbered_and_say_their_discipline_and_end() {
+    let run = |name, program, status| Sender {
+        name,
+        run: true,
+        program: Some(program),
+        status: Some(status),
+        ..Sender::default()
+    };
+    let people = HashMap::from([
+        (
+            "finn",
+            Sender {
+                name: "Finn Olsen",
+                human: true,
+                ..Sender::default()
+            },
+        ),
+        ("c1", run("Claude for Finn", "claude", "retired")),
+        ("x1", run("Codex for Finn", "codex", "active")),
+        (
+            "c2",
+            Sender {
+                discipline: Some("design"),
+                ..run("Claude for Finn", "claude", "active")
+            },
+        ),
+    ]);
+    let look = sender_looks(&["finn", "c1", "x1", "finn", "c2", "c1"], &people, "finn");
+    let shown = ["finn", "c1", "x1", "c2"].map(|id| {
+        let l = look(id);
+        (l.who, l.face, l.name, l.about)
+    });
+    let row = |who: &str, face, name: &str, about: &str| {
+        (who.to_owned(), face, name.to_owned(), about.to_owned())
+    };
+    assert_eq!(
+        shown,
+        [
+            row("FO", Face::Person, "You", ""),
+            row("CL", Face::Claude, "Claude for Finn #1", "ended"),
+            row("CX", Face::Codex, "Codex for Finn", ""),
+            row("CL", Face::Claude, "Claude for Finn #2", "design"),
+        ]
+    );
+}
+
+/// What senders.ts does with empty names, spaces, accents, emoji, case, empty program/discipline,
+/// unknown ids, `you`, a run seen twice, and non-runs carrying run fields.
+#[test]
+fn sender_rules_cover_edge_cases() {
+    let people = HashMap::from([
+        (
+            "g",
+            Sender {
+                name: "Gemini for Finn",
+                run: true,
+                program: Some("gemini"),
+                ..Sender::default()
+            },
+        ),
+        (
+            "cx_upper",
+            Sender {
+                name: "Codex upper",
+                run: true,
+                program: Some("CODEX"),
+                ..Sender::default()
+            },
+        ),
+        (
+            "empty_prog",
+            Sender {
+                name: "  Ada   Lovelace ",
+                run: true,
+                program: Some(""),
+                discipline: Some(""),
+                status: Some("retired"),
+                ..Sender::default()
+            },
+        ),
+        (
+            "both_about",
+            Sender {
+                name: "Claude for Finn",
+                run: true,
+                program: Some("claude"),
+                discipline: Some("design"),
+                status: Some("retired"),
+                ..Sender::default()
+            },
+        ),
+        (
+            "non_run",
+            Sender {
+                name: "Jean Luc Picard",
+                human: false,
+                run: false,
+                program: Some("claude"),
+                discipline: Some("design"),
+                status: Some("retired"),
+            },
+        ),
+        (
+            "human_run",
+            Sender {
+                name: "  ada ",
+                human: true,
+                run: true,
+                program: Some("claude"),
+                ..Sender::default()
+            },
+        ),
+        (
+            "spaces",
+            Sender {
+                name: "   ",
+                human: true,
+                ..Sender::default()
+            },
+        ),
+        (
+            "accent",
+            Sender {
+                name: "élan vital",
+                human: true,
+                ..Sender::default()
+            },
+        ),
+        (
+            "sharp_s",
+            Sender {
+                name: "ß",
+                human: true,
+                ..Sender::default()
+            },
+        ),
+        (
+            "emoji_words",
+            Sender {
+                name: "🚀 Launch",
+                human: true,
+                ..Sender::default()
+            },
+        ),
+        (
+            "emoji_pair",
+            Sender {
+                name: "😀😃",
+                human: true,
+                ..Sender::default()
+            },
+        ),
+    ]);
+    // Single run seen twice must not be numbered "#1".
+    let look = sender_looks(&["both_about", "both_about", "g"], &people, "missing_you");
+    assert_eq!(look("both_about").name, "Claude for Finn");
+    assert_eq!(look("both_about").about, "design · ended");
+    assert_eq!((look("g").who, look("g").face), ("GE".into(), Face::Other));
+    assert_eq!(
+        (look("cx_upper").who, look("cx_upper").face),
+        ("CO".into(), Face::Other)
+    );
+    assert_eq!(
+        (
+            look("empty_prog").who,
+            look("empty_prog").face,
+            look("empty_prog").about
+        ),
+        ("AL".into(), Face::Other, "ended".into())
+    );
+    assert_eq!(
+        (
+            look("non_run").who,
+            look("non_run").face,
+            look("non_run").about
+        ),
+        ("JL".into(), Face::Other, String::new())
+    );
+    assert_eq!(
+        (look("human_run").who, look("human_run").face),
+        ("CL".into(), Face::Person)
+    );
+    assert_eq!(look("spaces").who, "");
+    assert_eq!(look("accent").who, "ÉV");
+    assert_eq!(look("sharp_s").who, "SS");
+    // Scalar values instead of UTF-16 code units (avoids JS's lone high surrogate on "🚀 Launch").
+    assert_eq!(look("emoji_words").who, "🚀L");
+    assert_eq!(look("emoji_pair").who, "😀😃");
+    assert_eq!(
+        (
+            look("gone").who,
+            look("gone").face,
+            look("gone").name,
+            look("gone").about
+        ),
+        (String::new(), Face::Other, String::new(), String::new())
+    );
+    assert_eq!(
+        (
+            look("missing_you").who,
+            look("missing_you").face,
+            look("missing_you").name
+        ),
+        (String::new(), Face::Other, "You".into())
+    );
+}
+
+/// `.avatar--claude` uses `color-mix(in srgb, var(--wait) 16%, transparent)`.
+#[test]
+fn claude_wash_matches_browser_color_mix() {
+    assert_eq!(colour(Theme::light().claude_wash()), "168 86 15 0.16");
+    assert_eq!(colour(Theme::dark().claude_wash()), "224 149 79 0.16");
+}
+
+#[test]
+fn chip_button_node_and_mention_behave_like_the_old_markup() {
+    use super::controls;
+    use rune::{El, col};
+
+    fn view(_: &(), cx: &mut rune::Cx<()>) -> El {
+        let t = apply(Look::Light, false, false);
+        controls::defaults(cx, t);
+        let many = [(Need::Input, 1); 6];
+        col()
+            .w(288.)
+            .gap(t.sp_2)
+            .child(
+                icons::format(Format::Mention)
+                    .key("mention-ink")
+                    .color(t.ink),
+            )
+            .child(marks::chip_button("cb-plain", "Document"))
+            .child(marks::chip_button("cb-labelled", "Document").label("Open document"))
+            .child(
+                col()
+                    .w(60.)
+                    .child(marks::chip_button("cb-narrow", "Two long words here"))
+                    .child(marks::chip(Chip::Plain, "Two long words here").key("chip-narrow")),
+            )
+            .child(marks::node(
+                "nd-need",
+                Node {
+                    mark: NodeMark::Need(Need::Input),
+                    title: "Pick the plan names",
+                    words: "Needs input",
+                    pressed: Some(false),
+                    inside: &[(Need::Input, 2), (Need::Review, 1)],
+                    away: &["after Write the launch note", "Publish comes after"],
+                    hidden: Some(3),
+                    ..Node::default()
+                },
+            ))
+            .child(marks::node(
+                "nd-more",
+                Node {
+                    mark: NodeMark::Done,
+                    title: "4 earlier, done",
+                    words: "Show them",
+                    more: true,
+                    ..Node::default()
+                },
+            ))
+            .child(marks::node(
+                "nd-pp",
+                Node {
+                    mark: NodeMark::Half,
+                    title: "Path pressed",
+                    words: "Sub",
+                    path: true,
+                    pressed: Some(true),
+                    ..Node::default()
+                },
+            ))
+            .child(marks::node(
+                "nd-ph",
+                Node {
+                    mark: NodeMark::Half,
+                    title: "Head pressed",
+                    words: "Sub",
+                    head: true,
+                    pressed: Some(true),
+                    ..Node::default()
+                },
+            ))
+            .child(marks::node(
+                "nd-pd",
+                Node {
+                    mark: NodeMark::Done,
+                    title: "Done pressed",
+                    words: "Sub",
+                    done: true,
+                    pressed: Some(true),
+                    ..Node::default()
+                },
+            ))
+            .child(
+                marks::node(
+                    "nd-dis",
+                    Node {
+                        title: "Disabled",
+                        words: "Sub",
+                        pressed: Some(false),
+                        ..Node::default()
+                    },
+                )
+                .disabled(true),
+            )
+            .child(marks::node(
+                "nd-longword",
+                Node {
+                    title: "Supercalifragilisticexpialidocious1234567890abcdefghij",
+                    words: "Sub",
+                    hidden: Some(3),
+                    ..Node::default()
+                },
+            ))
+            .child(marks::node(
+                "nd-longaway",
+                Node {
+                    title: "Short",
+                    words: "Sub",
+                    away: &["after A very long task name that definitely wraps across two or more lines inside this chip"],
+                    ..Node::default()
+                },
+            ))
+            .child(marks::node(
+                "nd-many",
+                Node {
+                    title: "Many",
+                    words: "Longer status words here",
+                    inside: &many,
+                    ..Node::default()
+                },
+            ))
+    }
+
+    let t = Theme::light();
+    let mut rt = Runtime::new((), view, (288., 1200.), Env::new(false, 2.));
+    rt.frame(0.);
+
+    // Caller `.color(...)` works on `Format::Mention`.
+    let mention = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.path.ends_with("/mention-ink"))
+        .unwrap();
+    assert_eq!(mention.text_color, Some(t.ink));
+
+    // Narrow chip_button and chip wrap; stacked hover text matches resting box height.
+    let elems = rt.elements();
+    let by_key = |k: &str| elems.iter().find(|e| e.path.ends_with(k)).unwrap();
+    let cb_narrow = by_key("/cb-narrow");
+    assert!(
+        cb_narrow.rect[3] > 40.,
+        "expected wrapped chip_button: {:?}",
+        cb_narrow.rect
+    );
+    let cb_texts: Vec<_> = elems
+        .iter()
+        .filter(|e| e.path.starts_with(&format!("{}/", cb_narrow.path)) && e.text.is_some())
+        .collect();
+    assert_eq!(cb_texts.len(), 2);
+    assert!((cb_texts[0].rect[3] - cb_texts[1].rect[3]).abs() < 0.5);
+    assert!(by_key("/chip-narrow").rect[3] > 40.);
+
+    // Pressed combinations all take surface fill and ink border.
+    for key in ["/nd-pp", "/nd-ph", "/nd-pd"] {
+        let el = by_key(key);
+        assert_eq!(el.fill, t.surface, "{key} fill");
+        assert_eq!(el.border_color, Some(t.ink), "{key} border");
+    }
+
+    // Long unbreakable word keeps `3 ›` on one line without wrapping.
+    let lw = by_key("/nd-longword");
+    let kids = elems
+        .iter()
+        .find(|e| e.path.starts_with(&format!("{}/", lw.path)) && e.text.as_deref() == Some("3 ›"))
+        .unwrap();
+    assert!(
+        kids.rect[3] < 20.,
+        "nd-kids should not wrap: {:?}",
+        kids.rect
+    );
+
+    // Long `away` text wraps inside the 288 pt chip instead of overflowing.
+    let la = by_key("/nd-longaway");
+    let away_text = elems
+        .iter()
+        .find(|e| {
+            e.path.starts_with(&format!("{}/", la.path))
+                && e.text.as_deref().is_some_and(|s| s.starts_with("after "))
+        })
+        .unwrap();
+    assert!(
+        away_text.rect[2] <= 240. && away_text.rect[3] > 32.,
+        "la={:?} away_text={:?}",
+        la.rect,
+        away_text.rect
+    );
+
+    // Many inside counts wrap inside the 288 pt chip.
+    assert!(by_key("/nd-many").rect[3] > 65.);
+
+    // Accessibility tree: chip_button reads once; node hides .nd-mark and reads all visible text.
+    let tree = rt.accessibility_tree();
+    let by_id: HashMap<_, _> = tree.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let find_a11y = |key: &str| {
+        tree.nodes
+            .iter()
+            .find(|(_, n)| n.author_id() == Some(key))
+            .map(|(id, n)| (*id, n))
+            .unwrap()
+    };
+    let collect_words = |root_id| {
+        let mut out = Vec::new();
+        let mut stack = vec![root_id];
+        while let Some(id) = stack.pop() {
+            let n = by_id[&id];
+            if id != root_id {
+                if let Some(v) = n.value() {
+                    out.push(v.to_owned());
+                } else if let Some(l) = n.label() {
+                    out.push(l.to_owned());
+                }
+            }
+            for &c in n.children().iter().rev() {
+                stack.push(c);
+            }
+        }
+        out
+    };
+
+    let (cb_id, cb_node) = find_a11y("cb-plain");
+    assert_eq!(cb_node.role(), Role::Button);
+    assert_eq!(cb_node.label(), Some("Document"));
+    assert!(collect_words(cb_id).is_empty());
+
+    let (cbl_id, cbl_node) = find_a11y("cb-labelled");
+    assert_eq!(cbl_node.label(), Some("Open document"));
+    assert_eq!(collect_words(cbl_id), ["Document"]);
+
+    let (need_id, need_node) = find_a11y("nd-need");
+    assert_eq!(need_node.role(), Role::Button);
+    assert_eq!(need_node.label(), None);
+    assert_eq!(need_node.toggled(), Some(Toggled::False));
+    assert_eq!(
+        collect_words(need_id),
+        [
+            "Pick the plan names",
+            "Needs input",
+            "2",
+            "1",
+            "after Write the launch note",
+            "Publish comes after",
+            "3 ›",
+        ]
+    );
+
+    let (more_id, more_node) = find_a11y("nd-more");
+    assert_eq!(more_node.role(), Role::Button);
+    assert_eq!(more_node.toggled(), None);
+    assert_eq!(collect_words(more_id), ["4 earlier, done", "Show them"]);
+
+    assert_eq!(find_a11y("nd-pp").1.toggled(), Some(Toggled::True));
+    assert!(find_a11y("nd-dis").1.is_disabled());
 }

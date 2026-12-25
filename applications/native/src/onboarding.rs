@@ -1,4 +1,5 @@
-use crate::design::controls::{Css, accent, button, fact_switch, hint, input};
+use crate::design::controls::{Css, accent, button, fact_switch, input};
+use crate::design::marks::meta;
 use crate::{State, local::WindowLock, workspaces::discover};
 use hyperidle_connect::{Account, Error, Login};
 use hyperidle_login::{self as login, Login as AtLogin};
@@ -855,7 +856,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
                         )
                         .on_press(toggle_awake),
                     )
-                    .child(hint(
+                    .child(meta(
                         "Uses more battery. Closing the lid still puts it to sleep.",
                     ));
                 if let Some(login) = w.login {
@@ -864,7 +865,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
                             fact_switch("at-login", "Start at login", login == AtLogin::On)
                                 .on_press(toggle_login),
                         )
-                        .child(hint(if login == AtLogin::Blocked {
+                        .child(meta(if login == AtLogin::Blocked {
                             "Turned off in System Settings. Press to open Login Items."
                         } else {
                             "Agents work in the background. Workspaces you stopped stay stopped."
