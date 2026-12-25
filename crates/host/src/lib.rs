@@ -990,7 +990,12 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
                 return Err("Workspace services repeatedly stopped".into());
             }
             // Nobody may be there to reopen the workspace, so bring it back here.
-            End::Lost => last_restart = Some(Instant::now()),
+            End::Lost => {
+                last_restart = Some(Instant::now());
+                // A dead database's helpers notice and exit by themselves. PostgreSQL
+                // refuses to start on the same data until they have.
+                thread::sleep(Duration::from_secs(1));
+            }
         }
     }
 }
@@ -1181,11 +1186,16 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
     }
 
     let withdraw_err = profile.withdraw_discovery().err();
-    if lost && let Ok(pid) = libc::pid_t::try_from(runner.child.id()) {
-        // Work that keeps bringing the server down must use up its tries. A clean
-        // runner shutdown would count as a deliberate stop and never run out.
-        if runner.child.try_wait()?.is_none() {
-            signal_pid(-pid, libc::SIGKILL)?;
+    if lost
+        && runner.child.try_wait()?.is_none()
+        && let Ok(pid) = libc::pid_t::try_from(runner.child.id())
+    {
+        // Work that keeps bringing the services down must use up its tries. Say so first,
+        // because a closed pipe means a deliberate stop.
+        signal_pid(pid, libc::SIGUSR1)?;
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        while runner.child.try_wait()?.is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
         }
     }
     let mut runner_err = runner.shutdown().err();

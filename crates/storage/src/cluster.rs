@@ -258,15 +258,6 @@ impl Cluster {
 
     fn shutdown(&mut self) -> Result<()> {
         if let Some(status) = self.child.try_wait()? {
-            // Its helpers notice the death and exit. A new server can't start before they do.
-            if let Ok(pid) = libc::pid_t::try_from(self.child.id())
-                && pid > 0
-            {
-                let deadline = Instant::now() + self.timeouts.immediate_shutdown;
-                while unsafe { libc::kill(-pid, 0) } == 0 && Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(10));
-                }
-            }
             return check_exit(status);
         }
         let pid = libc::pid_t::try_from(self.child.id())

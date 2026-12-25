@@ -102,11 +102,12 @@ fn main() -> Result<(), &'static str> {
         .enable_all()
         .build()
         .map_err(|_| "Cannot start signal handler")?;
-    let (mut term, mut interrupt) = {
+    let (mut term, mut interrupt, mut lost) = {
         let _enter = rt.enter();
         (
             signal(SignalKind::terminate()).map_err(|_| "SIGTERM")?,
             signal(SignalKind::interrupt()).map_err(|_| "SIGINT")?,
+            signal(SignalKind::user_defined1()).map_err(|_| "SIGUSR1")?,
         )
     };
     let control = match control_std {
@@ -133,6 +134,8 @@ fn main() -> Result<(), &'static str> {
     wake.notify_one();
     enum Event {
         Stop,
+        /// The host lost the server or database and is about to restart everything.
+        Lost,
         Tick,
         Control(io::Result<usize>),
     }
@@ -154,6 +157,7 @@ fn main() -> Result<(), &'static str> {
         let event = rt.block_on(async {
             tokio::select! {
                 biased;
+                _ = lost.recv() => Event::Lost,
                 _ = term.recv() => Event::Stop,
                 _ = interrupt.recv() => Event::Stop,
                 _ = stop.cancelled() => Event::Stop,
@@ -164,6 +168,11 @@ fn main() -> Result<(), &'static str> {
         });
         match event {
             Event::Stop => break,
+            Event::Lost => {
+                // Not a deliberate stop: leave the work for recovery, which limits the tries.
+                drop(worker);
+                return Err("Workspace services stopped");
+            }
             Event::Control(Ok(n)) => {
                 if let Some(channel) = &control {
                     let reply =
@@ -188,7 +197,7 @@ fn main() -> Result<(), &'static str> {
                 std::process::exit(hyperidle_storage::REVOKED_EXIT);
             }
             Err(_) => {
-                // Not a deliberate stop: leave the work for recovery, which limits the tries.
+                // As for Event::Lost.
                 drop(worker);
                 return Err("Runner stopped unexpectedly");
             }

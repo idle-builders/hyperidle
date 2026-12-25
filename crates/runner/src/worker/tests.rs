@@ -766,6 +766,64 @@ fn prompt_contains_task_context() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+fn a_program_that_fails_after_returning_its_work_is_not_retried() {
+    let h = Harness::new("returned");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+    let local = h.local.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let local = local.clone();
+            async move {
+                // What Actions::call does when the agent hands its task in.
+                let (db, io) = tokio_postgres::connect(&local, NoTls).await.unwrap();
+                tokio::spawn(io);
+                db.batch_execute("UPDATE sessions SET outcome='completed' WHERE state='active'")
+                    .await
+                    .unwrap();
+                req.gate.observe(
+                    "edit_task",
+                    &json!({"id":"task-1","state":"done"}),
+                    Some("task-1"),
+                    "bot",
+                );
+                Err(io::Error::other("Program ended before result"))
+            }
+        },
+    )
+    .unwrap();
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "returned",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(5), || {
+        worker.tick().unwrap();
+        worker.active.is_empty()
+    });
+    let rows: Vec<String> = db
+        .query("SELECT status FROM agent_session_requests", &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(rows, ["completed"]);
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn genuine_errors_do_not_strand_turns() {
     let h = Harness::new("errors");
     h.seed_basic_workspace();

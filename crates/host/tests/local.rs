@@ -698,6 +698,47 @@ fn rollback_and_supervision_failure_paths() {
             assert!(!p.join(name).exists(), "{name}");
         }
     }
+
+    // 5. The host notices a dead database by itself, and tells the runner it wasn't a stop.
+    {
+        let p = temp.path().join("c");
+        let bin = temp.path().join("bin-c");
+        fs::create_dir_all(&bin).unwrap();
+        let told = temp.path().join("told");
+        write_executable(
+            &bin.join("hyperidle-server"),
+            "#!/bin/sh\necho 127.0.0.1:9\ncat <&3 >/dev/null 2>&1\n",
+        );
+        write_executable(
+            &bin.join("hyperidle-runner"),
+            &format!(
+                "#!/bin/sh\ntrap 'echo lost >> \"{}\"; exit 1' USR1\necho ready\nwhile kill -0 $PPID; do sleep 0.1; done\n",
+                told.display()
+            ),
+        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let (host, a) = start_cmd(cmd, &p);
+        let pid = pgrep_child(host.0.id(), "bin/postgres").unwrap();
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        let started = Instant::now();
+        while !fs::read(p.join("connection.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .is_some_and(|b| b["bootId"] != a["bootId"])
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "database death went unnoticed"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(fs::read_to_string(&told).unwrap(), "lost\n");
+        // This runner ignores a normal stop, so don't wait for it.
+        let runner = pgrep_child(host.0.id(), "hyperidle-runner").unwrap();
+        unsafe { libc::kill(-runner, libc::SIGKILL) };
+        drop(host);
+    }
 }
 
 #[cfg(target_os = "macos")]

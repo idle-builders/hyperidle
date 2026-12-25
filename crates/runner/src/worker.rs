@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 struct TurnRequest {
     pub prompt: String,
     pub space: PathBuf,
-
+    pub gate: crate::returns::Gate,
     pub cancel: CancellationToken,
 }
 
@@ -429,6 +429,7 @@ impl Worker {
                 Executor::Custom(run) => {
                     run(TurnRequest {
                         space: turn_space.clone(),
+                        gate,
                         prompt,
                         cancel: token.clone(),
                     })
