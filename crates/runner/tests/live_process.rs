@@ -94,32 +94,52 @@ impl Process {
         self.child.id()
     }
 
-    /// Stops this process and every program it started, as sleep does, then continues them.
-    fn freeze(&self, time: Duration) {
-        let mut pids = vec![self.pid()];
-        let mut next = 0;
-        while next < pids.len() {
+    /// Holds this process and every program it started still, as sleep does.
+    /// `asleep` runs once nothing in the tree can make progress.
+    fn freeze(&self, time: Duration, asleep: impl FnOnce()) {
+        struct Frozen(Vec<i32>);
+        impl Drop for Frozen {
+            fn drop(&mut self) {
+                for pid in &self.0 {
+                    unsafe { libc::kill(*pid, libc::SIGCONT) };
+                }
+            }
+        }
+        let root = i32::try_from(self.pid()).unwrap();
+        assert_eq!(unsafe { libc::kill(root, libc::SIGSTOP) }, 0);
+        let mut frozen = Frozen(vec![root]);
+        // Children keep forking until they are stopped, so look again until nothing is new.
+        loop {
+            let parents: Vec<_> = frozen.0.iter().map(i32::to_string).collect();
             let found = Command::new("pgrep")
-                .args(["-P", &pids[next].to_string()])
+                .args(["-P", &parents.join(",")])
                 .output()
                 .unwrap();
-            pids.extend(
-                String::from_utf8(found.stdout)
-                    .unwrap()
-                    .lines()
-                    .map(|pid| pid.parse::<u32>().unwrap()),
-            );
-            next += 1;
-        }
-        assert!(pids.len() > 1, "{} has no running program", self.name);
-        let signal = |signal| {
-            for pid in &pids {
-                unsafe { libc::kill(i32::try_from(*pid).unwrap(), signal) };
+            let new: Vec<i32> = String::from_utf8(found.stdout)
+                .unwrap()
+                .lines()
+                .map(|pid| pid.parse().unwrap())
+                .filter(|pid| !frozen.0.contains(pid))
+                .filter(|pid| unsafe { libc::kill(*pid, libc::SIGSTOP) } == 0)
+                .collect();
+            if new.is_empty() {
+                break;
             }
-        };
-        signal(libc::SIGSTOP);
+            frozen.0.extend(new);
+        }
+        let list: Vec<_> = frozen.0.iter().map(i32::to_string).collect();
+        let states = Command::new("ps")
+            .args(["-o", "stat=", "-p", &list.join(",")])
+            .output()
+            .unwrap();
+        let states = String::from_utf8(states.stdout).unwrap();
+        assert!(
+            states.lines().count() > 1 && states.lines().all(|s| s.trim().starts_with('T')),
+            "{} and its program must all be stopped: {states:?}",
+            self.name
+        );
+        asleep();
         std::thread::sleep(time);
-        signal(libc::SIGCONT);
     }
 
     fn drain_stderr(&mut self) -> String {
@@ -455,7 +475,7 @@ fn real_process_handoff(program: &str) {
             "Use only HyperIdle MCP edit_task with this task's ID and appendNote equal to {marker}. Do not access files or run shell commands. Then reply done."
         ));
         if sleeps {
-            // Freeze during the turn, past two missed 30 s pings.
+            // Longer than two of the runner's 30 s ping intervals.
             until("turn to start", 30, &mut server, &mut worker, || {
                 db.query_opt(
                     "SELECT FROM sessions WHERE task_id=$1 AND state='active'",
@@ -468,7 +488,17 @@ fn real_process_handoff(program: &str) {
                     .unwrap();
                 started.status.success().then_some(())
             });
-            worker.freeze(Duration::from_secs(65));
+            let mut unfinished = || {
+                let notes: Option<String> = ws
+                    .query_one(
+                        "SELECT notes FROM tasks WHERE id=$1 AND state<>'done'",
+                        &[&id],
+                    )
+                    .unwrap()
+                    .get(0);
+                assert!(!notes.unwrap_or_default().contains(&marker));
+            };
+            worker.freeze(Duration::from_secs(65), &mut unfinished);
         }
         until(
             &format!("{program} task completion"),
@@ -513,6 +543,17 @@ fn real_process_handoff(program: &str) {
             1,
             "{program} task {id} ran twice; notes={notes:?}"
         );
+        // A retry reuses the server session, so only local rows show a second attempt.
+        for table in ["sessions", "agent_session_requests"] {
+            let rows: i64 = db
+                .query_one(
+                    &format!("SELECT count(*) FROM {table} WHERE task_id=$1"),
+                    &[&id],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(rows, 1, "{program} task {id} has extra {table}");
+        }
         let raw_usage: Option<String> = row.get(1);
         let counts: Value = serde_json::from_str(
             raw_usage
