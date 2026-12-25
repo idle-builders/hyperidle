@@ -94,6 +94,34 @@ impl Process {
         self.child.id()
     }
 
+    /// Stops this process and every program it started, as sleep does, then continues them.
+    fn freeze(&self, time: Duration) {
+        let mut pids = vec![self.pid()];
+        let mut next = 0;
+        while next < pids.len() {
+            let found = Command::new("pgrep")
+                .args(["-P", &pids[next].to_string()])
+                .output()
+                .unwrap();
+            pids.extend(
+                String::from_utf8(found.stdout)
+                    .unwrap()
+                    .lines()
+                    .map(|pid| pid.parse::<u32>().unwrap()),
+            );
+            next += 1;
+        }
+        assert!(pids.len() > 1, "{} has no running program", self.name);
+        let signal = |signal| {
+            for pid in &pids {
+                unsafe { libc::kill(i32::try_from(*pid).unwrap(), signal) };
+            }
+        };
+        signal(libc::SIGSTOP);
+        std::thread::sleep(time);
+        signal(libc::SIGCONT);
+    }
+
     fn drain_stderr(&mut self) -> String {
         self.stderr
             .take()
@@ -262,8 +290,18 @@ fn until<T>(
 }
 
 #[test]
-#[ignore = "local signed-in programs and separate server binary only"]
-fn real_process_handoff() {
+#[ignore = "local signed-in Claude Code and separate server binary only"]
+fn claude() {
+    real_process_handoff("claude-code");
+}
+
+#[test]
+#[ignore = "local signed-in Codex and separate server binary only"]
+fn codex() {
+    real_process_handoff("codex");
+}
+
+fn real_process_handoff(program: &str) {
     assert!(
         std::env::var_os("CI").is_none(),
         "live_process is local-only and must never run in CI"
@@ -404,17 +442,34 @@ fn real_process_handoff() {
     };
 
     let mut completed = Vec::new();
-    for program in ["claude-code", "codex"] {
+    for sleeps in [false, true] {
         db.execute(
             "INSERT INTO agent_run_config(agent_user_id,harness_type) VALUES($1,$2)
              ON CONFLICT(agent_user_id) DO UPDATE SET harness_type=excluded.harness_type",
             &[&bot, &program],
         )
         .unwrap();
-        let marker = format!("confirmed-{program}");
+        let worker_pid = worker.pid();
+        let marker = format!("confirmed-{program}-{sleeps}");
         let id = assign(&format!(
             "Use only HyperIdle MCP edit_task with this task's ID and appendNote equal to {marker}. Do not access files or run shell commands. Then reply done."
         ));
+        if sleeps {
+            // Freeze during the turn, past two missed 30 s pings.
+            until("turn to start", 30, &mut server, &mut worker, || {
+                db.query_opt(
+                    "SELECT FROM sessions WHERE task_id=$1 AND state='active'",
+                    &[&id],
+                )
+                .unwrap()?;
+                let started = Command::new("pgrep")
+                    .args(["-P", &worker_pid.to_string()])
+                    .output()
+                    .unwrap();
+                started.status.success().then_some(())
+            });
+            worker.freeze(Duration::from_secs(65));
+        }
         until(
             &format!("{program} task completion"),
             120,
@@ -452,6 +507,11 @@ fn real_process_handoff() {
         assert!(
             notes.contains(&marker),
             "{program} task {id} missing expected note marker {marker:?}; notes={notes:?}"
+        );
+        assert_eq!(
+            notes.matches(&marker).count(),
+            1,
+            "{program} task {id} ran twice; notes={notes:?}"
         );
         let raw_usage: Option<String> = row.get(1);
         let counts: Value = serde_json::from_str(

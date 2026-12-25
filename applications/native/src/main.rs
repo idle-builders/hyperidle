@@ -392,33 +392,35 @@ fn launch() -> Result<(), &'static str> {
     }
     .with_state(state)
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
-    .on_power(|s: &mut State, event, tx| {
-        #[cfg(target_os = "macos")]
-        if s.navigation.welcome.is_some() {
-            return;
-        }
-        use rune::PowerEvent::*;
-        match event {
-            WillSleep | ScreenLocked | SessionInactive => {
-                s.visibility(false);
-                s.suspend_conversation(&Err("Reconnecting…"));
-                s.suspend_you(&Err("Reconnecting…"));
-                s.suspend_reader();
-                s.suspend_screens();
-                s.suspend_composer(&Err("Reconnecting…"));
-                s.suspend_message_edit(&Err("Reconnecting…"));
-                tx.clear_text_selection();
-                s.status = Err("Reconnecting…");
-            }
-            DidWake { user: true } | ScreenUnlocked | SessionActive => {
-                s.visibility(tx.window_visible())
-            }
-            _ => {}
-        }
-    })
+    .on_power(power)
     .args(std::iter::empty::<String>())
     .run();
     Ok(())
+}
+
+fn power(s: &mut State, event: rune::PowerEvent, tx: &mut Tx) {
+    #[cfg(target_os = "macos")]
+    if s.navigation.welcome.is_some() {
+        return;
+    }
+    use rune::PowerEvent::*;
+    match event {
+        WillSleep | ScreenLocked | SessionInactive => {
+            s.visibility(false);
+            s.suspend_conversation(&Err("Reconnecting…"));
+            s.suspend_you(&Err("Reconnecting…"));
+            s.suspend_reader();
+            s.suspend_screens();
+            s.suspend_composer(&Err("Reconnecting…"));
+            s.suspend_message_edit(&Err("Reconnecting…"));
+            tx.clear_text_selection();
+            s.status = Err("Reconnecting…");
+        }
+        DidWake { user: true } | ScreenUnlocked | SessionActive => {
+            s.visibility(tx.window_visible())
+        }
+        _ => {}
+    }
 }
 
 fn main() {
