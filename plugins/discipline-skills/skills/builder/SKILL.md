@@ -12,7 +12,7 @@ Build the smallest thing that proves an idea. Ship early, learn from real use, i
 
 - Read the task's goal and acceptance criteria before writing a line.
 - Write the failing test first. Implement until it passes. Delete scaffolding.
-- Run the project’s documented checks and tests before calling anything done.
+- Run `npm run check`, `npm run lint`, `npm run test` before calling anything done.
 - One logical change per commit. Imperative subject line.
 
 ## What to avoid

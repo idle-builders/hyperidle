@@ -1,6 +1,11 @@
 //! The same requests to the old and the Rust server on the demo company.
 //! `cases/` holds the requests, `recorded/` the old server's answers and
 //! `open.txt` every known difference. See `tools/parity/record.sh`.
+//!
+//! A case is steps in order. A step asks (`action` or `path`, `as`, `input`,
+//! `long`, `run`, `settle`, `save`), or prepares files under `$ROOT/case`
+//! (`write` with `text`, `remove`, `shell` in `in`). `"empty": true` starts
+//! with no one there.
 use hyperidle_parity::{BUILDER_KEY, FINN_KEY, MAYA_KEY, load, world, write_files};
 use hyperidle_storage::{Store, migrate};
 use serde_json::{Map, Value, json};
@@ -28,6 +33,7 @@ struct Case {
     area: String,
     name: String,
     steps: Vec<Value>,
+    empty: bool,
 }
 
 struct Answer {
@@ -54,6 +60,7 @@ fn cases() -> Vec<Case> {
                 area: area.clone(),
                 name: case["case"].as_str().unwrap().to_owned(),
                 steps: case["steps"].as_array().unwrap().clone(),
+                empty: case["empty"].as_bool().unwrap_or(false),
             });
         }
     }
@@ -94,7 +101,8 @@ impl Demo {
 }
 
 /// Sends the steps of a case in order, carrying named values from answer to answer.
-async fn play(client: &reqwest::Client, address: &str, case: &Case) -> Vec<Answer> {
+async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case) -> Vec<Answer> {
+    let _ = fs::remove_dir_all(root.join("case"));
     let mut saved: Vec<(String, String)> = Vec::new();
     let mut answers = Vec::new();
     for step in &case.steps {
@@ -106,7 +114,15 @@ async fn play(client: &reqwest::Client, address: &str, case: &Case) -> Vec<Answe
                 .fold(text.to_owned(), |text, (name, value)| {
                     text.replace(&format!("${name}"), value)
                 })
+                .replace("$ROOT", root.to_str().unwrap())
         };
+        if let Some(status) = prepare(root, step, &fill) {
+            answers.push(Answer {
+                status,
+                body: Value::Null,
+            });
+            continue;
+        }
         let (method, path) = match step["action"].as_str() {
             Some(action) => ("POST", format!("/api/actions/{action}")),
             None => ("GET", fill(step["path"].as_str().unwrap())),
@@ -124,13 +140,14 @@ async fn play(client: &reqwest::Client, address: &str, case: &Case) -> Vec<Answe
         let send = async || {
             let mut request =
                 client.request(method.parse().unwrap(), format!("http://{address}{path}"));
-            let key = match step["as"].as_str().unwrap() {
-                "finn" => Some(FINN_KEY),
-                "maya" => Some(MAYA_KEY),
-                "builder" => Some(BUILDER_KEY),
-                "nobody" => Some(TEAM_KEY),
-                "wrong" => Some("parity-wrong-key"),
+            let key: Option<String> = match step["as"].as_str().unwrap() {
+                "finn" => Some(FINN_KEY.to_owned()),
+                "maya" => Some(MAYA_KEY.to_owned()),
+                "builder" => Some(BUILDER_KEY.to_owned()),
+                "nobody" => Some(TEAM_KEY.to_owned()),
+                "wrong" => Some("parity-wrong-key".to_owned()),
                 "none" => None,
+                who if who.starts_with('$') => Some(fill(who)),
                 who => panic!("unknown asker {who}"),
             };
             if let Some(key) = key {
@@ -185,6 +202,44 @@ async fn play(client: &reqwest::Client, address: &str, case: &Case) -> Vec<Answe
         answers.push(answer);
     }
     answers
+}
+
+/// Does a step that only prepares files, and says how it ended.
+fn prepare(root: &Path, step: &Value, fill: &impl Fn(&str) -> String) -> Option<u16> {
+    let under = |name: &str| {
+        let path = root.join("case").join(name);
+        assert!(!name.contains(".."), "{name}");
+        path
+    };
+    if let Some(name) = step["write"].as_str() {
+        let path = under(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, fill(step["text"].as_str().unwrap())).unwrap();
+    } else if let Some(name) = step["remove"].as_str() {
+        let _ = fs::remove_dir_all(under(name));
+    } else if let Some(command) = step["shell"].as_str() {
+        let folder = under(step["in"].as_str().unwrap_or(""));
+        fs::create_dir_all(&folder).unwrap();
+        let status = Command::new("/bin/sh")
+            .args(["-ec", command])
+            .current_dir(folder)
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap())
+            .env("HOME", root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Finn Olsen")
+            .env("GIT_AUTHOR_EMAIL", "finn@northwind.test")
+            .env("GIT_COMMITTER_NAME", "Finn Olsen")
+            .env("GIT_COMMITTER_EMAIL", "finn@northwind.test")
+            .status()
+            .unwrap();
+        // A server that did not write what the command works on shows it here.
+        return Some(if status.success() { 0 } else { 1 });
+    } else {
+        return None;
+    }
+    Some(0)
 }
 
 /// What differs from run to run, written so that both sides can be compared:
@@ -242,15 +297,74 @@ impl Smooth<'_> {
             Value::Array(list) => list.iter().map(|v| self.value(v)).collect(),
             Value::Object(map) => map
                 .iter()
-                .map(|(key, v)| (key.clone(), self.value(v)))
+                .map(|(key, v)| (key.clone(), self.field(key, v)))
                 .collect::<Map<_, _>>()
                 .into(),
             other => other.clone(),
         }
     }
 
+    /// The socket token and its end are new each time. Neither server orders
+    /// `follows` (so PostgreSQL flips updated rows between index and seq scans),
+    /// and Rust orders workflows by id (which is random for newly created ones).
+    fn field(&mut self, key: &str, value: &Value) -> Value {
+        match (key, value) {
+            ("follows", Value::Array(list)) => {
+                let mut list: Vec<&Value> = list.iter().collect();
+                list.sort_by_cached_key(|f| {
+                    let obj = f["objectId"].as_str().unwrap_or("");
+                    let key = match self.made.iter().position(|m| m == obj) {
+                        Some(i) => format!("<id {:04}>", i + 1),
+                        None => obj.to_owned(),
+                    };
+                    (
+                        f["event"].as_str().unwrap_or("").to_owned(),
+                        key,
+                        f["paused"].as_bool().unwrap_or(false),
+                    )
+                });
+                list.into_iter().map(|v| self.value(v)).collect()
+            }
+            ("data", Value::Array(list))
+                if !list.is_empty()
+                    && list.iter().all(|w| w.get("steps").is_some())
+                    && list.iter().any(|w| {
+                        w["id"]
+                            .as_str()
+                            .is_some_and(|id| is_uuid(id) && !self.known.contains(id))
+                    }) =>
+            {
+                let mut list: Vec<&Value> = list.iter().collect();
+                list.sort_by_cached_key(|w| {
+                    (
+                        w.get("name").map(Value::to_string),
+                        w.get("teamId").map(Value::to_string),
+                    )
+                });
+                list.into_iter().map(|v| self.value(v)).collect()
+            }
+            ("token", Value::String(token)) if token.len() > 40 => {
+                json!(format!("<token of {}>", token.len()))
+            }
+            ("expiresAt", Value::Number(end)) => {
+                let now = self.started.unix_timestamp_nanos() / 1_000_000;
+                let ahead = (end.as_f64().unwrap() - now as f64) / 10_000.0;
+                json!(format!("<now+{}s>", ahead.round() * 10.0))
+            }
+            _ => self.value(value),
+        }
+    }
+
     fn text(&mut self, text: &str) -> String {
-        let text = text.replace(self.demo.root.to_str().unwrap(), "$ROOT");
+        let mut text = text.replace(self.demo.root.to_str().unwrap(), "$ROOT");
+        // The folder a plugin is unpacked into ends in six random letters.
+        let mut from = 0;
+        while let Some(found) = text[from..].find("/tmp/hi-plugin-") {
+            from += found + "/tmp/hi-plugin-".len();
+            if text.get(from..from + 6).is_some() {
+                text.replace_range(from..from + 6, "XXXXXX");
+            }
+        }
         let mut out = String::new();
         let mut at = 0;
         while at < text.len() {
@@ -295,6 +409,19 @@ impl Smooth<'_> {
         let second = time::Duration::SECOND;
         if time >= self.started - second && time <= self.ended + second {
             return Some("<now>".to_owned());
+        }
+        // A schedule's next moment follows the calendar, not the loading.
+        if shape.ends_with(":00.000Z") && time > self.ended {
+            let (hour, minute) = (time.hour(), time.minute());
+            return Some(if time - self.ended > time::Duration::days(8) {
+                format!(
+                    "<cron {:02}-{:02} {hour:02}:{minute:02}>",
+                    u8::from(time.month()),
+                    time.day()
+                )
+            } else {
+                format!("<cron {} {hour:02}:{minute:02}>", time.weekday())
+            });
         }
         let distance = (time - self.demo.loaded).whole_milliseconds();
         let sign = if distance < 0 { '-' } else { '+' };
@@ -393,6 +520,8 @@ impl OldServer {
             .env_clear()
             .env("PATH", env::var_os("PATH").unwrap())
             .env("HOME", &demo.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("HYPERIDLE_API_KEY", TEAM_KEY)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -408,8 +537,8 @@ impl OldServer {
     }
 
     /// Starts a server on a fresh copy, or stops the running one.
-    fn turn(&mut self) -> String {
-        writeln!(self.input).unwrap();
+    fn turn(&mut self, world: &str) -> String {
+        writeln!(self.input, "{world}").unwrap();
         loop {
             let mut line = String::new();
             assert!(
@@ -433,9 +562,10 @@ fn record_share(old: &Path, cases: &[&Case]) -> Vec<Vec<Value>> {
     let mut recorded = Vec::new();
     for case in cases {
         let started = OffsetDateTime::now_utc();
-        let port = server.turn();
-        let answers = runtime.block_on(play(&client, &format!("127.0.0.1:{port}"), case));
-        server.turn();
+        let port = server.turn(if case.empty { "empty" } else { "" });
+        let address = format!("127.0.0.1:{port}");
+        let answers = runtime.block_on(play(&client, &address, &demo.root, case));
+        server.turn("");
         let answers = smoothed(&demo, &known, started, answers);
         recorded.push(
             case.steps
@@ -570,37 +700,57 @@ fn differences(
     }
 }
 
-/// Prepares one worker's schema (migrated, seeded, dirty-tracked) and resets only
-/// the tables each write case actually touched (plus any FK dependents) from `seed`.
+/// Prepares one worker's schema (migrated, seeded or empty, dirty-tracked) and
+/// resets only the tables each write case actually touched (plus any FK
+/// dependents) from `seed_schema`.
 struct Reload {
     restore: HashMap<String, String>,
     dependents: HashMap<String, Vec<String>>,
 }
 
 impl Reload {
-    fn setup(db: &mut postgres::Client, schema: &str, seed_schema: &str, demo: &Demo) -> Self {
+    fn setup(
+        db: &mut postgres::Client,
+        schema: &str,
+        seed_schema: &str,
+        demo: &Demo,
+        empty: bool,
+    ) -> Self {
         let migrations = crate_dir().join("../../framework/db/drizzle");
         db.batch_execute(&format!(
             "CREATE SCHEMA {schema}; CREATE SCHEMA {seed_schema}; SET search_path TO {schema}"
         ))
         .unwrap();
         migrate(db, Store::SharedWorkspace, &migrations).unwrap();
-        load(db, &demo.world, "workspace").unwrap();
         let mut restore = HashMap::new();
-        for (table, rows) in demo.world["workspace"].as_object().unwrap() {
-            let cols = rows[0]
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(|c| format!("\"{c}\""))
-                .collect::<Vec<_>>()
-                .join(",");
+        if empty {
+            // As the host starts an empty workspace.
+            db.execute(
+                "INSERT INTO users(id,name,kind,role,status,created_at) VALUES('system:propagation','HyperIdle','ai','system','active',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))",
+                &[],
+            )
+            .unwrap();
             restore.insert(
-                table.clone(),
-                format!(
-                    "INSERT INTO \"{table}\"({cols}) SELECT {cols} FROM {seed_schema}.\"{table}\";"
-                ),
+                "users".to_owned(),
+                format!("INSERT INTO \"users\" SELECT * FROM {seed_schema}.\"users\";"),
             );
+        } else {
+            load(db, &demo.world, "workspace").unwrap();
+            for (table, rows) in demo.world["workspace"].as_object().unwrap() {
+                let cols = rows[0]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(|c| format!("\"{c}\""))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                restore.insert(
+                    table.clone(),
+                    format!(
+                        "INSERT INTO \"{table}\"({cols}) SELECT {cols} FROM {seed_schema}.\"{table}\";"
+                    ),
+                );
+            }
         }
         let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
         for row in db
@@ -688,22 +838,24 @@ impl Reload {
 
 /// Runs cases pulled from a shared work queue against one reused Rust server
 /// in its own PostgreSQL schema.
+#[allow(clippy::too_many_arguments)]
 fn compare_worker(
     url: &str,
     db_name: &str,
-    worker: usize,
+    schema: &str,
     version: &str,
     cases: &[Case],
+    queue: &[usize],
     next: &AtomicUsize,
+    empty: bool,
 ) -> Vec<(usize, Vec<(u16, Value)>)> {
     let demo = Demo::new();
     let known = known_ids(&demo.world);
-    let schema = format!("w{worker}");
-    let seed_schema = format!("seed_{worker}");
+    let seed_schema = format!("seed_{schema}");
     let mut sync_cfg: postgres::Config = url.parse().unwrap();
     sync_cfg.dbname(db_name);
     let mut sync_db = sync_cfg.connect(postgres::NoTls).unwrap();
-    let reload = Reload::setup(&mut sync_db, &schema, &seed_schema, &demo);
+    let reload = Reload::setup(&mut sync_db, schema, &seed_schema, &demo, empty);
     drop(sync_db);
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -741,13 +893,18 @@ fn compare_worker(
         let work = async {
             let mut results = Vec::new();
             loop {
-                let idx = next.fetch_add(1, Ordering::Relaxed);
-                let Some(case) = cases.get(idx) else { break };
+                let pos = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&idx) = queue.get(pos) else { break };
+                let case = &cases[idx];
                 let started = OffsetDateTime::now_utc();
-                let answers = play(&http, &address, case).await;
+                let answers = play(&http, &address, &demo.root, case).await;
                 results.push((idx, smoothed(&demo, &known, started, answers)));
                 reload.reset_if_dirty(&mut *db.write().await).await;
-                if case.steps.iter().any(|s| s["action"] == "edit_plugin") {
+                if case
+                    .steps
+                    .iter()
+                    .any(|s| s["action"] == "edit_plugin" || s["shell"].is_string())
+                {
                     let _ = fs::remove_dir_all(demo.root.join("installed-plugins"));
                     for (name, body) in demo.world["files"].as_object().unwrap() {
                         if name.starts_with("installed-plugins/") {
@@ -782,8 +939,22 @@ fn compare_worker(
 #[ignore = "requires disposable PostgreSQL"]
 fn the_rust_server_answers_as_the_old_one_did() {
     let url = env::var("HYPERIDLE_TEST_PG").unwrap();
+    let home = tempfile::Builder::new()
+        .prefix("hihome.")
+        .tempdir_in("/tmp")
+        .unwrap();
+    // Git run by the server must not read this computer's own settings.
+    // SAFETY: before any worker thread is spawned.
+    unsafe {
+        env::set_var("HOME", home.path());
+        env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    }
+
     let cases = cases();
-    let workers = COMPARE_WORKERS.min(cases.len());
+    let (empty_queue, seeded_queue): (Vec<usize>, Vec<usize>) =
+        (0..cases.len()).partition(|&i| cases[i].empty);
+    let workers = COMPARE_WORKERS.min(seeded_queue.len());
     let db_name = format!("parity_compare_{}", std::process::id());
     let mut admin = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     admin
@@ -791,18 +962,49 @@ fn the_rust_server_answers_as_the_old_one_did() {
         .unwrap();
 
     let version = fs::read_to_string(crate_dir().join("recorded/version")).unwrap();
-    let next = AtomicUsize::new(0);
+    let next_seeded = AtomicUsize::new(0);
+    let next_empty = AtomicUsize::new(0);
     let mut answers: Vec<_> = std::thread::scope(|scope| {
-        let (url, db_name, version, cases, next) = (&url, &db_name, &version, &cases, &next);
-        let handles: Vec<_> = (0..workers)
-            .map(|w| scope.spawn(move || compare_worker(url, db_name, w, version, cases, next)))
+        let (url, db_name, version, cases) = (&url, &db_name, &version, &cases);
+        let (seeded_queue, next_seeded) = (&seeded_queue, &next_seeded);
+        let (empty_queue, next_empty) = (&empty_queue, &next_empty);
+        let mut handles: Vec<_> = (0..workers)
+            .map(|w| {
+                scope.spawn(move || {
+                    compare_worker(
+                        url,
+                        db_name,
+                        &format!("w{w}"),
+                        version,
+                        cases,
+                        seeded_queue,
+                        next_seeded,
+                        false,
+                    )
+                })
+            })
             .collect();
+        if !empty_queue.is_empty() {
+            handles.push(scope.spawn(move || {
+                compare_worker(
+                    url,
+                    db_name,
+                    "w_empty",
+                    version,
+                    cases,
+                    empty_queue,
+                    next_empty,
+                    true,
+                )
+            }));
+        }
         handles
             .into_iter()
             .flat_map(|h| h.join().unwrap())
             .collect()
     });
     answers.sort_by_key(|(idx, _)| *idx);
+    drop(home);
 
     admin
         .batch_execute(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
