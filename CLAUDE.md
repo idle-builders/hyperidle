@@ -21,10 +21,6 @@ HyperIdle is an agentic operating system for AI-first companies. Flat teams of h
 **Use plain & simple language**: Every answer to the user must use plain, simple language. Avoid complicated words or domain specific lingo.
 **Be extremely concise. Sacrifice grammar for the sake of concision.** Drop articles, filler, preamble. No "Let me…", "I'll now…", "Looking at…". State findings, not process. One line where one line suffices.
 
-## Simplicity Sanity Check
-
-If you estimate a change will require adding 1,000 or more lines of code, assume you probably misunderstood the problem or requirements. Count code only — not pipeline artifacts or prose documentation. Stop before implementation. Explain which assumptions make the solution complex and ask the user whether those assumptions are wrong. Do not proceed until the user clarifies. Deletions do not count toward this threshold: removing any number of lines is always allowed and never triggers this stop. The user wants the dead simplest solution possible.
-
 ---
 
 ## First Principle: Validation Before Implementation
