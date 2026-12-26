@@ -140,3 +140,68 @@ pub(crate) fn desktop(text: &str) {
     }
     eprintln!("{text}");
 }
+
+/// The app is too old or too new for the server: a notification, and a warning that stays until
+/// it is read.
+pub fn must_update(text: &str) {
+    desktop(text);
+    #[cfg(target_os = "macos")]
+    if rune_notify::available() {
+        warn(text);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn warn(text: &str) {
+    use std::{
+        ffi::{CStr, CString, c_char, c_ulong, c_void},
+        ptr::null,
+    };
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            text: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+        fn CFUserNotificationDisplayNotice(
+            timeout: f64,
+            flags: c_ulong,
+            icon: *const c_void,
+            sound: *const c_void,
+            localization: *const c_void,
+            header: *const c_void,
+            message: *const c_void,
+            button: *const c_void,
+        ) -> i32;
+    }
+    const UTF8: u32 = 0x0800_0100;
+    const CAUTION: c_ulong = 2;
+    let Ok(text) = CString::new(text) else { return };
+    let string = |s: &CStr| unsafe { CFStringCreateWithCString(null(), s.as_ptr(), UTF8) };
+    let strings = [string(c"HyperIdle"), string(&text)];
+    if let [title, text] = strings
+        && !title.is_null()
+        && !text.is_null()
+    {
+        // SAFETY: both are live strings, and the rest may be null. It returns at once.
+        unsafe {
+            CFUserNotificationDisplayNotice(
+                0.,
+                CAUTION,
+                null(),
+                null(),
+                null(),
+                title,
+                text,
+                null(),
+            );
+        }
+    }
+    for s in strings {
+        if !s.is_null() {
+            unsafe { CFRelease(s) };
+        }
+    }
+}

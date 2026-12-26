@@ -80,6 +80,11 @@ fn main() -> Result<(), &'static str> {
     );
     let addr = hyperidle_runner::Server::parse(&required("HYPERIDLE_SERVER_URL")?)
         .ok_or("Expected HTTPS or local HYPERIDLE_SERVER_URL")?;
+    let server = addr.clone();
+    // Without a version of its own the runner does not ask for the server's.
+    let version = required("HYPERIDLE_VERSION")
+        .ok()
+        .map(|v| v.trim().to_owned());
     let url = required("DATABASE_URL")?;
     let cfg = url
         .parse::<tokio_postgres::Config>()
@@ -133,8 +138,19 @@ fn main() -> Result<(), &'static str> {
     drop(out);
     let wake = worker.wakeup();
     wake.notify_one();
+    let outdated = async {
+        match &version {
+            Some(version) => hyperidle_runner::outdated(&server, version).await,
+            None => None,
+        }
+    };
+    tokio::pin!(outdated);
+    // No agent runs before this is known.
+    let mut checked = version.is_none();
     enum Event {
         Stop,
+        /// The server's version is known, with what to say if this runner does not fit it.
+        Checked(Option<String>),
         /// The host lost the server or database and is about to restart everything.
         Lost,
         Tick,
@@ -162,13 +178,23 @@ fn main() -> Result<(), &'static str> {
                 _ = term.recv() => Event::Stop,
                 _ = interrupt.recv() => Event::Stop,
                 _ = stop.cancelled() => Event::Stop,
-                _ = wake.notified() => Event::Tick,
+                words = &mut outdated, if !checked => Event::Checked(words),
+                _ = wake.notified(), if checked => Event::Tick,
                 n = request => Event::Control(n),
-                _ = tokio::time::sleep(Duration::from_secs(wait)) => Event::Tick,
+                _ = tokio::time::sleep(Duration::from_secs(wait)), if checked => Event::Tick,
             }
         });
         match event {
             Event::Stop => break,
+            Event::Checked(Some(words)) => {
+                hyperidle_runner::must_update(&words);
+                drop(worker);
+                std::process::exit(hyperidle_storage::OUTDATED_EXIT);
+            }
+            Event::Checked(None) => {
+                checked = true;
+                continue;
+            }
             Event::Lost => {
                 // Not a deliberate stop: the next start ends the run as lost.
                 drop(worker);
@@ -203,6 +229,10 @@ fn main() -> Result<(), &'static str> {
                 return Err("Runner stopped unexpectedly");
             }
         }
+    }
+    if !checked {
+        // No agent ran, and a server that may not fit gets no reports.
+        return Ok(());
     }
     worker.shutdown().map_err(|_| "Runner shutdown failed")
 }

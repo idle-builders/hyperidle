@@ -61,7 +61,7 @@ fn may_hold(agent: &Value, person_id: &str, person_teams: &HashSet<&str>) -> boo
         })
 }
 impl Owner {
-    pub fn new(mut db: Client, addr: impl Into<Server>, person: &str) -> Result<Self> {
+    pub(crate) fn open(mut db: Client, addr: impl Into<Server>, person: &str) -> Result<Self> {
         let addr = addr.into();
         if !addr.allowed()
             || person.trim().is_empty()
@@ -74,13 +74,16 @@ impl Owner {
             .into_iter()
             .map(|r| (r.agent_id, CancellationToken::new()))
             .collect();
-        let mut owner = Self {
+        Ok(Self {
             db,
             addr,
             http,
             person: person.into(),
             active,
-        };
+        })
+    }
+    pub fn new(db: Client, addr: impl Into<Server>, person: &str) -> Result<Self> {
+        let mut owner = Self::open(db, addr, person)?;
         owner.check()?;
         Ok(owner)
     }

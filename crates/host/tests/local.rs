@@ -706,7 +706,97 @@ fn rollback_and_supervision_failure_paths() {
         }
     }
 
-    // 5. The host notices a dead database by itself, and tells the runner it wasn't a stop.
+    // 5. A runner that does not fit the server stays away. The workspace stays open, answers,
+    //    recovers its database and stops. A local runner is never given a version to compare.
+    {
+        let p = temp.path().join("done");
+        let bin = temp.path().join("bin-done");
+        fs::create_dir_all(&bin).unwrap();
+        symlink(
+            real_bin.join("hyperidle-server"),
+            bin.join("hyperidle-server"),
+        )
+        .unwrap();
+        let starts = temp.path().join("starts");
+        let saw_version = temp.path().join("saw-version");
+        write_executable(
+            &bin.join("hyperidle-runner"),
+            &format!(
+                "#!/bin/sh\necho x >> \"{}\"\nprintf '%s' \"${{HYPERIDLE_VERSION:-}}\" > \"{}\"\necho ready\nexit 78\n",
+                starts.display(),
+                saw_version.display(),
+            ),
+        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin)
+            .env("HYPERIDLE_VERSION", "9.9.9");
+        let (mut host, v) = start_cmd(cmd, &p);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(fs::read_to_string(&starts).unwrap(), "x\n");
+        assert_eq!(fs::read_to_string(&saw_version).unwrap(), "");
+        api(&p, &v, "start", json!({"name":"Ada","company":"Studio"}));
+        // Control socket still answers ping and closes call promptly while runner is gone.
+        let boot = v["bootId"].as_str().unwrap();
+        for _ in 0..2 {
+            use std::io::{Read, Write};
+            let mut s = UnixStream::connect(p.join("host.sock")).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            s.write_all(b"ping").unwrap();
+            let mut got = [0u8; 36];
+            s.read_exact(&mut got).unwrap();
+            assert_eq!(&got, boot.as_bytes());
+        }
+        {
+            use std::io::{Read, Write};
+            let mut s = UnixStream::connect(p.join("host.sock")).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let msg = format!(
+                "call{}{}\n",
+                boot,
+                json!({"type":"state","agentId":"bot","reqId":"r1"})
+            );
+            s.write_all(msg.as_bytes()).unwrap();
+            let mut reply = String::new();
+            s.read_to_string(&mut reply).unwrap();
+            assert_eq!(reply, "");
+        }
+        // Lost database while runner is gone still triggers clean recovery.
+        let pg_pid = pgrep_child(host.0.id(), "bin/postgres").unwrap();
+        assert_eq!(unsafe { libc::kill(pg_pid, libc::SIGKILL) }, 0);
+        let started = Instant::now();
+        let v2 = loop {
+            assert!(
+                host.0.try_wait().unwrap().is_none(),
+                "host exited after postgres died with runner gone"
+            );
+            if let Ok(raw) = fs::read(p.join("connection.json"))
+                && let Ok(b) = serde_json::from_slice::<Value>(&raw)
+                && b["bootId"] != v["bootId"]
+            {
+                break b;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(
+            api(&p, &v2, "actions/open_user", json!({}))["data"]["user"]["name"],
+            "Ada"
+        );
+        // Stop via host.sock (used by `hyperidle stop` and sign-out) works with runner gone.
+        {
+            use std::io::{Read, Write};
+            let mut s = UnixStream::connect(p.join("host.sock")).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            s.write_all(format!("stop{}", v2["bootId"].as_str().unwrap()).as_bytes())
+                .unwrap();
+            let mut ack = [0u8; 2];
+            s.read_exact(&mut ack).unwrap();
+            assert_eq!(&ack, b"ok");
+        }
+        assert!(host.0.wait().unwrap().success());
+    }
+
+    // 6. The host notices a dead database by itself, and tells the runner it wasn't a stop.
     {
         let p = temp.path().join("c");
         let bin = temp.path().join("bin-c");

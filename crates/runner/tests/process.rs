@@ -538,6 +538,8 @@ fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
             .env("HYPERIDLE_SERVER_URL", format!("http://{addr}"))
             .env("HYPERIDLE_SPACES_DIR", dir.path())
             .env("HOME", bin.path())
+            // A login shell would put the real programs first.
+            .env("SHELL", "/usr/bin/false")
             .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
             .stdout(Stdio::null());
         unsafe {
@@ -595,4 +597,325 @@ fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
         };
         assert_eq!(state, expected);
     }
+}
+
+/// A runner that does not fit the server says so once and ends for good, before any agent runs.
+/// Stopping it (SIGTERM, closed parent pipe, or SIGUSR1) does not wait for the server's answer.
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn an_outdated_runner_ends_before_any_work() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let local = temp.prepare(&url, "outdated", Store::Runner, "runner-db");
+    let mut db = Client::connect(&local, NoTls).unwrap();
+    hyperidle_storage::keys::persist_agent_runner_key(
+        &mut db,
+        "bot",
+        "bot-secret",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let ran = bin.path().join("ran");
+    let claude = bin.path().join("claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\necho ran >> '{}'\nexec sleep 60\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    // 0 = mismatched 2.0.0 reply, 1 = SIGTERM, 2 = closed parent pipe, 3 = SIGUSR1.
+    for case in 0..4 {
+        db.batch_execute(
+            "DELETE FROM pending_session_reports; DELETE FROM sessions; DELETE FROM agent_session_requests",
+        )
+        .unwrap();
+        hyperidle_storage::reports::persist_pending_report(
+            &mut db,
+            "old-sess",
+            "bot",
+            r#"{"state":"ended","outcome":"completed"}"#,
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+        hyperidle_runner::queue::enqueue(
+            &mut db,
+            &serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
+            &format!("outdated-{case}"),
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (parent, child) = UnixStream::pair().unwrap();
+        let fd = child.as_raw_fd();
+        let mut cmd = runner();
+        cmd.env("HYPERIDLE_PARENT_FD", "3")
+            .env("DATABASE_URL", &local)
+            .env(
+                "HYPERIDLE_SERVER_URL",
+                format!("http://{}", listener.local_addr().unwrap()),
+            )
+            .env("HYPERIDLE_SPACES_DIR", dir.path())
+            .env("HYPERIDLE_VERSION", "1.4.0")
+            .env("HOME", bin.path())
+            // A login shell would put the real programs first.
+            .env("SHELL", "/usr/bin/false")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let process = cmd.spawn().unwrap();
+        drop(child);
+        let mut asked = BufReader::new(listener.accept().unwrap().0);
+        let mut line = String::new();
+        asked.read_line(&mut line).unwrap();
+        assert_eq!(line, "GET /api/health HTTP/1.1\r\n");
+        let started = Instant::now();
+        let _parent = match case {
+            0 => {
+                let body = r#"{"status":"ok","version":"2.0.0"}"#;
+                let length = body.len();
+                write!(
+                    asked.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}"
+                )
+                .unwrap();
+                Some(parent)
+            }
+            1 => {
+                unsafe { libc::kill(process.id() as _, libc::SIGTERM) };
+                Some(parent)
+            }
+            2 => {
+                drop(parent);
+                None
+            }
+            _ => {
+                unsafe { libc::kill(process.id() as _, libc::SIGUSR1) };
+                Some(parent)
+            }
+        };
+        let out = process.wait_with_output().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "case={case}");
+        let code = [78, 0, 0, 1][case];
+        assert_eq!(out.status.code(), Some(code), "case={case}");
+        let words =
+            "Please update HyperIdle to work with this server. (runner: 1.4.0, server: 2.0.0)";
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            said.matches(words).count(),
+            usize::from(case == 0),
+            "{said}"
+        );
+        // No agent ran and nothing else was asked of the server.
+        assert!(
+            !ran.exists(),
+            "agent started before version check (case={case})"
+        );
+        let _ = asked.read_to_end(&mut Vec::new());
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+    }
+}
+
+/// While the version check is still in flight, no agent starts, control requests (folders and
+/// take) are still answered, and once the server fits, the waiting tick runs immediately.
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn version_check_holds_work_answers_control_and_ticks_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = support::Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let remote = temp.prepare(&url, "vcheck_ws", Store::LocalWorkspace, "db");
+    let local = temp.prepare(&url, "vcheck_local", Store::Runner, "runner-db");
+    let (health_seen_tx, health_seen_rx) = std::sync::mpsc::channel();
+    let (release_health_tx, release_health_rx) = tokio::sync::oneshot::channel::<()>();
+    let release = Arc::new(tokio::sync::Mutex::new(Some(release_health_rx)));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let addr = rt.block_on(async {
+        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        tokio::spawn(driver);
+        db.batch_execute(
+            r#"INSERT INTO users(id,name,role,kind,status,created_at,key_hash) VALUES
+               ('me','Me','founder','human','active','2025',encode(sha256('never-print-this'),'hex')),
+               ('bot','Bot','agent','ai','active','2025',encode(sha256('bot-secret'),'hex'));
+               INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025');
+               INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
+               ('me','t',true),('bot','t',false);"#,
+        )
+        .await
+        .unwrap();
+        let inner = hyperidle_server::router(
+            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            "deployment",
+            "1.9.0",
+        )
+        .unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Some(health_seen_tx)));
+        let app = axum::Router::new()
+            .route(
+                "/api/health",
+                axum::routing::get({
+                    let release = release.clone();
+                    let seen = seen.clone();
+                    move || {
+                        let release = release.clone();
+                        let seen = seen.clone();
+                        async move {
+                            if let Some(tx) = seen.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = release.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            axum::Json(serde_json::json!({"status": "ok", "version": "1.9.0"}))
+                        }
+                    }
+                }),
+            )
+            .fallback_service(inner);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    });
+
+    let mut db = Client::connect(&local, NoTls).unwrap();
+    hyperidle_storage::keys::persist_agent_runner_key(
+        &mut db,
+        "bot",
+        "bot-secret",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    hyperidle_runner::queue::enqueue(
+        &mut db,
+        &serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
+        "vcheck-work",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let ran = bin.path().join("ran");
+    let claude = bin.path().join("claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\necho ran >> '{}'\nexec sleep 60\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    let (parent, child) = UnixStream::pair().unwrap();
+    let fd = child.as_raw_fd();
+    let (control, channel) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    control
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let mut cmd = runner();
+    cmd.env("HYPERIDLE_PARENT_FD", "3")
+        .env("HYPERIDLE_CONTROL", "stdin")
+        .env("DATABASE_URL", &local)
+        .env("HYPERIDLE_SERVER_URL", format!("http://{addr}"))
+        .env("HYPERIDLE_SPACES_DIR", dir.path())
+        .env("HYPERIDLE_VERSION", "1.4.0")
+        .env("HOME", bin.path())
+        // A login shell would put the real programs first.
+        .env("SHELL", "/usr/bin/false")
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(channel)))
+        .stdout(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut process = cmd.spawn().unwrap();
+    drop(child);
+    let mut reply = String::new();
+    BufReader::new(process.stdout.take().unwrap())
+        .read_line(&mut reply)
+        .unwrap();
+    assert_eq!(reply, "ready\n");
+
+    // Wait until /api/health is actually in flight.
+    health_seen_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("runner did not ask /api/health");
+
+    // While /api/health is held open, folder and take control requests still answer immediately.
+    let send_control = |payload: serde_json::Value| {
+        control.send(payload.to_string().as_bytes()).unwrap();
+        let mut buf = [0; 4096];
+        let n = control.recv(&mut buf).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&buf[..n]).unwrap()
+    };
+    let folders =
+        send_control(serde_json::json!({"type":"folder_list","reqId":"f1","agentId":"bot"}));
+    assert_eq!(
+        folders,
+        serde_json::json!({"type":"folders","reqId":"f1","data":[]})
+    );
+    let take = send_control(serde_json::json!({"type":"take","reqId":"t1","agentId":"bot"}));
+    assert_eq!(
+        take,
+        serde_json::json!({"type":"state","reqId":"t1","held":true,"movedAway":false})
+    );
+
+    // Still no agent has started before the version check finishes.
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!ran.exists(), "agent started before version check finished");
+    assert!(
+        db.query("SELECT FROM sessions", &[]).unwrap().is_empty(),
+        "session admitted before version check finished"
+    );
+
+    // Release /api/health: the waiting tick must run immediately (far under 30s).
+    let released = Instant::now();
+    release_health_tx.send(()).unwrap();
+    while !ran.exists() {
+        assert!(
+            released.elapsed() < Duration::from_secs(4),
+            "waiting tick did not run immediately after version check"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    drop(parent);
+    let stop_start = Instant::now();
+    while process.try_wait().unwrap().is_none() {
+        if stop_start.elapsed() > Duration::from_secs(10) {
+            process.kill().unwrap();
+            process.wait().unwrap();
+            panic!("runner did not stop");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(process.wait().unwrap().success());
 }

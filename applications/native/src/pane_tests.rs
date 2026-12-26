@@ -47,7 +47,7 @@ fn address(live: &Live) -> String {
 }
 
 /// Polls until the pane shows what it should.
-fn until(live: &mut Live, what: &str, done: impl Fn(&Live) -> bool) {
+fn until(live: &mut Live, what: &str, mut done: impl FnMut(&Live) -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !done(live) {
         assert!(Instant::now() < end, "no {what}: {:?}", live.shown());
@@ -135,7 +135,15 @@ fn what_is_being_written_beside_the_pane_stays() {
     go(&mut live, "/work/t");
     live.rt
         .update(|s, _| s.navigation.work.set_draft("Half a note"));
-    live.asked();
+    // The first reads of the sidebar and the page are out before the pane opens.
+    let mut first = Vec::new();
+    until(&mut live, "first reads", |live| {
+        live.work();
+        first.extend(live.asked());
+        ["search_tasks", "open_task"]
+            .iter()
+            .all(|read| first.iter().any(|a| a == read))
+    });
     go(&mut live, "/work/t?app=d");
     painted(&mut live, "Price");
     assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
@@ -144,11 +152,13 @@ fn what_is_being_written_beside_the_pane_stays() {
     assert_eq!(address(&live), "/work/t");
     assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
     // Neither opening nor closing read the task list or the task again.
+    live.settle();
+    let again = live.asked();
     assert!(
-        live.asked()
+        again
             .iter()
             .all(|a| !a.ends_with("tasks") && a != "open_task"),
-        "the page was read again"
+        "the page was read again: {again:?}"
     );
 
     // A document being edited keeps its unsent text.

@@ -47,7 +47,11 @@ fn wait(live: &mut Live, what: &str, done: impl Fn(&Live) -> bool) {
         if done(live) {
             break;
         }
-        assert!(asked.elapsed().as_secs() < 10, "never: {what}");
+        assert!(
+            asked.elapsed().as_secs() < 10,
+            "never: {what}: {:?}",
+            live.shown()
+        );
         std::thread::sleep(Duration::from_millis(3));
     }
     for _ in 0..3 {

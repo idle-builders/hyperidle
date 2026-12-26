@@ -121,15 +121,6 @@ pub(super) enum Mint {
     Unavailable,
 }
 
-fn mint_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .tls_backend_native()
-        .no_proxy()
-        .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-}
-
 pub(super) async fn mint_with(client: &reqwest::Client, addr: &Server, key: &str) -> Mint {
     if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
         return Mint::Unauthorized;
@@ -177,7 +168,7 @@ pub(super) async fn mint(addr: &Server, key: &str) -> Mint {
     if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
         return Mint::Unauthorized;
     }
-    let Ok(client) = mint_client() else {
+    let Ok(client) = crate::server::client() else {
         return Mint::Unavailable;
     };
     mint_with(&client, addr, key).await

@@ -8,6 +8,8 @@ use std::{collections::HashSet, error::Error, fs, path::Path};
 
 /// Runner exit status that tells the host to retire this sign-in instead of restarting.
 pub const REVOKED_EXIT: i32 = 77;
+/// The runner does not fit the server: starting it again would not help.
+pub const OUTDATED_EXIT: i32 = 78;
 
 const MIGRATION_LOCK_NAMESPACE: i32 = 104_729;
 

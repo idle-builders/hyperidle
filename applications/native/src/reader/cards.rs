@@ -379,7 +379,7 @@ impl<'a> Cards<'a> {
         let preview = of_kind("preview").next().and_then(|p| string(p, "url"));
         if let Some(url) = preview.filter(|u| !u.is_empty()) {
             let page = self.state.reader.thumbs.thumb(id, url);
-            parts.push(content::review_thumb(page));
+            parts.push(content::review_thumb(page).key(format!("thumb-{id}")));
         }
         let key = format!("open-request-{id}");
         let mut look = if yours {

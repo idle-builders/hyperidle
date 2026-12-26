@@ -3,7 +3,7 @@
 use crate::inline_page;
 use rune::{El, Pixels, el};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     rc::Rc,
 };
@@ -37,6 +37,9 @@ pub struct Thumbs {
     slots: RefCell<HashMap<Key, Slot>>,
     /// The slots with a picture, the oldest first.
     kept: RefCell<VecDeque<Key>>,
+    /// How often they were let go of. A preview says where it is only once unless it moves, so one
+    /// that comes back is a new element that says it again.
+    cleared: Cell<u32>,
     /// Pictures a page at a width.
     take: fn(String, u32, Done),
 }
@@ -58,12 +61,14 @@ impl Thumbs {
         Self {
             slots: Default::default(),
             kept: Default::default(),
+            cleared: Default::default(),
             take,
         }
     }
 
     /// Lets go of every picture, also where a list drawn earlier still holds its place.
     pub fn clear(&self) {
+        self.cleared.set(self.cleared.get() + 1);
         let mut slots = self.slots.borrow_mut();
         for key in self.kept.take() {
             blank(&mut slots, &key);
@@ -75,7 +80,7 @@ impl Thumbs {
         let key = (id.to_owned(), url.to_owned());
         let picture = self.picture(&key);
         let thumbs = Rc::downgrade(self);
-        el().key(format!("thumb-{id}"))
+        el().key(format!("thumb-{id}-{}", self.cleared.get()))
             .w_full()
             .h(SHOWN)
             .pixels(&picture)

@@ -40,6 +40,35 @@ impl Server {
         }
     }
 }
+/// What people are told when this runner is too old or too new for the server, if it is. A server
+/// that does not answer, or names no version, is not held to one.
+pub async fn outdated(addr: &Server, runner: &str) -> Option<String> {
+    let health = async {
+        let url = addr.api("health");
+        // As long as the old app waited for a server that says nothing.
+        let request = client()?.get(url).timeout(Duration::from_secs(300));
+        let reply = request.send().await?;
+        if !reply.status().is_success() {
+            return Ok(None);
+        }
+        reply.bytes().await.map(Some)
+    };
+    let body = match health.await {
+        Ok(Some(body)) => body,
+        Ok(None) => return None,
+        Err(e) => {
+            eprintln!("Could not ask the server for its version: {e}");
+            return None;
+        }
+    };
+    let health: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let server = health["version"].as_str()?.trim();
+    (!hyperidle_domain::version_fits(runner, server)).then(|| {
+        format!(
+            "Please update HyperIdle to work with this server. (runner: {runner}, server: {server})"
+        )
+    })
+}
 impl From<SocketAddr> for Server {
     fn from(addr: SocketAddr) -> Self {
         Self(if addr.ip().is_loopback() && addr.port() != 0 {
@@ -49,6 +78,15 @@ impl From<SocketAddr> for Server {
         })
     }
 }
+pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .tls_backend_native()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
 pub(crate) fn http(timeout: Duration) -> ureq::Agent {
     with_roots(timeout, RootCerts::PlatformVerifier)
 }
@@ -142,6 +180,56 @@ mod tests {
             json!({"id":"ada"})
         );
         task.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_another_major_version_is_outdated() {
+        for (reply, told) in [
+            (r#"200 OK|{"status":"ok","version":"2.0.0"}"#, true),
+            (r#"200 OK|{"status":"ok","version":" 2.0.0 "}"#, true),
+            (r#"200 OK|{"status":"ok","version":"1.9.3"}"#, false),
+            (r#"200 OK|{"status":"ok","version":"1.0.0-rc.7"}"#, false),
+            (r#"200 OK|{"status":"ok","version":"dev"}"#, false),
+            (r#"200 OK|{"status":"ok","version":"1"}"#, false),
+            (r#"200 OK|{"status":"ok","version":"."}"#, false),
+            (r#"200 OK|{"status":"ok","version":""}"#, false),
+            (r#"200 OK|{"status":"ok","version":null}"#, false),
+            (r#"200 OK|{"status":"ok","version":2}"#, false),
+            (r#"200 OK|{"status":"ok"}"#, false),
+            ("200 OK|not json", false),
+            (r#"302 Found|{"version":"2.0.0"}"#, false),
+            (r#"307 Temporary Redirect|{"version":"2.0.0"}"#, false),
+            (r#"404 Not Found|{"version":"2.0.0"}"#, false),
+            (r#"503 Service Unavailable|{"version":"2.0.0"}"#, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/team/", listener.local_addr().unwrap());
+            let (status, body) = reply.split_once('|').unwrap();
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nLocation: http://127.0.0.1:1/never\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let task = std::thread::spawn(move || {
+                let mut incoming = BufReader::new(listener.accept().unwrap().0);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert!(incoming.read_line(&mut head).unwrap() > 0)
+                }
+                assert!(head.starts_with("GET /team/api/health HTTP/1.1"), "{head}");
+                incoming.get_mut().write_all(answer.as_bytes()).unwrap();
+            });
+            let words = "Please update HyperIdle to work with this server. \
+                (runner: 1.0.0, server: 2.0.0)";
+            assert_eq!(
+                outdated(&Server::parse(&url).unwrap(), "1.0.0").await,
+                told.then(|| words.to_owned()),
+                "{reply}"
+            );
+            task.join().unwrap();
+        }
+        // Nobody answers.
+        let gone = Server::parse("http://127.0.0.1:1").unwrap();
+        assert_eq!(outdated(&gone, "1.0.0").await, None);
     }
 
     #[test]

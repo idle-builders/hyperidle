@@ -656,7 +656,7 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
             client.write_all(err.to_string().as_bytes())?;
             return Ok(false);
         }
-        if runner.child.try_wait()?.is_some() {
+        if runner.stopped || runner.child.try_wait()?.is_some() {
             return Ok(false);
         }
         let channel = runner.control.as_ref().ok_or(io::ErrorKind::NotConnected)?;
@@ -668,7 +668,7 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
         {
-            if stopping() || runner.child.try_wait()?.is_some() {
+            if stopping() || runner.stopped || runner.child.try_wait()?.is_some() {
                 break;
             }
             let channel = runner.control.as_ref().ok_or(io::ErrorKind::NotConnected)?;
@@ -1095,6 +1095,11 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
         let mut cmd = service("hyperidle-runner", "runner");
         cmd.env("HYPERIDLE_SERVER_URL", &base)
             .env("HYPERIDLE_SPACES_DIR", profile.path.join("spaces"));
+        if profile.remote.is_some() {
+            cmd.env("HYPERIDLE_VERSION", version()?);
+        } else {
+            cmd.env_remove("HYPERIDLE_VERSION");
+        }
         let (host, runner) = UnixDatagram::pair()?;
         // macOS defaults to 2 KiB per datagram. A folder listing can carry many paths.
         socket2::SockRef::from(&runner).set_send_buffer_size(CONTROL_REPLY)?;
@@ -1134,10 +1139,16 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
             lost = true;
             break;
         }
-        if let Some(status) = runner.child.try_wait()? {
+        if !runner.stopped
+            && let Some(status) = runner.child.try_wait()?
+        {
             runner.parent.take();
             runner.control.take();
             runner.stopped = true;
+            // It said why. The workspace stays open without agents.
+            if status.code() == Some(hyperidle_storage::OUTDATED_EXIT) {
+                continue;
+            }
             if profile.remote.is_some() && status.code() == Some(hyperidle_storage::REVOKED_EXIT) {
                 revoked = true;
                 break;
@@ -1191,7 +1202,7 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
                 STOP.store(true, Ordering::Release);
                 break;
             }
-            if stopping() || runner.child.try_wait()?.is_some() {
+            if stopping() || (!runner.stopped && runner.child.try_wait()?.is_some()) {
                 break;
             }
         }
@@ -1203,6 +1214,7 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
 
     let withdraw_err = profile.withdraw_discovery().err();
     if lost
+        && !runner.stopped
         && runner.child.try_wait()?.is_none()
         && let Ok(pid) = libc::pid_t::try_from(runner.child.id())
     {

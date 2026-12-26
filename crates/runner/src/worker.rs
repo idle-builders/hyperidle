@@ -305,7 +305,7 @@ impl Worker {
         {
             return Err(Error::Busy);
         }
-        let owner = Owner::new(Client::connect(url, NoTls)?, addr.clone(), person)
+        let owner = Owner::open(Client::connect(url, NoTls)?, addr.clone(), person)
             .map_err(map_owner_error)?;
         let runtime = Runtime::new()?;
         let (local, driver) = runtime.block_on(tokio_postgres::connect(url, NoTls))?;

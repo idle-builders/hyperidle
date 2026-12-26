@@ -1305,7 +1305,7 @@ impl Stream<'_> {
 }
 
 mod server;
-pub use server::Server;
+pub use server::{Server, outdated};
 pub mod retry;
 pub mod shell_path;
 #[cfg(test)]
@@ -1325,6 +1325,7 @@ mod context;
 mod context_text;
 pub mod inbox;
 mod notices;
+pub use notices::must_update;
 mod pauses;
 mod pool;
 mod relay_input;

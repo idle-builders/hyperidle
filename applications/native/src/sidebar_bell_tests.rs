@@ -274,6 +274,8 @@ fn a_refused_title_read_keeps_the_others_and_new_things_are_read_while_open() {
     live.rt.update(|s, _| s.changed("user:u"));
     says(&mut live, "note-n-b", "Second 1m New task · Maya");
     assert_eq!(label(&live, "note-n-task"), "First 4m Task done · Maya");
+    // The first answer named tk-b too, so the row can have its title before the read is sent.
+    settle(&mut live);
     assert!(
         asked_titles(&sent).contains(&call("search_tasks", r#"{"ids":["tk-a","tk-b"]}"#)),
         "{sent:?}"
