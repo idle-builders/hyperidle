@@ -34,7 +34,7 @@ Both apps are as of 7 January 2030 and nothing marks anything read, so the same 
 3. Replace, never add beside: move every caller and delete the old way in the same package.
 4. Touch only the files your task names. If you need another file, say so in your report.
 5. For anything visible, look at the picture yourself, in light and dark, next to the old one. A debug build of `hyperidle-native`, built with `--features rune/tooling`, takes `--profile <dir> --snap out.png --tree out.json --size WxH --scale N --script steps.json`.
-6. Run `cargo fmt --all --check`, `cargo check --locked --workspace --all-targets` and the tests of every crate you touched. Say exactly what ran and what it printed.
+6. Run `cargo fmt --all --check`, `cargo check --locked --workspace --all-targets` and the tests of every crate you touched. Say exactly what ran and what it printed. Give every run a time limit (`perl -e 'alarm 600; exec @ARGV' cargo test ...`): a test that waits on itself otherwise hangs for hours. Never write a large message to a socket that the same thread reads.
 7. Commit on the branch you were given, with a plain message that ends with the task id. Do not push, merge, or change task records.
 8. Stop every process and delete every temporary folder you started. Never touch a running HyperIdle in `/Applications` or its data. Never print a key or token.
 

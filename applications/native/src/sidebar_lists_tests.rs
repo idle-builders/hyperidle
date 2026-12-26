@@ -138,6 +138,7 @@ fn a_message_reads_in_the_bell_by_what_it_does() {
         ("plain", "kim", "New reply · Alex"),
         ("huddle", "kim", "Alex started a huddle"),
     ] {
+        let refs = crate::local::json(r#"[{"kind":"mention","identityId":"sam"}]"#).unwrap();
         let change = Change {
             object: "thread",
             object_id: "th",
@@ -145,7 +146,7 @@ fn a_message_reads_in_the_bell_by_what_it_does() {
             actor: "alex",
             at: NINE,
             message_type: Some(kind_of),
-            mentions: &["sam"],
+            refs: Some(&refs),
             ..Default::default()
         };
         assert_eq!(note_what(&change, &names(&[("alex", "Alex")]), you), words);
@@ -575,7 +576,7 @@ fn note_what_covers_every_notification_kind() {
         state,
         status,
         message_type,
-        mentions: &[],
+        refs: None,
     };
     for (change, expected) in [
         (

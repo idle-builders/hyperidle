@@ -1,0 +1,153 @@
+//! One way to load and to fail, the equal of the old `useAction` and `call`: the last good
+//! answer, the server's reason beside it, and `reload`.
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the screens that load through this are not built yet"
+    )
+)]
+
+use crate::local::{Connection, json};
+use rune::Waker;
+use rune_http::{Client, Request};
+use rune_json::Value;
+use std::{
+    sync::{
+        LazyLock,
+        mpsc::{self, Receiver},
+    },
+    thread,
+};
+
+/// Failed.tsx: what stands for the reason when a refusal gives none.
+pub const NO_REASON: &str = "The server did not answer.";
+
+static CLIENT: LazyLock<Client> = LazyLock::new(crate::transport::client);
+
+pub struct Load {
+    link: Connection,
+    action: &'static str,
+    input: String,
+    topics: Vec<String>,
+    wake: Waker,
+    data: Option<Value>,
+    problem: Option<String>,
+    /// The read under way. Replacing or dropping it leaves its answer nowhere to go.
+    answer: Option<Receiver<Result<Value, String>>>,
+}
+
+impl Load {
+    /// Starts the first read at once.
+    pub fn new(
+        link: &Connection,
+        action: &'static str,
+        input: impl Into<String>,
+        topics: &[&str],
+        wake: Waker,
+    ) -> Self {
+        let mut load = Self {
+            link: link.clone(),
+            action,
+            input: input.into(),
+            topics: topics.iter().map(|&t| t.into()).collect(),
+            wake,
+            data: None,
+            problem: None,
+            answer: None,
+        };
+        load.reload();
+        load
+    }
+
+    /// The last good answer.
+    pub fn data(&self) -> Option<&Value> {
+        self.data.as_ref()
+    }
+
+    /// Why the last read was refused, in the server's words.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    pub fn topics(&self) -> &[String] {
+        &self.topics
+    }
+
+    /// Points the loader at the workspace's new address without losing what is shown, and reads
+    /// again. Does nothing when the link is unchanged.
+    pub fn reconnect(&mut self, link: &Connection) {
+        if self.link != *link {
+            self.link = link.clone();
+            self.reload();
+        }
+    }
+
+    pub fn changed(&mut self, topic: &str) {
+        if self.topics.iter().any(|t| t == topic) {
+            self.reload();
+        }
+    }
+
+    pub fn reload(&mut self) {
+        let (send, receive) = mpsc::channel();
+        self.answer = Some(receive);
+        let request = Request::post(format!(
+            "{}/api/actions/{}",
+            self.link.endpoint, self.action
+        ))
+        .header("X-API-Key", &self.link.key)
+        .header("Content-Type", "application/json")
+        .body(self.input.as_bytes().to_vec());
+        let wake = self.wake.clone();
+        thread::spawn(move || {
+            if let Some(answer) = call(&request)
+                && send.send(answer).is_ok()
+            {
+                wake();
+            }
+        });
+    }
+
+    /// Takes an answer that has arrived. Returns whether there was one.
+    pub fn poll(&mut self) -> bool {
+        let Some(answer) = self.answer.as_ref().and_then(|a| a.try_recv().ok()) else {
+            return false;
+        };
+        self.answer = None;
+        match answer {
+            Ok(data) => {
+                self.data = Some(data);
+                self.problem = None;
+            }
+            Err(problem) => self.problem = Some(problem),
+        }
+        true
+    }
+}
+
+/// The data, or the reason for a refusal. `None` when the server did not answer: the old
+/// screens then stay as they are, since their `fetch` throws and nothing catches it.
+fn call(request: &Request) -> Option<Result<Value, String>> {
+    let response = CLIENT.send(request).ok()?;
+    let reason = response.reason().to_owned();
+    let bytes = response.read_to_end_limited(usize::MAX).ok()?;
+    let mut body = json(std::str::from_utf8(&bytes).ok()?)?;
+    match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
+        Some(true) => body.remove("data").map(Ok),
+        Some(false) => {
+            let problems = body.get("problems")?.as_array()?;
+            let message = problems.first().and_then(|p| p.get("message")?.as_str());
+            Some(Err(message.unwrap_or(NO_REASON).into()))
+        }
+        None => {
+            body.as_object()?;
+            let error = body.get("error").and_then(Value::as_str);
+            Some(Err(error.map_or(reason, str::to_owned)))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "load_tests.rs"]
+mod tests;

@@ -645,7 +645,11 @@ fn the_palette_closes_by_its_backdrop_and_leaves_keys_to_what_is_in_it() {
 }
 
 fn failed_view(s: &S, cx: &mut Cx<S>) -> El {
-    let why = (s.chosen > 0).then_some("The task is gone.");
+    let why = if s.chosen > 0 {
+        "The task is gone."
+    } else {
+        crate::load::NO_REASON
+    };
     base(cx).child(surfaces::failed(
         "This task",
         why,
@@ -792,7 +796,12 @@ fn every_focusable_control_activates_on_space_and_return() {
             )
             .child(surfaces::quiet("k-quiet", "Remove").on_press(inc(6)))
             .child(surfaces::hint_skip("k-skip", "Not now").on_press(inc(7)))
-            .child(surfaces::failed("This task", None, false, inc(8)))
+            .child(surfaces::failed(
+                "This task",
+                crate::load::NO_REASON,
+                false,
+                inc(8),
+            ))
             .child(controls::button("k-off", "Off").off(true).on_press(inc(99)))
     }
     let mut rt = run(S::default(), view);
@@ -1007,9 +1016,14 @@ fn screen_reader_sees_roles_selected_current_hidden_marks_and_alert_updates() {
             |_: &mut S, _: &mut Tx| {},
             |_: &mut S, _: &mut Tx| {},
         );
-        let failed = surfaces::failed("This task", None, s.tried, |s: &mut S, _: &mut Tx| {
-            s.tried = true;
-        });
+        let failed = surfaces::failed(
+            "This task",
+            crate::load::NO_REASON,
+            s.tried,
+            |s: &mut S, _: &mut Tx| {
+                s.tried = true;
+            },
+        );
         let root = base(cx)
             .child(col().w(280.).child(menu))
             .child(col().w(360.).child(picker))

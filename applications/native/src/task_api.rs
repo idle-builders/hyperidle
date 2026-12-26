@@ -36,9 +36,7 @@ impl Program {
 pub fn local_programs(profile: &Path) -> (Vec<Program>, Option<&'static str>) {
     let snapshot = || {
         let socket = UnixStream::connect(profile.join("runner/runner.sock")).ok()?;
-        socket
-            .set_read_timeout(Some(Duration::from_millis(500)))
-            .ok()?;
+        socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
         let mut data = String::new();
         socket.take(512).read_to_string(&mut data).ok()?;
         json(&data).filter(|value| value.as_object().is_some())

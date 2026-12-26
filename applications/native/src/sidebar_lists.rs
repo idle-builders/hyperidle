@@ -12,9 +12,10 @@
     )
 )]
 
-use crate::reader::parse_iso_ms;
+use crate::reader::{parse_iso_ms, string};
 use hyperidle_domain::{needs::Need, transitions::TaskState};
 use icu_collator::{Collator, CollatorBorrowed};
+use rune_json::Value;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -134,8 +135,8 @@ pub struct Change<'a> {
     pub state: Option<&'a str>,
     pub status: Option<&'a str>,
     pub message_type: Option<&'a str>,
-    /// The people the message names with an @mention.
-    pub mentions: &'a [&'a str],
+    /// `after.payload.refs`: what the message names.
+    pub refs: Option<&'a Value>,
 }
 
 /// An inbox row as the server sends it.
@@ -680,6 +681,14 @@ pub fn first_doc(tree: &[Doc]) -> Option<&str> {
     })
 }
 
+/// Whether a message names you with an @mention.
+fn mentions(change: &Change, you: &str) -> bool {
+    change.refs.and_then(Value::as_array).is_some_and(|refs| {
+        refs.iter()
+            .any(|r| string(r, "kind") == Some("mention") && string(r, "identityId") == Some(you))
+    })
+}
+
 /// What a notification says happened, in words.
 pub fn note_what(change: &Change, names: &Names, you: &str) -> String {
     let who = names.get(change.actor).map_or("Someone", String::as_str);
@@ -692,7 +701,7 @@ pub fn note_what(change: &Change, names: &Names, you: &str) -> String {
         ("thread", Some("review")) => format!("{who} raised a review"),
         ("thread", Some("questionnaire")) => format!("{who} asks"),
         (_, Some("huddle")) if message => format!("{who} started a huddle"),
-        _ if message && change.mentions.contains(&you) => format!("Mentioned you · {who}"),
+        _ if message && mentions(change, you) => format!("Mentioned you · {who}"),
         _ if message => format!("New reply · {who}"),
         _ if change.kind == "created" => format!("New {} · {who}", change.object),
         _ => format!("{who} changed it"),

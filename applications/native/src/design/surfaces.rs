@@ -555,16 +555,15 @@ pub fn hint_skip(key: impl Into<String>, label: &str) -> El {
 /// Failed.tsx: `what` did not load, why, and a way to try again. `tried` once it has been.
 pub fn failed<S: 'static>(
     what: &str,
-    why: Option<&str>,
+    why: &str,
     tried: bool,
     retry: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let t = theme();
-    let reason = why.unwrap_or("The server did not answer.");
     let reason = if tried {
-        format!("Tried again just now. {reason}")
+        format!("Tried again just now. {why}")
     } else {
-        reason.to_owned()
+        why.to_owned()
     };
     row()
         .key("failed")

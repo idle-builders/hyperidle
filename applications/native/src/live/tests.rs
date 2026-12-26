@@ -17,7 +17,6 @@ struct Server {
     tokens: Arc<Mutex<Vec<(u16, &'static str)>>>,
     refuse_ws: Arc<AtomicUsize>,
     asked: Arc<AtomicUsize>,
-    ws_hits: Arc<AtomicUsize>,
 }
 
 const GOOD: &str = r#"{"token":"ticket"}"#;
@@ -34,13 +33,7 @@ fn server() -> Server {
     let tokens = Arc::new(Mutex::new(Vec::<(u16, &'static str)>::new()));
     let refuse_ws = Arc::new(AtomicUsize::new(0));
     let asked = Arc::new(AtomicUsize::new(0));
-    let ws_hits = Arc::new(AtomicUsize::new(0));
-    let (answers, refuse, count, hits) = (
-        tokens.clone(),
-        refuse_ws.clone(),
-        asked.clone(),
-        ws_hits.clone(),
-    );
+    let (answers, refuse, count) = (tokens.clone(), refuse_ws.clone(), asked.clone());
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut start = [0; 4];
@@ -65,7 +58,6 @@ fn server() -> Server {
                     body.len()
                 );
             } else {
-                hits.fetch_add(1, Ordering::SeqCst);
                 if refuse
                     .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                     .is_ok()
@@ -87,7 +79,6 @@ fn server() -> Server {
         tokens,
         refuse_ws,
         asked,
-        ws_hits,
     }
 }
 

@@ -1,0 +1,265 @@
+//! What the sidebar loads: the old `Sidebar.tsx`'s five reads, handed to the rules in
+//! `sidebar_lists` as their rows.
+#![expect(
+    dead_code,
+    reason = "the sidebar screens that draw these are not built yet"
+)]
+
+use crate::{
+    app::Session,
+    load::Load,
+    local::Connection,
+    reader::string,
+    sidebar_lists::{
+        Change, DocRow, InboxRow, Names, Notification, Paused, TaskRow, Team, ThreadRow, names_of,
+        notifications_of, teams_of,
+    },
+};
+use hyperidle_domain::{needs::Need, transitions::TaskState};
+use rune::Waker;
+use rune_json::Value;
+use std::collections::BTreeSet;
+
+pub struct SidebarData {
+    me: Load,
+    users: Load,
+    threads: Load,
+    tasks: Load,
+    docs: Load,
+}
+
+fn rows(value: Option<&Value>) -> impl Iterator<Item = &Value> {
+    value.and_then(Value::as_array).into_iter().flatten()
+}
+
+fn flag(value: &Value, field: &str) -> bool {
+    value.get(field).and_then(Value::as_bool) == Some(true)
+}
+
+fn number(value: &Value, field: &str) -> i64 {
+    value.get(field).and_then(Value::as_i64).unwrap_or(0)
+}
+
+fn need(value: &Value) -> Option<Need> {
+    match string(value, "need")? {
+        "stuck" => Some(Need::Stuck),
+        "input" => Some(Need::Input),
+        "review" => Some(Need::Review),
+        _ => None,
+    }
+}
+
+fn thread(t: &Value) -> Option<ThreadRow<'_>> {
+    Some(ThreadRow {
+        id: string(t, "id")?,
+        title: string(t, "computedTitle")?,
+        last_active_at: string(t, "lastActiveAt")?,
+        last_sender_id: string(t, "lastSenderId"),
+        last_message_preview: string(t, "lastMessagePreview"),
+        mentions_you: flag(t, "mentionsYou"),
+        need: need(t),
+        pinned: flag(t, "pinned"),
+        position: number(t, "position"),
+        resolved: string(t, "resolvedAt").is_some(),
+    })
+}
+
+fn task(t: &Value) -> Option<TaskRow<'_>> {
+    use TaskState::*;
+    let state = string(t, "state")?;
+    Some(TaskRow {
+        id: string(t, "id")?,
+        parent_id: string(t, "parentTaskId"),
+        team_id: string(t, "teamId")?,
+        owner_id: string(t, "ownerAgentId"),
+        title: string(t, "title")?,
+        state: [
+            Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == state)?,
+        need: need(t),
+        paused: match string(t, "paused") {
+            Some("hold") => Some(Paused::Hold),
+            Some("stopped") => Some(Paused::Stopped),
+            _ => None,
+        },
+        updated_at: string(t, "updatedAt")?,
+        archived: string(t, "archivedAt").is_some(),
+        position: number(t, "position"),
+    })
+}
+
+fn doc(d: &Value) -> Option<DocRow<'_>> {
+    Some(DocRow {
+        id: string(d, "id")?,
+        title: string(d, "title")?,
+        proposed: string(d, "status") == Some("proposed"),
+        html: string(d, "format") == Some("html"),
+        updated_by: string(d, "updatedBy")?,
+        updated_at: string(d, "updatedAt")?,
+        scope_id: string(d, "scopeId"),
+        parent_kind: string(d, "parentKind"),
+        parent_id: string(d, "parentId"),
+        position: number(d, "position"),
+        icon: string(d, "icon"),
+    })
+}
+
+fn inbox_row(row: &Value) -> Option<InboxRow<'_>> {
+    let change = row.get("change").and_then(|c| {
+        let after = c.get("after");
+        let after_field = |field| after.and_then(|a| string(a, field));
+        Some(Change {
+            object: string(c, "object")?,
+            object_id: string(c, "objectId")?,
+            kind: string(c, "kind")?,
+            actor: string(c, "actor")?,
+            at: string(c, "at")?,
+            state: after_field("state"),
+            status: after_field("status"),
+            message_type: after_field("type"),
+            refs: after.and_then(|a| a.get("payload")?.get("refs")),
+        })
+    });
+    Some(InboxRow {
+        id: string(row, "id")?,
+        read: string(row, "readAt").is_some(),
+        change,
+    })
+}
+
+impl SidebarData {
+    pub fn new(session: &Session, wake: Waker) -> Self {
+        let load = |action, input, topics: &[&str]| {
+            Load::new(&session.link, action, input, topics, wake.clone())
+        };
+        Self {
+            me: load("open_user", "{}", &[&format!("user:{}", session.user)]),
+            // A new run owner arrives with a task update.
+            users: load("search_users", r#"{"runs":true}"#, &["users", "tasks"]),
+            threads: load("search_threads", "{}", &["conversations", "tasks", "users"]),
+            tasks: load("search_tasks", "{}", &["tasks"]),
+            docs: load(
+                "search_documents",
+                r#"{"inTree":true,"scopeKind":"team","slot":"ordinary"}"#,
+                &["documents"],
+            ),
+        }
+    }
+
+    fn loads(&mut self) -> [&mut Load; 5] {
+        [
+            &mut self.me,
+            &mut self.users,
+            &mut self.threads,
+            &mut self.tasks,
+            &mut self.docs,
+        ]
+    }
+
+    /// What the live connection must listen to.
+    pub fn topics(&self) -> BTreeSet<String> {
+        [
+            &self.me,
+            &self.users,
+            &self.threads,
+            &self.tasks,
+            &self.docs,
+        ]
+        .into_iter()
+        .flat_map(|load| load.topics().iter().cloned())
+        .collect()
+    }
+
+    pub fn changed(&mut self, topic: &str) {
+        for load in self.loads() {
+            load.changed(topic);
+        }
+    }
+
+    /// Everything again, as after a reconnect.
+    pub fn reload(&mut self) {
+        for load in self.loads() {
+            load.reload();
+        }
+    }
+
+    /// Points every read at the workspace's new address without losing what is shown, and reads
+    /// again. Does nothing when the link is unchanged.
+    pub fn reconnect(&mut self, link: &Connection) {
+        for load in self.loads() {
+            load.reconnect(link);
+        }
+    }
+
+    /// Takes what has arrived. Returns whether anything did.
+    pub fn poll(&mut self) -> bool {
+        self.loads()
+            .into_iter()
+            .fold(false, |changed, load| load.poll() | changed)
+    }
+
+    pub fn you(&self) -> &str {
+        self.me
+            .data()
+            .and_then(|d| string(d.get("user")?, "id"))
+            .unwrap_or("")
+    }
+
+    pub fn names(&self) -> Names {
+        names_of(
+            rows(self.users.data())
+                .filter_map(|u| Some((string(u, "id")?, string(u, "name")?, flag(u, "run")))),
+        )
+    }
+
+    pub fn teams(&self) -> Vec<Team> {
+        teams_of(
+            rows(self.users.data())
+                .filter(|u| !flag(u, "run"))
+                .flat_map(|u| rows(u.get("teams")))
+                .filter_map(|t| Some((string(t, "id")?, string(t, "name")?))),
+        )
+    }
+
+    pub fn inbox(&self) -> Vec<Notification<'_>> {
+        let inbox = self.me.data().and_then(|d| d.get("inbox"));
+        notifications_of(&rows(inbox).filter_map(inbox_row).collect::<Vec<_>>())
+    }
+
+    /// `None` until the first answer, as for tasks and documents.
+    pub fn threads(&self) -> Option<Vec<ThreadRow<'_>>> {
+        self.threads
+            .data()
+            .map(|d| rows(Some(d)).filter_map(thread).collect())
+    }
+
+    pub fn tasks(&self) -> Option<Vec<TaskRow<'_>>> {
+        self.tasks
+            .data()
+            .map(|d| rows(Some(d)).filter_map(task).collect())
+    }
+
+    pub fn docs(&self) -> Option<Vec<DocRow<'_>>> {
+        self.docs
+            .data()
+            .map(|d| rows(Some(d)).filter_map(doc).collect())
+    }
+
+    /// The bell's number.
+    pub fn unread(&self) -> usize {
+        self.inbox().iter().filter(|n| !n.read).count()
+    }
+
+    /// Questions and reviews waiting on you.
+    pub fn waiting(&self) -> usize {
+        rows(self.threads.data())
+            .filter(|t| need(t).is_some())
+            .count()
+    }
+}
+
+#[cfg(test)]
+#[path = "sidebar_data_tests.rs"]
+mod tests;
