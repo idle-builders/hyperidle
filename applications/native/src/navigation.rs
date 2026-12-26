@@ -132,7 +132,6 @@ pub enum Destination {
 /// What a history entry's screen needs to look the same on return.
 #[derive(Default)]
 pub(crate) struct Kept {
-    work: Option<crate::work::ListState>,
     draft: String,
     /// The newer versions a review was reached through.
     rounds: Vec<(String, String)>,
@@ -149,7 +148,7 @@ pub(crate) struct Places {
 /// The screen of today that shows a page.
 fn screen_of(page: &Page, me: &str) -> Destination {
     match page {
-        Page::Work | Page::Task { .. } => Destination::Work,
+        Page::Task { .. } => Destination::Work,
         Page::Knowledge | Page::Document { .. } => Destination::Knowledge,
         Page::Person { id, open } if id == "me" || id == me => {
             if open.as_deref() == Some("start") {
@@ -297,21 +296,17 @@ impl State {
         {
             self.navigation.places.history.kept().rounds = rounds;
         }
-        if self.navigation.destination == Destination::Work {
-            let (list, draft) = (
-                self.navigation.work.list_state(),
-                self.navigation.work.draft().to_owned(),
-            );
-            if matches!(
+        if self.navigation.destination == Destination::Work
+            && matches!(
                 self.navigation.places.history.current().page,
-                Page::Work | Page::Task { .. }
-            ) {
-                *self.navigation.places.history.kept() = Kept {
-                    work: Some(list),
-                    draft,
-                    ..Kept::default()
-                };
-            }
+                Page::Task { .. }
+            )
+        {
+            let draft = self.navigation.work.draft().to_owned();
+            *self.navigation.places.history.kept() = Kept {
+                draft,
+                ..Kept::default()
+            };
         }
     }
 
@@ -566,7 +561,7 @@ impl State {
             tx.clear_text_selection();
         }
         match page {
-            Page::Conversations | Page::Start => {
+            Page::Conversations | Page::Work | Page::Start => {
                 if self.reader.thread.is_some() {
                     self.clear_reader();
                 }
@@ -606,27 +601,15 @@ impl State {
             }
             Page::Person { .. } => self.open_inbox(tx),
             Page::Team { .. } => self.open_people(tx),
-            Page::Work => {
-                if left == Destination::Work {
-                    self.close_work_panel(tx);
-                    self.load_work_list();
-                } else if self.open_destination(Destination::Work, "work-query", tx) {
-                    let list = self.navigation.places.history.kept().work.clone();
-                    self.navigation.work.restore_list(list);
-                    self.search_work();
-                }
-            }
             Page::Task { id, part } => {
                 let task = part.unwrap_or(id);
                 if left != Destination::Work {
                     if !self.open_destination(Destination::Work, "work-list", tx) {
                         return;
                     }
-                    let list = self.navigation.places.history.kept().work.clone();
-                    self.navigation.work.restore_list(list);
                 }
                 if self.navigation.work.task_id().as_deref() != Some(&task) {
-                    self.open_work_task(task, false, tx);
+                    self.open_work_task(task, tx);
                     let draft = self.navigation.places.history.kept().draft.clone();
                     if !draft.is_empty() {
                         self.navigation.work.set_draft(&draft);

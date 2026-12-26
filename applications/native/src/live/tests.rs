@@ -534,9 +534,8 @@ fn topics_per_screen_match_what_each_screen_shows() {
     assert_eq!(state.topics(), topics(&["users", "thread:t1", "task:k9"]));
     state.you.open = false;
 
-    // 6. Work list
+    // 6. A task opened from Work
     state.navigation.destination = Destination::Work;
-    assert_eq!(state.topics(), topics(&["tasks", "users", "user:ada"]));
 
     // 7. Work task detail and task part (with root ancestor)
     state

@@ -246,9 +246,6 @@ pub(super) fn poll(state: &mut State) -> bool {
                     .filter(|d| d.task.owner_id.as_deref() == Some(uid));
                 detail.owner_name = pick.or_else(|| prev?.owner_name.as_ref()).cloned();
             }
-            if let Some(row) = p.rows.iter_mut().find(|row| row.id == detail.task.id) {
-                *row = detail.task.clone();
-            }
             p.lifecycle.history = None;
             p.detail = Some(*detail);
             p.notice = None;
@@ -262,9 +259,7 @@ pub(super) fn poll(state: &mut State) -> bool {
             p.lifecycle.confirm = false;
             if let (Ok(session), Some(commands)) = (&state.status, &state.commands) {
                 let load = Load {
-                    query: p.query.text.clone(),
-                    team: p.team.clone(),
-                    id: Some(id),
+                    id,
                     need_teams: p.teams.is_empty(),
                 };
                 p.pending = navigation::dispatch(commands, session, load);
@@ -289,7 +284,7 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
         return out.child(if state.navigation.work.pending.is_some() {
             muted("Refreshing task state…")
         } else {
-            button("lifecycle-refresh", "Refresh task state").on_press(State::search_work)
+            button("lifecycle-refresh", "Refresh task state").on_press(State::reload_work)
         });
     }
     let id = task.id.clone();
@@ -310,7 +305,7 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
         );
     }
     if task.state == TaskState::Done {
-        return out.child(if task.order.archived {
+        return out.child(if task.archived {
             muted("Archived")
         } else {
             control(
@@ -422,10 +417,8 @@ mod tests {
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::{io::Write, net::TcpListener, sync::mpsc, thread};
 
-    const EXITS: [&str; 6] = [
+    const EXITS: [&str; 4] = [
         "work-back",
-        "work-search",
-        "work-all",
         "work-list",
         "work-review",
         "work-open-conversation",
@@ -450,7 +443,7 @@ mod tests {
             paused,
             need: None,
             owner_id: None,
-            order: order::Meta::for_test(archived),
+            archived,
         }
     }
 
@@ -464,7 +457,7 @@ mod tests {
     }
 
     fn step(rt: &mut Runtime<State>, jobs: &mpsc::Receiver<Command>, session: &Session) {
-        let Command::Screen(_, job) = jobs.recv().unwrap() else {
+        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
             panic!()
         };
         job(&no_proxy(), session, &|| true);
@@ -507,8 +500,8 @@ mod tests {
         let session = state.status.clone().unwrap();
         let mut rt = Runtime::new(state, crate::view, (900., 1100.), Env::new(false, 2.));
         rt.update(|s, tx| {
-            s.go_new(crate::route::Page::Work.into(), tx);
-            let _ = jobs.recv().unwrap();
+            s.go_new(crate::route::Route::task("part"), tx);
+            let _ = jobs.try_recv().unwrap();
             let panel = &mut s.navigation.work;
             panel.pending = None;
             panel.selected = Some("part".into());
@@ -730,8 +723,8 @@ mod tests {
         state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let session = state.status.clone().unwrap();
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
-        let _ = jobs.recv().unwrap();
+        rt.update(|s, tx| s.go_new(crate::route::Route::task("t1"), tx));
+        let _ = jobs.try_recv().unwrap();
 
         let v1 = task_view("t1", "accepted", "null", "null", "v1");
         let detail = TaskDetail::parse(json(&v1).unwrap().get("data").unwrap(), "t1").unwrap();
@@ -751,7 +744,10 @@ mod tests {
         let lc = &rt.state.navigation.work.lifecycle;
         assert!(!lc.confirm && !lc.locked);
 
-        rt.update(|s, _| {
+        rt.update(|s, tx| {
+            s.go_new(crate::route::Route::task("t1"), tx);
+            while jobs.try_recv().is_ok() {}
+            s.navigation.work.pending = None;
             s.navigation.work.selected = Some("t1".into());
             s.navigation.work.detail = Some(detail);
             start(s, "t1", Some(Edit::Pause));
@@ -767,7 +763,7 @@ mod tests {
         assert!(rt.state.navigation.work.lifecycle.locked);
         step(&mut rt, &jobs, &session);
         assert!(rt.state.navigation.work.lifecycle.locked);
-        rt.update(|s, _| s.search_work());
+        rt.update(|s, _| s.reload_work());
         step(&mut rt, &jobs, &session);
         let w = &rt.state.navigation.work;
         assert!(!w.lifecycle.locked && w.detail.as_ref().unwrap().task.paused.is_none());

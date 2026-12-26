@@ -1,13 +1,13 @@
 #[path = "lifecycle.rs"]
 mod lifecycle;
-mod order;
 mod planning;
 #[path = "work_requests.rs"]
 mod requests;
 #[path = "standards.rs"]
 mod standards;
-use crate::design::controls::{Css, button, chip, input};
+use crate::design::controls::{Css, button};
 use crate::route::{AppRef, Page, Route};
+use crate::sidebar_lists::TaskRow;
 use crate::{
     State,
     app::Session,
@@ -20,7 +20,6 @@ use rune_http::{Client, Request as HttpRequest};
 use rune_json::Value;
 use std::{collections::HashSet, time::Duration};
 
-const LIMIT: usize = 100;
 const MAX_DEPTH: usize = 32;
 const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
@@ -269,7 +268,7 @@ impl OpenBelow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskSummary {
-    order: order::Meta,
+    archived: bool,
     id: String,
     title: String,
     team_id: String,
@@ -282,7 +281,7 @@ struct TaskSummary {
 impl TaskSummary {
     fn parse(value: &Value) -> Option<Self> {
         Some(Self {
-            order: order::Meta::parse(value)?,
+            archived: nullable_id(value, "archivedAt")?.is_some(),
             id: non_empty(string(value, "id")?)?,
             title: non_empty(string(value, "title")?)?,
             team_id: non_empty(string(value, "teamId")?)?,
@@ -584,37 +583,18 @@ pub(crate) fn action(
     }
 }
 
-/// The work list as it was left, so that going back to it shows the same list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ListState {
-    query: String,
-    team: Option<String>,
-    custom: bool,
-    expanded: bool,
-    limit: usize,
-    return_task: Option<String>,
-}
-
 #[derive(Default)]
 pub struct Panel {
     again: navigation::Again<Output>,
     requests: requests::Panel,
     planning: Option<planning::Draft>,
-    order: order::Order,
     pub(crate) references: crate::references::Panel,
-    pub(crate) query: TextEdit,
     lifecycle: lifecycle::Panel,
     edit: TextEdit,
     adding: Option<standards::Adding>,
     saving: bool,
-    team: Option<String>,
     teams: Vec<Team>,
-    rows: Vec<TaskSummary>,
-    capped: bool,
-    capped_before_team: bool,
     selected: Option<String>,
-    return_task: Option<String>,
-    reload_return_list: bool,
     detail: Option<TaskDetail>,
     pending: Option<Pending<Output>>,
     notice: Option<&'static str>,
@@ -647,31 +627,6 @@ impl Panel {
         self.edit = TextEdit::new(draft);
     }
 
-    pub(crate) fn list_state(&self) -> ListState {
-        ListState {
-            query: self.order.loaded_query.clone(),
-            team: self.team.clone(),
-            custom: self.order.custom,
-            expanded: self.order.expanded,
-            limit: self.order.limit,
-            return_task: self.return_task.clone(),
-        }
-    }
-
-    pub(crate) fn restore_list(&mut self, list: Option<ListState>) {
-        let Some(list) = list else {
-            return;
-        };
-        self.query = TextEdit::new(&list.query);
-        self.order.loaded_query = list.query;
-        self.team = list.team;
-        self.order.custom = list.custom;
-        self.order.expanded = list.expanded;
-        self.order.limit = list.limit;
-        self.return_task = list.return_task;
-        self.reload_return_list = true;
-    }
-
     pub(crate) fn reread(&mut self) {
         self.again.ask();
     }
@@ -679,9 +634,9 @@ impl Panel {
     fn put_off(&mut self) {
         self.again.put_off();
     }
-    pub(crate) fn topics(&self, me: &str) -> Vec<String> {
+    pub(crate) fn topics(&self) -> Vec<String> {
         let Some(id) = &self.selected else {
-            return vec!["tasks".into(), "users".into(), me.into()];
+            return Vec::new();
         };
         let mut topics = vec![format!("task:{id}"), "users".into()];
         if let Some(detail) = &self.detail {
@@ -696,7 +651,7 @@ impl Panel {
     #[cfg(test)]
     pub(crate) fn set_test_task(&mut self, id: &str, root: Option<&str>, thread: &str) {
         let summary = |id: &str| TaskSummary {
-            order: order::Meta::default(),
+            archived: false,
             id: id.into(),
             title: id.into(),
             team_id: "team".into(),
@@ -732,7 +687,6 @@ impl Panel {
         self.pending.is_some()
             || self.writing()
             || self.planning.is_some()
-            || self.order.uncertain
             || self.follow_pending.is_some()
             || self.notice.is_some()
             || (self.selected.is_some() && self.detail.is_none())
@@ -749,15 +703,8 @@ impl Panel {
 
     fn deny_access(&mut self, tx: &mut Tx) {
         self.references = Default::default();
-        self.order = Default::default();
         self.teams.clear();
-        self.team = None;
-        self.rows.clear();
-        self.capped = false;
-        self.capped_before_team = false;
         self.selected = None;
-        self.return_task = None;
-        self.reload_return_list = false;
         self.detail = None;
         self.edit = TextEdit::default();
         self.lifecycle = Default::default();
@@ -770,26 +717,14 @@ impl Panel {
     }
 }
 
-#[derive(Default)]
 struct Load {
-    query: String,
-    team: Option<String>,
-    id: Option<String>,
+    id: String,
     need_teams: bool,
 }
 
 enum Output {
     Saved(TaskDetail),
     SaveFailed(&'static str),
-    Written,
-    List {
-        teams: Vec<Team>,
-        team: Option<String>,
-        rows: Vec<TaskSummary>,
-        capped: bool,
-        capped_before_team: bool,
-        query: String,
-    },
     Detail(TaskDetail, Vec<Team>),
     ItemDenied(String),
     AccessDenied,
@@ -839,126 +774,35 @@ impl Request for Load {
     type Output = Output;
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Output> {
-        if let Some(id) = self.id {
-            return match action(
-                client,
-                &session.link,
-                "open_task",
-                object([("id", id.clone().into())]),
-            ) {
-                Ok(data) => {
-                    let Some(mut d) = TaskDetail::parse(&data, &id) else {
-                        return Err("Unexpected task response.");
-                    };
-                    read_owner(client, &session.link, &mut d);
-                    let teams = if self.need_teams {
-                        action(client, &session.link, "open_user", object([]))
-                            .ok()
-                            .and_then(|u| parse_teams(&u))
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    Ok(Output::Detail(d, teams))
-                }
-                Err(ApiError::Access) => Ok(Output::AccessDenied),
-                Err(ApiError::Denied) => Ok(Output::ItemDenied(id)),
-                Err(ApiError::Invalid) => Err("Unexpected task response."),
-                Err(
-                    ApiError::Stale
-                    | ApiError::Repeated
-                    | ApiError::Refused
-                    | ApiError::Unavailable,
-                ) => Err(UNAVAILABLE),
-            };
-        }
-        let user_data = match action(client, &session.link, "open_user", object([])) {
-            Ok(data) => data,
-            Err(ApiError::Access) => return Ok(Output::AccessDenied),
-            Err(ApiError::Invalid) => return Err("Unexpected teams response."),
-            Err(
-                ApiError::Denied
-                | ApiError::Stale
-                | ApiError::Repeated
-                | ApiError::Refused
-                | ApiError::Unavailable,
-            ) => {
-                return Err(UNAVAILABLE);
-            }
-        };
-        if matches!(user_data.get("user"), Some(Value::Null)) {
-            return Ok(Output::AccessDenied);
-        }
-        let teams = parse_teams(&user_data).ok_or("Unexpected teams response.")?;
-        let team = self
-            .team
-            .filter(|selected| teams.iter().any(|team| team.id == *selected));
-        let query = self.query.trim();
-        let has_text = !query.is_empty();
-        // Ask for LIMIT + 1 so we know definitively when more than LIMIT tasks match.
-        let mut fields = vec![("limit", ((LIMIT + 1) as u64).into())];
-        if has_text {
-            fields.push(("text", query.into()));
-        } else {
-            fields.push(("parentTaskId", Value::Null));
-        }
-        if let Some(team_id) = &team {
-            fields.push(("teamId", team_id.as_str().into()));
-        }
-        let data = match action(
+        let id = self.id;
+        match action(
             client,
             &session.link,
-            "search_tasks",
-            Value::Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect()),
+            "open_task",
+            object([("id", id.clone().into())]),
         ) {
-            Ok(data) => data,
-            Err(ApiError::Access) => return Ok(Output::AccessDenied),
-            Err(ApiError::Invalid) => return Err("Unexpected work response."),
+            Ok(data) => {
+                let Some(mut d) = TaskDetail::parse(&data, &id) else {
+                    return Err("Unexpected task response.");
+                };
+                read_owner(client, &session.link, &mut d);
+                let teams = if self.need_teams {
+                    action(client, &session.link, "open_user", object([]))
+                        .ok()
+                        .and_then(|u| parse_teams(&u))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Ok(Output::Detail(d, teams))
+            }
+            Err(ApiError::Access) => Ok(Output::AccessDenied),
+            Err(ApiError::Denied) => Ok(Output::ItemDenied(id)),
+            Err(ApiError::Invalid) => Err("Unexpected task response."),
             Err(
-                ApiError::Denied
-                | ApiError::Stale
-                | ApiError::Repeated
-                | ApiError::Refused
-                | ApiError::Unavailable,
-            ) => {
-                return Err(UNAVAILABLE);
-            }
-        };
-        let fresh_tasks: HashSet<&str> = user_data
-            .get("inbox")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|r| matches!(r.get("readAt"), Some(Value::Null)))
-            .filter_map(|r| r.get("change"))
-            .filter(|c| string(c, "object") == Some("task"))
-            .filter_map(|c| string(c, "objectId"))
-            .collect();
-        let raw_rows = data.as_array().ok_or("Unexpected work response.")?;
-        let capped = raw_rows.len() > LIMIT;
-        let mut seen_rows = HashSet::new();
-        let mut rows = Vec::new();
-        for item in raw_rows.iter().take(LIMIT) {
-            let mut summary = TaskSummary::parse(item).ok_or("Unexpected work response.")?;
-            summary.order.fresh = fresh_tasks.contains(summary.id.as_str());
-            if team
-                .as_deref()
-                .is_none_or(|team_id| summary.team_id == team_id)
-                && seen_rows.insert(summary.id.clone())
-            {
-                rows.push(summary);
-            }
+                ApiError::Stale | ApiError::Repeated | ApiError::Refused | ApiError::Unavailable,
+            ) => Err(UNAVAILABLE),
         }
-        // Server search_tasks ignores teamId when text is set, so capping happens before team filtering.
-        let capped_before_team = capped && has_text && team.is_some();
-        Ok(Output::List {
-            teams,
-            team,
-            rows,
-            capped,
-            capped_before_team,
-            query: query.to_owned(),
-        })
     }
 }
 
@@ -989,25 +833,7 @@ impl State {
             p.follow_notice = Some("Following unavailable. Refresh and try again.");
         }
     }
-    pub fn search_work(&mut self) {
-        let query = self.navigation.work.query.text.clone();
-        self.load_work(query, true);
-    }
-
-    /// A list reached from a task that was opened by its address has nothing yet.
-    pub(crate) fn load_work_list(&mut self) {
-        let p = &self.navigation.work;
-        if p.rows.is_empty() && p.pending.is_none() {
-            self.reload_work();
-        }
-    }
-
-    fn reload_work(&mut self) {
-        let query = self.navigation.work.order.loaded_query.clone();
-        self.load_work(query, false);
-    }
-
-    fn load_work(&mut self, query: String, respect_preedit: bool) {
+    pub(crate) fn reload_work(&mut self) {
         if self.navigation.destination != Destination::Work {
             return;
         }
@@ -1016,7 +842,10 @@ impl State {
             return;
         }
         let p = &mut self.navigation.work;
-        if p.writing() || respect_preedit && p.selected.is_none() && p.query.preedit().is_some() {
+        let Some(id) = p.selected.clone() else {
+            return;
+        };
+        if p.writing() {
             return;
         }
         self.navigation.marked_open = None;
@@ -1028,69 +857,12 @@ impl State {
         p.notice = None;
         p.detail = None;
         p.clear_follow();
-        if p.selected.is_none() {
-            p.rows.clear();
-            p.capped = false;
-            p.capped_before_team = false;
-        }
-        let team = p.team.clone();
-        let id = p.selected.clone();
         let need_teams = p.teams.is_empty();
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            p.pending = navigation::dispatch(
-                commands,
-                session,
-                Load {
-                    query,
-                    team,
-                    id,
-                    need_teams,
-                },
-            );
+            p.pending = navigation::dispatch(commands, session, Load { id, need_teams });
         }
         if p.pending.is_none() {
             p.notice = Some(UNAVAILABLE);
-        }
-    }
-
-    fn submit_work_search(&mut self, tx: &mut Tx) {
-        if self.navigation.work.planning.is_some()
-            || self.navigation.work.writing()
-            || self.navigation.work.query.preedit().is_some()
-        {
-            return;
-        }
-        self.drop_task_address();
-        self.navigation.work.selected = None;
-        self.navigation.work.return_task = None;
-        self.navigation.work.reload_return_list = false;
-        self.navigation.work.order.restore_focus = None;
-        tx.clear_text_selection();
-        self.search_work();
-    }
-
-    fn select_work_team(&mut self, team: Option<String>, tx: &mut Tx) {
-        if self.navigation.work.planning.is_some()
-            || self.navigation.work.writing()
-            || self.navigation.work.query.preedit().is_some()
-        {
-            return;
-        }
-        self.drop_task_address();
-        self.navigation.work.team = team;
-        self.navigation.work.selected = None;
-        self.navigation.work.return_task = None;
-        self.navigation.work.reload_return_list = false;
-        self.navigation.work.order.restore_focus = None;
-        tx.clear_text_selection();
-        self.search_work();
-    }
-
-    /// Searching or filtering shows the list, so the address no longer names a task.
-    fn drop_task_address(&mut self) {
-        let history = &mut self.navigation.places.history;
-        if matches!(history.current().page, Page::Task { .. }) {
-            history.replace(Page::Work.into());
         }
     }
 
@@ -1112,31 +884,16 @@ impl State {
         }
     }
 
-    /// A row of the work list.
-    fn pick_work_task(&mut self, route: Route, from_list: bool, tx: &mut Tx) {
-        if from_list
-            && !self.navigation.work.held()
-            && let Page::Task { id, .. } = &route.page
-        {
-            self.navigation.work.return_task = Some(id.clone());
-        }
-        self.go(route, tx);
-    }
-
-    pub(crate) fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
+    pub(crate) fn open_work_task(&mut self, id: String, tx: &mut Tx) {
         if self.navigation.work.planning.is_some() || self.navigation.work.writing() {
             return;
         }
-        if from_list {
-            self.navigation.work.return_task = Some(id.clone());
-        }
-        self.navigation.work.order.restore_focus = None;
         self.navigation.work.edit = TextEdit::default();
         self.navigation.work.saving = false;
         self.navigation.work.selected = Some(id);
         tx.clear_text_selection();
         tx.focus("work-list", false);
-        self.search_work();
+        self.reload_work();
     }
 
     fn close_work_detail(&mut self, tx: &mut Tx) {
@@ -1148,46 +905,8 @@ impl State {
             tx.clear_text_selection();
             return;
         }
-        if !matches!(
-            self.navigation.places.history.current().page,
-            Page::Task { .. }
-        ) {
-            self.close_work_panel(tx);
-        } else if !self.back(tx) {
-            self.go(Page::Work.into(), tx);
-        }
-    }
-
-    /// Back from a task to the list, on the same screen.
-    pub(crate) fn close_work_panel(&mut self, tx: &mut Tx) {
-        if self.navigation.work.selected.is_none() && self.navigation.work.detail.is_none() {
-            return;
-        }
-        let p = &mut self.navigation.work;
-        p.put_off();
-        p.planning = None;
-        p.pending = None;
-        p.lifecycle = Default::default();
-        p.saving = false;
-        p.selected = None;
-        p.references = Default::default();
-        p.detail = None;
-        p.edit = TextEdit::default();
-        p.notice = None;
-        p.clear_follow();
-        tx.clear_text_selection();
-        if std::mem::take(&mut p.reload_return_list) {
-            p.order.restore_focus = p.return_task.take().map(|id| format!("work-task-{id}"));
-            tx.focus("work-query", false);
-            self.reload_work();
-        } else if let Some(id) = p.return_task.take()
-            && order::reveal(p, &id)
-        {
-            let key = format!("work-task-{id}");
-            tx.focus(key.clone(), false);
-            tx.scroll_into_view(key);
-        } else {
-            tx.focus("work-query", false);
+        if !self.back(tx) {
+            self.go_new(Page::Conversations.into(), tx);
         }
     }
 
@@ -1197,40 +916,17 @@ impl State {
             p.put_off();
             return false;
         }
-        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+        let (Ok(session), Some(commands), Some(id)) = (&self.status, &self.commands, &p.selected)
+        else {
             return false;
         };
         let Some(Ok(output)) = p.again.poll(commands, session, || Load {
-            query: p.order.loaded_query.clone(),
-            team: p.team.clone(),
-            id: p.selected.clone(),
+            id: id.clone(),
             need_teams: p.teams.is_empty(),
         }) else {
             return false;
         };
         match output {
-            Output::List {
-                teams,
-                team,
-                rows,
-                capped,
-                capped_before_team,
-                query,
-            } if p.selected.is_none() && p.order.loaded_query == query => {
-                if p.teams == teams
-                    && p.team == team
-                    && p.rows == rows
-                    && p.capped == capped
-                    && p.capped_before_team == capped_before_team
-                {
-                    return false;
-                }
-                p.teams = teams;
-                p.team = team;
-                p.rows = rows;
-                p.capped = capped;
-                p.capped_before_team = capped_before_team;
-            }
             Output::Detail(mut detail, teams) if p.selected.as_deref() == Some(&detail.task.id) => {
                 if p.teams.is_empty() && !teams.is_empty() {
                     p.teams = teams;
@@ -1258,16 +954,12 @@ impl State {
                     d.attachments != detail.attachments
                         || d.source_document != detail.source_document
                 });
-                if let Some(row) = p.rows.iter_mut().find(|r| r.id == detail.task.id) {
-                    *row = detail.task.clone();
-                }
                 p.detail = Some(detail);
                 if refs_changed {
                     self.load_references(ids);
                 }
             }
             Output::ItemDenied(id) if p.selected.as_deref() == Some(&id) => {
-                p.rows.retain(|row| row.id != id);
                 p.detail = None;
                 p.clear_follow();
                 p.notice = Some(ITEM_UNAVAILABLE);
@@ -1320,10 +1012,6 @@ impl State {
         };
         let was_saving = std::mem::take(&mut p.saving);
         match result {
-            Ok(Output::Written) => {
-                self.reload_work();
-                return true;
-            }
             Ok(Output::Saved(mut detail)) => {
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
                     if let Some(old) = p
@@ -1335,9 +1023,6 @@ impl State {
                         detail.owner_name = old.owner_name.clone();
                         detail.active_run_owner = old.active_run_owner;
                     }
-                    if let Some(row) = p.rows.iter_mut().find(|r| r.id == detail.task.id) {
-                        *row = detail.task.clone();
-                    }
                     p.edit = TextEdit::default();
                     p.adding = None;
                     p.detail = Some(detail);
@@ -1346,27 +1031,6 @@ impl State {
             }
             Ok(Output::SaveFailed(message)) => {
                 p.notice = Some(message);
-            }
-            Ok(Output::List {
-                teams,
-                team,
-                rows,
-                capped,
-                capped_before_team,
-                query,
-            }) => {
-                p.order.uncertain = false;
-                p.order.loaded_query = query;
-                p.reload_return_list = false;
-                p.teams = teams;
-                p.team = team;
-                p.rows = rows;
-                p.capped = capped;
-                p.capped_before_team = capped_before_team;
-                p.detail = None;
-                p.clear_follow();
-                p.notice = None;
-                order::restore_focus(p, tx);
             }
             Ok(Output::Detail(detail, teams)) => {
                 if p.teams.is_empty() && !teams.is_empty() {
@@ -1377,9 +1041,6 @@ impl State {
                         &detail.attachments,
                         detail.source_document.as_deref(),
                     );
-                    if let Some(row) = p.rows.iter_mut().find(|row| row.id == detail.task.id) {
-                        *row = detail.task.clone();
-                    }
                     p.lifecycle.unlock();
                     p.clear_follow();
                     let id = detail.task.id.clone();
@@ -1410,7 +1071,6 @@ impl State {
                 }
             }
             Ok(Output::ItemDenied(id)) => {
-                p.rows.retain(|row| row.id != id);
                 if p.selected.as_deref() == Some(id.as_str()) {
                     p.edit = TextEdit::default();
                     p.detail = None;
@@ -1449,18 +1109,6 @@ fn muted(copy: impl Into<String>) -> El {
     text(copy.into()).color(Color::srgb(MUTED)).wrap()
 }
 
-fn task_button(key_prefix: &str, task: &TaskSummary, from_list: bool, extra: Option<String>) -> El {
-    let id = task.id.clone();
-    let label = match extra {
-        Some(extra) => format!("{} · {} · {extra}", task.title, task.status_line()),
-        None => format!("{} · {}", task.title, task.status_line()),
-    };
-    button(format!("{key_prefix}-{id}"), &label).on_press(move |s: &mut State, tx: &mut Tx| {
-        let route = s.part_route(id.clone());
-        s.pick_work_task(route, from_list, tx);
-    })
-}
-
 fn append_parts(mut container: El, parts: &[PartNode], depth: usize) -> El {
     let indent = if depth == 0 {
         String::new()
@@ -1485,20 +1133,24 @@ fn append_parts(mut container: El, parts: &[PartNode], depth: usize) -> El {
     container
 }
 
-fn known_title<'a>(panel: &'a Panel, detail: &'a TaskDetail, id: &str) -> Option<&'a str> {
+/// The top-level tasks, as the sidebar has read them.
+fn roots(state: &State) -> Vec<TaskRow<'_>> {
+    let tasks = state.sidebar.as_ref().and_then(|s| s.data.tasks());
+    tasks
+        .into_iter()
+        .flatten()
+        .filter(|t| t.parent_id.is_none())
+        .collect()
+}
+
+fn known_title<'a>(state: &'a State, detail: &'a TaskDetail, id: &str) -> Option<&'a str> {
     detail
         .ancestors
         .iter()
         .find(|t| t.id == id)
         .map(|t| t.title.as_str())
         .or_else(|| detail.children.iter().find_map(|c| c.find_title(id)))
-        .or_else(|| {
-            panel
-                .rows
-                .iter()
-                .find(|t| t.id == id)
-                .map(|t| t.title.as_str())
-        })
+        .or_else(|| roots(state).iter().find(|t| t.id == id).map(|t| t.title))
 }
 
 // Leaving drops the pending save, which cancels it while it is still queued.
@@ -1517,9 +1169,7 @@ pub fn view(state: &State, base: El) -> El {
                 if let Some(handled) = planning::on_escape(s) {
                     return handled;
                 }
-                if s.navigation.work.query.preedit().is_none()
-                    && s.navigation.work.edit.preedit().is_none()
-                {
+                if s.navigation.work.edit.preedit().is_none() {
                     if s.navigation.work.references.selected.is_some() {
                         s.close_reference(tx);
                     } else if s.navigation.work.selected.is_some()
@@ -1535,59 +1185,24 @@ pub fn view(state: &State, base: El) -> El {
             false
         })
         .child(button("work-back", "Back").on_press(close_work))
-        .child(text("Work").font(TextStyle::new(19., 650.)).color(ink))
-        .child(
-            row()
-                .gap(8.)
-                .child(
-                    input(&p.query, "work-query", "Search work")
-                        .on_edit(|s: &mut State| &mut s.navigation.work.query)
-                        .on_submit(|s: &mut State, tx: &mut Tx| s.submit_work_search(tx)),
-                )
-                .child(
-                    button("work-search", "Search")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.submit_work_search(tx)),
-                ),
-        );
-    let mut filters = row().gap(6.).child(
-        chip("work-all", "All teams", p.team.is_none())
-            .on_press(|s: &mut State, tx: &mut Tx| s.select_work_team(None, tx)),
-    );
-    for team in &p.teams {
-        let id = team.id.clone();
-        let active = p.team.as_deref() == Some(team.id.as_str());
-        filters = filters.child(
-            chip(format!("work-team-{id}"), &team.name, active).on_press(
-                move |s: &mut State, tx: &mut Tx| s.select_work_team(Some(id.clone()), tx),
-            ),
-        );
-    }
-    page = page
-        .child(order::controls(p))
-        .child(el().w_full().scroll_x().child(filters));
+        .child(text("Work").font(TextStyle::new(19., 650.)).color(ink));
     if let Some(message) = p.lifecycle.message() {
         page = page.child(muted(message));
     }
     if let Some(message) = p.notice {
         page = page.child(muted(message));
-        if p.pending.is_none() && message != ITEM_UNAVAILABLE {
-            page = page.child(button("work-retry", "Retry").press_on_return().on_press(
-                |s: &mut State| {
-                    if s.navigation.work.order.uncertain {
-                        s.reload_work();
-                    } else {
-                        s.search_work();
-                    }
-                },
-            ));
+        if p.pending.is_none() && p.selected.is_some() && message != ITEM_UNAVAILABLE {
+            page = page.child(
+                button("work-retry", "Retry")
+                    .press_on_return()
+                    .on_press(State::reload_work),
+            );
         }
     } else if p.pending.is_some() {
         page = page.child(muted(if p.saving {
             "Saving…"
-        } else if p.selected.is_some() {
-            "Loading task…"
         } else {
-            "Loading work…"
+            "Loading task…"
         }));
     }
     if p.planning.is_some() {
@@ -1807,7 +1422,8 @@ pub fn view(state: &State, base: El) -> El {
             } else {
                 for dep_id in &detail.dependencies {
                     let id = dep_id.clone();
-                    let label = known_title(p, detail, dep_id).unwrap_or("Task title unavailable");
+                    let label =
+                        known_title(state, detail, dep_id).unwrap_or("Task title unavailable");
                     body = body.child(button(format!("work-dep-{id}"), label).on_press(
                         move |s: &mut State, tx: &mut Tx| {
                             s.go(Route::task(&id), tx);
@@ -1826,18 +1442,6 @@ pub fn view(state: &State, base: El) -> El {
                 body = append_parts(body, &detail.children, 0);
             }
         }
-    } else {
-        if p.capped {
-            let cap_notice = if p.capped_before_team && p.rows.is_empty() {
-                "No matches for this team in the first 100 search results. Narrow your search."
-            } else if p.capped_before_team {
-                "Showing matches from the first 100 search results. Narrow your search to see more."
-            } else {
-                "Showing first 100 results. More work matches — narrow your search or team."
-            };
-            body = body.child(muted(cap_notice).key("work-cap-notice"));
-        }
-        body = order::list(p, body);
     }
     page.child(
         col()
@@ -1856,7 +1460,7 @@ pub(crate) mod tests {
         app::{Command, Session},
         local::Connection,
     };
-    use rune::{Env, Ime, KeyEvent, Runtime};
+    use rune::{Env, KeyEvent, Runtime};
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -1941,9 +1545,9 @@ pub(crate) mod tests {
         // The second success is a refresh whose reply lands before the next poll.
         for (opened, reload) in [(true, false), (true, true), (false, true)] {
             if reload {
-                s.search_work();
+                s.reload_work();
             } else {
-                s.open_work_task("root".into(), false, &mut tx);
+                s.open_work_task("root".into(), &mut tx);
             }
             let Command::Screen(_, load) = jobs.try_recv().unwrap() else {
                 panic!()
@@ -1966,15 +1570,17 @@ pub(crate) mod tests {
     fn planning_requires_confirmation_and_never_resends_uncertain_write() {
         let (s, jobs) = state();
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
+        let parent = TaskDetail::parse(
+            &json(r#"{"task":{"id":"top","teamId":"team","ownerAgentId":null,"title":"Top","doneWhen":[],"state":"accepted","threadId":"th","reasons":[]},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}"#).unwrap(),
+            "top",
+        )
+        .unwrap();
+        rt.update(|s, tx| s.go_new(Route::task("top"), tx));
         let _ = jobs.try_recv().unwrap();
         rt.update(|s, _| {
-            s.navigation.work.pending = None;
-            s.navigation.work.teams = vec![Team {
-                id: "team".into(),
-                name: "Studio".into(),
-            }];
-            s.plan_task(false);
+            let work = &mut s.navigation.work;
+            (work.pending, work.detail) = (None, Some(parent));
+            s.plan_task(true);
         });
         rt.frame(1. / 60.);
         assert!(
@@ -2029,38 +1635,57 @@ pub(crate) mod tests {
                 .iter()
                 .any(|e| e.key.as_deref() == Some("plan-reload"))
         );
-        // Escape and search cannot discard an uncertain write guard.
+        // Escape and reloading cannot discard an uncertain write guard.
         rt.key(KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),
         });
         rt.frame(1. / 60.);
-        rt.update(|s, tx| s.submit_work_search(tx));
         assert!(rt.state.navigation.work.planning.is_some());
         assert!(jobs.try_recv().is_err());
 
         // Move UI excludes descendants and killed tasks; 422 refusal unlocks draft.
-        let task = |id: &str, state| TaskSummary {
-            order: Default::default(),
-            id: id.into(),
-            title: id.into(),
-            team_id: "team".into(),
-            state,
-            paused: None,
-            need: None,
-            owner_id: None,
+        let row = |id, state| {
+            format!(
+                r#"{{"id":"{id}","teamId":"team","title":"{id}","state":"{state}","updatedAt":"2026-01-01T00:00:00Z"}}"#
+            )
         };
+        let tasks = format!(
+            r#"{{"ok":true,"data":[{},{},{}]}}"#,
+            row("child", "accepted"),
+            row("dead", "killed"),
+            row("other", "accepted")
+        );
+        let server = crate::sidebar_data::tests::answering(std::collections::HashMap::from([(
+            "search_tasks",
+            tasks,
+        )]));
+        rt.update(|s, _| {
+            let session = Session {
+                link: server,
+                user: "u".into(),
+            };
+            let wake = std::sync::Arc::new(|| {});
+            s.sidebar = Some(crate::sidebar::Sidebar::new(&session, &s.profile, wake));
+        });
+        for _ in 0..500 {
+            let mut read = false;
+            rt.update(|s, _| {
+                let data = &mut s.sidebar.as_mut().unwrap().data;
+                data.poll();
+                read = data.tasks().is_some();
+            });
+            if read {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
         let detail = TaskDetail::parse(
             &json(r#"{"task":{"id":"root","teamId":"team","ownerAgentId":null,"title":"Root","description":"<b>app</b>","descriptionFormat":"html","doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"2026-01-01T00:00:00Z"},"ancestors":[],"children":[{"id":"child","teamId":"team","ownerAgentId":null,"title":"Child","state":"accepted","paused":null,"need":null,"children":[],"openBelow":{"input":0,"review":0}}],"openBelow":{"input":0,"review":0},"threadId":"th"}"#).unwrap(),
             "root",
         ).unwrap();
         rt.update(|s, _| {
             s.navigation.work.planning = None;
-            s.navigation.work.rows = vec![
-                task("child", TaskState::Accepted),
-                task("dead", TaskState::Killed),
-                task("other", TaskState::Accepted),
-            ];
             s.navigation.work.selected = Some("root".into());
             s.navigation.work.detail = Some(detail);
         });
@@ -2182,10 +1807,9 @@ pub(crate) mod tests {
         );
         live.answer("open_task", &opened("A", "null", "[]"));
         live.answer("search_users", r#"[{"id":"owner","name":"Ada"}]"#);
-        live.rt
-            .update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
+        live.rt.update(|s, tx| s.go_new(Route::task("a"), tx));
         live.settle();
-        assert!(live.shows("A · Accepted"), "{:?}", live.shown());
+        assert!(live.shows("Status: Accepted"), "{:?}", live.shown());
         live
     }
     fn due(live: &mut navigation::refresh_tests::Live) {
@@ -2205,84 +1829,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn visible_list_refreshes_quietly_and_keeps_order_focus_and_typing() {
-        let mut live = live();
-        live.rt.update(|s, _| {
-            s.navigation.work.order.custom = true;
-            s.navigation.work.query = TextEdit::new("half typed");
-        });
-        live.focus("work-query");
-        live.asked();
-        live.answer(
-            "search_tasks",
-            &format!(
-                "[{},{},{}]",
-                listed("a", "A", 3),
-                listed("c", "C", 2),
-                listed("b", "B renamed", 1)
-            ),
-        );
-        live.poll();
-        assert_eq!(live.work(), 0, "too early");
-        due(&mut live);
-        live.poll();
-        assert!(live.shows("A · Accepted") && !live.shows("Loading work…"));
-        assert_eq!(live.work(), 1, "one request at a time");
-        assert!(live.poll());
-        assert_eq!(live.asked(), ["open_user", "search_tasks"]);
-        let rows: Vec<_> = live
-            .shown()
-            .into_iter()
-            .filter(|t| t.ends_with("Accepted"))
-            .collect();
-        assert_eq!(
-            rows,
-            ["B renamed · Accepted", "C · Accepted", "A · Accepted"]
-        );
-        assert_eq!(live.focused().as_deref(), Some("work-query"));
-        assert_eq!(live.rt.state.navigation.work.query.text, "half typed");
-
-        // The same answer again does not redraw.
-        due(&mut live);
-        assert_eq!(live.work(), 1);
-        assert!(!live.poll());
-
-        // A failure keeps the list.
-        live.fail("search_tasks");
-        due(&mut live);
-        assert_eq!(live.work(), 1);
-        assert!(!live.poll());
-        assert!(live.shows("C · Accepted") && !live.shows(UNAVAILABLE));
-
-        // The filtered team is gone: its old rows must not stay.
-        live.rt
-            .update(|s, _| s.navigation.work.team = Some("team".into()));
-        live.answer(
-            "open_user",
-            r#"{"user":{"id":"u","teams":[{"id":"other","name":"Other"}]}}"#,
-        );
-        live.answer(
-            "search_tasks",
-            r#"[{"id":"z","teamId":"other","title":"Z","state":"accepted"}]"#,
-        );
-        due(&mut live);
-        live.work();
-        live.poll();
-        assert!(
-            live.shows("Z · Accepted") && !live.shows("C · Accepted"),
-            "{:?}",
-            live.shown()
-        );
-        assert!(live.rt.state.navigation.work.team.is_none());
-    }
-
-    #[test]
     fn open_task_refreshes_quietly_and_keeps_draft_owner_and_open_document() {
         let mut live = live();
         live.answer("search_documents", r#"[{"id":"d1","title":"Plan"}]"#);
         live.answer("open_document", r#"{"document":{"id":"d1","title":"Plan","body":"Body","format":"markdown","version":1,"updatedBy":"owner","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#);
         live.answer("open_task", &opened("A", "null", r#"["d1"]"#));
-        live.click("work-task-a");
+        due(&mut live);
         live.settle();
         assert!(live.shows("Owner: Ada"), "{:?}", live.shown());
         live.rt
@@ -2335,7 +1887,6 @@ pub(crate) mod tests {
     #[test]
     fn a_refresh_read_before_a_change_never_replaces_its_result() {
         let mut live = live();
-        live.click("work-task-a");
         live.settle();
         due(&mut live);
         live.asked();
@@ -2373,7 +1924,7 @@ pub(crate) mod tests {
             "search_users",
             r#"[{"id":"owner","name":"Claude for Finn","run":true,"status":"active"}]"#,
         );
-        live.click("work-task-a");
+        due(&mut live);
         live.settle();
         let detail = live.rt.state.navigation.work.detail.as_ref().unwrap();
         assert_eq!(detail.owner_name.as_deref(), Some("Claude for Finn"));
@@ -2391,180 +1942,100 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn navigation_error_retry_ime_detail_escape_and_identity() {
+    fn a_task_that_did_not_load_can_be_retried_and_belongs_to_one_person() {
         let (s, jobs) = state();
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::Work);
-        assert_eq!(focused_key(&rt).as_deref(), Some("work-query"));
-
-        // Verify search input and Search button fit inside viewport.
-        let elements = rt.elements();
-        let rect = |key| {
-            elements
-                .iter()
-                .find(|el| el.key.as_deref() == Some(key))
-                .unwrap()
-                .rect
+        let has = |rt: &Runtime<State>, key: &str| {
+            let mut elements = rt.elements().into_iter();
+            elements.any(|e| !e.exiting && e.key.as_deref() == Some(key))
         };
-        let input_rect = rect("work-query");
-        let btn_rect = rect("work-search");
-        assert!(
-            input_rect[2] >= 200. && btn_rect[2] >= 40. && btn_rect[0] + btn_rect[2] <= 720.,
-            "work search row layout broken: input={input_rect:?} btn={btn_rect:?}"
-        );
-
+        rt.update(|s, tx| s.go_new(Route::task("t1"), tx));
         let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
             panic!()
         };
         job(&Client::new(), &session, &|| false);
         rt.update(|s, tx| assert!(s.poll_screen(tx)));
         rt.frame(1. / 60.);
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("work-retry"))
-        );
+        assert!(has(&rt, "work-retry"));
+        rt.update(|s, _| s.reload_work());
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "work-retry") && jobs.try_recv().is_ok());
 
-        // Retrying hides Retry while loading.
-        rt.update(|s, _| s.search_work());
-        rt.frame(1. / 60.);
-        assert!(
-            !rt.elements()
-                .iter()
-                .any(|e| !e.exiting && e.key.as_deref() == Some("work-retry"))
-        );
-        assert!(jobs.try_recv().is_ok());
-
-        // Verify team filter strip and detail rendering layout fit cleanly.
-        rt.update(|s, _| {
-            s.navigation.work.pending = None;
-            s.navigation.work.teams = vec![
-                Team {
-                    id: "team-1".into(),
-                    name: "Harbor Studio".into(),
-                },
-                Team {
-                    id: "team-2".into(),
-                    name: "Operations".into(),
-                },
-            ];
-            s.navigation.work.rows = vec![TaskSummary {
-                order: order::Meta::default(),
-                id: "t1".into(),
-                title: "Ship it".into(),
-                team_id: "team-1".into(),
-                state: TaskState::Accepted,
-                paused: None,
-                need: Some(Need::Input),
-                owner_id: None,
-            }];
-        });
-        rt.frame(1. / 60.);
-        let filter_elements = rt.elements();
-        let all_rect = filter_elements
-            .iter()
-            .find(|el| el.key.as_deref() == Some("work-all"))
-            .unwrap()
-            .rect;
-        let team_rect = filter_elements
-            .iter()
-            .find(|el| el.key.as_deref() == Some("work-team-team-1"))
-            .unwrap()
-            .rect;
-        assert!(
-            all_rect[2] > 20. && all_rect[3] > 15. && team_rect[2] > 20. && team_rect[3] > 15.,
-            "work team filter layout broken: all={all_rect:?} team={team_rect:?}"
-        );
-
-        // Open task detail, Escape returns to results and restores task focus.
-        rt.update(|s, tx| s.open_work_task("t1".into(), true, tx));
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("work-list"));
-        let _ = jobs.try_recv().unwrap();
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::Work);
-        assert!(rt.state.navigation.work.selected.is_none());
-        assert!(rt.state.navigation.work.pending.is_none());
-        assert_eq!(focused_key(&rt).as_deref(), Some("work-task-t1"));
-
-        // IME preedit blocks Escape and Enter/team switches.
-        rt.update(|_, tx| tx.focus("work-query", false));
-        rt.frame(1. / 60.);
-        rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
-        rt.frame(1. / 60.);
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::Work);
-        rt.update(|s, tx| s.select_work_team(Some("team-1".into()), tx));
-        assert!(rt.state.navigation.work.team.is_none());
-        assert!(jobs.try_recv().is_err());
-
-        // Ending IME lets Escape close Work and leave no focus.
-        rt.ime(Ime::Commit("あ".into()));
-        rt.frame(1. / 60.);
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert_eq!(focused_key(&rt), None);
-
-        // Identity change resets Work screen via poll_screen.
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
+        // Identity change resets the task screen via poll_screen.
         rt.state.status.as_mut().unwrap().user = "other".into();
         rt.update(|s, tx| assert!(s.poll_screen(tx)));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
     }
 
     #[test]
-    fn authenticated_search_team_detail_criteria_parts_reasons_and_dependencies() {
+    fn ime_preedit_blocks_escape_on_task_and_planning() {
+        let (s, jobs) = state();
+        let mut rt = Runtime::new(s, crate::view, (720., 700.), Env::new(false, 2.));
+        let raw = json(r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th-1","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"v1"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th-1"}"#).unwrap();
+        let detail = TaskDetail::parse(&raw, "t1").unwrap();
+        rt.update(|s, tx| {
+            s.go(Route::task("t1"), tx);
+            let _ = jobs.try_recv();
+            s.navigation.work.pending = None;
+            s.navigation.work.detail = Some(detail);
+        });
+        rt.frame(1. / 60.);
+
+        // IME preedit in planning blocks Escape and save_plan; commit lets Escape close planning.
+        rt.update(|s, _| s.plan_task(false));
+        rt.frame(1. / 60.);
+        rt.update(|_, tx| tx.focus("plan-title", false));
+        rt.frame(1. / 60.);
+        rt.ime(rune::Ime::Preedit("い".into(), Some((0, 3)), Vec::new()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.update(|s, _| s.save_plan());
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.work.planning.is_some());
+        rt.ime(rune::Ime::Commit("い".into()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert!(rt.state.navigation.work.planning.is_none());
+
+        // IME preedit in work-edit blocks Escape from leaving the task; commit lets Escape leave.
+        rt.update(|_, tx| tx.focus("work-edit", false));
+        rt.frame(1. / 60.);
+        rt.ime(rune::Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Work);
+        rt.ime(rune::Ime::Commit("あ".into()));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+    }
+
+    #[test]
+    fn authenticated_task_detail_criteria_parts_reasons_and_dependencies() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
             let u1 = r#"[{"id":"a492","name":"Ada","run":true}]"#;
             let tfb = r#"{"task":{"id":"t-fb","teamId":"tm9","ownerAgentId":"u9","title":"F","description":"Kept","doneWhen":[],"state":"accepted","threadId":"th9","reasons":[]},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th9","attachments":[]}"#;
             let topen = r#"{"task":{"id":"t-open","teamId":"team-1","ownerAgentId":null,"title":"O","doneWhen":[],"state":"proposed","threadId":"th9","reasons":[]},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th9","attachments":[]}"#;
-            // 1. No-text search with teamId passes teamId directly to search_tasks.
-            for (path, expect_team, expect_text, body) in [
-                (
-                    "open_user",
-                    false,
-                    false,
-                    r#"{"user":{"id":"u","teams":[{"id":"team-1","name":"Harbor Studio","isGlobal":true,"defaultRunnerId":"u"},{"id":"team-2","name":"Ops","isGlobal":false,"defaultRunnerId":"u"}]}}"#,
-                ),
-                (
-                    "search_tasks",
-                    true,
-                    false,
-                    r#"[{"id":"f2deda0d","parentTaskId":null,"teamId":"team-1","ownerAgentId":"a492","title":"Draft the trial reminder email","description":null,"descriptionFormat":"markdown","doneWhen":[{"id":"billing","what":"Names the billing day","by":"review","state":"open","how":null}],"state":"accepted","dependencies":null,"threadId":"fa8e","notes":null,"reasons":[],"paused":null,"need":"input"}]"#,
-                ),
-                // 2. Text search + team filter: server ignores teamId when text is set, client filters.
-                (
-                    "open_user",
-                    false,
-                    false,
-                    r#"{"user":{"id":"u","teams":[{"id":"team-1","name":"Harbor Studio"},{"id":"team-2","name":"Ops"}]}}"#,
-                ),
-                (
-                    "search_tasks",
-                    true,
-                    true,
-                    r#"[{"id":"a","teamId":"team-1","ownerAgentId":null,"title":"Trial copy","state":"accepted","paused":null,"need":null,"threadId":"one"},{"id":"b","teamId":"team-2","ownerAgentId":null,"title":"Trial ops","state":"proposed","paused":null,"need":null,"threadId":"two"}]"#,
-                ),
-                // 3. open_task matching proof shape + nested grandchildren + reasons + JSON string dependencies.
+            for (path, expect_text, body) in [
                 (
                     "open_task",
-                    false,
                     false,
                     r#"{
                         "task":{
@@ -2620,10 +2091,15 @@ pub(crate) mod tests {
                         "attachments":["doc-1"]
                     }"#,
                 ),
-                ("search_users", false, false, u1),
-                ("open_task", false, false, tfb),
-                ("search_users", false, true, ""),
-                ("open_task", false, false, topen),
+                ("search_users", false, u1),
+                (
+                    "open_user",
+                    false,
+                    r#"{"user":{"id":"u","teams":[{"id":"team-1","name":"Harbor Studio"},{"id":"team-2","name":"Ops"}]}}"#,
+                ),
+                ("open_task", false, tfb),
+                ("search_users", true, ""),
+                ("open_task", false, topen),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let req = read_http(&mut stream);
@@ -2635,16 +2111,6 @@ pub(crate) mod tests {
                         req.ends_with(&format!(r#"{{"ids":["{id}"],"limit":1}}"#)),
                         "{req}"
                     );
-                }
-                if path == "search_tasks" {
-                    assert!(req.contains(r#""limit":101"#), "{req}");
-                    assert!(!req.contains("threadId"));
-                    if expect_team {
-                        assert!(req.contains(r#""teamId":"team-1""#), "{req}");
-                    }
-                    if expect_text {
-                        assert!(req.contains(r#""text":"trial""#), "{req}");
-                    }
                 }
                 let (st, env) = if path == "search_users" && expect_text {
                     ("500 Err", "err".into())
@@ -2661,47 +2127,9 @@ pub(crate) mod tests {
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
 
-        let Output::List {
-            teams,
-            team,
-            rows,
-            capped,
-            ..
-        } = Load {
-            query: String::new(),
-            team: Some("team-1".into()),
-            id: None,
-            need_teams: false,
-        }
-        .run(&client, &session)
-        .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(teams.len(), 2);
-        assert_eq!(team.as_deref(), Some("team-1"));
-        assert_eq!(rows.len(), 1);
-        assert!(!capped);
-
-        let Output::List { rows, capped, .. } = Load {
-            query: " trial ".into(),
-            team: Some("team-1".into()),
-            id: None,
-            need_teams: false,
-        }
-        .run(&client, &session)
-        .unwrap() else {
-            panic!()
-        };
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, "a");
-        assert!(!capped);
-
-        let Output::Detail(detail, _) = Load {
-            query: String::new(),
-            team: None,
-            id: Some("f2deda0d".into()),
-            need_teams: false,
+        let Output::Detail(detail, teams) = Load {
+            id: "f2deda0d".into(),
+            need_teams: true,
         }
         .run(&client, &session)
         .unwrap() else {
@@ -2735,8 +2163,8 @@ pub(crate) mod tests {
         assert_eq!(detail.attachments, vec!["doc-1"]);
         let open = |id: &str| {
             let r = Load {
-                id: Some(id.into()),
-                ..Default::default()
+                id: id.into(),
+                need_teams: false,
             };
             match r.run(&client, &session).unwrap() {
                 Output::Detail(d, _) => d,
@@ -2748,16 +2176,20 @@ pub(crate) mod tests {
         server.join().unwrap();
 
         let mut rt = Runtime::new(s, crate::view, (720., 720.), Env::new(false, 2.));
-        let titles = crate::sidebar_data::tests::answering(std::collections::HashMap::from([(
-            "search_threads",
-            r#"{"ok":true,"data":[{"id":"fa8e","computedTitle":"Release","lastActiveAt":"2026-01-01T00:00:00Z"}]}"#.into(),
-        )]));
-        let dep = r#"{"id":"dep-1","teamId":"team-1","title":"Prep","state":"done"}"#;
+        let titles = crate::sidebar_data::tests::answering(std::collections::HashMap::from([
+            (
+                "search_threads",
+                r#"{"ok":true,"data":[{"id":"fa8e","computedTitle":"Release","lastActiveAt":"2026-01-01T00:00:00Z"}]}"#.into(),
+            ),
+            (
+                "search_tasks",
+                r#"{"ok":true,"data":[{"id":"dep-1","teamId":"team-1","title":"Prep","state":"done","updatedAt":"2026-01-01T00:00:00Z"}]}"#.into(),
+            ),
+        ]));
         rt.update(|s, tx| {
-            s.go_new(crate::route::Page::Work.into(), tx);
+            s.go_new(crate::route::Route::task("t1"), tx);
             let _ = jobs.try_recv();
             s.navigation.work.teams = teams;
-            s.navigation.work.rows = vec![TaskSummary::parse(&json(dep).unwrap()).unwrap()];
             let session = crate::app::Session {
                 link: titles.clone(),
                 user: "u".into(),
@@ -2773,7 +2205,7 @@ pub(crate) mod tests {
             rt.update(|s, _| {
                 let data = &mut s.sidebar.as_mut().unwrap().data;
                 data.poll();
-                read = data.threads().is_some();
+                read = data.threads().is_some() && data.tasks().is_some();
             });
             if read {
                 break;
@@ -2830,130 +2262,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn honest_100_cap_and_access_revocation_clears_cached_data() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            // 1. 101 tasks returned for text + team search (none in team-1): capped_before_team = true.
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http(&mut stream);
-            write_http(
-                &mut stream,
-                "200 OK",
-                r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"},{"id":"team-2","name":"Ops"}]}}}"#,
-            );
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http(&mut stream);
-            let rows: Vec<String> = (0..=LIMIT)
-                .map(|i| {
-                    format!(
-                        r#"{{"id":"t{i}","teamId":"team-2","ownerAgentId":null,"title":"Item {i}","state":"accepted","paused":null,"need":null}}"#
-                    )
-                })
-                .collect();
-            write_http(
-                &mut stream,
-                "200 OK",
-                &format!(r#"{{"ok":true,"data":[{}]}}"#, rows.join(",")),
-            );
-
-            // 2. 101 tasks returned for all teams: capped = true, rows truncated to 100.
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http(&mut stream);
-            write_http(
-                &mut stream,
-                "200 OK",
-                r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"}]}}}"#,
-            );
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http(&mut stream);
-            write_http(
-                &mut stream,
-                "200 OK",
-                &format!(r#"{{"ok":true,"data":[{}]}}"#, rows.join(",")),
-            );
-
-            // 3. 422 not_found on open_task -> ItemDenied.
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http(&mut stream);
-            write_http(
-                &mut stream,
-                "422 Unprocessable Entity",
-                r#"{"ok":false,"problems":[{"code":"not_found","message":"Task missing"}]}"#,
-            );
-
-            // 4. 403 on open_user -> AccessDenied.
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http(&mut stream);
-            write_http(
-                &mut stream,
-                "403 Forbidden",
-                r#"{"ok":false,"problems":[{"code":"no_person","message":"No person"}]}"#,
-            );
-        });
-
-        let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-        let session = s.status.clone().unwrap();
-        let client =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-
-        let Output::List {
-            rows,
-            capped,
-            capped_before_team,
-            ..
-        } = Load {
-            query: "item".into(),
-            team: Some("team-1".into()),
-            id: None,
-            need_teams: false,
-        }
-        .run(&client, &session)
-        .unwrap()
-        else {
-            panic!()
-        };
-        assert!(rows.is_empty());
-        assert!(capped);
-        assert!(capped_before_team);
-
-        let Output::List {
-            rows,
-            capped,
-            capped_before_team,
-            ..
-        } = Load {
-            query: String::new(),
-            team: None,
-            id: None,
-            need_teams: false,
-        }
-        .run(&client, &session)
-        .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(rows.len(), LIMIT);
-        assert!(capped);
-        assert!(!capped_before_team);
-
-        assert!(matches!(
-            Load {
-                query: String::new(),
-                team: None,
-                id: Some("t0".into()),
-                need_teams: false,
-            }
-            .run(&client, &session)
-            .unwrap(),
-            Output::ItemDenied(id) if id == "t0"
-        ));
-
-        // UI state: AccessDenied wipes cached teams, rows, selection, and moves focus to work-back.
+    fn a_revoked_person_keeps_nothing_of_the_task() {
+        let (s, jobs) = state();
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
-        let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
+        rt.update(|s, tx| s.go_new(Route::task("t1"), tx));
+        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
             panic!()
         };
         rt.update(|s, _| {
@@ -2961,242 +2274,24 @@ pub(crate) mod tests {
                 id: "team-1".into(),
                 name: "Studio".into(),
             }];
-            s.navigation.work.rows = rows;
-            s.navigation.work.capped = true;
         });
-        rt.frame(1. / 60.);
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("work-cap-notice"))
-        );
-
-        job(&client, &sess, &|| true);
+        let (port, server) = crate::transport::serve(vec![Some((403, "{}"))]);
+        let mut revoked = session.clone();
+        revoked.link.endpoint = crate::local::Endpoint::Local(port);
+        job(&Client::new(), &revoked, &|| true);
+        server.join().unwrap();
         rt.update(|s, tx| assert!(s.poll_screen(tx)));
         rt.frame(1. / 60.);
-        assert!(rt.state.navigation.work.teams.is_empty());
-        assert!(rt.state.navigation.work.rows.is_empty());
-        assert!(!rt.state.navigation.work.capped);
-        assert_eq!(rt.state.navigation.work.notice, Some(ACCESS_DENIED));
+        let work = &rt.state.navigation.work;
+        assert!(work.teams.is_empty() && work.selected.is_none());
+        assert_eq!(work.notice, Some(ACCESS_DENIED));
         assert_eq!(focused_key(&rt).as_deref(), Some("work-back"));
-
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn position_writes_stop_after_unknown_result_without_retry() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(false).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            for (id, status, body) in [
-                ("a", "200 OK", r#"{"ok":true,"data":{}}"#),
-                ("b", "503 Service Unavailable", "{}"),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let req = read_http(&mut stream);
-                assert!(req.starts_with("POST /api/actions/edit_task "));
-                assert!(req.to_lowercase().contains("x-api-key: secret"));
-                assert!(req.contains(&format!(r#""id":"{id}""#)));
-                assert!(req.contains(r#""position":1"#));
-                write_http(&mut stream, status, body);
-            }
-            listener.set_nonblocking(true).unwrap();
-            assert!(listener.accept().is_err());
-        });
-        let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-        // open_work establishes the identity used by screen dispatch.
-        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
-        let _ = jobs.try_recv();
-        s.navigation.work.pending = None;
-        let bodies = ["a", "b", "c"]
-            .into_iter()
-            .map(|id| object([("id", id.into()), ("position", 1i64.into())]))
-            .collect();
-        s.write_work(bodies);
-        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        let client =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        job(&client, &session, &|| true);
-        assert!(s.poll_work(&mut Tx::default()));
-        assert!(s.navigation.work.order.uncertain);
-        assert_eq!(
-            s.navigation.work.notice,
-            Some("Task update incomplete or unknown. Refresh before editing again.")
-        );
-        s.write_work(vec![object([
-            ("id", "c".into()),
-            ("archived", false.into()),
-        ])]);
-        assert!(jobs.try_recv().is_err());
-        server.join().unwrap();
     }
 
     fn has_live(rt: &Runtime<State>, key: &str) -> bool {
         rt.elements()
             .into_iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
-    }
-
-    fn sum(id: &str, state: &str, pos: i64, extra: &str) -> TaskSummary {
-        let s = format!(
-            r#"{{"id":"{id}","teamId":"t","title":"{id}","state":"{state}","position":{pos}{extra}}}"#
-        );
-        TaskSummary::parse(&json(&s).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn keyboard_switches_work_order_and_archived_fold() {
-        let (s, jobs) = state();
-        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        let hit = |rt: &mut Runtime<State>, key: Key| {
-            rt.key(KeyEvent {
-                key,
-                mods: Mods::default(),
-            });
-            rt.frame(1. / 60.);
-        };
-        rt.update(|s, tx| {
-            s.go_new(crate::route::Page::Work.into(), tx);
-            let _ = jobs.try_recv();
-            s.navigation.work.pending = None;
-        });
-        rt.frame(1. / 60.);
-        assert!(!has_live(&rt, "work-archived"));
-        rt.update(|s, _| {
-            s.navigation.work.rows = vec![
-                sum("d1", "done", 1, ""),
-                sum("a1", "done", 0, r#","archivedAt":"2026-10-21T10:00:00Z""#),
-            ];
-        });
-        rt.frame(1. / 60.);
-        rt.update(|_, tx| tx.focus("work-archived", false));
-        rt.frame(1. / 60.);
-        hit(&mut rt, Key::Enter);
-        rt.repeat_key(KeyEvent {
-            key: Key::Enter,
-            mods: Mods::default(),
-        });
-        rt.frame(1. / 60.);
-        assert!(rt.state.navigation.work.order.expanded);
-        hit(&mut rt, Key::Text(" ".into()));
-        assert!(!rt.state.navigation.work.order.expanded);
-        rt.update(|_, tx| tx.focus("work-order", false));
-        rt.frame(1. / 60.);
-        hit(&mut rt, Key::Enter);
-        assert!(
-            rt.state.navigation.work.order.custom
-                && !has_live(&rt, "work-archived")
-                && !has_live(&rt, "work-archive-d1")
-                && has_live(&rt, "work-task-a1")
-                && !has_live(&rt, "work-Up-a1")
-        );
-        rt.update(|s, tx| {
-            s.open_work_task("a1".into(), true, tx);
-            let _ = jobs.try_recv();
-            (
-                s.navigation.work.order.custom,
-                s.navigation.work.order.expanded,
-            ) = (false, false);
-        });
-        rt.frame(1. / 60.);
-        hit(&mut rt, Key::Escape);
-        assert!(rt.state.navigation.work.order.expanded);
-        assert_eq!(focused_key(&rt).as_deref(), Some("work-task-a1"));
-        rt.update(|s, _| {
-            let w = &mut s.navigation.work;
-            (w.pending, w.order.custom, w.order.loaded_query) = (None, true, "child".into());
-            w.rows = vec![
-                sum("d1", "done", 0, ""),
-                sum("c1", "done", 1, r#","parentTaskId":"d1""#),
-                sum("a2", "accepted", 2, ""),
-            ];
-        });
-        rt.frame(1. / 60.);
-        assert!(has_live(&rt, "work-task-c1") && has_live(&rt, "work-reorder-notice"));
-        assert!(!has_live(&rt, "work-Down-d1"));
-        rt.update(|s, _| {
-            s.move_work("d1", true);
-            s.archive_work("c1", true);
-            s.archive_work("a2", true);
-            s.archive_work("d1", false);
-            s.navigation.work.order.loaded_query.clear();
-            s.navigation.work.capped = true;
-            s.move_work("d1", true);
-        });
-        assert!(jobs.try_recv().is_err());
-    }
-
-    #[test]
-    fn browse_requests_roots_and_write_access_or_ime_recovers() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            let serve = |needle: Option<&str>, status: &str, body: &str| {
-                let (mut s, _) = listener.accept().unwrap();
-                let req = read_http(&mut s);
-                assert!(needle.is_none_or(|n| req.contains(n)), "{req}");
-                write_http(&mut s, status, body);
-            };
-            let user = r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"t","name":"T"}]}}}"#;
-            let denied = r#"{"ok":false,"problems":[{"code":"no_person","message":"No person"}]}"#;
-            serve(None, "200 OK", user);
-            serve(
-                Some(r#""parentTaskId":null"#),
-                "200 OK",
-                r#"{"ok":true,"data":[]}"#,
-            );
-            serve(None, "403 Forbidden", denied);
-            serve(None, "200 OK", r#"{"ok":true,"data":{"task":{"id":"d1"}}}"#);
-        });
-        let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-        let cfg = rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None);
-        let client = Client::with_config(cfg);
-        let load = Load {
-            query: String::new(),
-            team: None,
-            id: None,
-            need_teams: false,
-        };
-        let res = load.run(&client, s.status.as_ref().unwrap()).unwrap();
-        assert!(matches!(res, Output::List { .. }));
-        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| {
-            s.go_new(crate::route::Page::Work.into(), tx);
-            let _ = jobs.try_recv();
-            s.navigation.work.pending = None;
-            s.navigation.work.rows = vec![sum("d1", "done", 0, "")];
-            s.archive_work("d1", true);
-        });
-        if let Command::Screen(sess, job) = jobs.try_recv().unwrap() {
-            job(&client, &sess, &|| true);
-        }
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
-        assert_eq!(rt.state.navigation.work.notice, Some(ACCESS_DENIED));
-        assert!(rt.state.navigation.work.rows.is_empty());
-        rt.update(|s, tx| {
-            s.go_new(crate::route::Page::Work.into(), tx);
-            let _ = jobs.try_recv();
-            s.navigation.work.pending = None;
-            s.write_work(vec![object([
-                ("id", "d1".into()),
-                ("archived", true.into()),
-            ])]);
-            tx.focus("work-query", false);
-        });
-        rt.frame(1. / 60.);
-        rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
-        rt.frame(1. / 60.);
-        if let Command::Screen(sess, job) = jobs.try_recv().unwrap() {
-            job(&client, &sess, &|| true);
-        }
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
-        assert!(rt.state.navigation.work.pending.is_some() && jobs.try_recv().is_ok());
-        server.join().unwrap();
     }
 
     #[test]
@@ -3258,7 +2353,7 @@ pub(crate) mod tests {
         let detail = TaskDetail::parse(&raw, "t1").unwrap();
         assert_eq!(detail.description.as_deref(), Some("   "));
         rt.update(|s, tx| {
-            s.go_new(crate::route::Page::Work.into(), tx);
+            s.go_new(crate::route::Route::task("t1"), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
             s.navigation.work.selected = Some("t1".into());
@@ -3358,10 +2453,10 @@ pub(crate) mod tests {
         };
 
         rt.update(|s, tx| {
-            s.go_new(crate::route::Page::Work.into(), tx);
+            s.go_new(crate::route::Route::task("t1"), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
-            s.open_work_task("t1".into(), false, tx);
+            s.open_work_task("t1".into(), tx);
         });
         step(&mut rt);
         let _ = jobs.try_recv(); // follow lookup
@@ -3418,7 +2513,7 @@ pub(crate) mod tests {
         // Reload and save with fresh version v2 succeeds.
         rt.update(|s, _| {
             s.navigation.work.planning = None;
-            s.search_work();
+            s.reload_work();
         });
         step(&mut rt);
         let _ = jobs.try_recv(); // follow lookup
@@ -3442,7 +2537,7 @@ pub(crate) mod tests {
     fn follow_toggle_error_preserves_detail_and_review_opens_you() {
         let (s, jobs) = state();
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
+        rt.update(|s, tx| s.go_new(crate::route::Route::task("t1"), tx));
         let _ = jobs.try_recv().unwrap();
         let raw = json(r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"review","dependencies":null,"threadId":"th-1","reviewMessageId":"rev-1","notes":null,"reasons":[],"paused":null,"need":"review"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th-1"}"#).unwrap();
         let detail = TaskDetail::parse(&raw, "t1").unwrap();
@@ -3489,7 +2584,7 @@ pub(crate) mod tests {
         };
         assert_eq!(addr, ("th-1".into(), "rev-1".into()));
 
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
+        rt.update(|s, tx| s.go_new(crate::route::Route::task("t1"), tx));
         let _ = jobs.try_recv().unwrap();
         rt.state.you.open = false;
         rt.state.status.as_mut().unwrap().user = "other".into();

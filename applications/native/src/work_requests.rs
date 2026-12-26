@@ -562,8 +562,6 @@ mod tests {
             rt.update(|s, _| s.status.as_mut().unwrap().user = "u".into());
             seed_task(&mut rt, &jobs, "t1");
             rt.update(|s, _| {
-                s.navigation.work.return_task = Some("t1".into());
-                s.navigation.work.order.loaded_query = "ship".into();
                 s.navigation.work.edit = TextEdit::new("Half a note");
             });
             rt.frame(1.);
@@ -610,8 +608,6 @@ mod tests {
             click(&mut rt, "thread-back-task");
             let work = &rt.state.navigation.work;
             assert_eq!(work.selected.as_deref(), Some("t1"));
-            assert_eq!(work.return_task.as_deref(), Some("t1"));
-            assert_eq!(work.query.text, "ship");
             assert_eq!(work.edit.text, "Half a note");
             let message = scope.load(&profile).unwrap().unwrap();
             assert_eq!(message.text, "Half a message");
@@ -619,89 +615,6 @@ mod tests {
             while jobs.try_recv().is_ok() {}
         }
         std::fs::remove_dir_all(profile).unwrap();
-    }
-
-    #[test]
-    fn nested_task_return_restores_ordinary_work_query_team_order_and_focus() {
-        let (state, jobs) = super::super::tests::state();
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        rt.update(|s, tx| {
-            s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-            s.go_new(crate::route::Page::Work.into(), tx);
-            let _ = jobs.try_recv();
-            s.navigation.work.pending = None;
-            s.navigation.work.query = TextEdit::new("ship");
-            s.navigation.work.order.loaded_query = "ship".into();
-            s.navigation.work.order.custom = true;
-            s.navigation.work.team = Some("team-1".into());
-            s.navigation.work.rows = vec![td("t1", "null").task];
-            s.pick_work_task(crate::route::Route::task("t1"), true, tx);
-            while jobs.try_recv().is_ok() {}
-            s.navigation.work.pending = None;
-            s.navigation.work.detail = Some(td("t1", "null"));
-            s.open_card(("th".into(), "q1".into()), tx);
-        });
-        while jobs.try_recv().is_ok() {}
-        rt.frame(1.);
-        click(&mut rt, "you-return-work");
-        let _ = jobs.try_recv().unwrap();
-        assert!(jobs.try_recv().is_err());
-        assert_eq!(rt.state.navigation.work.query.text, "ship");
-        assert_eq!(rt.state.navigation.work.team.as_deref(), Some("team-1"));
-        assert!(rt.state.navigation.work.order.custom);
-        assert_eq!(rt.state.navigation.work.return_task.as_deref(), Some("t1"));
-
-        // Unsubmitted edits in work-query must not hijack Escape reloading the loaded query.
-        rt.update(|s, _| s.navigation.work.query = TextEdit::new("draft"));
-        rt.key(rune::KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::Work);
-        assert!(rt.state.navigation.work.selected.is_none());
-        let Command::Screen(session, job) = jobs
-            .try_recv()
-            .expect("Escape must reload ordinary work results")
-        else {
-            panic!()
-        };
-        let server = thread::spawn(move || {
-            let (mut s1, _) = listener.accept().unwrap();
-            assert!(
-                super::super::tests::read_http(&mut s1).starts_with("POST /api/actions/open_user ")
-            );
-            super::super::tests::write_http(
-                &mut s1,
-                "200 OK",
-                r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Harbor"}]}}}"#,
-            );
-            let (mut s2, _) = listener.accept().unwrap();
-            let req = super::super::tests::read_http(&mut s2);
-            assert!(
-                req.starts_with("POST /api/actions/search_tasks ")
-                    && req.contains(r#""text":"ship""#)
-                    && req.contains(r#""teamId":"team-1""#)
-                    && !req.contains("draft"),
-                "unexpected search_tasks request: {req}"
-            );
-            super::super::tests::write_http(
-                &mut s2,
-                "200 OK",
-                r#"{"ok":true,"data":[{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","doneWhen":[],"state":"review","threadId":"th","reasons":[]}]}"#,
-            );
-        });
-        job(&client(), &session, &|| true);
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
-        rt.frame(1. / 60.);
-        assert!(has(&rt, "work-task-t1"));
-        assert!(!rt.state.navigation.work.reload_return_list);
-        assert_eq!(rt.state.navigation.work.team.as_deref(), Some("team-1"));
-        assert!(rt.state.navigation.work.order.custom);
-        assert_eq!(focused(&rt).as_deref(), Some("work-task-t1"));
-        server.join().unwrap();
     }
 
     #[test]

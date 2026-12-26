@@ -14,7 +14,7 @@ use crate::{
     route::{Page, Route},
     sidebar_data::SidebarData,
     sidebar_lists::{
-        Clock, Item, conversation_items, conversations_by_order, first_doc, knowledge_items,
+        Clock, Item, Team, conversation_items, conversations_by_order, first_doc, knowledge_items,
         knowledge_tree, new_since, position_changes, split_inbox, work_by_order, work_items,
     },
 };
@@ -282,9 +282,14 @@ struct Held {
 /// frame is too slow with thousands of rows.
 #[derive(Default)]
 struct Cache {
-    /// The data's revision, the minute the ages are from, and whether the conversations are held.
-    stamp: Option<(u64, i64, bool)>,
+    /// The data's revision, the minute the ages are from, whether the conversations are held,
+    /// and the team Work is narrowed to.
+    stamp: Option<(u64, i64, bool, Option<String>)>,
     lists: [Option<List>; 3],
+    /// Every team, with how many tasks it has that are not archived.
+    teams: Vec<(Team, usize)>,
+    /// The same for all teams together.
+    open_tasks: usize,
     first_doc: Option<String>,
     /// Conversations that are new since they were held.
     new: usize,
@@ -305,6 +310,11 @@ pub struct Sidebar {
     /// The page, section and place among the archived the folds were last looked at for.
     looked: Option<(Option<String>, Spine, Option<usize>)>,
     drag: Option<Drag>,
+    /// The team Work is narrowed to, for as long as the app runs.
+    team: Option<String>,
+    team_menu: bool,
+    /// The team whose page the address was last seen on.
+    team_page: Option<String>,
     writes: Vec<(Option<Pending<()>>, Then)>,
 }
 
@@ -321,6 +331,9 @@ impl Sidebar {
             folds: Default::default(),
             looked: None,
             drag: None,
+            team: None,
+            team_menu: false,
+            team_page: None,
             writes: Vec::new(),
         }
     }
@@ -348,8 +361,9 @@ impl Sidebar {
             self.data.revision(),
             clock.now_ms.div_euclid(60_000),
             self.held.is_some(),
+            self.team.clone(),
         );
-        if self.cache.stamp == Some(stamp) {
+        if self.cache.stamp.as_ref() == Some(&stamp) {
             return false;
         }
         let data = &self.data;
@@ -363,8 +377,24 @@ impl Sidebar {
                 (pinned.into_iter().chain(rest).collect(), movable)
             })
         });
-        let work = data.tasks().map(|rows| {
-            List::new(work_items(&rows, &names, &inbox, clock), |items| {
+        let mut tasks = data
+            .tasks()
+            .map(|rows| work_items(&rows, &names, &inbox, clock));
+        let open = |team: Option<&str>| {
+            let of_team = |i: &&Item| team.is_none() || i.team.as_deref() == team;
+            let items = tasks.iter().flatten().filter(|i| !i.archived);
+            items.filter(of_team).count()
+        };
+        let open_tasks = open(None);
+        let team_counts = teams
+            .iter()
+            .map(|team| (team.clone(), open(Some(&team.id))))
+            .collect();
+        if let (Some(tasks), Some(team)) = (&mut tasks, &self.team) {
+            tasks.retain(|i| i.team.as_ref() == Some(team));
+        }
+        let work = tasks.map(|items| {
+            List::new(items, |items| {
                 (work_by_order(items), split_inbox(items).0.len())
             })
         });
@@ -375,6 +405,8 @@ impl Sidebar {
         self.cache = Cache {
             stamp: Some(stamp),
             lists: [conversations, work, knowledge],
+            teams: team_counts,
+            open_tasks,
             first_doc: docs
                 .and_then(|rows| first_doc(&knowledge_tree(&rows, &teams)).map(str::to_owned)),
             new: self.held.as_ref().zip(threads).map_or(0, |(held, now)| {
@@ -392,6 +424,26 @@ impl Sidebar {
             Some(held) if spine == Spine::Conversations => Some(&held.list),
             _ => self.cache.lists[spine as usize].as_ref(),
         }
+    }
+
+    /// Arriving on a team's page narrows Work to that team.
+    fn follow_team(&mut self, page: &Page) -> bool {
+        let here = match page {
+            Page::Team { name } => {
+                let team = self.cache.teams.iter().find(|(t, _)| t.name == *name);
+                team.map(|(t, _)| t.id.clone())
+            }
+            _ => None,
+        };
+        if here == self.team_page {
+            return false;
+        }
+        self.team_page.clone_from(&here);
+        if here.is_some() && self.team != here {
+            self.team = here;
+            return true;
+        }
+        false
     }
 
     /// Unfolds Archived, far enough, when what the address opens is in it. Only a change of
@@ -635,6 +687,12 @@ impl State {
         changed |= sidebar.hold(writing, clock);
         changed |= sidebar.data.poll();
         changed |= sidebar.sync(clock);
+        if let Some(sidebar) = &mut self.sidebar
+            && sidebar.follow_team(&self.navigation.places.history.current().page)
+        {
+            sidebar.sync(clock);
+            changed = true;
+        }
         changed |= self.start_at(tx);
         if let Some(sidebar) = &mut self.sidebar {
             changed |= sidebar.unfold(&self.navigation.places.history.current().page);
@@ -686,8 +744,8 @@ impl State {
         }
         match route.page {
             Page::Conversations | Page::Knowledge => Some(col()),
-            // Work.tsx `WorkLanding`, unless a task is up.
-            Page::Work if self.navigation.work.task_id().is_none() => Some(
+            // Work.tsx `WorkLanding`.
+            Page::Work => Some(
                 col()
                     // app.css `.detail-scroll`
                     .padding(theme().sp_6)
@@ -716,6 +774,22 @@ impl State {
             self.go(home, tx);
         } else if self.overlaid() {
             self.uncover(tx);
+        }
+    }
+
+    fn toggle_teams(&mut self) {
+        if let Some(sidebar) = &mut self.sidebar {
+            sidebar.team_menu ^= true;
+        }
+    }
+
+    /// Narrows Work to a team, or to none, and closes the menu.
+    fn pick_team(&mut self, team: Option<String>) {
+        let clock = self.clock();
+        if let Some(sidebar) = &mut self.sidebar {
+            sidebar.team = team;
+            sidebar.team_menu = false;
+            sidebar.sync(clock);
         }
     }
 
@@ -969,7 +1043,7 @@ fn rows(
                 )
             },
         )
-        .virtual_rows_version((sidebar.cache.stamp, order, fold.open, fold.limit));
+        .virtual_rows_version((sidebar.cache.stamp.clone(), order, fold.open, fold.limit));
     Some(rows)
 }
 
@@ -1001,7 +1075,7 @@ pub fn view(state: &State, sidebar: &Sidebar) -> El {
     });
     let list = match spine {
         Spine::Conversations => conversations::list(sidebar, picked),
-        Spine::Work => work::list(sidebar),
+        Spine::Work => work::list(sidebar, &route.page),
         Spine::Knowledge => knowledge::list(sidebar),
     };
     let me = matches!(&route.page, Page::Person { id, .. } if id == "me");

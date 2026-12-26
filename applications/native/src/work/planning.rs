@@ -1,5 +1,6 @@
 use super::*;
-use crate::design::controls::{Css, button, chip, input};
+use crate::design::controls::{Css, button, input};
+use hyperidle_domain::transitions::TaskState as DomainState;
 
 const UNCERTAIN: &str = "Save not confirmed. Try again. It won’t be saved twice.";
 const STALE: &str = "This task changed since you opened it. Reload work before trying again.";
@@ -135,15 +136,16 @@ fn collect_parts<'a>(parts: &'a [PartNode], out: &mut Vec<&'a TaskSummary>) {
     }
 }
 
-fn lookup_title<'a>(p: &'a Panel, id: &str) -> Option<&'a str> {
+fn lookup_title<'a>(state: &'a State, id: &str) -> Option<&'a str> {
+    let p = &state.navigation.work;
     p.detail
         .as_ref()
         .and_then(|d| {
             (d.task.id == id)
                 .then_some(d.task.title.as_str())
-                .or_else(|| known_title(p, d, id))
+                .or_else(|| known_title(state, d, id))
         })
-        .or_else(|| p.rows.iter().find(|t| t.id == id).map(|t| t.title.as_str()))
+        .or_else(|| roots(state).iter().find(|t| t.id == id).map(|t| t.title))
 }
 
 pub(super) fn on_escape(state: &mut State) -> Option<bool> {
@@ -167,31 +169,27 @@ impl State {
         if p.planning.as_ref().is_some_and(Draft::is_locked) {
             return;
         }
-        let detail = p.detail.as_ref();
+        let Some(task) = &p.detail else {
+            return;
+        };
         let mut draft = Draft {
             dependencies: Some(Vec::new()),
+            team: task.task.team_id.clone(),
             ..Default::default()
         };
-        if let Some(task) = detail {
-            draft.team = task.task.team_id.clone();
-            if part {
-                draft.parent = Some(task.task.id.clone());
-            } else {
-                let brief = task.description.as_deref().unwrap_or("");
-                draft.id = Some(task.task.id.clone());
-                draft.version = task.updated_at.clone();
-                draft.current_parent = task.ancestors.last().map(|a| a.id.clone());
-                draft.title = TextEdit::new(&task.task.title);
-                draft.html = task.description_html;
-                draft.initial_brief = brief.to_owned();
-                draft.brief = TextEdit::new(brief);
-                draft.initial_deps = task.dependencies.clone();
-                draft.dependencies = Some(task.dependencies.clone());
-            }
-        } else if let Some(team) = &p.team {
-            draft.team = team.clone();
-        } else if p.teams.len() == 1 {
-            draft.team = p.teams[0].id.clone();
+        if part {
+            draft.parent = Some(task.task.id.clone());
+        } else {
+            let brief = task.description.as_deref().unwrap_or("");
+            draft.id = Some(task.task.id.clone());
+            draft.version = task.updated_at.clone();
+            draft.current_parent = task.ancestors.last().map(|a| a.id.clone());
+            draft.title = TextEdit::new(&task.task.title);
+            draft.html = task.description_html;
+            draft.initial_brief = brief.to_owned();
+            draft.brief = TextEdit::new(brief);
+            draft.initial_deps = task.dependencies.clone();
+            draft.dependencies = Some(task.dependencies.clone());
         }
         p.planning = Some(draft);
     }
@@ -279,18 +277,14 @@ pub(super) fn view(state: &State, page: El) -> El {
                 button("plan-edit", "Edit task").on_press(|s: &mut State| s.plan_task(false)),
             )
             .child(button("plan-part", "Add part").on_press(|s: &mut State| s.plan_task(true)))
-        } else if p.selected.is_none() {
-            page.child(button("plan-new", "New task").on_press(|s: &mut State| s.plan_task(false)))
         } else {
             page
         };
     };
     let mut form = col().gap(8.).w_full().child(heading(if d.id.is_some() {
         "Edit task"
-    } else if d.parent.is_some() {
-        "Add part"
     } else {
-        "New task"
+        "Add part"
     }));
     if let Some(message) = d.notice {
         form = form.child(muted(message));
@@ -314,7 +308,7 @@ pub(super) fn view(state: &State, page: El) -> El {
             form = form.child(
                 button("plan-reload", "Reload work").on_press(|s: &mut State| {
                     s.navigation.work.planning = None;
-                    s.search_work();
+                    s.reload_work();
                 }),
             );
         }
@@ -330,10 +324,10 @@ pub(super) fn view(state: &State, page: El) -> El {
                 "Parent",
                 parent
                     .as_deref()
-                    .map_or("Top-level task", |id| lookup_title(p, id).unwrap_or(id)),
+                    .map_or("Top-level task", |id| lookup_title(state, id).unwrap_or(id)),
             ));
         } else if let Some(pid) = &d.parent {
-            form = form.child(line("Parent", lookup_title(p, pid).unwrap_or(pid)));
+            form = form.child(line("Parent", lookup_title(state, pid).unwrap_or(pid)));
         }
         form = form.child(if d.html {
             muted(if d.brief.text == d.initial_brief {
@@ -353,24 +347,14 @@ pub(super) fn view(state: &State, page: El) -> El {
             for id in deps {
                 form = form.child(line(
                     "Depends on",
-                    lookup_title(p, id).unwrap_or("Existing dependency"),
+                    lookup_title(state, id).unwrap_or("Existing dependency"),
                 ));
             }
         }
         form = form.child(button("plan-confirm", "Confirm save").on_press(State::save_plan));
     } else {
-        for team in &p.teams {
-            let id = team.id.clone();
-            if d.id.is_some() || d.parent.is_some() {
-                if d.team == id {
-                    form = form.child(line("Team", &team.name));
-                }
-            } else {
-                form = form.child(
-                    chip(format!("plan-team-{id}"), &team.name, d.team == id)
-                        .on_press(move |s: &mut State| with_draft(s, |d| d.team = id.clone())),
-                );
-            }
+        if let Some(team) = p.teams.iter().find(|t| t.id == d.team) {
+            form = form.child(line("Team", &team.name));
         }
         form = form.child(
             input(&d.title, "plan-title", "Title")
@@ -421,20 +405,24 @@ pub(super) fn view(state: &State, page: El) -> El {
                 );
             }
             let mut seen = HashSet::new();
-            for task in p.detail.iter().flat_map(|dt| &dt.ancestors).chain(&p.rows) {
-                if Some(&task.id) == d.id.as_ref()
-                    || Some(&task.id) == d.current_parent.as_ref()
-                    || task.team_id != d.team
-                    || parts.iter().any(|p| p.id == task.id)
-                    || !seen.insert(task.id.as_str())
+            let ancestors = p.detail.iter().flat_map(|dt| &dt.ancestors);
+            let ancestors = ancestors.map(|t| (&*t.id, &*t.team_id, &*t.title));
+            let top = roots(state);
+            let top = top.iter().map(|t| (t.id, t.team_id, t.title));
+            for (id, team, title) in ancestors.chain(top) {
+                if Some(id) == d.id.as_deref()
+                    || Some(id) == d.current_parent.as_deref()
+                    || team != d.team
+                    || parts.iter().any(|p| p.id == id)
+                    || !seen.insert(id)
                 {
                     continue;
                 }
-                let id = task.id.clone();
+                let id = id.to_owned();
                 form = form.child(
                     button(
                         format!("plan-parent-{id}"),
-                        &format!("Make part of {}", task.title),
+                        &format!("Make part of {title}"),
                     )
                     .on_press(move |s: &mut State| {
                         with_draft(s, |d| d.parent_change = Some(Some(id.clone())))
@@ -446,7 +434,7 @@ pub(super) fn view(state: &State, page: El) -> El {
             form = form.child(heading("Dependencies"));
             for id in deps {
                 let dep = id.clone();
-                let title = lookup_title(p, id).unwrap_or("Existing dependency");
+                let title = lookup_title(state, id).unwrap_or("Existing dependency");
                 form = form.child(
                     button(format!("plan-remove-{id}"), &format!("Remove {title}")).on_press(
                         move |s: &mut State| {
@@ -460,30 +448,33 @@ pub(super) fn view(state: &State, page: El) -> El {
                 );
             }
             let mut seen = HashSet::new();
-            for task in parts.into_iter().chain(&p.rows) {
-                if Some(&task.id) == d.id.as_ref()
-                    || Some(&task.id) == d.parent.as_ref()
-                    || task.state == TaskState::Killed
-                    || deps.contains(&task.id)
-                    || !seen.insert(task.id.as_str())
+            let parts = parts.into_iter();
+            let parts = parts.map(|t| (&*t.id, &*t.title, t.state == TaskState::Killed));
+            let top = roots(state);
+            let top = top.iter();
+            let top = top.map(|t| (t.id, t.title, t.state == DomainState::Killed));
+            for (id, title, killed) in parts.chain(top) {
+                if Some(id) == d.id.as_deref()
+                    || Some(id) == d.parent.as_deref()
+                    || killed
+                    || deps.iter().any(|dep| dep == id)
+                    || !seen.insert(id)
                 {
                     continue;
                 }
-                let id = task.id.clone();
+                let id = id.to_owned();
                 form = form.child(
-                    button(
-                        format!("plan-dep-{id}"),
-                        &format!("Depend on {}", task.title),
-                    )
-                    .on_press(move |s: &mut State| {
-                        with_draft(s, |d| {
-                            if let Some(deps) = &mut d.dependencies
-                                && !deps.contains(&id)
-                            {
-                                deps.push(id.clone());
-                            }
-                        })
-                    }),
+                    button(format!("plan-dep-{id}"), &format!("Depend on {title}")).on_press(
+                        move |s: &mut State| {
+                            with_draft(s, |d| {
+                                if let Some(deps) = &mut d.dependencies
+                                    && !deps.contains(&id)
+                                {
+                                    deps.push(id.clone());
+                                }
+                            })
+                        },
+                    ),
                 );
             }
         }
@@ -505,7 +496,7 @@ mod tests {
         let (mut s, jobs) = super::super::tests::state();
         let (tell, updates) = std::sync::mpsc::channel();
         s.updates = Some(updates);
-        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
+        s.go_new(crate::route::Route::task("t1"), &mut Tx::default());
         s.navigation.work.pending = None;
         s.navigation.work.planning = Some(Draft {
             team: "team".into(),
@@ -563,7 +554,7 @@ mod tests {
         let (mut s, jobs) = super::super::tests::state();
         let (tell, updates) = std::sync::mpsc::channel();
         s.updates = Some(updates);
-        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
+        s.go_new(crate::route::Route::task("t1"), &mut Tx::default());
         let app::Command::Screen(session, search) = jobs.try_recv().unwrap() else {
             panic!("expected a search");
         };
@@ -651,7 +642,7 @@ mod tests {
     #[test]
     fn html_missing_version_notice_blank_version_and_markdown_unaffected() {
         let (mut s, _jobs) = super::super::tests::state();
-        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
+        s.go_new(crate::route::Route::task("t1"), &mut Tx::default());
         s.navigation.work.planning = Some(Draft {
             id: Some("task".into()),
             version: None,

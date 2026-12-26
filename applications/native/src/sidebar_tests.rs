@@ -605,7 +605,9 @@ fn section_memory_handles_teams_workflows_query_addresses_deleted_pages_and_acti
     for work_href in ["/teams/Product", "/workflows/w1", "/work/tk-b?part=tk-sub"] {
         live.rt.update(|s, tx| s.follow(work_href, tx));
         live.poll();
-        if !work_href.starts_with("/work/") {
+        if work_href.starts_with("/teams/") {
+            assert_eq!(current(&live), ["spine-work", "team-link"], "{work_href}");
+        } else if !work_href.starts_with("/work/") {
             assert_eq!(current(&live), ["spine-work"], "{work_href}");
         }
         live.click("spine-conversations");
@@ -1842,4 +1844,520 @@ fn keyboard_tabs_through_rows_actions_fold_more_and_past_mounted_rows() {
             Some(format!("row-p{n:04}").as_str())
         );
     }
+}
+
+const TEAM_USERS: &str = r#"[
+    {"id":"u","name":"Finn Olsen","teams":[{"id":"t1","name":"Product"}]},
+    {"id":"m","name":"Maya Lin","teams":[{"id":"t2","name":"Support"},{"id":"t3","name":"Design"}]}
+]"#;
+
+/// Two teams' work: open, done and archived. Design has none.
+const TEAM_TASKS: &str = r#"[
+    {"id":"a","teamId":"t1","title":"A","state":"accepted","updatedAt":"2030-01-07T09:00:00Z","position":0},
+    {"id":"s","teamId":"t2","title":"S","state":"accepted","updatedAt":"2030-01-07T09:00:00Z","position":1},
+    {"id":"b","teamId":"t1","title":"B","state":"done","updatedAt":"2030-01-07T08:00:00Z","position":5},
+    {"id":"old","teamId":"t1","title":"Old","state":"done","updatedAt":"2030-01-07T07:00:00Z","archivedAt":"2030-01-07T07:30:00Z"}
+]"#;
+
+/// The app showing Work, with two teams' tasks and every send recorded.
+fn team_work(tasks: &str) -> (Live, Arc<Mutex<Vec<String>>>) {
+    let (mut live, sent) = recorded(&demo_threads(), UNREAD_REPLY);
+    live.answer("search_users", TEAM_USERS);
+    live.answer("search_tasks", tasks);
+    live.answer("edit_task", "{}");
+    live.rt.update(|s, _| {
+        s.changed("users");
+        s.changed("tasks");
+    });
+    wait(&mut live, |s| {
+        let data = &s.sidebar.as_ref().unwrap().data;
+        data.teams().len() == 3 && data.tasks().is_some_and(|t| t.len() != 2)
+    });
+    live.click("spine-work");
+    live.poll();
+    sent.lock().unwrap().clear();
+    (live, sent)
+}
+
+fn pick_team(live: &mut Live, key: &str) {
+    live.click("team");
+    live.click(key);
+    live.poll();
+}
+
+#[test]
+fn the_picker_lists_every_team_with_its_open_tasks_and_narrows_work_to_one() {
+    let (mut live, _) = team_work(TEAM_TASKS);
+    assert_eq!(label(&live, "team"), "All teams");
+    assert!(live.rt.find("team-link").is_none() && live.rt.find("team-all").is_none());
+    live.click("team");
+    let row = |live: &Live, key: &str| {
+        let elements = live.rt.elements();
+        let row = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .expect(key)
+            .path
+            .clone();
+        let mut words: Vec<_> = elements
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&row))
+            .filter_map(|e| Some((e.rect[0], e.text?)))
+            .collect();
+        words.sort_by(|a, b| a.0.total_cmp(&b.0));
+        words.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    // Archived work is not counted, and the current choice is checked.
+    assert_eq!(row(&live, "team-all"), ["✓", "All teams", "3 tasks"]);
+    assert_eq!(row(&live, "team-t3"), ["Design", "0 tasks"]);
+    assert_eq!(row(&live, "team-t1"), ["Product", "2 tasks"]);
+    assert_eq!(row(&live, "team-t2"), ["Support", "1 task"]);
+    let top = |key| live.rt.find(key).unwrap().1;
+    assert!(top("team-all") < top("team-t3") && top("team-t3") < top("team-t1"));
+    assert!(current(&live).contains(&"team-all".to_string()));
+    assert!(!current(&live).contains(&"team-t1".to_string()));
+
+    live.click("team-t1");
+    live.poll();
+    assert!(live.rt.find("team-all").is_none(), "a choice closes it");
+    assert_eq!(label(&live, "team"), "Product");
+    // Counts stay for all open root tasks whatever team is chosen.
+    live.click("team");
+    assert_eq!(row(&live, "team-all"), ["All teams", "3 tasks"]);
+    assert_eq!(row(&live, "team-t3"), ["Design", "0 tasks"]);
+    assert_eq!(row(&live, "team-t1"), ["✓", "Product", "2 tasks"]);
+    assert_eq!(row(&live, "team-t2"), ["Support", "1 task"]);
+    live.click("team");
+    assert_eq!(rows(&live), ["row-a", "row-b"]);
+    assert_eq!(label(&live, "archived-fold"), "Archived 1");
+    live.click("view-work-other");
+    live.poll();
+    assert_eq!(rows(&live), ["row-a", "row-b", "row-old"]);
+    pick_team(&mut live, "team-t2");
+    assert_eq!(rows(&live), ["row-s"]);
+    pick_team(&mut live, "team-all");
+    assert_eq!(rows(&live), ["row-a", "row-s", "row-b", "row-old"]);
+    assert!(live.rt.find("team-link").is_none());
+
+    // Subtasks and killed tasks are left out of menu counts.
+    let with_extra = TEAM_TASKS.replacen(
+        "]",
+        r#",{"id":"sub","parentTaskId":"a","teamId":"t1","title":"Sub","state":"accepted","updatedAt":"2030-01-07T09:00:00Z"},
+           {"id":"dead","teamId":"t2","title":"Dead","state":"killed","updatedAt":"2030-01-07T09:00:00Z"}]"#,
+        1,
+    );
+    live.answer("search_tasks", &with_extra);
+    live.rt.update(|s, _| s.changed("tasks"));
+    wait(&mut live, |s| {
+        s.sidebar.as_ref().unwrap().data.tasks().unwrap().len() == 6
+    });
+    live.click("team");
+    assert_eq!(row(&live, "team-all"), ["✓", "All teams", "3 tasks"]);
+    assert_eq!(row(&live, "team-t1"), ["Product", "2 tasks"]);
+    assert_eq!(row(&live, "team-t2"), ["Support", "1 task"]);
+}
+
+#[test]
+fn only_the_button_or_a_row_closes_the_team_menu() {
+    let (mut live, _) = team_work(TEAM_TASKS);
+    let open = |live: &Live| live.rt.find("team-all").is_some();
+    live.click("team");
+    live.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    live.rt.frame(1.);
+    assert!(open(&live), "Escape leaves it open");
+    live.rt.pointer_down(600., 800.);
+    live.rt.pointer_up(600., 800.);
+    live.rt.frame(1.);
+    assert!(open(&live), "so does a press elsewhere");
+    // It is the sidebar's, so it is still open when you come back to Work.
+    live.click("spine-conversations");
+    live.click("spine-work");
+    live.poll();
+    assert!(open(&live));
+    live.click("team");
+    live.poll();
+    assert!(!open(&live));
+}
+
+#[test]
+fn the_keyboard_opens_the_picker_and_picks_a_team() {
+    let (mut live, _) = team_work(TEAM_TASKS);
+    let press = |live: &mut Live, key: Key| {
+        live.rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        live.rt.frame(1.);
+        live.poll();
+    };
+    live.focus("team");
+    press(&mut live, Key::Enter);
+    for expected in ["team-all", "team-t3", "team-t1"] {
+        press(&mut live, Key::Tab);
+        assert_eq!(live.focused().as_deref(), Some(expected));
+    }
+    press(&mut live, Key::Enter);
+    assert_eq!(label(&live, "team"), "Product");
+    live.focus("team");
+    press(&mut live, Key::Tab);
+    assert_eq!(live.focused().as_deref(), Some("team-link"));
+    press(&mut live, Key::Tab);
+    assert_eq!(live.focused().as_deref(), Some("view-work-inbox"));
+}
+
+#[test]
+fn the_team_link_goes_to_its_page_and_a_team_page_picks_the_team() {
+    let (mut live, _) = team_work(TEAM_TASKS);
+    pick_team(&mut live, "team-t1");
+    live.click("team-link");
+    live.poll();
+    assert_eq!(address(&live), "/teams/Product");
+    assert_eq!(current(&live), ["spine-work", "team-link"]);
+    // Choosing All teams (or another team) while still on the page stays.
+    pick_team(&mut live, "team-all");
+    live.poll();
+    assert_eq!(label(&live, "team"), "All teams");
+    assert_eq!(current(&live), ["spine-work"]);
+    // Leaving and returning to the team's page picks it again.
+    live.rt.update(|s, tx| s.follow("/work/a", tx));
+    live.poll();
+    assert_eq!(label(&live, "team"), "All teams");
+    live.rt.update(|s, tx| s.follow("/teams/Product", tx));
+    live.poll();
+    assert_eq!(label(&live, "team"), "Product");
+    assert_eq!(current(&live), ["spine-work", "team-link"]);
+    live.rt.update(|s, tx| s.follow("/teams/Design", tx));
+    live.poll();
+    assert_eq!(label(&live, "team"), "Design");
+    live.rt.update(|s, tx| s.follow("/work/a", tx));
+    live.poll();
+    assert_eq!(label(&live, "team"), "Design", "leaving keeps the choice");
+
+    // Reconnecting for the same person keeps the choice; changing workspace or person resets it.
+    let status = live.rt.state.status.clone().unwrap();
+    let send = |live: &mut Live, next: Result<Session, &'static str>| {
+        let (tell, updates) = mpsc::channel();
+        tell.send((next, None, true)).unwrap();
+        live.rt.state.updates = Some(updates);
+        live.poll();
+    };
+    let mut same = status.clone();
+    same.link.boot = "boot-2".into();
+    send(&mut live, Ok(same));
+    assert_eq!(sidebar(&live).team.as_deref(), Some("t3"));
+    let mut other_ws = status.clone();
+    other_ws.link.workspace = "ws-2".into();
+    send(&mut live, Ok(other_ws));
+    assert_eq!(sidebar(&live).team, None);
+
+    live.rt.state.sidebar.as_mut().unwrap().team = Some("t1".into());
+    let mut other_user = status;
+    other_user.user = "other".into();
+    send(&mut live, Ok(other_user));
+    assert_eq!(sidebar(&live).team, None);
+
+    // Teams loading after arriving on a team's page still picks that team.
+    let mut late = Live::new();
+    late.answer("open_user", UNREAD_REPLY);
+    late.answer("search_threads", &demo_threads());
+    late.answer("search_tasks", TEAM_TASKS);
+    late.answer("search_documents", DOCS);
+    late.rt.update(|s, tx| {
+        s.adopt_history();
+        s.moment = parse_iso_ms(MOMENT);
+        s.sync_sidebar();
+        s.follow("/teams/Product", tx);
+    });
+    late.poll();
+    assert_eq!(label(&late, "team"), "All teams");
+    late.answer("search_users", TEAM_USERS);
+    late.rt.update(|s, _| s.changed("users"));
+    wait(&mut late, |s| {
+        s.sidebar.as_ref().unwrap().team.as_deref() == Some("t1")
+    });
+    assert_eq!(label(&late, "team"), "Product");
+}
+
+#[test]
+fn a_team_with_nothing_says_so_and_one_with_only_archived_is_caught_up() {
+    const NOTHING: &str =
+        "No tasks here yet. Hand something to an agent in a conversation and it shows up here.";
+    let (mut live, _) = team_work(TEAM_TASKS);
+    pick_team(&mut live, "team-t3");
+    assert!(
+        rows(&live).is_empty() && live.shows(NOTHING),
+        "{:?}",
+        live.shown()
+    );
+    assert!(live.rt.find("archived-fold").is_none());
+    live.answer(
+        "search_tasks",
+        r#"[{"id":"old","teamId":"t1","title":"Old","state":"done","updatedAt":"2030-01-07T07:00:00Z","archivedAt":"2030-01-07T07:30:00Z"}]"#,
+    );
+    live.rt.update(|s, _| s.changed("tasks"));
+    wait(&mut live, |s| {
+        s.sidebar.as_ref().unwrap().data.tasks().unwrap().len() == 1
+    });
+    pick_team(&mut live, "team-t1");
+    assert!(live.shows("All caught up."));
+    live.click("view-work-other");
+    live.poll();
+    assert_eq!(rows(&live), ["row-old"]);
+}
+
+#[test]
+fn work_opens_the_chosen_teams_first_task_and_forgets_the_choice_at_the_next_start() {
+    let (mut live, _) = team_work(
+        r#"[{"id":"old","teamId":"t1","title":"Old","state":"done","updatedAt":"2030-01-07T07:00:00Z","archivedAt":"2030-01-07T07:30:00Z"},
+            {"id":"s","teamId":"t2","title":"S","state":"accepted","updatedAt":"2030-01-07T09:00:00Z"},
+            {"id":"a","teamId":"t1","title":"A","state":"accepted","updatedAt":"2030-01-07T09:00:00Z"}]"#,
+    );
+    assert_eq!(address(&live), "/work/s");
+    // Choosing a team with a remembered task keeps the remembered task when revisiting /work.
+    pick_team(&mut live, "team-t1");
+    assert_eq!(address(&live), "/work/s", "choosing does not move you");
+    live.click("spine-conversations");
+    live.click("spine-work");
+    live.poll();
+    assert_eq!(address(&live), "/work/s", "remembered task wins over first");
+
+    // With nothing remembered yet, bare /work opens the chosen team's first open task.
+    live.click("spine-conversations");
+    live.rt.state.sidebar.as_mut().unwrap().last[Spine::Work as usize] = None;
+    live.click("spine-work");
+    live.poll();
+    assert_eq!(address(&live), "/work/a");
+
+    // With an empty team chosen and nothing remembered, bare /work stays on the landing.
+    pick_team(&mut live, "team-t3");
+    live.rt.state.sidebar.as_mut().unwrap().last[Spine::Work as usize] = None;
+    live.rt.update(|s, tx| {
+        s.go(Page::Work.into(), tx);
+    });
+    live.poll();
+    assert_eq!(address(&live), "/work");
+    assert!(live.shows("Tasks and their progress show up here."));
+
+    let again = Sidebar::new(
+        live.rt.state.status.as_ref().unwrap(),
+        &live.rt.state.profile,
+        Arc::new(|| {}),
+    );
+    assert_eq!(again.team, None);
+}
+
+#[test]
+fn archiving_work_marks_nothing_read_and_reads_the_tasks_again() {
+    let unread_task = r#"{"user":{"id":"u","name":"Finn Olsen"},"inbox":[{"id":"n-task","readAt":null,"change":{"object":"task","objectId":"b","kind":"changed","actor":"m","at":"2030-01-07T09:57:00Z"}}]}"#;
+    for refused in [false, true] {
+        let (mut live, sent) = recorded(&demo_threads(), unread_task);
+        live.answer("search_users", TEAM_USERS);
+        live.answer("search_tasks", TEAM_TASKS);
+        live.answer("edit_task", "{}");
+        live.rt.update(|s, _| {
+            s.changed("users");
+            s.changed("tasks");
+        });
+        wait(&mut live, |s| {
+            let data = &s.sidebar.as_ref().unwrap().data;
+            data.teams().len() == 3 && data.tasks().is_some_and(|t| t.len() == 4)
+        });
+        live.click("spine-work");
+        live.poll();
+        // b is unread (fresh) so it opens first and is archivable; a is not done.
+        assert_eq!(address(&live), "/work/b");
+        assert!(live.rt.find("act-b").is_some() && live.rt.find("act-a").is_none());
+        sent.lock().unwrap().clear();
+
+        if refused {
+            live.fail("edit_task");
+        } else {
+            // Task stays in open list until search_tasks returns it archived.
+            let archived_b = TEAM_TASKS.replace(
+                r#""id":"b","teamId":"t1","title":"B","state":"done","updatedAt":"2030-01-07T08:00:00Z","position":5"#,
+                r#""id":"b","teamId":"t1","title":"B","state":"done","updatedAt":"2030-01-07T08:00:00Z","position":5,"archivedAt":"2030-01-07T09:58:00Z""#,
+            );
+            live.answer("search_tasks", &archived_b);
+        }
+        press_act(&mut live, "b");
+        assert!(rows(&live).contains(&"row-b".into()));
+        until(&mut live, &sent, |s| at(s, "search_tasks").is_some());
+        wait(&mut live, |s| {
+            let tasks = s.sidebar.as_ref().unwrap().data.tasks().unwrap();
+            refused || tasks.iter().any(|t| t.id == "b" && t.archived)
+        });
+        assert_eq!(
+            sent_writes(&sent)
+                .into_iter()
+                .filter(|(name, _)| name != "edit_user")
+                .collect::<Vec<_>>(),
+            [call("edit_task", r#"{"id":"b","archived":true}"#)]
+        );
+        let log = sent.lock().unwrap().clone();
+        assert!(at(&log, "edit_task") < at(&log, "search_tasks"), "{log:?}");
+        assert!(
+            !log.iter().any(|l| l.starts_with("edit_user")),
+            "archiving a task marks nothing read: {log:?}"
+        );
+        assert!(!live.rt.state.lost);
+        if refused {
+            assert!(rows(&live).contains(&"row-b".into()));
+            assert_eq!(label(&live, "archived-fold"), "Archived 1");
+        } else {
+            // Archiving the viewed task unfolds Archived, updates team counts, and moves it to
+            // the bottom of My order with no Archived fold (old frame.spec.ts).
+            assert!(fold_of(&live, Spine::Work).open);
+            assert_eq!(label(&live, "archived-fold"), "Archived 2");
+            live.click("team");
+            assert!(
+                live.shows("2 tasks") && live.shows("1 task"),
+                "{:?}",
+                live.shown()
+            );
+            live.click("team");
+            live.click("view-work-other");
+            live.poll();
+            assert!(live.rt.find("archived-fold").is_none());
+            assert!(rows(&live).ends_with(&["row-b".into(), "row-old".into()]));
+        }
+    }
+}
+
+#[test]
+fn opening_an_archived_task_unfolds_and_there_is_no_cap_on_the_list() {
+    let tasks: Vec<_> = (0..150)
+        .map(|n| {
+            let at = format!("2030-01-07T0{}:{:02}:00Z", 9 - n / 60, 59 - n % 60);
+            let archived = if n >= 110 {
+                format!(r#","archivedAt":"{at}""#)
+            } else {
+                String::new()
+            };
+            format!(r#"{{"id":"k{n}","teamId":"t1","title":"K{n}","state":"accepted","updatedAt":"{at}"{archived}}}"#)
+        })
+        .collect();
+    let (mut live, _) = team_work(&format!("[{}]", tasks.join(",")));
+    assert_eq!(label(&live, "team"), "All teams");
+    live.click("team");
+    assert!(live.shows("110 tasks"), "{:?}", live.shown());
+    live.click("team");
+    live.rt.update(|s, tx| s.follow("/work/k135", tx));
+    live.poll();
+    let fold = fold_of(&live, Spine::Work);
+    assert!(fold.open);
+    assert_eq!(fold.limit, 40);
+}
+
+fn fold_of(live: &Live, spine: Spine) -> Fold {
+    sidebar(live).folds[spine as usize]
+}
+
+#[test]
+fn dragging_a_teams_work_keeps_the_hidden_teams_gaps() {
+    let (mut live, sent) = team_work(TEAM_TASKS);
+    pick_team(&mut live, "team-t1");
+    live.click("view-work-other");
+    live.poll();
+    sent.lock().unwrap().clear();
+    let (x, y) = centre(&live, "row-a");
+    drag(&mut live, "row-b", x, y);
+    assert!(drop_line_painted_above(&live, "row-a"));
+    release(&mut live, x, y);
+    until(&mut live, &sent, |s| at(s, "search_tasks").is_some());
+    assert_eq!(
+        sent_writes(&sent),
+        [
+            call("edit_task", r#"{"id":"b","position":0}"#),
+            call("edit_task", r#"{"id":"a","position":5}"#),
+        ]
+    );
+    // Dropping on itself does nothing (no writes and no reload).
+    sent.lock().unwrap().clear();
+    let (x, y) = centre(&live, "row-b");
+    drag(&mut live, "row-b", x, y);
+    assert!(!drop_line_painted_above(&live, "row-b"));
+    release(&mut live, x, y);
+    live.work();
+    live.poll();
+    assert!(sent.lock().unwrap().is_empty());
+
+    // The archived one under them cannot be dragged or dropped onto.
+    let (x, y) = centre(&live, "row-old");
+    drag(&mut live, "row-b", x, y);
+    assert!(!drop_line_painted_above(&live, "row-old"));
+    release(&mut live, x, y);
+    let (x, y) = centre(&live, "row-a");
+    drag(&mut live, "row-old", x, y);
+    release(&mut live, x, y);
+    live.work();
+    live.poll();
+    assert!(writes(&sent).is_empty());
+}
+
+#[test]
+fn bare_work_and_task_navigation_keep_drafts_conversation_and_live_updates() {
+    // 1. Bare /work with no tasks receives a live tasks update and opens the new task.
+    let mut empty = app_with(&demo_threads(), "[]");
+    empty.click("spine-work");
+    empty.poll();
+    assert_eq!(address(&empty), "/work");
+    assert!(empty.shows("Tasks and their progress show up here."));
+    assert!(empty.rt.state.topics().contains("tasks"));
+    empty.answer(
+        "search_tasks",
+        r#"[{"id":"fresh-1","teamId":"t1","title":"Fresh","state":"accepted","updatedAt":"2030-01-07T09:00:00Z"}]"#,
+    );
+    empty.rt.update(|s, _| s.changed("tasks"));
+    wait(&mut empty, |s| {
+        s.navigation.places.history.current().to_string() == "/work/fresh-1"
+    });
+    assert_eq!(empty.rt.state.navigation.destination, Destination::Work);
+    assert!(empty.rt.state.topics().contains("task:fresh-1"));
+    assert!(empty.rt.state.topics().contains("tasks"));
+
+    // 2. Conversation stays loaded beneath a task; half-written answer survives Back/Forward;
+    //    Escape returns to the conversation.
+    let mut live = app();
+    assert!(live.rt.state.reader.is_thread("th-ask"));
+    live.click("spine-work");
+    live.poll();
+    assert_eq!(address(&live), "/work/tk-a");
+    assert_eq!(live.rt.state.navigation.destination, Destination::Work);
+    live.rt.update(|s, _| {
+        s.navigation.work.set_draft("Half-written note");
+    });
+    live.rt.update(|s, tx| assert!(s.back(tx)));
+    live.poll();
+    assert_eq!(address(&live), "/conversations/th-ask");
+    assert_eq!(live.rt.state.navigation.destination, Destination::Home);
+    assert!(live.rt.state.reader.is_thread("th-ask"));
+    live.rt.update(|s, tx| assert!(s.forward(tx)));
+    live.poll();
+    assert_eq!(address(&live), "/work/tk-a");
+    assert_eq!(live.rt.state.navigation.work.draft(), "Half-written note");
+    live.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    live.rt.frame(1.);
+    live.poll();
+    assert_eq!(address(&live), "/conversations/th-ask");
+    assert!(live.rt.state.reader.is_thread("th-ask"));
+
+    // 3. Closing a task with no back history goes to Conversations rather than duplicating /work/:id.
+    live.rt.state.navigation.places.history = Default::default();
+    live.rt
+        .state
+        .navigation
+        .places
+        .history
+        .replace(Route::task("tk-a"));
+    live.rt.update(|s, tx| s.show(None, tx));
+    live.poll();
+    live.click("work-list");
+    live.poll();
+    assert_eq!(address(&live), "/conversations/th-ask");
 }

@@ -277,10 +277,6 @@ pub fn reorder_ids<'a>(ids: &[&'a str], from: &str, to: &str) -> Vec<&'a str> {
 }
 
 /// "1 task", "6 tasks".
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the team menu counts with this, in package 3.6")
-)]
 pub fn count_tasks(n: usize) -> String {
     format!("{n} {}", if n == 1 { "task" } else { "tasks" })
 }

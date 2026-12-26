@@ -251,9 +251,9 @@ mod tests {
             });
             r.frame(1. / 60.);
         };
-        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
+        rt.update(|s, tx| s.go_new(crate::route::Route::task("t1"), tx));
         let _ = jobs.try_recv();
-        rt.update(|s, tx| s.open_work_task("t1".into(), false, tx));
+        rt.update(|s, tx| s.open_work_task("t1".into(), tx));
         go(&mut rt, None);
         // Task details also queue a follow lookup before document titles.
         assert!(matches!(jobs.try_recv(), Ok(Command::Screen(..))));

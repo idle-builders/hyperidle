@@ -54,7 +54,7 @@ impl State {
                 }
                 vec![(Part::Reader, topics)]
             }
-            Destination::Work => vec![(Part::Work, self.navigation.work.topics(&me))],
+            Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
             Destination::Inbox => vec![(Part::Inbox, vec![me])],
             Destination::People => {
                 let mut parts = vec![(Part::People, named(&["users"]))];
