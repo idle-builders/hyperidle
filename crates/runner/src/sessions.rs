@@ -193,7 +193,6 @@ pub fn admit(
 pub enum ResultOfTurn<'a> {
     Completed {
         program_id: &'a str,
-        notes: Option<&'a str>,
         tokens: Option<&'a str>,
     },
     Failed(&'a str),
@@ -294,6 +293,7 @@ pub fn settle(
     request: &str,
     session: &str,
     result: ResultOfTurn<'_>,
+    notes: Option<&str>,
     at: &str,
 ) -> Result<bool, Error> {
     if request.is_empty() || session.is_empty() || at.is_empty() {
@@ -364,7 +364,6 @@ pub fn settle(
         state,
         outcome,
         program,
-        notes,
         error_code,
         error_message,
         retry,
@@ -380,10 +379,9 @@ pub fn settle(
             None,
             None,
             None,
-            None,
             true,
             json!({"state": "ended", "outcome": "stopped"}),
-            false,
+            true,
         ),
         Some("user_crashed") => {
             let reason = match result {
@@ -395,7 +393,6 @@ pub fn settle(
                 End::Failed,
                 "crashed",
                 "crashed",
-                None,
                 None,
                 None,
                 Some(reason),
@@ -416,7 +413,6 @@ pub fn settle(
                 "crashed",
                 "crashed",
                 None,
-                None,
                 Some("RUNTIME_LOST"),
                 err_msg,
                 // Continue on the next start. Stopping isn't a fault, so it doesn't use up a try.
@@ -427,44 +423,34 @@ pub fn settle(
             )
         }
         Some("handoff") => {
-            let (program_id, notes, tokens) = match result {
-                ResultOfTurn::Completed {
-                    program_id,
-                    notes,
-                    tokens,
-                } => (Some(program_id), notes, tokens),
-                _ => (None, None, None),
+            let (program_id, tokens) = match result {
+                ResultOfTurn::Completed { program_id, tokens } => (Some(program_id), tokens),
+                _ => (None, None),
             };
             (
                 End::Completed,
                 "done",
                 "completed",
                 program_id,
-                notes,
                 None,
                 None,
                 None,
                 false,
-                json!({"state": "ended", "outcome": "completed", "handoverNotes": notes, "tokensJson": tokens}),
+                json!({"state": "ended", "outcome": "completed", "tokensJson": tokens}),
                 true,
             )
         }
         None => match result {
-            ResultOfTurn::Completed {
-                program_id,
-                notes,
-                tokens,
-            } => (
+            ResultOfTurn::Completed { program_id, tokens } => (
                 End::Completed,
                 "done",
                 "completed",
                 Some(program_id),
-                notes,
                 None,
                 None,
                 None,
                 false,
-                json!({"state": "ended", "outcome": "completed", "handoverNotes": notes, "tokensJson": tokens}),
+                json!({"state": "ended", "outcome": "completed", "tokensJson": tokens}),
                 true,
             ),
             ResultOfTurn::Stopped => (
@@ -475,16 +461,14 @@ pub fn settle(
                 None,
                 None,
                 None,
-                None,
                 true,
                 json!({"state": "ended", "outcome": "stopped"}),
-                false,
+                true,
             ),
             ResultOfTurn::Failed(reason) => (
                 End::Failed,
                 "crashed",
                 "crashed",
-                None,
                 None,
                 None,
                 Some(reason),
@@ -497,7 +481,6 @@ pub fn settle(
                 End::Failed,
                 "crashed",
                 "crashed",
-                None,
                 None,
                 None,
                 Some(error),

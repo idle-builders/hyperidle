@@ -1018,7 +1018,6 @@ pub mod ownership;
 pub mod queue;
 mod report_queue;
 pub mod sessions;
-pub mod transcript;
 
 mod bake;
 mod context;
@@ -1027,7 +1026,6 @@ pub mod inbox;
 mod relay_input;
 mod returns;
 pub mod spaces;
-mod task_prompt;
 pub mod worker;
 
 mod folders;

@@ -188,7 +188,6 @@ fn task_pickup() {
         .unwrap();
     let payload: Value = serde_json::from_str(row.get(0)).unwrap();
     assert_eq!(payload["contextBundle"]["task"]["title"], "Proof");
-    assert_eq!(payload["taskNotes"], "hello");
     assert_eq!(payload["agentConfig"]["name"], "Bot");
     assert_eq!(payload["callingThreadId"], "th");
     ws.batch_execute("ALTER TABLE inbox DROP CONSTRAINT no_ack")
@@ -903,7 +902,7 @@ fn context_permissions_private_thread_and_handover_unavailable() {
     assert_eq!(team_payload["agentConfig"]["persona"], "I am Bot");
 
     // 4. Restore search_sessions -> private thread (422 not_found -> Missing) still queues without
-    // transcript, HTML description redacted; public thread includes transcript + handoverNotes + docs.
+    // transcript, its HTML description as written; public thread includes handoverNotes + docs.
     fail_sessions.store(false, Ordering::SeqCst);
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 2);
 
@@ -919,10 +918,9 @@ fn context_permissions_private_thread_and_handover_unavailable() {
     assert!(priv_payload.get("transcript").is_none());
     assert_eq!(
         priv_payload["contextBundle"]["task"]["description"],
-        Value::Null
+        "<p>secret html</p>"
     );
     assert!(!priv_payload.to_string().contains("secret line"));
-    assert!(!priv_payload.to_string().contains("secret html"));
 
     let pub_payload: Value = serde_json::from_str(
         h.db.query_one(
@@ -938,11 +936,8 @@ fn context_permissions_private_thread_and_handover_unavailable() {
         "Carry forward X"
     );
     assert_eq!(pub_payload["agentConfig"]["persona"], "I am Bot");
-    assert!(
-        pub_payload["transcript"]
-            .to_string()
-            .contains("visible line")
-    );
+    // A task run never reads its thread's messages.
+    assert!(pub_payload.get("transcript").is_none());
     assert!(
         pub_payload["contextBundle"]["documents"]
             .to_string()

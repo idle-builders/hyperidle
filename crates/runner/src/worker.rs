@@ -81,28 +81,6 @@ fn usage_tokens(usage: Option<&serde_json::Value>) -> Option<String> {
     Some(serde_json::Value::Object(map.clone()).to_string())
 }
 
-pub(crate) fn is_blank(text: &str) -> bool {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
-        .is_empty()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NoteSlot {
-    Session,
-    Task,
-}
-
-struct HandoverNote {
-    slot: NoteSlot,
-    body: String,
-}
-
-#[derive(Default)]
-struct NotesSnapshot {
-    session: Option<String>,
-    task: Option<String>,
-}
-
 fn read_note_file(work: &Path, name: &str) -> std::result::Result<Option<String>, ()> {
     let file = work.join(name);
     match std::fs::symlink_metadata(&file) {
@@ -112,59 +90,22 @@ fn read_note_file(work: &Path, name: &str) -> std::result::Result<Option<String>
     }
 }
 
-fn handover_note(root: &Path) -> Option<HandoverNote> {
+/// The notes a run leaves for the next one on its task, however it ended.
+fn handover(root: &Path) -> Option<String> {
     let work = root.join("work");
-    match std::fs::symlink_metadata(&work) {
-        Ok(meta) if meta.is_dir() => {}
-        _ => return None,
+    if !std::fs::symlink_metadata(&work).is_ok_and(|meta| meta.is_dir()) {
+        return None;
     }
-    for (slot, name) in [
-        (NoteSlot::Session, "session-notes.md"),
-        (NoteSlot::Task, "task-notes.md"),
-    ] {
+    for name in ["session-notes.md", "task-notes.md"] {
         match read_note_file(&work, name) {
             Ok(None) => continue,
             Err(()) => return None,
             Ok(Some(body)) => {
-                return (!is_blank(&body)).then_some(HandoverNote { slot, body });
+                return (!crate::context_text::trim(&body).is_empty()).then_some(body);
             }
         }
     }
     None
-}
-
-#[cfg(test)]
-fn handover(root: &Path) -> Option<String> {
-    handover_note(root).map(|note| note.body)
-}
-
-impl NotesSnapshot {
-    fn capture(root: &Path) -> Self {
-        let work = root.join("work");
-        match std::fs::symlink_metadata(&work) {
-            Ok(meta) if meta.is_dir() => Self {
-                session: read_note_file(&work, "session-notes.md").ok().flatten(),
-                task: read_note_file(&work, "task-notes.md").ok().flatten(),
-            },
-            _ => Self::default(),
-        }
-    }
-
-    fn prior_for(&self, slot: NoteSlot) -> Option<&str> {
-        match slot {
-            NoteSlot::Session => self.session.as_deref(),
-            NoteSlot::Task => self.task.as_deref(),
-        }
-    }
-}
-
-fn choose_handover(prior: &NotesSnapshot, root: &Path, turn_text: &str) -> Option<String> {
-    if let Some(note) = handover_note(root)
-        && prior.prior_for(note.slot) != Some(note.body.as_str())
-    {
-        return Some(note.body);
-    }
-    (!is_blank(turn_text)).then(|| turn_text.to_owned())
 }
 
 /// Pre-run folder setup failed (attaching linked folders or `git init`): fail immediately without retry.
@@ -195,7 +136,6 @@ struct Active {
     turn: JoinHandle<io::Result<Turn>>,
     harness: String,
     space: PathBuf,
-    prior_notes: NotesSnapshot,
 }
 mod cleanup;
 mod live;
@@ -393,6 +333,7 @@ impl Worker {
                     &lease.id,
                     &session,
                     ResultOfTurn::Failed(&reason),
+                    None,
                     &done,
                 )? {
                     return Err(Error::Database);
@@ -421,7 +362,6 @@ impl Worker {
         }
         let token = cancel.clone();
         let executor = self.executor.clone();
-        let prior_notes = NotesSnapshot::capture(&space);
         let turn_space = space.clone();
         let owner_folder = self.owner_folder(&payload)?;
         let root = self.root.clone();
@@ -500,7 +440,6 @@ impl Worker {
             turn,
             harness,
             space,
-            prior_notes,
         });
         Ok(())
     }
@@ -586,14 +525,12 @@ impl Worker {
                 }
             };
             let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
-            let (message, after, tokens, chosen_notes);
+            let (message, after, tokens);
             let outcome = match &result {
                 Ok(turn) if !shutdown && !ownership_lost && !turn.id.is_empty() => {
                     tokens = usage_tokens(turn.usage.as_ref());
-                    chosen_notes = choose_handover(&a.prior_notes, &a.space, &turn.text);
                     ResultOfTurn::Completed {
                         program_id: &turn.id,
-                        notes: chosen_notes.as_deref(),
                         tokens: tokens.as_deref(),
                     }
                 }
@@ -650,7 +587,15 @@ impl Worker {
                     }
                 }
             };
-            match sessions::settle(&mut self.db, &a.lease.id, &a.session, outcome, &at) {
+            let notes = handover(&a.space);
+            match sessions::settle(
+                &mut self.db,
+                &a.lease.id,
+                &a.session,
+                outcome,
+                notes.as_deref(),
+                &at,
+            ) {
                 Ok(true) => {}
                 Ok(false) => {
                     first_err.get_or_insert(Error::Database);

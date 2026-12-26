@@ -128,7 +128,9 @@ impl Gate {
             };
             let mut next = turn_fn(message, Some(turn.id.clone()), cancel.clone()).await?;
             next.usage = merge_usage(turn.usage, next.usage);
-            if crate::worker::is_blank(&next.text) && !crate::worker::is_blank(&turn.text) {
+            if crate::context_text::trim(&next.text).is_empty()
+                && !crate::context_text::trim(&turn.text).is_empty()
+            {
                 next.text = turn.text;
             }
             turn = next;

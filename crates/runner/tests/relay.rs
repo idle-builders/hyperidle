@@ -144,9 +144,9 @@ fn conversation_receipts() {
         &local_id,
         ResultOfTurn::Completed {
             program_id: "provider",
-            notes: None,
             tokens: None,
         },
+        None,
         NOW,
     )
     .unwrap();
@@ -163,21 +163,41 @@ fn conversation_receipts() {
     assert_eq!(v["resume"]["harnessSessionId"], "provider");
     assert_eq!(v["resume"]["answer"]["option"], "Yes");
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 0);
-    let hidden = h.send("person-key", "th", json!({"text":"deleted"}));
+    h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
+        .unwrap();
+    let hidden = h.send(
+        "person-key",
+        "th",
+        json!({"text":"arrived before redaction"}),
+    );
     h.ws.execute(
         "UPDATE messages SET redacted_at='2026' WHERE id=$1",
         &[&hidden],
     )
     .unwrap();
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
-    assert_eq!(h.request_count("bot"), 2);
+    assert_eq!(h.request_count("bot"), 3);
+    let body: String =
+        h.db.query_one(
+            "SELECT payload_json FROM agent_session_requests WHERE source_id=$1",
+            &[&hidden],
+        )
+        .unwrap()
+        .get(0);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        v["resume"]["answer"]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("wrote in the conversation: arrived before redaction")
+    );
 }
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn message_edits_redaction_and_withdrawn_review() {
     let mut h = Harness::new();
-    // Seed a done resumable session in th so plain messages resume with fresh edited text.
+    // Seed a done resumable session in th so plain messages resume with the words they arrived with.
     h.db.execute(
         "INSERT INTO sessions(id,agent_id,model_tier,started_at,state,source_kind,source_correlation_json,harness_session_id,sandbox_snapshot)
          VALUES('s-prev','bot','default','2025','done','assistant',$1,'prov-1','/snap/1')",
@@ -185,12 +205,12 @@ fn message_edits_redaction_and_withdrawn_review() {
     )
     .unwrap();
 
-    // Edit plain message before pickup: resumed answer + transcript use fresh text, never stale text.
-    let m1 = h.send("person-key", "th", json!({"text":"stale wording"}));
+    // Edit plain message before pickup: resumed answer carries the words it arrived with (old app parity).
+    let m1 = h.send("person-key", "th", json!({"text":"arrived wording"}));
     h.send(
         "person-key",
         "th",
-        json!({"messageId": m1, "text": "fresh edited wording"}),
+        json!({"messageId": m1, "text": "edited wording"}),
     );
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
     let body: String =
@@ -206,18 +226,17 @@ fn message_edits_redaction_and_withdrawn_review() {
         v["resume"]["answer"]["text"]
             .as_str()
             .unwrap()
-            .contains("fresh edited wording")
+            .contains("arrived wording")
     );
-    assert!(!body.contains("stale wording"));
+    assert!(!body.contains("edited wording"));
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
 
-    // Plain message edited to HTML omits text, does NOT resume, and never leaks HTML text.
-    let m2 = h.send("person-key", "th", json!({"text":"initial plain"}));
-    h.send(
+    // A message that arrives as an app is heard as the text it arrived with.
+    let m2 = h.send(
         "person-key",
         "th",
-        json!({"messageId": m2, "text": "<p>secret-html</p>", "format": "html"}),
+        json!({"text":"<p>app-html</p>", "format": "html"}),
     );
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
     let body: String =
@@ -228,12 +247,17 @@ fn message_edits_redaction_and_withdrawn_review() {
         .unwrap()
         .get(0);
     let v: Value = serde_json::from_str(&body).unwrap();
-    assert!(v.get("resume").is_none());
-    assert!(!body.contains("secret-html"));
+    assert_eq!(v["resume"]["harnessSessionId"], "prov-1");
+    assert!(
+        v["resume"]["answer"]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("wrote in the conversation: <p>app-html</p>")
+    );
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
 
-    // Withdrawn review (edited to plain) or redacted target review is acked without queueing.
+    // A verdict on a review redacted before pickup still queues from row.change.after (old app parity).
     let r = h.send(
         "secret",
         "th",
@@ -244,14 +268,13 @@ fn message_edits_redaction_and_withdrawn_review() {
         "th",
         json!({"verdict":{"resolvesMessageId":r,"decision":"approve","note":"ok"}}),
     );
-    // Simulate target review being redacted before pickup.
     h.ws.execute(
         "UPDATE messages SET payload='{\"redacted\":true,\"title\":\"secret\"}' WHERE id=$1",
         &[&r],
     )
     .unwrap();
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
-    assert_eq!(h.request_count("bot"), 2);
+    assert_eq!(h.request_count("bot"), 3);
     assert_eq!(h.unread_count("bot"), 0);
     let _ = v_id;
 }
@@ -310,14 +333,15 @@ fn resume_linkage_and_task_handoff_fallback() {
     assert_eq!(row.get::<_, Option<&str>>(2), Some("T-1"));
     let v: Value = serde_json::from_str(row.get(3)).unwrap();
     assert_eq!(v["resume"]["harnessSessionId"], "prov-empty");
-    assert_eq!(v["contextBundle"]["kind"], "task");
-    assert_eq!(v["taskNotes"], "Important notes");
+    // A resumed task run keeps the folder it has: no context is baked again.
+    assert!(v.get("contextBundle").is_none());
+    assert!(v.get("transcript").is_none());
     let _ = m2;
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
 
     // 3. Unresumable linked questionnaire session (crashed, no harness_session_id, task_id='T-1')
-    //    must preserve T-1 task context on the fallback assistant turn.
+    //    falls back to a plain turn in the thread, which carries no task context.
     h.db.execute(
         "INSERT INTO sessions(id,agent_id,task_id,model_tier,started_at,state,source_kind,source_correlation_json,harness_session_id,sandbox_snapshot)
          VALUES('s-crashed','bot','T-1','default','2025-01-03','crashed','task',$1,NULL,NULL)",
@@ -348,14 +372,12 @@ fn resume_linkage_and_task_handoff_fallback() {
         .unwrap();
     assert_eq!(row.get::<_, &str>(0), "assistant");
     let v: Value = serde_json::from_str(row.get(1)).unwrap();
-    assert_eq!(v["contextBundle"]["kind"], "task");
-    assert_eq!(v["contextBundle"]["task"]["id"], "T-1");
-    assert_eq!(v["taskNotes"], "Important notes");
+    assert!(v.get("contextBundle").is_none());
+    assert!(v["transcript"].to_string().contains("They picked"));
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
 
-    // 4. review_resume on a task whose team the agent is NOT in omits taskNotes/taskReferences
-    //    and keeps the agent's own config teamId ('t'), not 't2'.
+    // 4. A review resume carries the answer alone: no team and no task context.
     h.db.execute(
         "INSERT INTO sessions(id,agent_id,task_id,model_tier,started_at,state,source_kind,source_correlation_json,harness_session_id,sandbox_snapshot)
          VALUES('s-foreign','bot','T-other-team','default','2025-01-04','done','task',$1,'prov-foreign',NULL)",
@@ -384,17 +406,17 @@ fn resume_linkage_and_task_handoff_fallback() {
             &[],
         )
         .unwrap();
-    assert_eq!(row.get::<_, Option<&str>>(0), Some("t"));
+    assert_eq!(row.get::<_, Option<&str>>(0), None);
     let v: Value = serde_json::from_str(row.get(1)).unwrap();
     assert!(v.get("contextBundle").is_none());
-    assert!(v.get("taskNotes").is_none());
-    assert!(v.get("taskReferences").is_none());
+    assert!(v.get("transcript").is_none());
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
 
     // 5. After task handoff to 'other', bot's message falls back to fresh assistant with shareRepoOf
-    //    and NO resume; and an approved review with no resumable session does NOT close other's task
-    //    or leak other's task contextBundle.
+    //    and NO resume; an approved review with no resumable session closes the task when in_progress
+    //    and all doneWhen lines are met (matching old inbox-work.ts, which does not check ownerAgentId)
+    //    and carries no task contextBundle.
     h.ws.execute(
         "UPDATE tasks SET owner_agent_id='other' WHERE id='T-1'",
         &[],
@@ -433,7 +455,7 @@ fn resume_linkage_and_task_handoff_fallback() {
         h.ws.query_one("SELECT state FROM tasks WHERE id='T-1'", &[])
             .unwrap()
             .get(0);
-    assert_eq!(state, "in_progress");
+    assert_eq!(state, "done");
     let body: String =
         h.db.query_one(
             "SELECT payload_json FROM agent_session_requests WHERE status='pending'",
@@ -642,6 +664,7 @@ fn ack_replay_and_retry_idempotency() {
             after: LATER,
             error: "transient",
         },
+        None,
         NOW,
     )
     .unwrap();

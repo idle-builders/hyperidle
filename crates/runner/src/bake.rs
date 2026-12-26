@@ -1,9 +1,5 @@
 use serde_json::{Map, Value, json};
 
-use crate::transcript::clip_text;
-
-const MAX_TASK_NOTES_CHARS: usize = 2_000;
-
 fn pick(row: &Value, fields: &[&str]) -> Map<String, Value> {
     fields
         .iter()
@@ -16,10 +12,6 @@ fn pick(row: &Value, fields: &[&str]) -> Map<String, Value> {
 
 fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
-}
-
-fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| (c != '\u{85}' && c.is_whitespace()) || c == '\u{feff}')
 }
 
 pub fn config(me: &Value, persona: Option<&str>) -> Value {
@@ -71,39 +63,6 @@ pub fn documents(rows: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn task_fields(row: &Value, fields: &[&str]) -> Value {
-    let mut projected = pick(row, fields);
-    if row["descriptionFormat"] == "html" {
-        projected.insert("description".into(), Value::Null);
-    }
-    Value::Object(projected)
-}
-
-fn push_reference(refs: &mut Vec<String>, label: &str, value: &Value) {
-    if let Some(id) = value.as_str().filter(|id| !trim(id).is_empty()) {
-        refs.push(format!("{label}: {id}"));
-    }
-}
-
-fn references(row: &Value, attachments: &Value) -> Vec<String> {
-    let mut refs = Vec::new();
-    push_reference(&mut refs, "source document", &row["sourceDocumentId"]);
-    for id in list(attachments).iter().take(10) {
-        push_reference(&mut refs, "attachment document", id);
-    }
-    if let Some(dependencies) = row["dependencies"]
-        .as_str()
-        .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok())
-    {
-        for id in dependencies.iter().take(10) {
-            push_reference(&mut refs, "depends on task", id);
-        }
-    }
-    push_reference(&mut refs, "review message", &row["reviewMessageId"]);
-    push_reference(&mut refs, "task thread", &row["threadId"]);
-    refs
-}
-
 pub fn task(me: &Value, view: &Value, docs: &[Value], notes: Option<&str>) -> Value {
     let row = &view["task"];
     let task_id = &row["id"];
@@ -133,29 +92,17 @@ pub fn task(me: &Value, view: &Value, docs: &[Value], notes: Option<&str>) -> Va
     }) {
         let ancestors: Vec<_> = list(&view["ancestors"])
             .iter()
-            .map(|ancestor| task_fields(ancestor, &["id", "title", "description", "doneWhen"]))
+            .map(|ancestor| pick(ancestor, &["id", "title", "description", "doneWhen"]))
             .collect();
         request["contextBundle"] = json!({
             "kind": "task",
-            "task": task_fields(row, &["id", "title", "description", "state", "doneWhen", "reasons"]),
+            "task": pick(row, &["id", "title", "description", "state", "doneWhen", "reasons"]),
             "ancestors": ancestors,
             "agent": pick(me, &["id", "name", "role"]),
             "team": pick(team, &["id", "name"]),
             "documents": documents(docs),
             "handoverNotes": notes,
         });
-    }
-
-    if let Some(task_notes) = row["notes"]
-        .as_str()
-        .map(trim)
-        .filter(|notes| !notes.is_empty())
-    {
-        request["taskNotes"] = json!(clip_text(task_notes, MAX_TASK_NOTES_CHARS));
-    }
-    let refs = references(row, &view["attachments"]);
-    if !refs.is_empty() {
-        request["taskReferences"] = json!(refs);
     }
     request
 }
@@ -192,38 +139,24 @@ mod tests {
     }
 
     #[test]
-    fn projects_task_context_and_extras() {
+    fn projects_task_context() {
         let me = json!({"id":"a", "teams":[{"id":"home"}, {"id":"t", "name":"Team"}]});
         let view = json!({
             "task": {
                 "id":"x", "title":"Task", "teamId":"t", "threadId":"q",
-                "description":"<p>hidden</p>", "descriptionFormat":"html",
-                "notes": format!("  {}  ", "x".repeat(2_001)),
-                "sourceDocumentId":" d ", "dependencies":"[null,\"dep\"]", "reviewMessageId":"r"
+                "description":"<p>shown</p>", "descriptionFormat":"html", "notes":"not sent"
             },
-            "ancestors":[{"id":"p", "description":"plain"}, {"id":"h", "description":"hidden", "descriptionFormat":"html"}],
-            "attachments":[null, "attachment", "", null, null, null, null, null, null, null, "ignored"]
+            "ancestors":[{"id":"h", "description":"<b>goal</b>", "descriptionFormat":"html"}]
         });
         let request = task(&me, &view, &[], Some("handover"));
         let context = &request["contextBundle"];
         assert_eq!(context["team"], json!({"id":"t", "name":"Team"}));
-        assert_eq!(context["task"]["description"], Value::Null);
+        assert_eq!(context["task"]["description"], "<p>shown</p>");
         assert_eq!(
             context["ancestors"],
-            json!([{"id":"p", "description":"plain"}, {"id":"h", "description":null}])
+            json!([{"id":"h", "description":"<b>goal</b>"}])
         );
         assert_eq!(context["handoverNotes"], "handover");
-        assert_eq!(request["taskNotes"], format!("{}…", "x".repeat(1_999)));
-        assert_eq!(
-            request["taskReferences"],
-            json!([
-                "source document:  d ",
-                "attachment document: attachment",
-                "depends on task: dep",
-                "review message: r",
-                "task thread: q"
-            ])
-        );
     }
 
     #[test]

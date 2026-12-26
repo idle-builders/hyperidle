@@ -1,7 +1,8 @@
 //! Walk parents before children. Never turn a missing or inaccessible parent into a root write.
-use super::{Tracked, preserve, read};
+use super::{Found, preserve, read};
 use crate::actions::Actions;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -42,24 +43,59 @@ fn scan(space: &Path, dir: &Path, entries: fs::ReadDir, paths: &mut Vec<(PathBuf
     }
 }
 
+/// Everything under `knowledge/` that may be a document, parents before children.
+pub(super) fn entries(space: &Path) -> Vec<(PathBuf, bool)> {
+    let top = Path::new("knowledge");
+    if !space.join(top).symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return vec![];
+    }
+    let Ok(entries) = fs::read_dir(space.join(top)) else {
+        return vec![];
+    };
+    let mut paths = vec![];
+    scan(space, top, entries, &mut paths);
+    paths.sort();
+    paths
+}
+
+/// The digest of a file, or of a folder's own text.
+pub(super) fn digest(space: &Path, path: &Path, folder: bool) -> Option<[u8; 32]> {
+    let body = if folder {
+        read(space, &path.join("index.md")).unwrap_or_default()
+    } else {
+        read(space, path).ok()?
+    };
+    Some(Sha256::digest(body).into())
+}
+
+/// Drops what stands as the run found it, keeping the folders above anything that does not.
+/// Each tuple is `(path, is_folder, unchanged_ancestor)`.
+fn changed(space: &Path, found: &Found, paths: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, bool, bool)> {
+    let mut kept: Vec<(PathBuf, bool, bool)> = vec![];
+    for (path, folder) in paths.into_iter().rev() {
+        let unchanged = found
+            .standing
+            .get(&path)
+            .is_some_and(|was| digest(space, &path, folder).as_ref() == Some(was));
+        if !unchanged || kept.iter().any(|(below, _, _)| below.starts_with(&path)) {
+            kept.push((path, folder, unchanged));
+        }
+    }
+    kept.reverse();
+    kept
+}
+
 pub(super) async fn additions(
-    files: &[Tracked],
+    found: &Found,
     space: &Path,
     root: &Path,
     actions: &Actions,
     cancel: &CancellationToken,
     context: &Value,
 ) -> io::Result<()> {
+    let files = &found.tracked;
     let top = Path::new("knowledge");
-    if !space.join(top).symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return Ok(());
-    }
-    let Ok(entries) = fs::read_dir(space.join(top)) else {
-        return Ok(());
-    };
-    let mut paths = vec![];
-    scan(space, top, entries, &mut paths);
-    paths.sort();
+    let paths = changed(space, found, entries(space));
     let known: HashMap<_, _> = files.iter().map(|f| (f.path.as_path(), f)).collect();
     let mut missing: HashMap<_, _> = files
         .iter()
@@ -76,7 +112,7 @@ pub(super) async fn additions(
     let mut directories = HashMap::<PathBuf, Value>::new();
     let mut blocked = HashSet::new();
     let mut first_error = None;
-    for (path, folder) in paths {
+    for (path, folder, unchanged) in paths {
         let source = if folder {
             path.join("index.md")
         } else {
@@ -88,10 +124,14 @@ pub(super) async fn additions(
             }
             continue;
         }
-        let body = match read(space, &source) {
-            Ok(body) => body,
-            Err(e) if folder && e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(_) => continue,
+        let body = if folder && unchanged {
+            String::new()
+        } else {
+            match read(space, &source) {
+                Ok(body) => body,
+                Err(e) if folder && e.kind() == io::ErrorKind::NotFound => String::new(),
+                Err(_) => continue,
+            }
         };
         let parent = path.parent().unwrap();
         let prior = if folder {

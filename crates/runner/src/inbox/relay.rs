@@ -1,15 +1,11 @@
 use super::{Door, Error, Result, lock_queue, queue_error, verify_key, verify_key_tx};
-use crate::{
-    bake, queue, relay_input,
-    transcript::{clip_text, speaker_label, thread_transcript},
-};
+use crate::{bake, queue, relay_input};
 use postgres::{Client, GenericClient, error::SqlState};
 use serde_json::{Value, json};
 
 enum Prior {
     None,
     Active,
-    Unresumable { task_id: Option<String> },
     Resume(Value),
 }
 
@@ -117,9 +113,7 @@ fn prior(db: &mut Client, agent: &str, thread: &str, message: &Value) -> Result<
         }
         let session_task: Option<String> = row.try_get(4)?;
         let Some(harness) = row.try_get::<_, Option<&str>>(2)? else {
-            return Ok(Prior::Unresumable {
-                task_id: session_task,
-            });
+            return Ok(Prior::None);
         };
         let mut resume = json!({
             "sessionId": row.try_get::<_, &str>(0)?,
@@ -173,19 +167,40 @@ fn prior(db: &mut Client, agent: &str, thread: &str, message: &Value) -> Result<
     Ok(Prior::Resume(resume))
 }
 
+/// The member of `thread` with this id.
+fn member<'a>(thread: &'a Value, id: &str) -> Option<&'a Value> {
+    thread["members"].as_array()?.iter().find(|m| m["id"] == id)
+}
+
+/// One message as a run reads the conversation.
+fn line(thread: &Value, sender: &Value, payload: &Value, kind: &Value) -> Value {
+    let mut line = json!({"senderId": sender, "type": kind, "payload": payload.to_string()});
+    if let Some(name) = sender
+        .as_str()
+        .and_then(|id| member(thread, id))
+        .map(|m| &m["name"])
+    {
+        line["senderName"] = name.clone();
+    }
+    line
+}
+
+/// Every message of the thread, oldest first; the server lists the newest first.
+pub(super) fn transcript(thread: &Value) -> Vec<Value> {
+    thread["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .map(|m| line(thread, &m["senderId"], &m["payload"], &m["type"]))
+        .collect()
+}
+
 fn open_task_opt(door: &Door, id: &str) -> Result<Option<Value>> {
     match door.call("open_task", json!({"id": id})) {
         Ok(view) if view["task"]["id"].as_str() == Some(id) => Ok(Some(view)),
         Ok(_) | Err(Error::Missing) => Ok(None),
         Err(e) => Err(e),
-    }
-}
-
-fn task_allowed(view: &Value, agent: &str) -> bool {
-    match view["task"].get("ownerAgentId") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(owner)) => owner.is_empty() || owner == agent,
-        _ => false,
     }
 }
 
@@ -218,7 +233,7 @@ pub(super) fn handle(
         Err(Error::Missing) => return Ok(true),
         v => v?,
     };
-    let Some(message) = relay_input::current(agent, row, &thread) else {
+    let Some(message) = relay_input::current(row, &thread) else {
         return Ok(true);
     };
     let sender = message["senderId"].as_str().ok_or(Error::Unavailable)?;
@@ -240,57 +255,30 @@ pub(super) fn handle(
         return Ok(false);
     }
 
-    let (mut resume, linked_task_id) = match prior(db, agent, thread_id, &message)? {
-        Prior::None => (None, None),
+    let mut resume = match prior(db, agent, thread_id, &message)? {
+        Prior::None => None,
         Prior::Active => return Ok(false),
-        Prior::Unresumable { task_id } => (None, task_id),
-        Prior::Resume(r) => (Some(r), None),
+        Prior::Resume(r) => Some(r),
     };
 
-    let mut context = None;
+    let mut task_run = None;
     if review {
-        let asked_task_id = message["taskId"].as_str().filter(|id| !id.is_empty());
-        let context_task_id = resume
-            .as_ref()
-            .and_then(|r| r["taskId"].as_str())
-            .or(linked_task_id.as_deref())
-            .or(asked_task_id);
-        let mut cached_view: Option<(&str, Option<Value>)> = None;
+        // Core left an approved task open for the session that asked; with none coming back,
+        // the agent closes it here, only when every line of it is met.
         if resume.is_none()
             && message["decision"] == "approve"
-            && let Some(id) = asked_task_id
+            && let Some(id) = message["taskId"].as_str()
+            && let Some(view) = open_task_opt(door, id)?
         {
-            let mut view = open_task_opt(door, id)?;
-            if let Some(ref v) = view {
-                let t = &v["task"];
-                if task_allowed(v, agent)
-                    && t["state"] == "in_progress"
-                    && t["doneWhen"]
-                        .as_array()
-                        .is_some_and(|lines| lines.iter().all(|l| l["state"] == "met"))
-                {
-                    match door.call("edit_task", json!({"id": id, "state": "done"})) {
-                        Ok(_) => view = open_task_opt(door, id)?,
-                        Err(Error::Refused | Error::Missing) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            cached_view = Some((id, view));
-        }
-        if let Some(id) = context_task_id {
-            let view = match cached_view {
-                Some((cached_id, view)) if cached_id == id => view,
-                _ => open_task_opt(door, id)?,
-            };
-            if let Some(view) = view
-                && task_allowed(&view, agent)
+            let t = &view["task"];
+            if t["state"] == "in_progress"
+                && t["doneWhen"]
+                    .as_array()
+                    .is_some_and(|lines| lines.iter().all(|l| l["state"] == "met"))
             {
-                let Some(baked) = door.task(me, &view)? else {
-                    return Ok(false);
-                };
-                if baked.get("contextBundle").is_some() {
-                    context = Some(baked);
+                match door.call("edit_task", json!({"id": id, "state": "done"})) {
+                    Ok(_) | Err(Error::Refused | Error::Missing) => {}
+                    Err(e) => return Err(e),
                 }
             }
         }
@@ -316,10 +304,16 @@ pub(super) fn handle(
             if is_busy(db, agent, thread_id, Some(&format!("task:{id}")), now)? {
                 return Ok(false);
             }
-            let Some(baked) = door.task(me, &view)? else {
-                return Ok(false);
-            };
-            context = Some(baked);
+            let team = &view["task"]["teamId"];
+            task_run = Some(json!({
+                "sourceKind": "task",
+                "sourceId": id,
+                "streamId": format!("task:{id}"),
+                "taskId": id,
+                "teamId": team,
+                "userId": sender,
+                "sourceCorrelation": {"taskId": id, "teamId": team, "threadId": thread_id},
+            }));
         }
     }
 
@@ -340,7 +334,6 @@ pub(super) fn handle(
         None => None,
     };
     let config = bake::config(me, persona);
-    let mut transcript = thread_transcript(&thread, Some(mid));
     let mut request = json!({
         "sourceKind": "assistant",
         "sourceId": mid,
@@ -360,7 +353,6 @@ pub(super) fn handle(
                 "sourceId": target,
                 "streamId": format!("review_resume:{target}"),
                 "taskId": r["taskId"],
-                "teamId": config["teamId"],
                 "sourceCorrelation": {"reviewMessageId": target, "threadId": thread_id, "resumedSessionId": r["sessionId"]},
             });
             for k in ["decision", "answer", "note"] {
@@ -369,47 +361,30 @@ pub(super) fn handle(
                 }
             }
         } else {
-            if let Some(ref ctx) = context {
-                request = ctx.clone();
-                request["userId"] = json!(sender);
+            if let Some(task_run) = task_run {
+                request = task_run;
             }
-            let sender_name = speaker_label(&thread, sender);
-            let text = clip_text(message["text"].as_str().unwrap_or_default(), 2000);
+            let name = member(&thread, sender)
+                .and_then(|m| m["name"].as_str())
+                .unwrap_or(sender);
+            let text = message["text"].as_str().unwrap_or_default();
             r["decision"] = json!("message");
             r["answer"] =
-                json!({"text": format!("{sender_name} wrote in the conversation: {text}")});
+                json!({"text": format!("{name} (@{sender}) wrote in the conversation: {text}")});
         }
         r["agentConfig"] = config.clone();
         request["resume"] = r;
-    } else if let Some(said) = message["said"].as_str() {
-        let mut line = json!({
-            "senderId": sender,
-            "type": "plain",
-            "payload": json!({"text": clip_text(said, 2000)}).to_string(),
-        });
-        if let Some(m) = thread["members"]
-            .as_array()
-            .and_then(|ms| ms.iter().find(|m| m["id"] == sender))
-        {
-            if let Some(name) = m.get("name") {
-                line["senderName"] = name.clone();
-            }
-            if let Some(is_agent) = m.get("isAgent") {
-                line["senderIsAgent"] = is_agent.clone();
-            }
+    } else {
+        let mut lines = transcript(&thread);
+        if let Some(said) = message["said"].as_str() {
+            lines.push(line(
+                &thread,
+                &json!(sender),
+                &json!({"text": said}),
+                &json!("plain"),
+            ));
         }
-        transcript.push(line);
-    }
-
-    if let Some(ctx) = context {
-        for k in ["contextBundle", "taskNotes", "taskReferences"] {
-            if let Some(v) = ctx.get(k) {
-                request[k] = v.clone();
-            }
-        }
-        if request["sourceKind"] == "review_resume" {
-            request["teamId"] = ctx["contextBundle"]["team"]["id"].clone();
-        }
+        request["transcript"] = json!(lines);
     }
 
     if request["sourceKind"] == "assistant" {
@@ -426,21 +401,16 @@ pub(super) fn handle(
             request["shareRepoOf"] = json!({"taskId": task_id, "agentId": owner});
         }
         if me["run"] == true {
-            let mut args = json!({
-                "people": [sender],
-                "about": clip_text(
-                    message["said"]
-                        .as_str()
-                        .or(message["text"].as_str())
-                        .unwrap_or_default(),
-                    1000,
-                ),
-            });
+            let about = message["said"]
+                .as_str()
+                .or(message["text"].as_str())
+                .unwrap_or_default();
+            let mut args = json!({"people": [sender], "about": about});
             if let Some(team) = config["teamId"].as_str().filter(|s| !s.is_empty()) {
                 args["teamId"] = json!(team);
                 request["teamId"] = json!(team);
             }
-            if request.get("contextBundle").is_none() && request.get("resume").is_none() {
+            if request.get("resume").is_none() {
                 let docs = door.call("search_documents", json!({"forSession": args}))?;
                 request["contextBundle"] = json!({
                     "kind": "thread",
@@ -450,7 +420,6 @@ pub(super) fn handle(
         }
     }
 
-    request["transcript"] = json!(transcript);
     request["callingThreadId"] = json!(thread_id);
     request["agentConfig"] = config;
     request["defaultAgentId"] = json!(agent);

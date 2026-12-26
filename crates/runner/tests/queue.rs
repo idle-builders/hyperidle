@@ -18,7 +18,7 @@ fn lease_and_recovery() {
     let now = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:10.001Z";
     let add = |db: &mut Client, stream: &str, key: &str| {
-        enqueue(db,&json!({"sourceKind":"task","sourceId":stream,"taskId":stream,"defaultAgentId":"bot","streamId":stream,"sourceCorrelation":{"taskId":stream},"taskNotes":"do it"}),key,now).unwrap()
+        enqueue(db,&json!({"sourceKind":"task","sourceId":stream,"taskId":stream,"defaultAgentId":"bot","streamId":stream,"sourceCorrelation":{"taskId":stream},"callingThreadId":"do it"}),key,now).unwrap()
     };
     let first = add(&mut a, "a", "1");
     assert_eq!(first, add(&mut b, "a", "1"));
@@ -30,7 +30,7 @@ fn lease_and_recovery() {
     });
     assert_ne!(x.is_some(), y.is_some());
     let lease = x.or(y).unwrap();
-    assert_eq!(lease.payload["taskNotes"], "do it");
+    assert_eq!(lease.payload["callingThreadId"], "do it");
     assert!(lease.id == first || lease.id == second);
     let third = add(&mut b, "b", "3");
     let other = claim(&mut b, "b", now, 10000).unwrap().unwrap();
@@ -196,7 +196,7 @@ fn malformed_legacy_payload_does_not_block_healthy_streams() {
 
     let healthy_other = enqueue(
         &mut db,
-        &json!({"sourceKind":"task","sourceId":"ok-1","taskId":"ok-1","defaultAgentId":"bot","streamId":"healthy","sourceCorrelation":{"taskId":"ok-1"},"taskNotes":"good"}),
+        &json!({"sourceKind":"task","sourceId":"ok-1","taskId":"ok-1","defaultAgentId":"bot","streamId":"healthy","sourceCorrelation":{"taskId":"ok-1"},"callingThreadId":"good"}),
         "k-ok-1",
         t1,
     )
@@ -212,7 +212,7 @@ fn malformed_legacy_payload_does_not_block_healthy_streams() {
     // First claim quarantines both older malformed rows as failed and returns the healthy row.
     let first = claim(&mut db, "w1", t2, 10_000).unwrap().unwrap();
     assert_eq!(first.id, healthy_other);
-    assert_eq!(first.payload["taskNotes"], "good");
+    assert_eq!(first.payload["callingThreadId"], "good");
 
     // Second claim gets the healthy row on the same stream that previously held a corrupt expired claim.
     let second = claim(&mut db, "w2", t2, 10_000).unwrap().unwrap();

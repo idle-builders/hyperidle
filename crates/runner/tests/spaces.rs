@@ -6,6 +6,10 @@ use std::{fs, path::Path};
 
 fn lease(agent: &str, task: Option<&str>, payload: Value) -> queue::Lease {
     queue::Lease {
+        team: None,
+        source_kind: "task".into(),
+        source_id: "abc".into(),
+        correlation: "{}".into(),
         id: "req".into(),
         token: "tok".into(),
         agent: agent.into(),

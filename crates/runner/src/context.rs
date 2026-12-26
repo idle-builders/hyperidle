@@ -1,6 +1,8 @@
 #[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
 mod tests;
-use crate::{context_text, task_prompt, transcript::clip_text};
+use crate::context_text;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,12 +10,13 @@ use std::{
     fs,
     io::{self, Write},
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-const MAX_CONVERSATION_UNITS: usize = 10_000;
-const MAX_RESUME_UNITS: usize = 18_000;
-const MAX_COMPONENT_BYTES: usize = 200;
+/// The `_`, the eight-character token and the `.` around a document's name.
+const AFFIX_BYTES: usize = 10;
+/// The longest file name the file system takes; the old app failed on anything longer.
+const MAX_NAME_BYTES: usize = 255;
 
 fn make_writable_tree(dir: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(dir)?;
@@ -87,7 +90,7 @@ fn slug(title: &str) -> String {
 
 fn directory(title: &str) -> String {
     let slug = slug(title);
-    let trimmed = truncate_bytes(slug.trim_matches('_'), MAX_COMPONENT_BYTES).trim_matches('_');
+    let trimmed = truncate_bytes(slug.trim_matches('_'), MAX_NAME_BYTES).trim_matches('_');
     match trimmed {
         "" | "." | ".." => "untitled".into(),
         s => s.into(),
@@ -115,22 +118,23 @@ fn filename(doc: &Value, used: &mut HashSet<String>) -> String {
     let title = doc["title"].as_str().unwrap_or_default();
     if let Some((base, ext)) = title.rsplit_once('.')
         && !ext.is_empty()
-        && ext.len() <= 32
+        && ext.len() <= MAX_NAME_BYTES - AFFIX_BYTES
         && ext.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
     {
         let sanitized: String = base
             .chars()
             .map(|c| {
-                if c.is_control()
-                    || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                {
+                if matches!(
+                    c,
+                    '\0' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                ) {
                     '_'
                 } else {
                     c
                 }
             })
             .collect();
-        let name = truncate_bytes(&sanitized, MAX_COMPONENT_BYTES);
+        let name = truncate_bytes(&sanitized, MAX_NAME_BYTES - AFFIX_BYTES - ext.len());
         format!("{name}_{token}.{ext}")
     } else {
         let ext = if doc["format"] == "html" {
@@ -139,18 +143,98 @@ fn filename(doc: &Value, used: &mut HashSet<String>) -> String {
             "md"
         };
         let s = slug(title);
-        let name = truncate_bytes(&s, MAX_COMPONENT_BYTES);
+        let name = truncate_bytes(&s, MAX_NAME_BYTES - AFFIX_BYTES - ext.len());
         format!("{name}_{token}.{ext}")
     }
 }
 
-fn entry(doc: &Value, path: &str) -> Value {
-    json!({"version":doc["version"],"source_path":path,"format":doc["format"].as_str().unwrap_or("markdown"),"scopeKind":doc["scopeKind"]})
+/// One line of `.fabric/manifest.json`, by document id.
+struct Item {
+    id: String,
+    version: Value,
+    path: String,
+    format: String,
+    scope: Value,
+    person: bool,
 }
 
-fn docs(root: &Path, agent: &str, bundle: &Value) -> io::Result<(Value, Vec<String>)> {
-    let mut items = json!({});
-    let mut people = vec![];
+/// The manifest's lines in the order they were first written.
+#[derive(Default)]
+struct Items(Vec<Item>);
+
+impl Items {
+    fn has(&self, id: &str) -> bool {
+        self.0.iter().any(|item| item.id == id)
+    }
+
+    fn put(&mut self, doc: &Value, id: &str, path: &str, format: Option<&str>, person: bool) {
+        let item = Item {
+            id: id.to_owned(),
+            version: doc["version"].clone(),
+            path: path.to_owned(),
+            format: format
+                .or(doc["format"].as_str())
+                .unwrap_or("markdown")
+                .to_owned(),
+            scope: doc["scopeKind"].clone(),
+            person,
+        };
+        match self.0.iter_mut().find(|item| item.id == id) {
+            Some(slot) => *slot = item,
+            None => self.0.push(item),
+        }
+    }
+
+    fn manifest(&self, session: &str, now: &str) -> String {
+        let text = |value: &str| Value::from(value).to_string();
+        let items: Vec<_> = self
+            .0
+            .iter()
+            .map(|item| {
+                format!(
+                    "\n    {}: {{\n      \"version\": {},\n      \"source_path\": {},\n      \"format\": {},\n      \"scopeKind\": {}{}\n    }}",
+                    text(&item.id),
+                    item.version,
+                    text(&item.path),
+                    text(&item.format),
+                    item.scope,
+                    if item.person {
+                        ",\n      \"preserveParent\": true"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect();
+        let items = if items.is_empty() {
+            "{}".to_owned()
+        } else {
+            format!("{{{}\n  }}", items.join(","))
+        };
+        format!(
+            "{{\n  \"session_id\": {},\n  \"assembled_at\": {},\n  \"items\": {items}\n}}",
+            text(session),
+            text(now)
+        )
+    }
+}
+
+/// Creates `relative` under `root`, replacing any link on the way: a program may have left one that
+/// leads out of its working folder.
+fn folder(root: &Path, relative: &str) -> io::Result<PathBuf> {
+    let mut path = root.to_owned();
+    for part in relative.split('/').filter(|part| !part.is_empty()) {
+        path.push(part);
+        if path.is_symlink() {
+            fs::remove_file(&path)?;
+        }
+    }
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
+
+fn docs(root: &Path, agent: &str, bundle: &Value) -> io::Result<Items> {
+    let mut items = Items::default();
     let mut used = HashSet::new();
     let mut ordinary = vec![];
     let mut folders = HashMap::new();
@@ -167,22 +251,11 @@ fn docs(root: &Path, agent: &str, bundle: &Value) -> io::Result<(Value, Vec<Stri
             Some("skill") => {
                 let name = directory(doc["title"].as_str().unwrap_or_default());
                 for dir in [".claude", ".agents"] {
-                    let base = root.join(dir);
-                    if base.is_symlink() {
-                        fs::remove_file(&base)?;
-                    }
-                    let skills = base.join("skills");
-                    if skills.is_symlink() {
-                        fs::remove_file(&skills)?;
-                    }
-                    let path = skills.join(&name);
-                    if path.is_symlink() {
-                        fs::remove_file(&path)?;
-                    }
-                    fs::create_dir_all(&path)?;
+                    let path = folder(root, &format!("{dir}/skills/{name}"))?;
                     write(&path.join("SKILL.md"), body)?;
                 }
-                items[id] = entry(doc, &format!(".claude/skills/{name}/SKILL.md"));
+                let path = format!(".claude/skills/{name}/SKILL.md");
+                items.put(doc, id, &path, None, false);
             }
             Some(role @ ("rule" | "agent_file")) => {
                 let zone = if role == "rule" {
@@ -197,11 +270,7 @@ fn docs(root: &Path, agent: &str, bundle: &Value) -> io::Result<(Value, Vec<Stri
                 };
                 let path = format!("knowledge/{zone}/{}", filename(doc, &mut used));
                 write(&root.join(&path), body)?;
-                items[id] = entry(doc, &path);
-                if zone == "people" {
-                    items[id]["preserveParent"] = json!(true);
-                    people.push(format!("- `{path}`"))
-                }
+                items.put(doc, id, &path, None, zone == "people");
             }
             _ => {
                 let mut path = "knowledge".to_string();
@@ -213,15 +282,13 @@ fn docs(root: &Path, agent: &str, bundle: &Value) -> io::Result<(Value, Vec<Stri
                     let title = ancestor["title"].as_str().unwrap_or_default();
                     path.push('/');
                     path.push_str(&directory(title));
-                    let dir = root.join(&path);
-                    fs::create_dir_all(&dir)?;
-                    let index = dir.join("index.md");
-                    if !index.exists() {
+                    let index = folder(root, &path)?.join("index.md");
+                    if !fs::symlink_metadata(&index).is_ok_and(|m| m.is_file()) {
                         write(&index, &format!("# {title}\n"))?
                     }
                     folders.insert(key, path.clone());
-                    if items.get(key).is_none() {
-                        items[key] = entry(ancestor, &path);
+                    if !items.has(key) {
+                        items.put(ancestor, key, &path, Some("markdown"), false);
                     }
                 }
                 ordinary.push((doc, id, body, path));
@@ -231,86 +298,50 @@ fn docs(root: &Path, agent: &str, bundle: &Value) -> io::Result<(Value, Vec<Stri
     for (doc, id, body, zone) in ordinary {
         if let Some(path) = folders.get(id) {
             write(&root.join(path).join("index.md"), body)?;
-            items[id] = entry(doc, path);
+            items.put(doc, id, path, None, false);
         } else {
             let path = format!("{zone}/{}", filename(doc, &mut used));
             write(&root.join(&path), body)?;
-            items[id] = entry(doc, &path);
+            items.put(doc, id, &path, None, false);
         }
     }
-    Ok((items, people))
+    Ok(items)
 }
 
-pub(crate) fn materialize(
-    root: &Path,
-    session: &str,
-    agent: &str,
-    now: &str,
-    bundle: &Value,
-    toon: &str,
-    resume: bool,
-) -> io::Result<String> {
-    fs::create_dir_all(root)?;
-    let old = root.join(".fabric/manifest.json");
-    if !root.join(".fabric").is_symlink()
-        && !old.is_symlink()
-        && old.is_file()
-        && let Ok(bytes) = fs::read(&old)
-        && let Ok(manifest) = serde_json::from_slice::<Value>(&bytes)
-    {
-        for entry in manifest["items"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-        {
-            let Some(name) = entry["source_path"]
-                .as_str()
-                .and_then(|s| s.strip_prefix(".claude/skills/"))
-                .and_then(|s| s.strip_suffix("/SKILL.md"))
-            else {
-                continue;
-            };
-            if directory(name) != name {
-                continue;
-            }
-            for parent in [".claude", ".agents"] {
-                let base = root.join(parent);
-                let skills = base.join("skills");
-                let folder = skills.join(name);
-                if base.is_symlink() || skills.is_symlink() || folder.is_symlink() {
-                    continue;
-                }
-                let file = folder.join("SKILL.md");
-                if file.is_file() || file.is_symlink() {
-                    fs::remove_file(file)?;
-                }
-                let _ = fs::remove_dir(folder);
-            }
-        }
-    }
+/// A task run starts from a clean folder; any other run adds to what is there.
+fn clean(root: &Path, bundle: &Value) -> io::Result<()> {
     for dir in ["context", "knowledge", ".fabric"] {
         remove(&root.join(dir))?
     }
     let work = root.join("work");
-    if work.is_symlink() {
-        fs::remove_file(&work)?
-    }
     let notes = work.join("task-notes.md");
-    if notes.is_symlink() {
-        fs::remove_file(&notes)?
+    let keep = bundle["handoverNotes"].is_null()
+        && !work.is_symlink()
+        && fs::symlink_metadata(&notes).is_ok_and(|m| m.is_file());
+    if !keep {
+        return remove(&work);
     }
-    let artifacts = work.join("artifacts");
-    if artifacts.is_symlink() {
-        fs::remove_file(&artifacts)?
-    }
-    let keep = (resume || bundle["handoverNotes"].is_null()) && notes.is_file();
-    if !resume && bundle["kind"] == "task" && work.is_dir() {
-        for file in fs::read_dir(&work)? {
-            let path = file?.path();
-            if !keep || path != notes {
-                remove(&path)?
-            }
+    for entry in fs::read_dir(&work)? {
+        let path = entry?.path();
+        if path != notes {
+            remove(&path)?
         }
+    }
+    Ok(())
+}
+
+/// Writes the run's working folder and returns what to put above the instructions.
+fn materialize(
+    root: &Path,
+    session: &str,
+    now: &str,
+    lease: &crate::queue::Lease,
+) -> io::Result<String> {
+    fs::create_dir_all(root)?;
+    let bundle = &lease.payload["contextBundle"];
+    let task_run = bundle["kind"] == "task" && bundle["task"].is_object();
+    if task_run {
+        clean(root, bundle)?;
     }
     for dir in [
         ".fabric",
@@ -319,331 +350,80 @@ pub(crate) fn materialize(
         "knowledge/people",
         "work/artifacts",
     ] {
-        fs::create_dir_all(root.join(dir))?
+        folder(root, dir)?;
     }
-    if !keep && bundle["kind"] == "task" {
-        write(&notes, bundle["handoverNotes"].as_str().unwrap_or_default())?
+    if task_run {
+        let notes = root.join("work/task-notes.md");
+        let handover = bundle["handoverNotes"].as_str();
+        if handover.is_some() || !fs::symlink_metadata(&notes).is_ok_and(|m| m.is_file()) {
+            write(&notes, handover.unwrap_or_default())?
+        }
     }
-    let (items, people) = docs(root, agent, bundle)?;
-    let file = root.join("context/session.toon");
-    write(&file, toon)?;
-    fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
-    let manifest = json!({"session_id":session,"assembled_at":now,"items":items});
+    let items = docs(root, &lease.agent, bundle)?;
+    let toon = root.join("context/session.toon");
+    if task_run {
+        write(&toon, &context_text::toon(bundle))?;
+        fs::set_permissions(toon, fs::Permissions::from_mode(0o444))?;
+    } else {
+        write(
+            &toon,
+            &format!(
+                "session_id: {session}\nsource_kind: {}\nsource_id: {}\nagent_id: {}\nteam_id: {}\ncorrelation_json: {}",
+                lease.source_kind,
+                lease.source_id,
+                lease.agent,
+                lease.team.as_deref().unwrap_or("task-free"),
+                context_text::correlation(&lease.correlation)
+            ),
+        )?;
+    }
     write(
         &root.join(".fabric/manifest.json"),
-        &serde_json::to_string_pretty(&manifest)?,
+        &items.manifest(session, now),
     )?;
-    if people.is_empty() {
-        Ok(String::new())
+    let people: Vec<_> = bundle["documents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|doc| doc["slot"] == "agent_file")
+        .filter_map(|doc| items.0.iter().find(|item| doc["id"] == item.id.as_str()))
+        .map(|item| format!("- `{}`", item.path))
+        .collect();
+    Ok(if people.is_empty() {
+        String::new()
     } else {
-        Ok(format!(
-            "## Working with people\n\nRead these About files first. They explain how to work with the people in this run.\n\n{}",
+        format!(
+            "## Working with people\n\nRead these About files first. They explain how to work with the people in this run.\n\n{}\n\n",
             people.join("\n")
-        ))
-    }
+        )
+    })
 }
 
-fn author_label(name: Option<&str>, id: &str, is_agent: Option<bool>) -> String {
-    let kind = match is_agent {
-        Some(true) => ", agent",
-        Some(false) => ", person",
-        None => "",
-    };
-    match (name, id.is_empty()) {
-        (Some(name), false) => format!("{name} (@{id}{kind}):"),
-        (Some(name), true) => format!("{name}:"),
-        (None, false) => {
-            if kind.is_empty() {
-                format!("@{id}:")
-            } else {
-                format!("@{id} ({}):", &kind[2..])
-            }
-        }
-        (None, true) => "Participant:".into(),
-    }
-}
-
-fn conversation_section(rows: Option<&Vec<Value>>, agent: &str) -> String {
-    let Some(rows) = rows else {
-        return String::new();
-    };
-    let mut lines = Vec::new();
-    for row in rows {
-        if row.get("type").is_some_and(|t| t != "plain") {
-            continue;
-        }
-        if row.get("deletedAt").is_some_and(|v| !v.is_null())
-            || row.get("redactedAt").is_some_and(|v| !v.is_null())
-        {
-            continue;
-        }
-        let Some(payload) = row["payload"]
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .filter(Value::is_object)
-        else {
-            continue;
-        };
-        if payload.get("notice").is_some()
-            || payload["redacted"].as_bool() == Some(true)
-            || payload["format"].as_str() == Some("html")
-        {
-            continue;
-        }
-        let Some(text) = payload["text"].as_str() else {
-            continue;
-        };
-        if task_prompt::trim_notes(text).is_empty() {
-            continue;
-        }
-        let sender_id = row["senderId"].as_str().unwrap_or_default();
-        if sender_id == agent {
-            lines.push(format!("You: {text}"));
-            continue;
-        }
-        let sender_name = row["senderName"].as_str().filter(|s| !s.is_empty());
-        let already_labeled = !sender_id.is_empty()
-            && (sender_name.is_some_and(|name| text.starts_with(&format!("{name} (@{sender_id}")))
-                || text.starts_with(&format!("@{sender_id} ")));
-        if already_labeled {
-            lines.push(text.to_owned());
-        } else {
-            let label = author_label(sender_name, sender_id, row["senderIsAgent"].as_bool());
-            lines.push(format!("{label} {text}"));
-        }
-    }
-    if lines.is_empty() {
-        return String::new();
-    }
-    let header = "## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.";
-    clip_text(
-        &format!("{header}\n{}", lines.join("\n")),
-        MAX_CONVERSATION_UNITS,
-    )
-}
-
-fn verdict_message(resume: &Value) -> String {
-    let note = resume["note"]
-        .as_str()
-        .map(task_prompt::trim_notes)
-        .filter(|s| !s.is_empty())
-        .map(|s| clip_text(s, 4_000));
-    match resume["decision"].as_str() {
-        Some("approve") => {
-            let added = note
-                .as_deref()
-                .map_or_else(String::new, |n| format!(" They added: \"{n}\""));
-            format!(
-                "A human read the review you submitted and approved it.{added} Go ahead with what you proposed, then carry on with your work and decide when you are done."
-            )
-        }
-        Some("decline") => {
-            let reason = note
-                .as_deref()
-                .map_or_else(String::new, |n| format!(" Their reason: \"{n}\""));
-            format!(
-                "A human read the review you submitted and declined it.{reason} What was declined is the approach you proposed, not the task itself — keep working toward the same goal another way, and submit another review if you want to make a different case."
-            )
-        }
-        Some("answer") => {
-            let answer = &resume["answer"];
-            let said = if let Some(option) = answer["option"].as_str() {
-                format!(" They picked \"{}\".", clip_text(option, 4_000))
-            } else if let Some(text) = answer["text"].as_str() {
-                format!(" They wrote: \"{}\"", clip_text(text, 4_000))
-            } else {
-                String::new()
-            };
-            format!(
-                "A human answered the question you asked.{said} Carry on with your work using that answer, and decide when you are done."
-            )
-        }
-        Some("message") => resume["answer"]["text"]
-            .as_str()
-            .map(|t| clip_text(t, 4_000))
-            .unwrap_or_default(),
-        _ => {
-            let mut parts = Vec::new();
-            for field in ["decision", "answer", "note"] {
-                if let Some(v) = resume.get(field).filter(|v| !v.is_null()) {
-                    parts.push(format!(
-                        "Resume {field}: {}",
-                        clip_text(&v.to_string(), 4_000)
-                    ));
-                }
-            }
-            parts.join("\n\n")
-        }
-    }
-}
-
-fn extra_sections(data: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(refs) = data["taskReferences"].as_array() {
-        let items: Vec<_> = refs
-            .iter()
-            .take(20)
-            .filter_map(Value::as_str)
-            .map(|r| format!("- {}", clip_text(r, 200)))
-            .collect();
-        if !items.is_empty() {
-            out.push(format!("## Explicit references\n\n{}", items.join("\n")));
-        }
-    }
-    if let Some(notes) = data["taskNotes"]
-        .as_str()
-        .map(task_prompt::trim_notes)
-        .filter(|s| !s.is_empty())
-    {
-        out.push(format!("## Task notes\n\n{}", clip_text(notes, 2_000)));
-    }
-    out
-}
-
-fn session_toon(session: &str, lease: &crate::queue::Lease, bundle: &Value) -> String {
-    if bundle["kind"] == "task" && bundle["task"].is_object() {
-        return context_text::toon(bundle);
-    }
-    let data = &lease.payload;
-    let task_id = lease.task.as_deref().filter(|s| !s.is_empty());
-    let thread_id = data["callingThreadId"].as_str().filter(|s| !s.is_empty());
-    let (source_kind, source_id) = if let Some(id) = task_id {
-        ("task", id)
-    } else if let Some(id) = thread_id {
-        ("conversation", id)
-    } else {
-        ("task-free", lease.stream.as_str())
-    };
-    let team_id = data["agentConfig"]["teamId"].as_str().unwrap_or_default();
-    [
-        format!("session_id: {session}"),
-        format!("source_kind: {source_kind}"),
-        format!("source_id: {source_id}"),
-        format!("agent_id: {}", lease.agent),
-        format!("team_id: {team_id}"),
-    ]
-    .join("\n")
-}
-
+/// Writes what the agent reads and returns what its program is sent.
 pub(crate) fn prepare(
     root: &Path,
     session: &str,
     now: &str,
     lease: &crate::queue::Lease,
 ) -> io::Result<String> {
-    let data = &lease.payload;
-    let bundle = &data["contextBundle"];
-    let resume = &data["resume"];
-    let persona = data["agentConfig"]["persona"].as_str().unwrap_or_default();
-    let is_task_bundle = bundle["kind"] == "task" && bundle["task"].is_object();
-    let task_id = lease.task.as_deref().filter(|s| !s.is_empty());
-    let thread_id = data["callingThreadId"].as_str().filter(|s| !s.is_empty());
-    let toon = session_toon(session, lease, bundle);
-    let people = materialize(
-        root,
-        session,
-        &lease.agent,
-        now,
-        bundle,
-        &toon,
-        resume.is_object() || lease.attempt > 0,
-    )?;
-
-    let conversation = conversation_section(data["transcript"].as_array(), &lease.agent);
-    let extras = extra_sections(data);
+    let people = materialize(root, session, now, lease)?;
     let tools: Value = serde_json::from_str(include_str!("actions.json"))?;
-
-    let mut instructions = if is_task_bundle {
-        let mut assembled = context_text::assemble(persona, &task_prompt::bound(bundle), &tools);
-        if !conversation.is_empty() {
-            assembled.push('\n');
-            assembled.push_str(&conversation);
-            assembled.push('\n');
-        }
-        assembled
-    } else {
-        let mut body = Vec::new();
-        let mut req_lines = vec!["## Session request".to_owned()];
-        if let Some(id) = task_id {
-            req_lines.push(format!("Task ID: {id}"));
-        }
-        if let Some(id) = thread_id {
-            req_lines.push(format!("Conversation ID: {id}"));
-        }
-        if req_lines.len() == 1 {
-            req_lines.push("Task-free session request".into());
-        }
-        body.push(req_lines.join("\n"));
-        if !conversation.is_empty() {
-            body.push(conversation.clone());
-        }
-        body.extend(extras.iter().cloned());
-        context_text::assemble_request(persona, &bundle["team"], &tools, &body)
-    };
-    if !people.is_empty() {
-        instructions = format!("{people}\n\n{instructions}");
-    }
-    if let Some(id) = task_id {
-        instructions.push_str(&format!("\n\n## Returning work\nUse `mcp__hyperidle__edit_task` on {id:?} to mark finished work done or hand it over to another owner. If you need a decision first, use `mcp__hyperidle__send_message` with a review or questionnaire and wait for the answer.\n"));
-    } else {
-        instructions.push_str("\n\n## Returning work\nUse `mcp__hyperidle__send_message` to answer in the calling conversation.\n");
-    }
+    let instructions = people + &context_text::instructions(lease, &tools);
     for file in ["AGENTS.md", "CLAUDE.md"] {
         write(&root.join(file), &instructions)?;
     }
-
+    let resume = &lease.payload["resume"];
     if resume.is_object() {
-        let mut parts = Vec::new();
-        let verdict = verdict_message(resume);
-        if !verdict.is_empty() {
-            parts.push(verdict);
-        }
-        if !conversation.is_empty() {
-            parts.push(conversation);
-        }
-        if is_task_bundle {
-            let section = task_prompt::section(bundle, data);
-            if !section.is_empty() {
-                parts.push(section);
-            }
-        } else {
-            parts.extend(extras);
-        }
-        return Ok(clip_text(&parts.join("\n\n"), MAX_RESUME_UNITS));
+        return Ok(context_text::verdict_message(resume));
     }
-
-    let mut parts = vec!["You are the assigned HyperIdle agent. Use the hyperidle MCP tools for workspace actions. Return concise handover notes.".to_owned()];
-    if !people.is_empty() {
-        parts.push(people);
-    }
-    let clean_persona = context_text::strip_frontmatter(persona);
-    if !clean_persona.is_empty() {
-        parts.push(clip_text(clean_persona, 4_000));
-    }
-    if let Some(task) = task_id {
-        parts.push(format!("Task ID: {task}"));
-    }
-    if let Some(thread) = thread_id {
-        parts.push(format!("Conversation ID: {thread}"));
-        if task_id.is_none() {
-            parts.push("Answer in this conversation using the hyperidle send_message tool.".into());
-        }
-    }
-    if !conversation.is_empty() {
-        parts.push(conversation);
-    }
-    if is_task_bundle {
-        let mut params = data.clone();
-        params["taskId"] = json!(lease.task);
-        if let Some(instruction) = task_prompt::instruction(&params) {
-            parts.push(instruction);
-        }
-        let section = task_prompt::section(bundle, data);
-        if !section.is_empty() {
-            parts.push(section);
-        }
+    let bundle = &lease.payload["contextBundle"];
+    let instruction = if bundle["kind"] == "task" {
+        context_text::task_instruction(bundle)
     } else {
-        parts.extend(extras);
-    }
-    Ok(parts.join("\n\n"))
+        String::new()
+    };
+    Ok(match context_text::trim(&instruction) {
+        "" => "proceed".into(),
+        said => said.to_owned(),
+    })
 }

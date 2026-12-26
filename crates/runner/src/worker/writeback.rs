@@ -5,10 +5,19 @@ use rustix::fs::{Mode, OFlags, open, openat};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
 };
+
+/// The knowledge of a working folder as a run found it.
+pub(super) struct Found {
+    /// What the manifest lists: written back when it changes.
+    pub(super) tracked: Vec<Tracked>,
+    /// What an earlier run left and the manifest does not list: new only once it changes.
+    standing: HashMap<PathBuf, [u8; 32]>,
+}
 
 pub(super) struct Tracked {
     id: String,
@@ -36,7 +45,7 @@ fn read(root: &Path, path: &Path) -> io::Result<String> {
     Ok(body)
 }
 
-pub(super) fn capture(root: &Path) -> io::Result<Vec<Tracked>> {
+pub(super) fn capture(root: &Path) -> io::Result<Found> {
     let manifest: Value = serde_json::from_str(&read(root, Path::new(".fabric/manifest.json"))?)?;
     let mut files = vec![];
     for (id, item) in manifest["items"]
@@ -71,7 +80,17 @@ pub(super) fn capture(root: &Path) -> io::Result<Vec<Tracked>> {
             digest,
         });
     }
-    Ok(files)
+    let standing = tree::entries(root)
+        .into_iter()
+        .filter_map(|(path, folder)| {
+            let digest = tree::digest(root, &path, folder)?;
+            Some((path, digest))
+        })
+        .collect();
+    Ok(Found {
+        tracked: files,
+        standing,
+    })
 }
 
 fn preserve(root: &Path, edit: &Value) -> io::Result<()> {
@@ -114,16 +133,16 @@ async fn call(
 }
 
 pub(super) async fn save(
-    files: Vec<Tracked>,
+    found: Found,
     space: &Path,
     root: &Path,
     actions: &Actions,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
-    let mut first_err = tree::additions(&files, space, root, actions, cancel, &actions.context)
+    let mut first_err = tree::additions(&found, space, root, actions, cancel, &actions.context)
         .await
         .err();
-    for f in files {
+    for f in found.tracked {
         let Ok(body) = read(space, &f.path) else {
             continue;
         };

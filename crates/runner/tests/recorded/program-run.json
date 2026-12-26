@@ -1,0 +1,1809 @@
+{
+	"name": "program-run",
+	"agent": {
+		"id": "a_run",
+		"kind": "ai",
+		"role": "Software engineer",
+		"status": "active",
+		"name": "Claude for Finn Olsen",
+		"ownerUserId": "u_finn",
+		"teams": [
+			{
+				"id": "t_product",
+				"name": "Product",
+				"defaultRunnerId": "u_finn"
+			}
+		],
+		"run": true,
+		"program": "claude-code"
+	},
+	"steps": [
+		{
+			"row": {
+				"id": "row_m_ask",
+				"reason": "message",
+				"objectId": "th_run",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_run",
+					"after": {
+						"messageId": "m_ask",
+						"type": "plain",
+						"payload": {
+							"text": "What is our price?"
+						}
+					}
+				}
+			},
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_run"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_run",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_run",
+								"name": "Claude for Finn Olsen",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_answer",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_question",
+									"option": "CSV"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_question",
+								"senderId": "a_run",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_follow",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "And in euros?"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ask",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "What is our price?"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_tasks",
+					"args": {
+						"threadId": "th_run"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"forSession": {
+							"about": "What is our price?",
+							"teamId": "t_product",
+							"people": [
+								"u_finn"
+							]
+						}
+					},
+					"reply": [
+						{
+							"id": "doc_rulemoney1",
+							"title": "Money is in cents",
+							"body": "# Money is in cents\n\nBody of doc_rulemoney1.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "rule",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_rulescript",
+							"title": "請求のきまり & «Rules»/2030",
+							"body": "# 請求のきまり & «Rules»/2030\n\nBody of doc_rulescript.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "factory",
+							"slot": "rule",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_skillcheck",
+							"title": "review-checklist",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "skill",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_skillemoji",
+							"title": "🚀 Launch: the *big* one",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "skill",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_aboutself",
+							"title": "About Builder",
+							"body": "# About Builder\n\nBody of doc_aboutself.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "agent_file",
+							"parentKind": "agent",
+							"parentId": "a_builder",
+							"parentChain": []
+						},
+						{
+							"id": "doc_aboutfinn",
+							"title": "About Finn",
+							"body": "# About Finn\n\nBody of doc_aboutfinn.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "user",
+							"slot": "agent_file",
+							"parentKind": "agent",
+							"parentId": "u_finn",
+							"parentChain": []
+						},
+						{
+							"id": "doc_aboutnone",
+							"title": "Unbound about",
+							"body": "# Unbound about\n\nBody of doc_aboutnone.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "agent_file",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_promptrun",
+							"title": "Run prompt",
+							"body": "# Run prompt\n\nBody of doc_promptrun.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "prompt",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_handbook",
+							"title": "Product handbook",
+							"body": "# Product handbook\n\nBody of doc_handbook.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_pricing",
+							"title": "Pricing 2030",
+							"body": "# Pricing 2030\n\nBody of doc_pricing.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": [
+								{
+									"id": "doc_handbook",
+									"title": "Product handbook",
+									"scopeKind": "team",
+									"version": 2
+								},
+								{
+									"id": "doc_money",
+									"title": "Money & billing",
+									"scopeKind": "team",
+									"version": 2
+								}
+							]
+						},
+						{
+							"id": "doc_rollout",
+							"title": "Rollout plan.v2",
+							"body": "# Rollout plan.v2\n\nBody of doc_rollout.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": [
+								{
+									"id": "doc_handbook",
+									"title": "Product handbook",
+									"scopeKind": "team",
+									"version": 2
+								}
+							]
+						},
+						{
+							"id": "doc_dashboard",
+							"title": "Status board",
+							"body": "<title>Status</title>\n",
+							"format": "html",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_abcdefgh1",
+							"title": "Twin",
+							"body": "# Twin\n\nBody of doc_abcdefgh1.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_abcdefgh2",
+							"title": "Twin",
+							"body": "# Twin\n\nBody of doc_abcdefgh2.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "x",
+							"title": "Отчёт за неделю",
+							"body": "# Отчёт за неделю\n\nBody of x.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						}
+					]
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_run"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "assistant",
+				"sourceId": "m_ask",
+				"streamId": "thread:th_run",
+				"agentId": "a_run",
+				"taskId": null,
+				"teamId": "t_product",
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"threadId\":\"th_run\",\"messageId\":\"m_ask\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}",
+				"payload": {
+					"transcript": [
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"What is our price?\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"And in euros?\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_run",
+							"senderName": "Claude for Finn Olsen",
+							"payload": "{\"title\":\"Which format?\",\"question\":\"Pick one\",\"options\":[\"CSV\",\"Excel\"]}",
+							"type": "questionnaire"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_question\",\"option\":\"CSV\"}",
+							"type": "answer"
+						}
+					],
+					"contextBundle": {
+						"kind": "thread",
+						"documents": [
+							{
+								"id": "doc_rulemoney1",
+								"title": "Money is in cents",
+								"body": "# Money is in cents\n\nBody of doc_rulemoney1.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "rule",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_rulescript",
+								"title": "請求のきまり & «Rules»/2030",
+								"body": "# 請求のきまり & «Rules»/2030\n\nBody of doc_rulescript.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "factory",
+								"slot": "rule",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_skillcheck",
+								"title": "review-checklist",
+								"body": "---\nname: review-checklist\n---\nCheck it.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "skill",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_skillemoji",
+								"title": "🚀 Launch: the *big* one",
+								"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "skill",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_aboutself",
+								"title": "About Builder",
+								"body": "# About Builder\n\nBody of doc_aboutself.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "agent_file",
+								"agentBindingId": "a_builder"
+							},
+							{
+								"id": "doc_aboutfinn",
+								"title": "About Finn",
+								"body": "# About Finn\n\nBody of doc_aboutfinn.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "user",
+								"slot": "agent_file",
+								"agentBindingId": "u_finn"
+							},
+							{
+								"id": "doc_aboutnone",
+								"title": "Unbound about",
+								"body": "# Unbound about\n\nBody of doc_aboutnone.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "agent_file",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_promptrun",
+								"title": "Run prompt",
+								"body": "# Run prompt\n\nBody of doc_promptrun.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "prompt",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_handbook",
+								"title": "Product handbook",
+								"body": "# Product handbook\n\nBody of doc_handbook.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_pricing",
+								"title": "Pricing 2030",
+								"body": "# Pricing 2030\n\nBody of doc_pricing.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [
+									{
+										"id": "doc_handbook",
+										"title": "Product handbook",
+										"scopeKind": "team",
+										"version": 2
+									},
+									{
+										"id": "doc_money",
+										"title": "Money & billing",
+										"scopeKind": "team",
+										"version": 2
+									}
+								],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_rollout",
+								"title": "Rollout plan.v2",
+								"body": "# Rollout plan.v2\n\nBody of doc_rollout.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [
+									{
+										"id": "doc_handbook",
+										"title": "Product handbook",
+										"scopeKind": "team",
+										"version": 2
+									}
+								],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_dashboard",
+								"title": "Status board",
+								"body": "<title>Status</title>\n",
+								"format": "html",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_abcdefgh1",
+								"title": "Twin",
+								"body": "# Twin\n\nBody of doc_abcdefgh1.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_abcdefgh2",
+								"title": "Twin",
+								"body": "# Twin\n\nBody of doc_abcdefgh2.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "x",
+								"title": "Отчёт за неделю",
+								"body": "# Отчёт за неделю\n\nBody of x.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							}
+						]
+					},
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Claude for Finn Olsen"
+					},
+					"callingThreadId": "th_run"
+				}
+			},
+			"session": "session-1",
+			"runs": [
+				{
+					"kind": "start",
+					"text": "proceed",
+					"folder": "Claude-for-Finn-Olsen/conversations/th_run/a_run",
+					"files": [
+						{
+							"path": ".agents/"
+						},
+						{
+							"path": ".agents/skills/"
+						},
+						{
+							"path": ".agents/skills/Launch_the_big_one/"
+						},
+						{
+							"path": ".agents/skills/Launch_the_big_one/SKILL.md",
+							"mode": "644",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n"
+						},
+						{
+							"path": ".agents/skills/review-checklist/"
+						},
+						{
+							"path": ".agents/skills/review-checklist/SKILL.md",
+							"mode": "644",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n"
+						},
+						{
+							"path": ".claude/"
+						},
+						{
+							"path": ".claude/skills/"
+						},
+						{
+							"path": ".claude/skills/Launch_the_big_one/"
+						},
+						{
+							"path": ".claude/skills/Launch_the_big_one/SKILL.md",
+							"mode": "644",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n"
+						},
+						{
+							"path": ".claude/skills/review-checklist/"
+						},
+						{
+							"path": ".claude/skills/review-checklist/SKILL.md",
+							"mode": "644",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n"
+						},
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-1\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {\n    \"doc_rulemoney1\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/rules/Money_is_in_cents_rulemone.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_rulescript\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/rules/_Rules_2030_rulescri.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"factory\"\n    },\n    \"doc_skillcheck\": {\n      \"version\": 3,\n      \"source_path\": \".claude/skills/review-checklist/SKILL.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_skillemoji\": {\n      \"version\": 3,\n      \"source_path\": \".claude/skills/Launch_the_big_one/SKILL.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_aboutself\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/people/About_Builder_aboutsel.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\",\n      \"preserveParent\": true\n    },\n    \"doc_aboutfinn\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/people/About_Finn_aboutfin.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"user\",\n      \"preserveParent\": true\n    },\n    \"doc_handbook\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Product_handbook\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_money\": {\n      \"version\": 2,\n      \"source_path\": \"knowledge/Product_handbook/Money_billing\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_pricing\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Product_handbook/Money_billing/Pricing_2030_bf075d1f.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_rollout\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Product_handbook/Rollout plan_a130be94.v2\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_dashboard\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Status_board_dashboar.html\",\n      \"format\": \"html\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_abcdefgh1\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Twin_abcdefgh.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_abcdefgh2\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Twin_e7773972.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"x\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/__6ea92349.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    }\n  }\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "## Working with people\n\nRead these About files first. They explain how to work with the people in this run.\n\n- `knowledge/people/About_Builder_aboutsel.md`\n- `knowledge/people/About_Finn_aboutfin.md`\n\n\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_run: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): What is our price?\nFinn Olsen (@u_finn): And in euros?\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "## Working with people\n\nRead these About files first. They explain how to work with the people in this run.\n\n- `knowledge/people/About_Builder_aboutsel.md`\n- `knowledge/people/About_Finn_aboutfin.md`\n\n\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_run: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): What is our price?\nFinn Olsen (@u_finn): And in euros?\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-1\nsource_kind: assistant\nsource_id: m_ask\nagent_id: a_run\nteam_id: t_product\ncorrelation_json: {\"threadId\":\"th_run\",\"messageId\":\"m_ask\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/Product_handbook/"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/Pricing_2030_bf075d1f.md",
+							"mode": "644",
+							"body": "# Pricing 2030\n\nBody of doc_pricing.\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/index.md",
+							"mode": "644",
+							"body": "# Money & billing\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/Rollout plan_a130be94.v2",
+							"mode": "644",
+							"body": "# Rollout plan.v2\n\nBody of doc_rollout.\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/index.md",
+							"mode": "644",
+							"body": "# Product handbook\n\nBody of doc_handbook.\n"
+						},
+						{
+							"path": "knowledge/Status_board_dashboar.html",
+							"mode": "644",
+							"body": "<title>Status</title>\n"
+						},
+						{
+							"path": "knowledge/Twin_abcdefgh.md",
+							"mode": "644",
+							"body": "# Twin\n\nBody of doc_abcdefgh1.\n"
+						},
+						{
+							"path": "knowledge/Twin_e7773972.md",
+							"mode": "644",
+							"body": "# Twin\n\nBody of doc_abcdefgh2.\n"
+						},
+						{
+							"path": "knowledge/__6ea92349.md",
+							"mode": "644",
+							"body": "# Отчёт за неделю\n\nBody of x.\n"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/people/About_Builder_aboutsel.md",
+							"mode": "644",
+							"body": "# About Builder\n\nBody of doc_aboutself.\n"
+						},
+						{
+							"path": "knowledge/people/About_Finn_aboutfin.md",
+							"mode": "644",
+							"body": "# About Finn\n\nBody of doc_aboutfinn.\n"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "knowledge/rules/Money_is_in_cents_rulemone.md",
+							"mode": "644",
+							"body": "# Money is in cents\n\nBody of doc_rulemoney1.\n"
+						},
+						{
+							"path": "knowledge/rules/_Rules_2030_rulescri.md",
+							"mode": "644",
+							"body": "# 請求のきまり & «Rules»/2030\n\nBody of doc_rulescript.\n"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_follow",
+				"reason": "message",
+				"objectId": "th_run",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_run",
+					"after": {
+						"messageId": "m_follow",
+						"type": "plain",
+						"payload": {
+							"text": "And in euros?"
+						}
+					}
+				}
+			},
+			"asks": "m_question",
+			"noProgramSession": true,
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_run"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_run",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_run",
+								"name": "Claude for Finn Olsen",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_answer",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_question",
+									"option": "CSV"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_question",
+								"senderId": "a_run",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_follow",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "And in euros?"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ask",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "What is our price?"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_run"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_tasks",
+					"args": {
+						"threadId": "th_run"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "assistant",
+				"sourceId": "m_follow",
+				"streamId": "thread:th_run",
+				"agentId": "a_run",
+				"taskId": null,
+				"teamId": "t_product",
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"threadId\":\"th_run\",\"messageId\":\"m_follow\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}",
+				"payload": {
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Claude for Finn Olsen"
+					},
+					"callingThreadId": "th_run",
+					"resume": {
+						"sessionId": "session-1",
+						"harnessSessionId": "program-0",
+						"sandboxPath": "<spaces>/Claude-for-Finn-Olsen/conversations/th_run/a_run",
+						"threadId": "th_run",
+						"agentId": "a_run",
+						"agentConfig": {
+							"kind": "ai",
+							"status": "active",
+							"role": "Software engineer",
+							"teamId": "t_product",
+							"name": "Claude for Finn Olsen"
+						},
+						"decision": "message",
+						"answer": {
+							"text": "Finn Olsen (@u_finn) wrote in the conversation: And in euros?"
+						}
+					}
+				}
+			},
+			"session": "session-2",
+			"runs": [
+				{
+					"kind": "resume",
+					"text": "Finn Olsen (@u_finn) wrote in the conversation: And in euros?",
+					"folder": "Claude-for-Finn-Olsen/conversations/th_run/a_run",
+					"files": [
+						{
+							"path": ".agents/"
+						},
+						{
+							"path": ".agents/skills/"
+						},
+						{
+							"path": ".agents/skills/Launch_the_big_one/"
+						},
+						{
+							"path": ".agents/skills/Launch_the_big_one/SKILL.md",
+							"mode": "644",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n"
+						},
+						{
+							"path": ".agents/skills/review-checklist/"
+						},
+						{
+							"path": ".agents/skills/review-checklist/SKILL.md",
+							"mode": "644",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n"
+						},
+						{
+							"path": ".claude/"
+						},
+						{
+							"path": ".claude/skills/"
+						},
+						{
+							"path": ".claude/skills/Launch_the_big_one/"
+						},
+						{
+							"path": ".claude/skills/Launch_the_big_one/SKILL.md",
+							"mode": "644",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n"
+						},
+						{
+							"path": ".claude/skills/review-checklist/"
+						},
+						{
+							"path": ".claude/skills/review-checklist/SKILL.md",
+							"mode": "644",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n"
+						},
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-2\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_run: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: assistant\nSource ID: m_follow\nCorrelation: {\"threadId\":\"th_run\",\"messageId\":\"m_follow\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_run: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: assistant\nSource ID: m_follow\nCorrelation: {\"threadId\":\"th_run\",\"messageId\":\"m_follow\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-2\nsource_kind: assistant\nsource_id: m_follow\nagent_id: a_run\nteam_id: t_product\ncorrelation_json: {\"threadId\":\"th_run\",\"messageId\":\"m_follow\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/Product_handbook/"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/Pricing_2030_bf075d1f.md",
+							"mode": "644",
+							"body": "# Pricing 2030\n\nBody of doc_pricing.\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/index.md",
+							"mode": "644",
+							"body": "# Money & billing\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/Rollout plan_a130be94.v2",
+							"mode": "644",
+							"body": "# Rollout plan.v2\n\nBody of doc_rollout.\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/index.md",
+							"mode": "644",
+							"body": "# Product handbook\n\nBody of doc_handbook.\n"
+						},
+						{
+							"path": "knowledge/Status_board_dashboar.html",
+							"mode": "644",
+							"body": "<title>Status</title>\n"
+						},
+						{
+							"path": "knowledge/Twin_abcdefgh.md",
+							"mode": "644",
+							"body": "# Twin\n\nBody of doc_abcdefgh1.\n"
+						},
+						{
+							"path": "knowledge/Twin_e7773972.md",
+							"mode": "644",
+							"body": "# Twin\n\nBody of doc_abcdefgh2.\n"
+						},
+						{
+							"path": "knowledge/__6ea92349.md",
+							"mode": "644",
+							"body": "# Отчёт за неделю\n\nBody of x.\n"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/people/About_Builder_aboutsel.md",
+							"mode": "644",
+							"body": "# About Builder\n\nBody of doc_aboutself.\n"
+						},
+						{
+							"path": "knowledge/people/About_Finn_aboutfin.md",
+							"mode": "644",
+							"body": "# About Finn\n\nBody of doc_aboutfinn.\n"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "knowledge/rules/Money_is_in_cents_rulemone.md",
+							"mode": "644",
+							"body": "# Money is in cents\n\nBody of doc_rulemoney1.\n"
+						},
+						{
+							"path": "knowledge/rules/_Rules_2030_rulescri.md",
+							"mode": "644",
+							"body": "# 請求のきまり & «Rules»/2030\n\nBody of doc_rulescript.\n"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_answer",
+				"reason": "review_answered",
+				"objectId": "m_question",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_run",
+					"after": {
+						"messageId": "m_answer",
+						"type": "answer",
+						"payload": {
+							"resolvesMessageId": "m_question",
+							"option": "CSV"
+						}
+					}
+				}
+			},
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_run"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_run",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_run",
+								"name": "Claude for Finn Olsen",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_answer",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_question",
+									"option": "CSV"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_question",
+								"senderId": "a_run",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_follow",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "And in euros?"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ask",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "What is our price?"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_run"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_tasks",
+					"args": {
+						"threadId": "th_run"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"forSession": {
+							"about": "A human answered the question you asked. They picked \"CSV\". Carry on with your work using that answer, and decide when you are done.",
+							"teamId": "t_product",
+							"people": [
+								"u_finn"
+							]
+						}
+					},
+					"reply": [
+						{
+							"id": "doc_rulemoney1",
+							"title": "Money is in cents",
+							"body": "# Money is in cents\n\nBody of doc_rulemoney1.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "rule",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_rulescript",
+							"title": "請求のきまり & «Rules»/2030",
+							"body": "# 請求のきまり & «Rules»/2030\n\nBody of doc_rulescript.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "factory",
+							"slot": "rule",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_skillcheck",
+							"title": "review-checklist",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "skill",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_skillemoji",
+							"title": "🚀 Launch: the *big* one",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "skill",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_aboutself",
+							"title": "About Builder",
+							"body": "# About Builder\n\nBody of doc_aboutself.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "agent_file",
+							"parentKind": "agent",
+							"parentId": "a_builder",
+							"parentChain": []
+						},
+						{
+							"id": "doc_aboutfinn",
+							"title": "About Finn",
+							"body": "# About Finn\n\nBody of doc_aboutfinn.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "user",
+							"slot": "agent_file",
+							"parentKind": "agent",
+							"parentId": "u_finn",
+							"parentChain": []
+						},
+						{
+							"id": "doc_aboutnone",
+							"title": "Unbound about",
+							"body": "# Unbound about\n\nBody of doc_aboutnone.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "agent_file",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_promptrun",
+							"title": "Run prompt",
+							"body": "# Run prompt\n\nBody of doc_promptrun.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "prompt",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_handbook",
+							"title": "Product handbook",
+							"body": "# Product handbook\n\nBody of doc_handbook.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_pricing",
+							"title": "Pricing 2030",
+							"body": "# Pricing 2030\n\nBody of doc_pricing.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": [
+								{
+									"id": "doc_handbook",
+									"title": "Product handbook",
+									"scopeKind": "team",
+									"version": 2
+								},
+								{
+									"id": "doc_money",
+									"title": "Money & billing",
+									"scopeKind": "team",
+									"version": 2
+								}
+							]
+						},
+						{
+							"id": "doc_rollout",
+							"title": "Rollout plan.v2",
+							"body": "# Rollout plan.v2\n\nBody of doc_rollout.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": [
+								{
+									"id": "doc_handbook",
+									"title": "Product handbook",
+									"scopeKind": "team",
+									"version": 2
+								}
+							]
+						},
+						{
+							"id": "doc_dashboard",
+							"title": "Status board",
+							"body": "<title>Status</title>\n",
+							"format": "html",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_abcdefgh1",
+							"title": "Twin",
+							"body": "# Twin\n\nBody of doc_abcdefgh1.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "doc_abcdefgh2",
+							"title": "Twin",
+							"body": "# Twin\n\nBody of doc_abcdefgh2.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						},
+						{
+							"id": "x",
+							"title": "Отчёт за неделю",
+							"body": "# Отчёт за неделю\n\nBody of x.\n",
+							"format": "markdown",
+							"version": 3,
+							"scopeKind": "team",
+							"slot": "ordinary",
+							"parentKind": null,
+							"parentId": null,
+							"parentChain": []
+						}
+					]
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_run"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "assistant",
+				"sourceId": "m_answer",
+				"streamId": "thread:th_run",
+				"agentId": "a_run",
+				"taskId": null,
+				"teamId": "t_product",
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"threadId\":\"th_run\",\"messageId\":\"m_answer\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}",
+				"payload": {
+					"transcript": [
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"What is our price?\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"And in euros?\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_run",
+							"senderName": "Claude for Finn Olsen",
+							"payload": "{\"title\":\"Which format?\",\"question\":\"Pick one\",\"options\":[\"CSV\",\"Excel\"]}",
+							"type": "questionnaire"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_question\",\"option\":\"CSV\"}",
+							"type": "answer"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"A human answered the question you asked. They picked \\\"CSV\\\". Carry on with your work using that answer, and decide when you are done.\"}",
+							"type": "plain"
+						}
+					],
+					"contextBundle": {
+						"kind": "thread",
+						"documents": [
+							{
+								"id": "doc_rulemoney1",
+								"title": "Money is in cents",
+								"body": "# Money is in cents\n\nBody of doc_rulemoney1.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "rule",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_rulescript",
+								"title": "請求のきまり & «Rules»/2030",
+								"body": "# 請求のきまり & «Rules»/2030\n\nBody of doc_rulescript.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "factory",
+								"slot": "rule",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_skillcheck",
+								"title": "review-checklist",
+								"body": "---\nname: review-checklist\n---\nCheck it.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "skill",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_skillemoji",
+								"title": "🚀 Launch: the *big* one",
+								"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "skill",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_aboutself",
+								"title": "About Builder",
+								"body": "# About Builder\n\nBody of doc_aboutself.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "agent_file",
+								"agentBindingId": "a_builder"
+							},
+							{
+								"id": "doc_aboutfinn",
+								"title": "About Finn",
+								"body": "# About Finn\n\nBody of doc_aboutfinn.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "user",
+								"slot": "agent_file",
+								"agentBindingId": "u_finn"
+							},
+							{
+								"id": "doc_aboutnone",
+								"title": "Unbound about",
+								"body": "# Unbound about\n\nBody of doc_aboutnone.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "agent_file",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_promptrun",
+								"title": "Run prompt",
+								"body": "# Run prompt\n\nBody of doc_promptrun.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "prompt",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_handbook",
+								"title": "Product handbook",
+								"body": "# Product handbook\n\nBody of doc_handbook.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_pricing",
+								"title": "Pricing 2030",
+								"body": "# Pricing 2030\n\nBody of doc_pricing.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [
+									{
+										"id": "doc_handbook",
+										"title": "Product handbook",
+										"scopeKind": "team",
+										"version": 2
+									},
+									{
+										"id": "doc_money",
+										"title": "Money & billing",
+										"scopeKind": "team",
+										"version": 2
+									}
+								],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_rollout",
+								"title": "Rollout plan.v2",
+								"body": "# Rollout plan.v2\n\nBody of doc_rollout.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [
+									{
+										"id": "doc_handbook",
+										"title": "Product handbook",
+										"scopeKind": "team",
+										"version": 2
+									}
+								],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_dashboard",
+								"title": "Status board",
+								"body": "<title>Status</title>\n",
+								"format": "html",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_abcdefgh1",
+								"title": "Twin",
+								"body": "# Twin\n\nBody of doc_abcdefgh1.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "doc_abcdefgh2",
+								"title": "Twin",
+								"body": "# Twin\n\nBody of doc_abcdefgh2.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							},
+							{
+								"id": "x",
+								"title": "Отчёт за неделю",
+								"body": "# Отчёт за неделю\n\nBody of x.\n",
+								"format": "markdown",
+								"version": 3,
+								"parentChain": [],
+								"scopeKind": "team",
+								"slot": "ordinary",
+								"agentBindingId": null
+							}
+						]
+					},
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Claude for Finn Olsen"
+					},
+					"callingThreadId": "th_run"
+				}
+			},
+			"session": "session-3",
+			"runs": [
+				{
+					"kind": "start",
+					"text": "proceed",
+					"folder": "Claude-for-Finn-Olsen/conversations/th_run/a_run",
+					"files": [
+						{
+							"path": ".agents/"
+						},
+						{
+							"path": ".agents/skills/"
+						},
+						{
+							"path": ".agents/skills/Launch_the_big_one/"
+						},
+						{
+							"path": ".agents/skills/Launch_the_big_one/SKILL.md",
+							"mode": "644",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n"
+						},
+						{
+							"path": ".agents/skills/review-checklist/"
+						},
+						{
+							"path": ".agents/skills/review-checklist/SKILL.md",
+							"mode": "644",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n"
+						},
+						{
+							"path": ".claude/"
+						},
+						{
+							"path": ".claude/skills/"
+						},
+						{
+							"path": ".claude/skills/Launch_the_big_one/"
+						},
+						{
+							"path": ".claude/skills/Launch_the_big_one/SKILL.md",
+							"mode": "644",
+							"body": "# 🚀 Launch: the *big* one\n\nBody of doc_skillemoji.\n"
+						},
+						{
+							"path": ".claude/skills/review-checklist/"
+						},
+						{
+							"path": ".claude/skills/review-checklist/SKILL.md",
+							"mode": "644",
+							"body": "---\nname: review-checklist\n---\nCheck it.\n"
+						},
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-3\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {\n    \"doc_rulemoney1\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/rules/Money_is_in_cents_rulemone.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_rulescript\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/rules/_Rules_2030_rulescri.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"factory\"\n    },\n    \"doc_skillcheck\": {\n      \"version\": 3,\n      \"source_path\": \".claude/skills/review-checklist/SKILL.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_skillemoji\": {\n      \"version\": 3,\n      \"source_path\": \".claude/skills/Launch_the_big_one/SKILL.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_aboutself\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/people/About_Builder_aboutsel.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\",\n      \"preserveParent\": true\n    },\n    \"doc_aboutfinn\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/people/About_Finn_aboutfin.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"user\",\n      \"preserveParent\": true\n    },\n    \"doc_handbook\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Product_handbook\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_money\": {\n      \"version\": 2,\n      \"source_path\": \"knowledge/Product_handbook/Money_billing\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_pricing\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Product_handbook/Money_billing/Pricing_2030_bf075d1f.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_rollout\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Product_handbook/Rollout plan_a130be94.v2\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_dashboard\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Status_board_dashboar.html\",\n      \"format\": \"html\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_abcdefgh1\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Twin_abcdefgh.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"doc_abcdefgh2\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/Twin_e7773972.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    },\n    \"x\": {\n      \"version\": 3,\n      \"source_path\": \"knowledge/__6ea92349.md\",\n      \"format\": \"markdown\",\n      \"scopeKind\": \"team\"\n    }\n  }\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "## Working with people\n\nRead these About files first. They explain how to work with the people in this run.\n\n- `knowledge/people/About_Builder_aboutsel.md`\n- `knowledge/people/About_Finn_aboutfin.md`\n\n\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_run: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): What is our price?\nFinn Olsen (@u_finn): And in euros?\nFinn Olsen (@u_finn): A human answered the question you asked. They picked \"CSV\". Carry on with your work using that answer, and decide when you are done.\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "## Working with people\n\nRead these About files first. They explain how to work with the people in this run.\n\n- `knowledge/people/About_Builder_aboutsel.md`\n- `knowledge/people/About_Finn_aboutfin.md`\n\n\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_run: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): What is our price?\nFinn Olsen (@u_finn): And in euros?\nFinn Olsen (@u_finn): A human answered the question you asked. They picked \"CSV\". Carry on with your work using that answer, and decide when you are done.\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-3\nsource_kind: assistant\nsource_id: m_answer\nagent_id: a_run\nteam_id: t_product\ncorrelation_json: {\"threadId\":\"th_run\",\"messageId\":\"m_answer\",\"userId\":\"u_finn\",\"agentId\":\"a_run\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/Product_handbook/"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/Pricing_2030_bf075d1f.md",
+							"mode": "644",
+							"body": "# Pricing 2030\n\nBody of doc_pricing.\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/Money_billing/index.md",
+							"mode": "644",
+							"body": "# Money & billing\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/Rollout plan_a130be94.v2",
+							"mode": "644",
+							"body": "# Rollout plan.v2\n\nBody of doc_rollout.\n"
+						},
+						{
+							"path": "knowledge/Product_handbook/index.md",
+							"mode": "644",
+							"body": "# Product handbook\n\nBody of doc_handbook.\n"
+						},
+						{
+							"path": "knowledge/Status_board_dashboar.html",
+							"mode": "644",
+							"body": "<title>Status</title>\n"
+						},
+						{
+							"path": "knowledge/Twin_abcdefgh.md",
+							"mode": "644",
+							"body": "# Twin\n\nBody of doc_abcdefgh1.\n"
+						},
+						{
+							"path": "knowledge/Twin_e7773972.md",
+							"mode": "644",
+							"body": "# Twin\n\nBody of doc_abcdefgh2.\n"
+						},
+						{
+							"path": "knowledge/__6ea92349.md",
+							"mode": "644",
+							"body": "# Отчёт за неделю\n\nBody of x.\n"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/people/About_Builder_aboutsel.md",
+							"mode": "644",
+							"body": "# About Builder\n\nBody of doc_aboutself.\n"
+						},
+						{
+							"path": "knowledge/people/About_Finn_aboutfin.md",
+							"mode": "644",
+							"body": "# About Finn\n\nBody of doc_aboutfinn.\n"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "knowledge/rules/Money_is_in_cents_rulemone.md",
+							"mode": "644",
+							"body": "# Money is in cents\n\nBody of doc_rulemoney1.\n"
+						},
+						{
+							"path": "knowledge/rules/_Rules_2030_rulescri.md",
+							"mode": "644",
+							"body": "# 請求のきまり & «Rules»/2030\n\nBody of doc_rulescript.\n"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		}
+	]
+}

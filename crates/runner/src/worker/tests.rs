@@ -714,33 +714,21 @@ fn prompt_contains_task_context() {
         serde_json::from_str::<serde_json::Value>(&tokens_actual).unwrap(),
         json!({"input": 120, "output": 45, "cachedInput": 30, "cacheCreationInput": 15})
     );
-    for expected in [
-        "task-1",
-        "Ship billing export",
-        "Generate CSV export with UTC timestamps",
-        "csv passes schema",
-        "Parent Objective",
-        "Keep header column names stable.",
-        "Schema verified; implement CSV writer next.",
-        "Remember to include zero-amount invoices.",
-        "dep-task-9",
-        "You are the meticulous billing specialist.",
-    ] {
-        assert!(
-            full_prompt.contains(expected),
-            "prompt missing expected task context {expected:?}:\n{full_prompt}"
-        );
-    }
+    assert_eq!(
+        full_prompt,
+        "Your task: Ship billing export\n\nGenerate CSV export with UTC timestamps\n\nThis serves: Parent Objective (done when: parent done)"
+    );
+    let instructions = std::fs::read_to_string(space.join("AGENTS.md")).unwrap();
+    assert!(instructions.starts_with("You are the meticulous billing specialist."));
 
-    // Also verify a task request WITHOUT contextBundle still includes the task ID and taskNotes.
+    // A task run of an agent outside the task's team carries no task context.
     let mut db = h.local();
     enqueue(
         &mut db,
         &json!({
             "sourceKind":"task","sourceId":"task-no-bundle","taskId":"task-no-bundle",
             "defaultAgentId":"bot","streamId":"task:task-no-bundle",
-            "sourceCorrelation":{"taskId":"task-no-bundle"},
-            "taskNotes":"Standalone note without context bundle"
+            "sourceCorrelation":{"taskId":"task-no-bundle"}
         }),
         "k-no-bundle",
         "2026-01-01T00:01:00.000Z",
@@ -751,15 +739,7 @@ fn prompt_contains_task_context() {
         worker.tick().unwrap();
         prompts.lock().unwrap().len() == 2
     });
-    let minimal_prompt = prompts.lock().unwrap()[1].clone();
-    assert!(
-        minimal_prompt.contains("task-no-bundle"),
-        "prompt missing taskId when contextBundle is absent:\n{minimal_prompt}"
-    );
-    assert!(
-        minimal_prompt.contains("Standalone note without context bundle"),
-        "prompt missing taskNotes:\n{minimal_prompt}"
-    );
+    assert_eq!(prompts.lock().unwrap()[1], "proceed");
 
     worker.shutdown().unwrap();
 }
@@ -1255,6 +1235,11 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
                     while !finish.load(Ordering::SeqCst) {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
+                    std::fs::write(
+                        req.space.join("work/task-notes.md"),
+                        "Handoff summary notes",
+                    )
+                    .unwrap();
                     return Ok(Turn {
                         usage: Some(json!({"input": 50, "output": 10, "cachedInput": 20})),
                         id: "handoff-prog-id".into(),
@@ -1799,7 +1784,7 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
         (local_notes, ws_notes)
     };
 
-    // 1. task-notes.md written during turn beats turn summary when session-notes.md is absent.
+    // 1. The task notes are handed over, never the turn's closing words.
     let (local_notes, ws_notes) = run_turn(
         "h-task-only",
         Box::new(|space| {
@@ -1814,29 +1799,14 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
     assert_eq!(local_notes.as_deref(), Some("Task notes only."));
     assert_eq!(ws_notes.as_deref(), Some("Task notes only."));
 
-    // 2. Seeded task-notes.md left unchanged must NOT overwrite a new turn summary.
+    // 2. Notes a run left as they were are handed over again.
     let (local_notes, ws_notes) = run_turn(
-        "h-seeded-unchanged",
+        "h-unchanged",
         Box::new(|_space| {
             Ok(Turn {
                 usage: None,
                 id: "p-2".into(),
-                text: "New turn summary wins.".into(),
-            })
-        }),
-    );
-    assert_eq!(local_notes.as_deref(), Some("New turn summary wins."));
-    assert_eq!(ws_notes.as_deref(), Some("New turn summary wins."));
-
-    // 3. New session-notes.md written with the SAME text as pre-existing task-notes.md still beats turn.text.
-    let (local_notes, ws_notes) = run_turn(
-        "h-new-session-same-body",
-        Box::new(|space| {
-            std::fs::write(space.join("work/session-notes.md"), "Task notes only.").unwrap();
-            Ok(Turn {
-                usage: None,
-                id: "p-3".into(),
-                text: "Verbose chat reply".into(),
+                text: "New turn summary.".into(),
             })
         }),
     );
@@ -1859,11 +1829,10 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
     assert_eq!(local_notes.as_deref(), Some("Session wins.\n"));
     assert_eq!(ws_notes.as_deref(), Some("Session wins.\n"));
 
-    // 5. Blank session-notes.md suppresses fallback to task-notes.md -> falls back to non-blank turn.text.
+    // 5. Blank session notes hide the task notes, and nothing is handed over.
     let (local_notes, ws_notes) = run_turn(
-        "h-blank-session-uses-turn",
+        "h-blank-session",
         Box::new(|space| {
-            std::fs::write(space.join("work/task-notes.md"), "Fresh task notes.").unwrap();
             std::fs::write(space.join("work/session-notes.md"), " \n\u{feff}").unwrap();
             Ok(Turn {
                 usage: None,
@@ -1872,65 +1841,8 @@ fn handover_notes_selection_precedence_seeded_and_blank_summary() {
             })
         }),
     );
-    assert_eq!(
-        local_notes.as_deref(),
-        Some("Summary after blank session notes.")
-    );
-    assert_eq!(
-        ws_notes.as_deref(),
-        Some("Summary after blank session notes.")
-    );
-
-    // 6. Blank session-notes.md + BOM-only blank turn.text -> NULL (never persists BOM or task-notes.md).
-    let (local_notes, ws_notes) = run_turn(
-        "h-blank-session-and-bom-turn",
-        Box::new(|_space| {
-            Ok(Turn {
-                usage: None,
-                id: "p-6".into(),
-                text: " \u{feff}\n".into(),
-            })
-        }),
-    );
     assert_eq!(local_notes, None);
     assert_eq!(ws_notes, None);
-
-    // 7. Removing pre-existing blank session-notes.md without modifying seeded task-notes.md
-    //    must NOT let unchanged seeded task-notes.md overwrite the new turn summary.
-    let (local_notes, ws_notes) = run_turn(
-        "h-delete-blank-session-keep-seeded-task",
-        Box::new(|space| {
-            std::fs::remove_file(space.join("work/session-notes.md")).unwrap();
-            Ok(Turn {
-                usage: None,
-                id: "p-7".into(),
-                text: "New summary after deleting blank session-notes.".into(),
-            })
-        }),
-    );
-    assert_eq!(
-        local_notes.as_deref(),
-        Some("New summary after deleting blank session-notes.")
-    );
-    assert_eq!(
-        ws_notes.as_deref(),
-        Some("New summary after deleting blank session-notes.")
-    );
-
-    // 8. Modifying seeded task-notes.md overrides turn summary.
-    let (local_notes, ws_notes) = run_turn(
-        "h-modify-seeded-task",
-        Box::new(|space| {
-            std::fs::write(space.join("work/task-notes.md"), "Revised task notes.").unwrap();
-            Ok(Turn {
-                usage: None,
-                id: "p-8".into(),
-                text: "Ignored chat reply".into(),
-            })
-        }),
-    );
-    assert_eq!(local_notes.as_deref(), Some("Revised task notes."));
-    assert_eq!(ws_notes.as_deref(), Some("Revised task notes."));
 
     // 9. Non-whitespace under JS trim() (U+0085) in session-notes.md survives collect() verbatim.
     let (local_notes, ws_notes) = run_turn(
@@ -1987,8 +1899,8 @@ fn handover_notes_across_retries_stop_and_handoff() {
     )
     .unwrap();
 
-    // 1. Retry cycle A: attempt 1 writes session-notes.md then crashes (retryable) -> no handover notes
-    //    recorded on failed attempt; attempt 2 leaves file unchanged and returns a new turn summary.
+    // 1. Retry cycle A: attempt 1 writes session-notes.md then crashes (retryable). This computer
+    //    keeps the notes, the server hears of none until attempt 2 ends.
     steps.lock().unwrap().push_back(Box::new(|req| {
         Box::pin(async move {
             std::fs::create_dir_all(req.space.join("work")).unwrap();
@@ -2038,8 +1950,9 @@ fn handover_notes_across_retries_stop_and_handoff() {
     assert_eq!(
         db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&retry_a1_sess])
             .unwrap()
-            .get::<_, Option<String>>(0),
-        None
+            .get::<_, Option<String>>(0)
+            .as_deref(),
+        Some("Attempt 1 draft.")
     );
     let ws_retry_a = ws
         .query_one(
@@ -2084,7 +1997,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
             .unwrap()
             .get::<_, Option<String>>(0)
             .as_deref(),
-        Some("Completed on attempt 2.")
+        Some("Attempt 1 draft.")
     );
     let ws_retry_a_done = ws
         .query_one(
@@ -2096,7 +2009,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
     assert_eq!(ws_retry_a_done.get::<_, String>(1), "completed");
     assert_eq!(
         ws_retry_a_done.get::<_, Option<String>>(2).as_deref(),
-        Some("Completed on attempt 2.")
+        Some("Attempt 1 draft.")
     );
 
     // 2. Retry cycle B: attempt 1 writes draft and crashes; attempt 2 updates session-notes.md -> updated file wins.
@@ -2192,7 +2105,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
         Some("Retry B final.")
     );
 
-    // 3. Stop (cancelled): turn writes session-notes.md, then stop_session cancels it -> no handover notes.
+    // 3. Stop (cancelled): turn writes session-notes.md, then stop_session cancels it. A stopped run hands its notes over.
     let stop_entered = Arc::new(AtomicBool::new(false));
     let stop_entered_r = stop_entered.clone();
     steps.lock().unwrap().push_back(Box::new(move |req| {
@@ -2246,8 +2159,9 @@ fn handover_notes_across_retries_stop_and_handoff() {
     assert_eq!(
         db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&stop_sess])
             .unwrap()
-            .get::<_, Option<String>>(0),
-        None
+            .get::<_, Option<String>>(0)
+            .as_deref(),
+        Some("Partial notes before stop.")
     );
     let ws_stop = ws
         .query_one(
@@ -2256,11 +2170,13 @@ fn handover_notes_across_retries_stop_and_handoff() {
         )
         .unwrap();
     assert_eq!(ws_stop.get::<_, String>(0), "stopped");
-    assert_eq!(ws_stop.get::<_, Option<String>>(1), None);
+    assert_eq!(
+        ws_stop.get::<_, Option<String>>(1).as_deref(),
+        Some("Partial notes before stop.")
+    );
 
     // 4. Stop raced with Ok(turn): even if turn writes session-notes.md and returns Ok(Turn),
-    //    user_done settles as stopped with NO handover notes; and the next turn in the same space
-    //    is not overwritten by the stopped turn's leftover file.
+    //    user_done settles as stopped with the notes, which the next run in the same space finds.
     let race_entered = Arc::new(AtomicBool::new(false));
     let race_release = Arc::new(AtomicBool::new(false));
     let race_entered_r = race_entered.clone();
@@ -2344,8 +2260,9 @@ fn handover_notes_across_retries_stop_and_handoff() {
     assert_eq!(
         db.query_one("SELECT notes FROM sessions WHERE id=$1", &[&race_sess])
             .unwrap()
-            .get::<_, Option<String>>(0),
-        None
+            .get::<_, Option<String>>(0)
+            .as_deref(),
+        Some("Leftover stopped turn notes.")
     );
     assert_eq!(
         ws.query_one(
@@ -2353,11 +2270,12 @@ fn handover_notes_across_retries_stop_and_handoff() {
             &[&race_sess],
         )
         .unwrap()
-        .get::<_, Option<String>>(0),
-        None
+        .get::<_, Option<String>>(0)
+        .as_deref(),
+        Some("Leftover stopped turn notes.")
     );
 
-    // Follow-up turn in the same space does not let the stopped turn's leftover file overwrite its summary.
+    // Follow-up turn in the same space hands over the file as it stands.
     let after_stop_req = enqueue(
         &mut db,
         &json!({
@@ -2395,7 +2313,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
         .unwrap()
         .get::<_, Option<String>>(0)
         .as_deref(),
-        Some("Clean summary after stop.")
+        Some("Leftover stopped turn notes.")
     );
     assert_eq!(
         ws.query_one(
@@ -2405,7 +2323,7 @@ fn handover_notes_across_retries_stop_and_handoff() {
         .unwrap()
         .get::<_, Option<String>>(0)
         .as_deref(),
-        Some("Clean summary after stop.")
+        Some("Leftover stopped turn notes.")
     );
 
     // 5. Handoff completion chooses updated handover file from disk.
@@ -4032,7 +3950,7 @@ fn writeback_capture_rejects_traversal_and_non_positive_versions() {
     )
     .unwrap();
     let tracked = super::writeback::capture(space).unwrap();
-    assert_eq!(tracked.len(), 1);
+    assert_eq!(tracked.tracked.len(), 1);
 
     // Path traversal starting with "knowledge/.." is rejected.
     fs::write(
@@ -4736,4 +4654,185 @@ fn git_init_runs_for_conversations_and_retries_without_clobbering_worktree() {
                 == 1
     });
     worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn resumed_run_leftover_knowledge_matches_old_app() {
+    use std::fs;
+    let h = Harness::new("resumed_leftover");
+    h.seed_basic_workspace();
+    let mut ws = h.ws();
+    ws.batch_execute(
+        "INSERT INTO documents(id,scope_kind,scope_id,title,body,format,status,version,slot,updated_by,created_at,updated_at,parent_kind,parent_id) VALUES
+         ('doc-keep','team','t','Keep Guide','unchanged body','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+         ('doc-edit','team','t','Edit Guide','before edit','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+         ('doc-parent','team','t','Parent','parent body','markdown','active',1,'ordinary','person','2025','2025',NULL,NULL),
+         ('doc-child','team','t','Child','child body','markdown','active',1,'ordinary','person','2025','2025','document','doc-parent');
+         INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES ('inb-1','bot','task_run','req-1','task-1','2026');",
+    )
+    .unwrap();
+
+    let turns = Arc::new(AtomicUsize::new(0));
+    let turns_run = turns.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let n = turns_run.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 1 {
+                    let manifest: serde_json::Value =
+                        serde_json::from_slice(&fs::read(req.space.join(".fabric/manifest.json"))?)
+                            .unwrap();
+                    assert_eq!(manifest["items"], json!({}));
+
+                    // 1. Leave Keep_Guide untouched.
+                    // 2. Edit leftover Edit_Guide file.
+                    let edit_path = fs::read_dir(req.space.join("knowledge"))?
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| {
+                            p.file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .starts_with("Edit_Guide_")
+                        })
+                        .unwrap();
+                    fs::write(edit_path, "edited on resume")?;
+                    // 3. Add brand new root file.
+                    fs::write(req.space.join("knowledge/fresh.md"), "fresh note")?;
+                    // 4. Add a file inside leftover Parent folder without touching Parent/index.md.
+                    fs::write(req.space.join("knowledge/Parent/nested.md"), "nested note")?;
+                }
+                Ok(Turn {
+                    id: format!("prog-{n}"),
+                    text: "done".into(),
+                    usage: None,
+                })
+            }
+        },
+    )
+    .unwrap();
+
+    // Run 1: task run materializes all 4 documents into the task folder.
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(5), || {
+        worker.tick().unwrap();
+        h.local()
+            .query_one("SELECT count(*) FROM sessions WHERE state='done'", &[])
+            .unwrap()
+            .get::<_, i64>(0)
+            == 1
+    });
+
+    // Run 2: resume in the same folder (empty manifest, leftover knowledge/ files).
+    let (sess_id, space_path): (String, String) = {
+        let r = h
+            .local()
+            .query_one(
+                "SELECT id, sandbox_snapshot FROM sessions WHERE state='done' LIMIT 1",
+                &[],
+            )
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
+    let mut db = h.local();
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind": "review_resume",
+            "sourceId": "m-rev",
+            "streamId": "review_resume:m-rev",
+            "taskId": "task-1",
+            "defaultAgentId": "bot",
+            "callingThreadId": "th",
+            "sourceCorrelation": {"reviewMessageId": "m-rev", "threadId": "th", "resumedSessionId": sess_id},
+            "resume": {
+                "sessionId": sess_id,
+                "harnessSessionId": "prog-0",
+                "sandboxPath": space_path,
+                "threadId": "th",
+                "agentId": "bot",
+                "taskId": "task-1",
+                "decision": "approve"
+            }
+        }),
+        "resume-1",
+        "2026-01-01T00:01:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(5), || {
+        worker.tick().unwrap();
+        h.local()
+            .query_one("SELECT count(*) FROM sessions WHERE state='done'", &[])
+            .unwrap()
+            .get::<_, i64>(0)
+            == 2
+    });
+
+    let created: Vec<(String, String, Option<String>)> = ws
+        .query(
+            "SELECT d.title, d.body, p.title FROM documents d
+             LEFT JOIN documents p ON p.id = d.parent_id
+             WHERE d.id NOT IN ('doc-keep','doc-edit','doc-parent','doc-child')
+             ORDER BY d.title",
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    // Untouched Keep_Guide and Child were NOT duplicated; edited leftover file, new root file,
+    // new nested file, and Parent folder (with empty body, matching old ensureDirectoryChainItem) were created.
+    assert_eq!(created.len(), 4, "unexpected created docs: {created:?}");
+    assert!(created[0].0.starts_with("Edit Guide "));
+    assert_eq!(created[0].1, "edited on resume");
+    assert_eq!(created[1], ("Parent".into(), String::new(), None));
+    assert_eq!(created[2], ("fresh".into(), "fresh note".into(), None));
+    assert_eq!(
+        created[3],
+        ("nested".into(), "nested note".into(), Some("Parent".into()))
+    );
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn server_refuses_unknown_tool_fields() {
+    let h = Harness::new("unknown_fields");
+    h.seed_basic_workspace();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (local, driver) = rt
+        .block_on(tokio_postgres::connect(&h.local, NoTls))
+        .unwrap();
+    rt.spawn(driver);
+    let actions = crate::actions::Actions::new(
+        Arc::new(local),
+        h.addr,
+        "bot",
+        "s-1",
+        Some("task-1"),
+        Some("th"),
+    )
+    .unwrap();
+    for (tool, args) in [
+        ("open_task", json!({"id": "task-1", "bogus": true})),
+        ("search_tasks", json!({"bogus": 1})),
+        ("open_user", json!({"bogus": "x"})),
+        (
+            "send_message",
+            json!({"threadId": "th", "text": "hi", "bogus": 1}),
+        ),
+    ] {
+        let err = rt.block_on(actions.call(tool, args)).unwrap_err();
+        assert_eq!(
+            err["code"], "INVALID_INPUT",
+            "{tool} accepted unknown field: {err}"
+        );
+    }
 }

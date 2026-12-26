@@ -1,0 +1,2920 @@
+{
+	"name": "replies",
+	"agent": {
+		"id": "a_builder",
+		"kind": "ai",
+		"role": "Software engineer",
+		"status": "active",
+		"name": "Builder",
+		"ownerUserId": "u_finn",
+		"teams": [
+			{
+				"id": "t_product",
+				"name": "Product",
+				"defaultRunnerId": "u_finn"
+			}
+		]
+	},
+	"steps": [
+		{
+			"row": {
+				"id": "row_m_init",
+				"reason": "message",
+				"objectId": "th_replies",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_init",
+						"type": "plain",
+						"payload": {
+							"text": "Start."
+						}
+					}
+				}
+			},
+			"asks": "m_rev_a",
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_tasks",
+					"args": {
+						"threadId": "th_replies"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "assistant",
+				"sourceId": "m_init",
+				"streamId": "thread:th_replies",
+				"agentId": "a_builder",
+				"taskId": null,
+				"teamId": null,
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"threadId\":\"th_replies\",\"messageId\":\"m_init\",\"userId\":\"u_finn\",\"agentId\":\"a_builder\"}",
+				"payload": {
+					"transcript": [
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"Start.\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_a\",\"decision\":\"approve\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_d\",\"decision\":\"reject\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Which format?\",\"question\":\"Pick one\",\"options\":[\"CSV\",\"Excel\"]}",
+							"type": "questionnaire"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_q_empty\"}",
+							"type": "answer"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"Edited words after arrival\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"redacted\":true}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_cold\",\"decision\":\"approve\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_dec_cold\",\"decision\":\"reject\"}",
+							"type": "verdict"
+						}
+					],
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					},
+					"callingThreadId": "th_replies"
+				}
+			},
+			"session": "session-1",
+			"runs": [
+				{
+					"kind": "start",
+					"text": "proceed",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-1\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): Start.\nFinn Olsen (@u_finn): Edited words after arrival\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): Start.\nFinn Olsen (@u_finn): Edited words after arrival\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-1\nsource_kind: assistant\nsource_id: m_init\nagent_id: a_builder\nteam_id: task-free\ncorrelation_json: {\"threadId\":\"th_replies\",\"messageId\":\"m_init\",\"userId\":\"u_finn\",\"agentId\":\"a_builder\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_app_plain",
+				"reason": "review_answered",
+				"objectId": "m_rev_a",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_app_plain",
+						"type": "verdict",
+						"payload": {
+							"resolvesMessageId": "m_rev_a",
+							"decision": "approve"
+						}
+					}
+				}
+			},
+			"asks": "m_rev_d",
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "review_resume",
+				"sourceId": "m_rev_a",
+				"streamId": "review_resume:m_rev_a",
+				"agentId": "a_builder",
+				"taskId": "T-2",
+				"teamId": null,
+				"userId": null,
+				"sourceCorrelationJson": "{\"reviewMessageId\":\"m_rev_a\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-1\"}",
+				"payload": {
+					"resume": {
+						"sessionId": "session-1",
+						"harnessSessionId": "program-0",
+						"sandboxPath": "<spaces>/Builder/conversations/th_replies",
+						"decision": "approve",
+						"threadId": "th_replies",
+						"agentId": "a_builder",
+						"agentConfig": {
+							"kind": "ai",
+							"status": "active",
+							"role": "Software engineer",
+							"teamId": "t_product",
+							"name": "Builder"
+						},
+						"taskId": "T-2"
+					},
+					"callingThreadId": "th_replies",
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					}
+				}
+			},
+			"session": "session-2",
+			"runs": [
+				{
+					"kind": "resume",
+					"text": "A human read the review you submitted and approved it. Go ahead with what you proposed, then carry on with your work and decide when you are done.",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-2\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: review_resume\nSource ID: m_rev_a\nCorrelation: {\"reviewMessageId\":\"m_rev_a\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-1\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: review_resume\nSource ID: m_rev_a\nCorrelation: {\"reviewMessageId\":\"m_rev_a\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-1\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-2\nsource_kind: review_resume\nsource_id: m_rev_a\nagent_id: a_builder\nteam_id: task-free\ncorrelation_json: {\"reviewMessageId\":\"m_rev_a\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-1\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_dec_plain",
+				"reason": "review_answered",
+				"objectId": "m_rev_d",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_dec_plain",
+						"type": "verdict",
+						"payload": {
+							"resolvesMessageId": "m_rev_d",
+							"decision": "reject"
+						}
+					}
+				}
+			},
+			"asks": "m_q_empty",
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "review_resume",
+				"sourceId": "m_rev_d",
+				"streamId": "review_resume:m_rev_d",
+				"agentId": "a_builder",
+				"taskId": "T-2",
+				"teamId": null,
+				"userId": null,
+				"sourceCorrelationJson": "{\"reviewMessageId\":\"m_rev_d\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-2\"}",
+				"payload": {
+					"resume": {
+						"sessionId": "session-2",
+						"harnessSessionId": "program-1",
+						"sandboxPath": "<spaces>/Builder/conversations/th_replies",
+						"decision": "decline",
+						"threadId": "th_replies",
+						"agentId": "a_builder",
+						"agentConfig": {
+							"kind": "ai",
+							"status": "active",
+							"role": "Software engineer",
+							"teamId": "t_product",
+							"name": "Builder"
+						},
+						"taskId": "T-2"
+					},
+					"callingThreadId": "th_replies",
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					}
+				}
+			},
+			"session": "session-3",
+			"runs": [
+				{
+					"kind": "resume",
+					"text": "A human read the review you submitted and declined it. What was declined is the approach you proposed, not the task itself — keep working toward the same goal another way, and submit another review if you want to make a different case.",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-3\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: review_resume\nSource ID: m_rev_d\nCorrelation: {\"reviewMessageId\":\"m_rev_d\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-2\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: review_resume\nSource ID: m_rev_d\nCorrelation: {\"reviewMessageId\":\"m_rev_d\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-2\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-3\nsource_kind: review_resume\nsource_id: m_rev_d\nagent_id: a_builder\nteam_id: task-free\ncorrelation_json: {\"reviewMessageId\":\"m_rev_d\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-2\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_ans_empty",
+				"reason": "review_answered",
+				"objectId": "m_q_empty",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_ans_empty",
+						"type": "answer",
+						"payload": {
+							"resolvesMessageId": "m_q_empty"
+						}
+					}
+				}
+			},
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "review_resume",
+				"sourceId": "m_q_empty",
+				"streamId": "review_resume:m_q_empty",
+				"agentId": "a_builder",
+				"taskId": "T-2",
+				"teamId": null,
+				"userId": null,
+				"sourceCorrelationJson": "{\"reviewMessageId\":\"m_q_empty\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-3\"}",
+				"payload": {
+					"resume": {
+						"sessionId": "session-3",
+						"harnessSessionId": "program-2",
+						"sandboxPath": "<spaces>/Builder/conversations/th_replies",
+						"decision": "answer",
+						"threadId": "th_replies",
+						"agentId": "a_builder",
+						"agentConfig": {
+							"kind": "ai",
+							"status": "active",
+							"role": "Software engineer",
+							"teamId": "t_product",
+							"name": "Builder"
+						},
+						"taskId": "T-2"
+					},
+					"callingThreadId": "th_replies",
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					}
+				}
+			},
+			"session": "session-4",
+			"runs": [
+				{
+					"kind": "resume",
+					"text": "A human answered the question you asked. Carry on with your work using that answer, and decide when you are done.",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-4\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: review_resume\nSource ID: m_q_empty\nCorrelation: {\"reviewMessageId\":\"m_q_empty\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-3\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: review_resume\nSource ID: m_q_empty\nCorrelation: {\"reviewMessageId\":\"m_q_empty\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-3\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-4\nsource_kind: review_resume\nsource_id: m_q_empty\nagent_id: a_builder\nteam_id: task-free\ncorrelation_json: {\"reviewMessageId\":\"m_q_empty\",\"threadId\":\"th_replies\",\"resumedSessionId\":\"session-3\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_edited",
+				"reason": "message",
+				"objectId": "th_replies",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_edited",
+						"type": "plain",
+						"payload": {
+							"text": "Original words at arrival"
+						}
+					}
+				}
+			},
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "open_task",
+					"args": {
+						"id": "T-2"
+					},
+					"reply": {
+						"task": {
+							"id": "T-2",
+							"title": "Close on approve",
+							"description": null,
+							"state": "in_progress",
+							"ownerAgentId": "a_builder",
+							"teamId": "t_product",
+							"paused": null,
+							"doneWhen": [
+								{
+									"id": "d1",
+									"what": "All checked",
+									"by": "check",
+									"state": "met",
+									"how": null
+								}
+							],
+							"reasons": [],
+							"threadId": "th_replies"
+						},
+						"ancestors": [],
+						"attachments": []
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "task",
+				"sourceId": "T-2",
+				"streamId": "task:T-2",
+				"agentId": "a_builder",
+				"taskId": "T-2",
+				"teamId": "t_product",
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}",
+				"payload": {
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					},
+					"callingThreadId": "th_replies",
+					"resume": {
+						"sessionId": "session-4",
+						"harnessSessionId": "program-3",
+						"sandboxPath": "<spaces>/Builder/conversations/th_replies",
+						"threadId": "th_replies",
+						"agentId": "a_builder",
+						"taskId": "T-2",
+						"agentConfig": {
+							"kind": "ai",
+							"status": "active",
+							"role": "Software engineer",
+							"teamId": "t_product",
+							"name": "Builder"
+						},
+						"decision": "message",
+						"answer": {
+							"text": "Finn Olsen (@u_finn) wrote in the conversation: Original words at arrival"
+						}
+					}
+				}
+			},
+			"session": "session-5",
+			"runs": [
+				{
+					"kind": "resume",
+					"text": "Finn Olsen (@u_finn) wrote in the conversation: Original words at arrival",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-5\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: task\nSource ID: T-2\nCorrelation: {\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: task\nSource ID: T-2\nCorrelation: {\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-5\nsource_kind: task\nsource_id: T-2\nagent_id: a_builder\nteam_id: t_product\ncorrelation_json: {\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_redacted_late",
+				"reason": "message",
+				"objectId": "th_replies",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_redacted_late",
+						"type": "plain",
+						"payload": {
+							"text": "Words before redaction"
+						}
+					}
+				}
+			},
+			"asks": "m_rev_cold",
+			"noProgramSession": true,
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "open_task",
+					"args": {
+						"id": "T-2"
+					},
+					"reply": {
+						"task": {
+							"id": "T-2",
+							"title": "Close on approve",
+							"description": null,
+							"state": "in_progress",
+							"ownerAgentId": "a_builder",
+							"teamId": "t_product",
+							"paused": null,
+							"doneWhen": [
+								{
+									"id": "d1",
+									"what": "All checked",
+									"by": "check",
+									"state": "met",
+									"how": null
+								}
+							],
+							"reasons": [],
+							"threadId": "th_replies"
+						},
+						"ancestors": [],
+						"attachments": []
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "task",
+				"sourceId": "T-2",
+				"streamId": "task:T-2",
+				"agentId": "a_builder",
+				"taskId": "T-2",
+				"teamId": "t_product",
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}",
+				"payload": {
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					},
+					"callingThreadId": "th_replies",
+					"resume": {
+						"sessionId": "session-5",
+						"harnessSessionId": "program-4",
+						"sandboxPath": "<spaces>/Builder/conversations/th_replies",
+						"threadId": "th_replies",
+						"agentId": "a_builder",
+						"taskId": "T-2",
+						"agentConfig": {
+							"kind": "ai",
+							"status": "active",
+							"role": "Software engineer",
+							"teamId": "t_product",
+							"name": "Builder"
+						},
+						"decision": "message",
+						"answer": {
+							"text": "Finn Olsen (@u_finn) wrote in the conversation: Words before redaction"
+						}
+					}
+				}
+			},
+			"session": "session-6",
+			"runs": [
+				{
+					"kind": "resume",
+					"text": "Finn Olsen (@u_finn) wrote in the conversation: Words before redaction",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-6\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: task\nSource ID: T-2\nCorrelation: {\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\n## Finishing your task\nThe task you are working on (`T-2`) is yours until you hand it over. When it is finished, call `mcp__hyperidle__edit_task` with `id: \"T-2\"` and `state: \"done\"`, or set its `ownerAgentId` to whoever carries it on. A message alone does not hand it over. To ask a person for a review or an answer before you finish, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire`) — your run waits for their reply. A plain message does not wait for an answer.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nSource kind: task\nSource ID: T-2\nCorrelation: {\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-6\nsource_kind: task\nsource_id: T-2\nagent_id: a_builder\nteam_id: t_product\ncorrelation_json: {\"taskId\":\"T-2\",\"teamId\":\"t_product\",\"threadId\":\"th_replies\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_app_cold",
+				"reason": "review_answered",
+				"objectId": "m_rev_cold",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_app_cold",
+						"type": "verdict",
+						"payload": {
+							"resolvesMessageId": "m_rev_cold",
+							"decision": "approve"
+						}
+					}
+				}
+			},
+			"asks": "m_rev_dec_cold",
+			"noProgramSession": true,
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				},
+				{
+					"action": "open_task",
+					"args": {
+						"id": "T-2"
+					},
+					"reply": {
+						"task": {
+							"id": "T-2",
+							"title": "Close on approve",
+							"description": null,
+							"state": "in_progress",
+							"ownerAgentId": "a_builder",
+							"teamId": "t_product",
+							"paused": null,
+							"doneWhen": [
+								{
+									"id": "d1",
+									"what": "All checked",
+									"by": "check",
+									"state": "met",
+									"how": null
+								}
+							],
+							"reasons": [],
+							"threadId": "th_replies"
+						},
+						"ancestors": [],
+						"attachments": []
+					}
+				},
+				{
+					"action": "edit_task",
+					"args": {
+						"id": "T-2",
+						"state": "done"
+					},
+					"reply": {}
+				},
+				{
+					"action": "search_tasks",
+					"args": {
+						"threadId": "th_replies"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "assistant",
+				"sourceId": "m_app_cold",
+				"streamId": "thread:th_replies",
+				"agentId": "a_builder",
+				"taskId": null,
+				"teamId": null,
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"threadId\":\"th_replies\",\"messageId\":\"m_app_cold\",\"userId\":\"u_finn\",\"agentId\":\"a_builder\"}",
+				"payload": {
+					"transcript": [
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"Start.\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_a\",\"decision\":\"approve\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_d\",\"decision\":\"reject\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Which format?\",\"question\":\"Pick one\",\"options\":[\"CSV\",\"Excel\"]}",
+							"type": "questionnaire"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_q_empty\"}",
+							"type": "answer"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"Edited words after arrival\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"redacted\":true}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_cold\",\"decision\":\"approve\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_dec_cold\",\"decision\":\"reject\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"A human read the review you submitted and approved it. Go ahead with what you proposed, then carry on with your work and decide when you are done.\"}",
+							"type": "plain"
+						}
+					],
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					},
+					"callingThreadId": "th_replies"
+				}
+			},
+			"session": "session-7",
+			"runs": [
+				{
+					"kind": "start",
+					"text": "proceed",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-7\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): Start.\nFinn Olsen (@u_finn): Edited words after arrival\nFinn Olsen (@u_finn): A human read the review you submitted and approved it. Go ahead with what you proposed, then carry on with your work and decide when you are done.\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): Start.\nFinn Olsen (@u_finn): Edited words after arrival\nFinn Olsen (@u_finn): A human read the review you submitted and approved it. Go ahead with what you proposed, then carry on with your work and decide when you are done.\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-7\nsource_kind: assistant\nsource_id: m_app_cold\nagent_id: a_builder\nteam_id: task-free\ncorrelation_json: {\"threadId\":\"th_replies\",\"messageId\":\"m_app_cold\",\"userId\":\"u_finn\",\"agentId\":\"a_builder\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		},
+		{
+			"row": {
+				"id": "row_m_dec_cold",
+				"reason": "review_answered",
+				"objectId": "m_rev_dec_cold",
+				"change": {
+					"actor": "u_finn",
+					"objectId": "th_replies",
+					"after": {
+						"messageId": "m_dec_cold",
+						"type": "verdict",
+						"payload": {
+							"resolvesMessageId": "m_rev_dec_cold",
+							"decision": "reject"
+						}
+					}
+				}
+			},
+			"door": [
+				{
+					"action": "open_thread",
+					"args": {
+						"id": "th_replies"
+					},
+					"reply": {
+						"thread": {
+							"id": "th_replies",
+							"deletedAt": null
+						},
+						"members": [
+							{
+								"id": "u_finn",
+								"name": "Finn Olsen",
+								"isAgent": false
+							},
+							{
+								"id": "a_builder",
+								"name": "Builder",
+								"isAgent": true
+							}
+						],
+						"messages": [
+							{
+								"id": "m_dec_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_dec_cold",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_dec_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_cold",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_cold",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_cold",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_redacted_late",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"redacted": true
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": "2030-01-07T09:00:00.000Z"
+							},
+							{
+								"id": "m_edited",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Edited words after arrival"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_ans_empty",
+								"senderId": "u_finn",
+								"type": "answer",
+								"payload": {
+									"resolvesMessageId": "m_q_empty"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_q_empty",
+								"senderId": "a_builder",
+								"type": "questionnaire",
+								"payload": {
+									"title": "Which format?",
+									"question": "Pick one",
+									"options": [
+										"CSV",
+										"Excel"
+									]
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_dec_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_d",
+									"decision": "reject"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_d",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_app_plain",
+								"senderId": "u_finn",
+								"type": "verdict",
+								"payload": {
+									"resolvesMessageId": "m_rev_a",
+									"decision": "approve"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_rev_a",
+								"senderId": "a_builder",
+								"type": "review",
+								"payload": {
+									"title": "Ship the export",
+									"reasoning": [
+										"Built it",
+										"Want to publish"
+									],
+									"taskId": "T-2"
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							},
+							{
+								"id": "m_init",
+								"senderId": "u_finn",
+								"type": "plain",
+								"payload": {
+									"text": "Start."
+								},
+								"createdAt": "2030-01-07T09:00:00.000Z",
+								"deletedAt": null,
+								"redactedAt": null
+							}
+						]
+					}
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_tasks",
+					"args": {
+						"threadId": "th_replies"
+					},
+					"reply": []
+				},
+				{
+					"action": "search_documents",
+					"args": {
+						"parent": {
+							"kind": "agent",
+							"id": "a_builder"
+						},
+						"slot": "agent_file",
+						"status": "active"
+					},
+					"reply": []
+				}
+			],
+			"request": {
+				"sourceKind": "assistant",
+				"sourceId": "m_dec_cold",
+				"streamId": "thread:th_replies",
+				"agentId": "a_builder",
+				"taskId": null,
+				"teamId": null,
+				"userId": "u_finn",
+				"sourceCorrelationJson": "{\"threadId\":\"th_replies\",\"messageId\":\"m_dec_cold\",\"userId\":\"u_finn\",\"agentId\":\"a_builder\"}",
+				"payload": {
+					"transcript": [
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"Start.\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_a\",\"decision\":\"approve\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_d\",\"decision\":\"reject\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Which format?\",\"question\":\"Pick one\",\"options\":[\"CSV\",\"Excel\"]}",
+							"type": "questionnaire"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_q_empty\"}",
+							"type": "answer"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"Edited words after arrival\"}",
+							"type": "plain"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"redacted\":true}",
+							"type": "plain"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_cold\",\"decision\":\"approve\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "a_builder",
+							"senderName": "Builder",
+							"payload": "{\"title\":\"Ship the export\",\"reasoning\":[\"Built it\",\"Want to publish\"],\"taskId\":\"T-2\"}",
+							"type": "review"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"resolvesMessageId\":\"m_rev_dec_cold\",\"decision\":\"reject\"}",
+							"type": "verdict"
+						},
+						{
+							"senderId": "u_finn",
+							"senderName": "Finn Olsen",
+							"payload": "{\"text\":\"A human read the review you submitted and declined it. What was declined is the approach you proposed, not the task itself — keep working toward the same goal another way, and submit another review if you want to make a different case.\"}",
+							"type": "plain"
+						}
+					],
+					"agentConfig": {
+						"kind": "ai",
+						"status": "active",
+						"role": "Software engineer",
+						"teamId": "t_product",
+						"name": "Builder"
+					},
+					"callingThreadId": "th_replies"
+				}
+			},
+			"session": "session-8",
+			"runs": [
+				{
+					"kind": "start",
+					"text": "proceed",
+					"folder": "Builder/conversations/th_replies",
+					"files": [
+						{
+							"path": ".fabric/"
+						},
+						{
+							"path": ".fabric/manifest.json",
+							"mode": "644",
+							"body": "{\n  \"session_id\": \"session-8\",\n  \"assembled_at\": \"<now>\",\n  \"items\": {}\n}"
+						},
+						{
+							"path": "AGENTS.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): Start.\nFinn Olsen (@u_finn): Edited words after arrival\nFinn Olsen (@u_finn): A human read the review you submitted and declined it. What was declined is the approach you proposed, not the task itself — keep working toward the same goal another way, and submit another review if you want to make a different case.\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "CLAUDE.md",
+							"mode": "644",
+							"body": "\n\n## When work needs a person\nNothing here stops you. You decide when work deserves a person's agreement before you do it — an irreversible change, something that reaches beyond this workspace, a call where being wrong would be expensive, or anything you would want a second opinion on. When you judge that it does, ask by calling `mcp__hyperidle__send_message` with a `review`: a `title`, short `reasoning` points — what you have done, what you want to do next and why — the `parts` a person should look at (a live page, a code diff, an image, numbers, a text, or a batch of items), and `flags` on the spots you decided without asking, are not sure about, or that touch customers. For a document, use a `text` part with its Markdown in `body`. A person checks rather than reads, so the flags are where they look. It goes to the conversation you were called from, or else to your person. A plain message without a `review` (or a `questionnaire` for a question) does not wait for an answer — if you need one, the message must carry it. Then end your turn; the answer arrives as your next message in this same conversation. A person approves or rejects it with a reason; their comments on your parts are messages in that conversation, each with an `anchor` — reply with the same anchor. After a reject, send the next round as a new review with `previousReviewId` and what `changed`. A reject turns down the approach you proposed, not the task — keep working toward the same goal another way. When you are about to build or change something, call `mcp__hyperidle__create_task` first and do the work on it before sending a review.\n\nYour handle is @a_builder: anyone who writes it in a message reaches you, and you reach others by writing theirs.\n\n## Session request\nYou are replying in an ongoing conversation.\n\n## Conversation\nEach line from someone else starts with their name and the @handle that reaches them; to address someone, write their handle in your message.\nFinn Olsen (@u_finn): Start.\nFinn Olsen (@u_finn): Edited words after arrival\nFinn Olsen (@u_finn): A human read the review you submitted and declined it. What was declined is the approach you proposed, not the task itself — keep working toward the same goal another way, and submit another review if you want to make a different case.\n\nWhen you are done, call `mcp__hyperidle__send_message` to answer in this conversation.\n\n\n\n## Tools\n- search_documents: Search documents. No parameter lists the ones you can see; filter by text, parent, status, scope, slot, or by what it is — a memory of yours, an artifact, or a document in the tree. Use `unusedSince` to find what nobody has opened or been given for a while.\n- open_document: Open a document: its text, where it sits, what is under it and what sits beside it.\n- edit_document: Write a document, new or existing: its title, text, icon, status, scope, where it sits. Say `as: \"memory\"` for a note — a run's memory is shared with its team, or with its discipline when one is named; a named agent's memory is private. Say `as: \"artifact\"` for output of the task or conversation you are in, `as: \"document\"` for the shared tree. Pass the version you read to be told if someone else saved first. For an app, say `format: \"html\"` and write one whole HTML page as the text: its own styles and scripts run, sealed off from the network, so put every image and font inside the page. Its `<meta name=\"description\">` is the line people see before they open it.\n- search_tasks: Search tasks. No parameter lists them; filter by parent, owner, state, team, thread or text.\n- open_task: Open a task: content, state, assignment, subtasks, attachments and thread — everything about it.\n- edit_task: Edit a task, new or existing: title, content, state, attachments, assignment (handoff), outcome, notes. The description can be an app that shows what the task is after: say `descriptionFormat: \"html\"` and write one whole HTML page, sealed off from the network, as the description.\n- search_threads: Search conversations. No parameter lists the ones you are in; filter by host or text.\n- open_thread: Open a conversation: its members and every message in it, newest first.\n- send_message: Send a message. Name a thread, or name recipients to start one; leave both out to answer in the conversation you were called from. Send text, a review (name its reviewer when one person owns it), a question, a verdict on a review (approve, or reject with the reason), or an answer to a question (one of its options, or your own words). A text message can be a whole app: say `format: \"html\"` and write one whole HTML page as the text, with its own styles and scripts and every image inside it (it runs sealed off from the network). It shows as a card that opens the app beside the conversation. Give a message id to replace what you already sent.\n- adjust_thread: Adjust a conversation, new or existing: its title, who is in it, whether it is resolved, pinned, or deleted; resolve or reopen a comment in it, or apply or dismiss the change a message proposes.\n- search_users: Search users — people and agents alike. No parameter lists everyone, name order. Filter by kind (human or agent), team, name (contains), owner, or status.\n- open_user: Open a user: name, role, kind, team, status, who they report to, their identity and skill documents, follows — and, when you open yourself, your inbox. No id opens you.\n- edit_user: Write a user, new or existing: no id creates — a person, or an agent, owned by a person or not. Name, role, teams (by name — created if they do not exist; a person may be in several, an agent in exactly one), status, who they report to, follows added, changed, paused or removed, inbox rows marked read, a fresh key for an agent.\n- search_plugins: Search plugins: every install (enabled or disabled, whose scope, what it contributes) and the plugins that ship with the app your team has not installed (state available — install one with edit_plugin's bundled source). Filter by id, state, or text.\n- edit_plugin: Install, enable, disable, remove or restore a plugin. Give exactly one of: source (install from a folder, a repository URL, a zip, or a bundled plugin by name; scope lives inside it), state (enable or disable; enabling a removed plugin undoes the remove), remove, or restore (put the plugin's version back over a person's edit of one contribution). Each team's install is its own; name it with its id (name@teamId) for every change but a source install, which derives its own id."
+						},
+						{
+							"path": "context/"
+						},
+						{
+							"path": "context/session.toon",
+							"mode": "644",
+							"body": "session_id: session-8\nsource_kind: assistant\nsource_id: m_dec_cold\nagent_id: a_builder\nteam_id: task-free\ncorrelation_json: {\"threadId\":\"th_replies\",\"messageId\":\"m_dec_cold\",\"userId\":\"u_finn\",\"agentId\":\"a_builder\"}"
+						},
+						{
+							"path": "knowledge/"
+						},
+						{
+							"path": "knowledge/people/"
+						},
+						{
+							"path": "knowledge/rules/"
+						},
+						{
+							"path": "work/"
+						},
+						{
+							"path": "work/artifacts/"
+						}
+					]
+				}
+			]
+		}
+	]
+}

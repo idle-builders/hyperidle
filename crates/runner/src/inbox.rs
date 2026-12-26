@@ -4,7 +4,7 @@ use crate::Server;
 use crate::{
     bake,
     ownership::{Error, client, post},
-    queue, transcript,
+    queue,
 };
 use postgres::{Client, GenericClient, Transaction, error::SqlState};
 use serde_json::{Value, json};
@@ -128,13 +128,10 @@ impl Door<'_> {
                     }
                 }
             }
-            let about = if task["descriptionFormat"] == "html" {
-                None
-            } else {
-                task["description"].as_str()
-            }
-            .or_else(|| task["title"].as_str())
-            .unwrap_or("");
+            let about = task["description"]
+                .as_str()
+                .or_else(|| task["title"].as_str())
+                .unwrap_or("");
             let mut ctx = json!({"about": about, "teamId": team_id});
             if !people.is_empty() {
                 ctx["people"] = json!(people);
@@ -173,9 +170,6 @@ impl Door<'_> {
             ended[0]["handoverNotes"].as_str(),
         );
         request["agentConfig"] = bake::config(me, persona);
-        if let Some(t) = thread {
-            request["transcript"] = json!(transcript::thread_transcript(&t, None));
-        }
         Ok(Some(request))
     }
 }

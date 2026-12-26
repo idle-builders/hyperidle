@@ -42,11 +42,12 @@ fn interrupted_turn() {
                 after: later,
                 error: "timeout"
             },
+            None,
             at
         )
         .unwrap()
     );
-    assert!(!settle(&mut db, &first.id, &id, ResultOfTurn::Stopped, at).unwrap());
+    assert!(!settle(&mut db, &first.id, &id, ResultOfTurn::Stopped, None, at).unwrap());
     assert!(
         queue::claim(&mut db, "worker", at, 10000)
             .unwrap()
@@ -71,6 +72,7 @@ fn interrupted_turn() {
             &second.id,
             &second_id,
             ResultOfTurn::Stopped,
+            None,
             later
         )
         .unwrap()
@@ -155,7 +157,7 @@ fn stopped_session_state_and_no_retry_after_termination_request() {
     let s1 = admit(&mut db, &l1, "workhorse", &l1.stream, at)
         .unwrap()
         .unwrap();
-    assert!(settle(&mut db, &l1.id, &s1, ResultOfTurn::Stopped, later).unwrap());
+    assert!(settle(&mut db, &l1.id, &s1, ResultOfTurn::Stopped, None, later).unwrap());
     let row = db
         .query_one(
             "SELECT state, outcome, ended_at FROM sessions WHERE id = $1",
@@ -190,6 +192,7 @@ fn stopped_session_state_and_no_retry_after_termination_request() {
                 after: later,
                 error: "killed by stop",
             },
+            None,
             later,
         )
         .unwrap()
@@ -263,23 +266,30 @@ fn settle_atomicity_and_completed_preserves_existing_notes() {
             &sid,
             ResultOfTurn::Completed {
                 program_id: "prog-1",
-                notes: None,
                 tokens: Some(r#"{"workhorse":10}"#),
             },
+            Some("rolled back notes"),
             later,
         )
         .is_err()
     );
-    let state_after_fault: (String, String) = {
+    let state_after_fault: (String, String, Option<String>) = {
         let r = db
             .query_one(
-                "SELECT r.status, s.state FROM agent_session_requests r JOIN sessions s ON s.id = r.session_id WHERE r.id = $1",
+                "SELECT r.status, s.state, s.notes FROM agent_session_requests r JOIN sessions s ON s.id = r.session_id WHERE r.id = $1",
                 &[&lease.id],
             )
             .unwrap();
-        (r.get(0), r.get(1))
+        (r.get(0), r.get(1), r.get(2))
     };
-    assert_eq!(state_after_fault, ("running".into(), "active".into()));
+    assert_eq!(
+        state_after_fault,
+        (
+            "running".into(),
+            "active".into(),
+            Some("saved earlier".into())
+        )
+    );
     db.batch_execute("ALTER TABLE pending_session_reports DROP CONSTRAINT fault")
         .unwrap();
 
@@ -290,9 +300,9 @@ fn settle_atomicity_and_completed_preserves_existing_notes() {
             &sid,
             ResultOfTurn::Completed {
                 program_id: "prog-1",
-                notes: None,
                 tokens: Some(r#"{"workhorse":10}"#),
             },
+            None,
             later,
         )
         .unwrap()
@@ -505,6 +515,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
                 after: later,
                 error: "rate limit",
             },
+            None,
             at,
         )
         .unwrap()
@@ -569,6 +580,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
                 after: later,
                 error: "transient",
             },
+            None,
             at,
         )
         .unwrap()
@@ -609,6 +621,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
                 after: later,
                 error: "timeout",
             },
+            None,
             at,
         )
         .unwrap()
@@ -646,6 +659,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
                 after: even_later,
                 error: "aborted",
             },
+            None,
             even_later,
         )
         .unwrap()
@@ -708,6 +722,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
                     after: later,
                     error: "boom",
                 },
+                None,
                 later,
             )
             .unwrap()
@@ -758,6 +773,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
                     after: later,
                     error: "transient",
                 },
+                None,
                 at,
             )
             .unwrap()
@@ -798,6 +814,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
                             after: later,
                             error: "after stop",
                         },
+                        None,
                         later,
                     )
                     .unwrap()
@@ -858,9 +875,9 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
             &s1,
             ResultOfTurn::Completed {
                 program_id: "",
-                notes: None,
                 tokens: None,
             },
+            None,
             t1,
         ),
         Err(queue::Error::Invalid)
@@ -874,6 +891,7 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
                 after: "",
                 error: "e",
             },
+            None,
             t1,
         ),
         Err(queue::Error::Invalid)
@@ -887,6 +905,7 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
                 after: "not-a-timestamp",
                 error: "e",
             },
+            None,
             t1,
         ),
         Err(queue::Error::Invalid)
@@ -910,6 +929,7 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
                 after: t2,
                 error: "err1",
             },
+            None,
             t1,
         )
         .unwrap()
@@ -932,6 +952,7 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
                 after: t3,
                 error: "err2",
             },
+            None,
             t2,
         )
         .unwrap()
@@ -947,7 +968,17 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
         .unwrap();
     assert_ne!(s3, s1);
     assert_ne!(s3, s2);
-    assert!(settle(&mut db, &l3.id, &s3, ResultOfTurn::Failed("gave up"), t3).unwrap());
+    assert!(
+        settle(
+            &mut db,
+            &l3.id,
+            &s3,
+            ResultOfTurn::Failed("gave up"),
+            None,
+            t3
+        )
+        .unwrap()
+    );
 
     let err_msg: Option<String> = db
         .query_one(
@@ -1007,7 +1038,7 @@ fn work_already_returned_is_not_repeated() {
         if end == "crash" {
             assert_eq!(recover(&mut db, at).unwrap(), 1);
         } else {
-            assert!(settle(&mut db, &lease.id, &id, ResultOfTurn::Stopped, at).unwrap());
+            assert!(settle(&mut db, &lease.id, &id, ResultOfTurn::Stopped, None, at).unwrap());
         }
         assert!(
             queue::claim(&mut db, "worker", "2027-01-01T00:00:00.000Z", 10_000)

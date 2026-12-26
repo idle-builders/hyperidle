@@ -26,7 +26,7 @@ fn assigned_work() {
  INSERT INTO tasks(id,team_id,title,owner_agent_id,state,thread_id,created_at,updated_at,notes) VALUES('a','t','Proof','bot','accepted','th','2025','2025','hello');
  INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES('i','bot','task_run','request','a','2025');
  INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES ('person','Person','human','member','active','2025',encode(sha256('person-key'),'hex'));
- UPDATE tasks SET description='Use only HyperIdle MCP edit_task with id a and appendNote equal to PROOF-1. Do not access files or run shell commands. Then reply done.';"#).unwrap();
+ UPDATE tasks SET description='Use only HyperIdle MCP edit_task with id a, appendNote equal to PROOF-1 and state done. Do not access files or run shell commands. Then reply done.';"#).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
         let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
@@ -73,6 +73,11 @@ fn assigned_work() {
             notes.contains(&format!("PROOF-{n}")),
             "{program} did not append its proof"
         );
+        let state: String = ws
+            .query_one("SELECT state FROM tasks WHERE id='a'", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(state, "done", "{program} did not hand over its task");
         assert_eq!(
             db.query_one(
                 "SELECT count(*) FROM sessions WHERE harness_session_id IS NOT NULL",
