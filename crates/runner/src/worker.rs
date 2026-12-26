@@ -72,6 +72,8 @@ impl From<io::Error> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 const LEASE_MS: i32 = 30_000;
+/// On quitting, give the last save only a short moment so a hung server cannot stall exit.
+const QUIT_SAVE_LIMIT: Duration = Duration::from_secs(2);
 
 /// The reason kept for a run that is given up on, cut to the old length.
 fn shown_reason(message: &str) -> String {
@@ -129,6 +131,20 @@ fn handover(root: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Where a document lying directly in `knowledge/` hangs: the run's task or conversation.
+fn hangs_under(lease: &Lease) -> Option<serde_json::Value> {
+    let named =
+        |kind: &str, id: &str| (!id.is_empty()).then(|| serde_json::json!({"kind":kind,"id":id}));
+    lease
+        .task
+        .as_deref()
+        .and_then(|id| named("task", id))
+        .or_else(|| {
+            let said: serde_json::Value = serde_json::from_str(&lease.correlation).ok()?;
+            named("thread", said["threadId"].as_str()?)
+        })
 }
 
 /// Pre-run folder setup failed (attaching linked folders or `git init`): fail immediately without retry.
@@ -210,6 +226,10 @@ pub struct Worker {
     executor: Executor,
     cleanup: Option<JoinHandle<()>>,
     cleanup_cancel: CancellationToken,
+    /// Cancelled once nothing of this person may be saved any more.
+    saving: CancellationToken,
+    /// Cancelled when the runner itself is shutting down, bounding the final save.
+    quitting: CancellationToken,
     /// Something happened that may have finished a task.
     cleanup_due: bool,
     cleaned: Instant,
@@ -222,6 +242,8 @@ impl Drop for Worker {
         if let Some(rt) = self.runtime.as_ref() {
             self.live.stop(rt);
         }
+        // Sudden loss: runs end without their last save.
+        self.saving.cancel();
         for a in &self.active {
             a.cancel.cancel();
         }
@@ -318,6 +340,8 @@ impl Worker {
             executor,
             cleanup: None,
             cleanup_cancel: CancellationToken::new(),
+            saving: CancellationToken::new(),
+            quitting: CancellationToken::new(),
             cleanup_due: true,
             cleaned: Instant::now(),
             #[cfg(target_os = "macos")]
@@ -383,7 +407,7 @@ impl Worker {
         agents: &mut Vec<String>,
         requests: &mut Vec<String>,
     ) -> Result<bool> {
-        let Some(cancel) = self
+        let Some(owner_token) = self
             .owner
             .cancellation(&lease.agent)
             .filter(|token| !token.is_cancelled())
@@ -391,6 +415,7 @@ impl Worker {
             self.cancel_claimed(&lease)?;
             return Ok(false);
         };
+        let cancel = owner_token.child_token();
         let held = self
             .db
             .query_opt(
@@ -463,8 +488,8 @@ impl Worker {
             return Ok(false);
         };
         let prepared = crate::context::prepare(&space, &session, &at, &lease)
-            .and_then(|p| Ok((p, writeback::capture(&space)?)));
-        let (prompt, tracked) = match prepared {
+            .and_then(|p| Ok((p, writeback::Files::open(&space, hangs_under(&lease))?)));
+        let (prompt, mut files) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
                 let reason = e.to_string();
@@ -509,7 +534,8 @@ impl Worker {
         let executor = self.executor.clone();
         let turn_space = space.clone();
         let owner_folder = self.owner_folder(&payload)?;
-        let root = self.root.clone();
+        let saving = self.saving.clone();
+        let quitting = self.quitting.clone();
         let ready = self.live.ready.clone();
         let thread = payload["callingThreadId"]
             .as_str()
@@ -549,7 +575,7 @@ impl Worker {
                 }
             });
             let actions = Actions::new(
-                local,
+                local.clone(),
                 addr,
                 &agent,
                 &id,
@@ -564,49 +590,65 @@ impl Worker {
                 started: Some(started),
             };
             let bridge = Bridge::open(actions.clone(), Some(actions.gate.clone())).await?;
-            let result = match executor {
-                Executor::Live => {
-                    Run {
-                        program,
-                        space: &turn_space,
-                        bridge: &bridge,
-                        agent: &settings,
+            let ended = CancellationToken::new();
+            let program_run = async {
+                let result = match executor {
+                    Executor::Live => {
+                        Run {
+                            program,
+                            space: &turn_space,
+                            bridge: &bridge,
+                            agent: &settings,
+                        }
+                        .steered(
+                            Path::new(program.binary()),
+                            &prompt,
+                            resume.as_deref(),
+                            token.clone(),
+                            steer,
+                        )
+                        .await
                     }
-                    .steered(
-                        Path::new(program.binary()),
-                        &prompt,
-                        resume.as_deref(),
-                        token.clone(),
-                        steer,
-                    )
-                    .await
-                }
-                #[cfg(test)]
-                Executor::Custom(run) => {
-                    run(TurnRequest {
-                        agent: settings,
-                        space: turn_space.clone(),
-                        steer,
-                        prompt,
-                        cancel: token.clone(),
-                    })
-                    .await
+                    #[cfg(test)]
+                    Executor::Custom(run) => {
+                        run(TurnRequest {
+                            agent: settings,
+                            space: turn_space.clone(),
+                            steer,
+                            prompt,
+                            cancel: token.clone(),
+                        })
+                        .await
+                    }
+                };
+                let _ = record.await;
+                bridge.stop().await;
+                drop(slot);
+                ended.cancel();
+                result
+            };
+            let follow = async {
+                let run = files.follow(&actions, &local, &id, &ended);
+                tokio::pin!(run);
+                tokio::select! {
+                    _ = &mut run => {}
+                    _ = saving.cancelled() => {}
+                    _ = owner_token.cancelled() => {}
+                    _ = async {
+                        quitting.cancelled().await;
+                        ended.cancelled().await;
+                        tokio::time::sleep(QUIT_SAVE_LIMIT).await;
+                    } => {}
                 }
             };
-            let _ = record.await;
-            bridge.stop().await;
-            drop(slot);
-            let saved = writeback::save(tracked, &turn_space, &root, &actions, &token).await;
+            let (result, _) = tokio::join!(program_run, follow);
             if let Err(err) = &result
                 && actions.gate.returned()
             {
                 let usage = crate::error_usage(err).cloned();
-                saved?;
                 return Err(io::Error::other(crate::returns::Returned { usage }));
             }
-            let turn = result?;
-            saved?;
-            Ok(turn)
+            result
         });
         self.active.push(Active {
             lease,
@@ -1155,6 +1197,7 @@ impl Worker {
         }
         if let Err(err) = self.owner.discover() {
             if matches!(err, ownership::Error::Revoked) {
+                self.saving.cancel();
                 for active in &self.active {
                     active.cancel.cancel();
                 }
@@ -1276,6 +1319,7 @@ impl Worker {
                 first_err.get_or_insert(err);
             }
         }
+        self.quitting.cancel();
         for a in &self.active {
             a.cancel.cancel();
         }

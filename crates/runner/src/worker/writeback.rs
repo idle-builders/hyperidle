@@ -1,29 +1,53 @@
-//! Keep the original mapping in memory. A program can change the on-disk manifest.
-mod tree;
+//! Saves what an agent writes under `knowledge/`, and its notes, while it runs and once after.
+//! What the run was given is kept in memory: a program can change the manifest on disk.
 use crate::actions::Actions;
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
-    fs::{self, File},
-    io::{self, Read, Write},
+    collections::{BTreeMap, HashMap, HashSet},
+    fs::{self, File, Metadata},
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 
-/// The knowledge of a working folder as a run found it.
-pub(super) struct Found {
-    /// What the manifest lists: written back when it changes.
-    pub(super) tracked: Vec<Tracked>,
-    /// What an earlier run left and the manifest does not list: new only once it changes.
-    standing: HashMap<PathBuf, [u8; 32]>,
+/// How long nothing may change before what did is saved.
+const QUIET: Duration = Duration::from_millis(500);
+/// How often the folder is looked at.
+const LOOK: Duration = Duration::from_millis(250);
+const NOTES: [&str; 2] = ["work/session-notes.md", "work/task-notes.md"];
+
+/// What tells one state of a file from another without reading it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
+    modified: (i64, i64),
+    changed: (i64, i64),
+    size: u64,
+    inode: u64,
+    folder: bool,
 }
 
-pub(super) struct Tracked {
+/// A document the working folder holds, as `.fabric/manifest.json` lists it.
+#[derive(Clone)]
+struct Tracked {
     id: String,
     version: i64,
     path: PathBuf,
-    digest: [u8; 32],
+    /// An About document stays with its person wherever its file goes.
+    person: bool,
+}
+
+/// When it was written, where, and its text.
+type Change = ((i64, i64), PathBuf, Option<String>);
+
+pub(super) struct Files {
+    space: PathBuf,
+    seen: BTreeMap<PathBuf, Stamp>,
+    tracked: Vec<Tracked>,
+    /// Where a new document that lies directly in `knowledge/` hangs.
+    parent: Option<Value>,
 }
 
 fn read(root: &Path, path: &Path) -> io::Result<String> {
@@ -37,128 +61,394 @@ fn read(root: &Path, path: &Path) -> io::Result<String> {
     }
     let mut file = File::from(fd);
     let meta = file.metadata()?;
-    if !meta.is_file() || std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+    if !meta.is_file() || meta.nlink() != 1 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut body = String::new();
-    file.read_to_string(&mut body)?;
-    Ok(body)
+    let mut body = vec![];
+    file.read_to_end(&mut body)?;
+    Ok(String::from_utf8(body)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
 }
 
-pub(super) fn capture(root: &Path) -> io::Result<Found> {
-    let manifest: Value = serde_json::from_str(&read(root, Path::new(".fabric/manifest.json"))?)?;
-    let mut files = vec![];
-    for (id, item) in manifest["items"]
-        .as_object()
-        .ok_or(io::ErrorKind::InvalidData)?
-    {
-        let Some(version) = item["version"].as_i64().filter(|&v| v > 0) else {
+fn stamp(meta: &Metadata) -> Stamp {
+    Stamp {
+        modified: (meta.mtime(), meta.mtime_nsec()),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+        size: if meta.is_dir() { 0 } else { meta.len() },
+        inode: meta.ino(),
+        folder: meta.is_dir(),
+    }
+}
+
+/// Links are never followed.
+fn walk(space: &Path, dir: &Path, found: &mut BTreeMap<PathBuf, Stamp>) {
+    let Ok(entries) = fs::read_dir(space.join(dir)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
-        let mut path = PathBuf::from(
-            item["source_path"]
-                .as_str()
-                .ok_or(io::ErrorKind::InvalidData)?,
-        );
-        if !path.starts_with("knowledge") {
+        let path = dir.join(entry.file_name());
+        if meta.is_dir() {
+            walk(space, &path, found);
+        } else if !meta.is_file() {
             continue;
         }
-        if path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        if fs::symlink_metadata(root.join(&path)).is_ok_and(|m| m.is_dir()) {
-            path.push("index.md")
-        }
-        let digest = Sha256::digest(read(root, &path)?).into();
-        files.push(Tracked {
-            id: id.clone(),
-            version,
-            path,
-            digest,
-        });
+        found.insert(path, stamp(&meta));
     }
-    let standing = tree::entries(root)
-        .into_iter()
-        .filter_map(|(path, folder)| {
-            let digest = tree::digest(root, &path, folder)?;
-            Some((path, digest))
-        })
-        .collect();
-    Ok(Found {
-        tracked: files,
-        standing,
-    })
 }
 
-fn preserve(root: &Path, edit: &Value) -> io::Result<()> {
-    let dir = root.join(".unsaved");
-    fs::create_dir_all(&dir)?;
-    let base = open(
-        &dir,
-        OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
-        Mode::empty(),
-    )?;
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-    let name = format!("{:032x}.json", u128::from_ne_bytes(bytes));
-    let mut file = File::from(openat(
-        base,
-        &name,
-        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?);
-    file.write_all(&serde_json::to_vec_pretty(edit)?)?;
-    file.sync_all()?;
-    eprintln!(
-        "Document could not be saved. Draft at {}",
-        dir.join(name).display()
-    );
+/// Everything that is watched.
+fn look(space: &Path) -> BTreeMap<PathBuf, Stamp> {
+    let real = |dir: &str| fs::symlink_metadata(space.join(dir)).is_ok_and(|m| m.is_dir());
+    let mut found = BTreeMap::new();
+    if real("knowledge") {
+        walk(space, Path::new("knowledge"), &mut found);
+    }
+    if real("work") {
+        for name in NOTES {
+            if let Ok(meta) = fs::symlink_metadata(space.join(name))
+                && meta.is_file()
+            {
+                found.insert(name.into(), stamp(&meta));
+            }
+        }
+    }
+    found
+}
+
+/// True only when the path is genuinely missing; never follows a link along the way.
+fn absent(root: &Path, path: &Path) -> bool {
+    let mut cur = root.to_path_buf();
+    for part in path.components() {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.is_symlink() => return false,
+            Ok(_) => {}
+            Err(e) => {
+                return matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                );
+            }
+        }
+    }
+    false
+}
+
+/// Where `path` stood before an enclosing folder was renamed, if one was.
+fn carried_from(path: &Path, renamed: &HashMap<PathBuf, PathBuf>) -> Option<PathBuf> {
+    for dir in path.ancestors().skip(1) {
+        if let Some(old) = renamed.get(dir) {
+            return path.strip_prefix(dir).ok().map(|tail| old.join(tail));
+        }
+    }
+    None
+}
+
+/// The eight characters a document's file name ends in, which a move keeps.
+fn suffix(path: &Path) -> Option<&str> {
+    let (_, token) = path.file_stem()?.to_str()?.rsplit_once('_')?;
+    (token.len() == 8 && token.bytes().all(|c| c.is_ascii_alphanumeric())).then_some(token)
+}
+
+fn failed(problem: impl Into<String>) -> Value {
+    json!({ "error": problem.into() })
+}
+
+async fn found(actions: &Actions, id: &str) -> Result<Value, Value> {
+    let rows = actions
+        .call("search_documents", json!({"ids":[id]}))
+        .await?;
+    Ok(rows[0].clone())
+}
+
+/// A save over someone else's change is dropped; the next one goes over theirs.
+async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), Value> {
+    let edit = json!({"id":doc.id,"version":doc.version,"body":body});
+    let row = match actions.call("edit_document", edit).await {
+        Ok(reply) => reply["document"].clone(),
+        Err(refusal) if refusal["code"] == "stale" => {
+            eprintln!("Document {} changed meanwhile; edit dropped", doc.id);
+            found(actions, &doc.id).await.unwrap_or_default()
+        }
+        Err(refusal) => return Err(refusal),
+    };
+    doc.version = row["version"].as_i64().unwrap_or(doc.version);
     Ok(())
 }
 
-async fn call(
-    actions: &Actions,
-    cancel: &tokio_util::sync::CancellationToken,
-    name: &str,
-    input: Value,
-) -> Option<Value> {
-    tokio::select! {
-        biased;
-        _=cancel.cancelled()=>None,
-        result=actions.call(name,input)=>result.ok(),
+/// A new document, placed under its folder's with that folder's scope.
+fn document(title: &str, format: &str, body: &str, above: Option<&Value>) -> Value {
+    let mut new = json!({
+        "title":title,"body":body,"format":format,"status":"proposed","as":"document",
+    });
+    if let Some(doc) = above {
+        new["scopeKind"] = doc["scopeKind"].clone();
+        new["scopeId"] = doc["scopeId"].clone();
+        new["parent"] = json!({"kind":"document","id":doc["id"]});
     }
+    new
 }
 
-pub(super) async fn save(
-    found: Found,
-    space: &Path,
-    root: &Path,
+async fn create(
     actions: &Actions,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> io::Result<()> {
-    let mut first_err = tree::additions(&found, space, root, actions, cancel, &actions.context)
-        .await
-        .err();
-    for f in found.tracked {
-        let Ok(body) = read(space, &f.path) else {
-            continue;
-        };
-        if <[u8; 32]>::from(Sha256::digest(&body)) == f.digest {
-            continue;
-        }
-        let edit = json!({"id":f.id,"version":f.version,"body":body});
-        let saved = call(actions, cancel, "edit_document", edit.clone())
-            .await
-            .is_some();
-        if !saved && let Err(err) = preserve(root, &edit) {
-            first_err.get_or_insert(err);
-        }
+    tracked: &mut Vec<Tracked>,
+    path: PathBuf,
+    new: Value,
+) -> Result<Value, Value> {
+    let reply = actions.call("edit_document", new).await?;
+    let doc = reply["document"].clone();
+    let (Some(id), Some(version)) = (doc["id"].as_str(), doc["version"].as_i64()) else {
+        return Err(failed("No document came back"));
+    };
+    tracked.push(Tracked {
+        id: id.into(),
+        version,
+        path,
+        person: false,
+    });
+    Ok(doc)
+}
+
+impl Files {
+    /// Takes the working folder as the run finds it: only what changes from here on is saved.
+    pub(super) fn open(space: &Path, parent: Option<Value>) -> io::Result<Self> {
+        let manifest: Value =
+            serde_json::from_str(&read(space, Path::new(".fabric/manifest.json"))?)?;
+        let tracked = manifest["items"]
+            .as_object()
+            .ok_or(io::ErrorKind::InvalidData)?
+            .iter()
+            .filter_map(|(id, item)| {
+                Some(Tracked {
+                    id: id.clone(),
+                    version: item["version"].as_i64()?,
+                    path: item["source_path"].as_str()?.into(),
+                    person: item["preserveParent"] == true,
+                })
+            })
+            .collect();
+        Ok(Self {
+            space: space.into(),
+            seen: look(space),
+            tracked,
+            parent,
+        })
     }
-    match first_err {
-        Some(err) => Err(err),
-        None => Ok(()),
+
+    /// Saves whenever the writing stops for a moment, and once more when the run has ended.
+    pub(super) async fn follow(
+        &mut self,
+        actions: &Actions,
+        local: &tokio_postgres::Client,
+        session: &str,
+        ended: &CancellationToken,
+    ) {
+        let mut last = self.seen.clone();
+        let mut still = Instant::now();
+        let mut dirty = false;
+        loop {
+            tokio::select! {
+                _ = ended.cancelled() => break,
+                _ = tokio::time::sleep(LOOK) => {}
+            }
+            let now = look(&self.space);
+            if now != last {
+                (last, still, dirty) = (now, Instant::now(), true);
+            } else if dirty && still.elapsed() >= QUIET {
+                dirty = false;
+                last = self.save(actions, local, session).await;
+                still = Instant::now();
+            }
+        }
+        self.save(actions, local, session).await;
+    }
+
+    /// Saves what changed since the last time. A refused or unanswered save drops the rest of
+    /// the batch and what it learned, as the old app did. Returns the folder as it looked.
+    pub(super) async fn save(
+        &mut self,
+        actions: &Actions,
+        local: &tokio_postgres::Client,
+        session: &str,
+    ) -> BTreeMap<PathBuf, Stamp> {
+        let now = look(&self.space);
+        let mut gone = HashSet::new();
+        let mut gone_dirs = HashMap::new();
+        let mut kept = BTreeMap::new();
+        for (path, &stamp) in &self.seen {
+            if now.contains_key(path) {
+                continue;
+            }
+            if absent(&self.space, path) {
+                if stamp.folder {
+                    gone_dirs.insert(stamp.inode, path.clone());
+                }
+                gone.insert(path.clone());
+            } else {
+                kept.insert(path.clone(), stamp);
+            }
+        }
+        let mut renamed_dirs = HashMap::new();
+        let mut changed = vec![];
+        let mut notes = None;
+        for (path, &stamp) in &now {
+            let before = self.seen.get(path).copied();
+            if before == Some(stamp) {
+                kept.insert(path.clone(), stamp);
+                continue;
+            }
+            // Carried along by a renamed folder: neither removed there nor written here.
+            if before.is_none()
+                && let Some(old) = carried_from(path, &renamed_dirs)
+                && self.seen.get(&old) == Some(&stamp)
+            {
+                gone.remove(&old);
+                kept.insert(path.clone(), stamp);
+                continue;
+            }
+            if before.is_none()
+                && stamp.folder
+                && let Some(old_dir) = gone_dirs.get(&stamp.inode)
+            {
+                renamed_dirs.insert(path.clone(), old_dir.clone());
+            }
+            kept.insert(path.clone(), stamp);
+            let note = NOTES.iter().any(|name| path == Path::new(name));
+            let body = (!stamp.folder)
+                .then(|| read(&self.space, path).ok())
+                .flatten();
+            if note {
+                if let Some(body) = body
+                    && notes.as_ref().is_none_or(|(at, _)| stamp.modified >= *at)
+                {
+                    notes = Some((stamp.modified, body));
+                }
+            } else if (stamp.folder && before.is_none()) || body.is_some() {
+                changed.push((stamp.changed, path.clone(), body));
+            }
+        }
+        self.seen = kept;
+        changed.sort();
+        if let Some((_, body)) = notes
+            && local
+                .execute(
+                    "UPDATE sessions SET notes=$2 WHERE id=$1",
+                    &[&session, &body],
+                )
+                .await
+                .is_err()
+        {
+            eprintln!("Could not save the notes");
+        }
+        if !changed.is_empty() || !gone.is_empty() {
+            let mut tracked = self.tracked.clone();
+            match self.send(actions, &mut tracked, changed).await {
+                Ok(()) => {
+                    tracked.retain(|doc| !gone.contains(&doc.path));
+                    self.tracked = tracked;
+                }
+                Err(refusal) => eprintln!("Documents could not be saved: {}", refusal["error"]),
+            }
+        }
+        now
+    }
+
+    /// In the order of writing. A folder has no text.
+    async fn send(
+        &self,
+        actions: &Actions,
+        tracked: &mut Vec<Tracked>,
+        changed: Vec<Change>,
+    ) -> Result<(), Value> {
+        for (_, path, body) in changed {
+            let at = tracked.iter().position(|doc| doc.path == path);
+            let Some(body) = body else {
+                if at.is_none() {
+                    self.folder(actions, tracked, &path).await?;
+                }
+                continue;
+            };
+            if let Some(at) = at {
+                update(actions, &mut tracked[at], &body).await?;
+                continue;
+            }
+            let parent = path.parent().unwrap_or(Path::new("knowledge"));
+            // The same name elsewhere with the old place empty is that document, moved.
+            let moved = suffix(&path).and_then(|token| {
+                tracked.iter().position(|doc| {
+                    suffix(&doc.path) == Some(token) && absent(&self.space, &doc.path)
+                })
+            });
+            if let Some(at) = moved {
+                if tracked[at].person {
+                    tracked[at].path = path;
+                    update(actions, &mut tracked[at], &body).await?;
+                    continue;
+                }
+                // Only the place moves; changed text goes with the next write, as before.
+                let parent = self.folder(actions, tracked, parent).await?;
+                let parent = parent.map(|doc| json!({"kind":"document","id":doc["id"]}));
+                let edit = json!({"id":tracked[at].id,"parent":parent});
+                let reply = actions.call("edit_document", edit).await?;
+                let doc = &mut tracked[at];
+                doc.version = reply["document"]["version"].as_i64().unwrap_or(doc.version);
+                doc.path = path;
+                continue;
+            }
+            let title = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replace(['-', '_'], " ");
+            let format = if path.extension().is_some_and(|ext| ext == "html") {
+                "html"
+            } else {
+                "markdown"
+            };
+            let above = self.folder(actions, tracked, parent).await?;
+            let mut new = document(&title, format, &body, above.as_ref());
+            if above.is_none()
+                && let Some(parent) = &self.parent
+            {
+                new["parent"] = parent.clone();
+            }
+            create(actions, tracked, path, new).await?;
+        }
+        Ok(())
+    }
+
+    /// The document of a folder, making those that have none yet; `knowledge/` has none.
+    async fn folder(
+        &self,
+        actions: &Actions,
+        tracked: &mut Vec<Tracked>,
+        dir: &Path,
+    ) -> Result<Option<Value>, Value> {
+        let mut missing = vec![];
+        let mut above = None;
+        for dir in dir
+            .ancestors()
+            .take_while(|d| *d != Path::new("knowledge") && !d.as_os_str().is_empty())
+        {
+            let Some(known) = tracked.iter().find(|doc| doc.path == dir) else {
+                missing.push(dir);
+                continue;
+            };
+            let row = found(actions, &known.id).await?;
+            if !row["scopeKind"].is_string() {
+                return Err(failed("The folder's document is gone"));
+            }
+            above = Some(row);
+            break;
+        }
+        for dir in missing.into_iter().rev() {
+            let title = dir.file_name().unwrap_or_default().to_string_lossy();
+            let new = document(&title, "markdown", "", above.as_ref());
+            above = Some(create(actions, tracked, dir.into(), new).await?);
+        }
+        Ok(above)
     }
 }
