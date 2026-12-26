@@ -462,17 +462,8 @@ impl Request {
 }
 
 impl State {
-    pub fn suspend_message_edit(&mut self, next: &Status) {
-        let Some(active) = &mut self.messages.active else {
-            return;
-        };
-        if !same_identity(&active.owner, next) {
-            self.messages.reset();
-            return;
-        }
-        if next.is_err() && matches!(active.pending, Some((_, PendingKind::Load, _))) {
-            self.messages.reset();
-        }
+    pub fn suspend_message_edit(&mut self) {
+        self.messages.reset();
     }
 
     fn restore_message_focus(&self, thread: &str, id: &str, tx: &mut Tx) {

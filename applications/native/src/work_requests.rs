@@ -590,7 +590,9 @@ mod tests {
                 rt.frame(1. / 60.);
             }
             rt.update(|s, _| {
-                s.suspend_reader();
+                if user != "u" {
+                    s.suspend_reader();
+                }
                 let session = s.status.as_mut().unwrap();
                 session.link.boot = "boot-2".into();
                 session.user = user.into();

@@ -1,7 +1,7 @@
 use crate::design::controls::{Css, button, input};
 use crate::{
     State,
-    app::{Command, IDENTITY_CHANGED, Status},
+    app::{Command, Status},
     draft::Record,
     local::{Connection, json},
     reader::{Query, Window, object, post, string},
@@ -893,38 +893,9 @@ impl State {
         }
     }
 
-    pub fn suspend_conversation(&mut self, next: &Status) {
-        self.suspend_ask(next);
-        if !self.conversation.open {
-            return;
-        }
-        let same = match next {
-            Ok(_) => self.conversation.same_session(next),
-            Err(message) => *message != IDENTITY_CHANGED,
-        };
-        if !same {
-            self.conversation = Panel::default();
-        } else if next.is_err() && !self.conversation.creating {
-            self.conversation.pending = None;
-            self.conversation.searching = None;
-            self.conversation.results.clear();
-            if !self.conversation.unknown {
-                self.conversation.queued_search = true;
-            }
-        }
-    }
-
-    pub fn resume_conversation(&mut self) {
-        if self.conversation.open
-            && !self.conversation.creating
-            && !self.conversation.unknown
-            && self.conversation.pending.is_none()
-            && self.conversation.queued_search
-            && self.conversation.same_session(&self.status)
-        {
-            self.conversation.queued_search = false;
-            self.search_members();
-        }
+    pub fn suspend_conversation(&mut self) {
+        self.find.ask = None;
+        self.conversation = Panel::default();
     }
 
     pub fn poll_conversation(&mut self, tx: &mut Tx) -> bool {
@@ -1261,6 +1232,7 @@ mod tests {
             messages: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 
@@ -1479,12 +1451,12 @@ mod tests {
     }
 
     #[test]
-    fn suspend_preserves_same_identity_and_wipes_on_identity_change() {
+    fn suspend_wipes_conversation_panel() {
         let profile = std::env::temp_dir().join(new_key().unwrap());
         fs::create_dir(&profile).unwrap();
         let s1 = session("ws-1", "u-1", "b-1");
         let (commands, requests) = mpsc::channel();
-        let state = state_with(profile.clone(), Ok(s1.clone()), commands);
+        let state = state_with(profile.clone(), Ok(s1), commands);
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.update(|s, tx| s.open_conversation(tx));
         let Command::Conversation(_, Request::Search(_), reply) = requests.try_recv().unwrap()
@@ -1498,23 +1470,7 @@ mod tests {
         rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
         rt.state.conversation.title = TextEdit::new("Draft title");
 
-        // Transient offline clears stale directory results while keeping form, then refreshes on reconnect.
-        rt.state.suspend_conversation(&Err(crate::api::OFFLINE));
-        assert!(rt.state.conversation.open);
-        assert!(rt.state.conversation.results.is_empty());
-        assert_eq!(rt.state.conversation.selected.len(), 1);
-        let s1_reconnected = session("ws-1", "u-1", "b-2");
-        rt.state.suspend_conversation(&Ok(s1_reconnected.clone()));
-        rt.state.status = Ok(s1_reconnected);
-        rt.state.resume_conversation();
-        assert!(matches!(
-            requests.try_recv(),
-            Ok(Command::Conversation(_, Request::Search(_), _))
-        ));
-
-        // Different user or workspace identity wipes the panel completely.
-        rt.state
-            .suspend_conversation(&Ok(session("ws-1", "u-2", "b-2")));
+        rt.state.suspend_conversation();
         assert!(!rt.state.conversation.open);
         assert!(rt.state.conversation.selected.is_empty());
         assert!(rt.state.conversation.title.text.is_empty());

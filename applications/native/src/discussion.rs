@@ -425,6 +425,9 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
     /// Clears the panel when its document closes or reopens, keeping an unsent comment.
     pub(crate) fn leave(&mut self) {
         let draft = std::mem::take(&mut self.draft);
@@ -1119,6 +1122,7 @@ mod tests {
             composer: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         };
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         let foc = |rt: &Runtime<State>| {

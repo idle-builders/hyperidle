@@ -20,6 +20,13 @@ pub struct Session {
 }
 
 impl Session {
+    /// The same person in the same workspace, whatever address or key it is reached by now.
+    pub fn is_person_of(&self, status: &Status) -> bool {
+        status
+            .as_ref()
+            .is_ok_and(|s| s.link.workspace == self.link.workspace && s.user == self.user)
+    }
+
     pub fn scope(&self, thread: &str) -> Scope {
         Scope {
             workspace: self.link.workspace.clone(),
@@ -35,7 +42,8 @@ pub const IDENTITY_CHANGED: &str =
 pub type Status = Result<Session, &'static str>;
 pub enum Command {
     Message(Session, crate::messages::Request, crate::messages::Reply),
-    Visible(bool),
+    /// Look again whether the workspace and person are still the same.
+    Check,
     Screen(Session, crate::navigation::Job),
     Threads(
         Session,
@@ -64,15 +72,15 @@ fn health(client: &Client, profile: &Path) -> Status {
     Ok(Session { link, user })
 }
 
-/// Whether the workspace and person stay the same. A dropped connection changes neither.
+/// Whether both statuses are the same signed-in person in the same workspace.
 pub fn same_person(old: &Status, next: &Status) -> bool {
-    match (old, next) {
-        (Ok(a), Ok(b)) => {
-            !b.user.is_empty() && a.link.workspace == b.link.workspace && a.user == b.user
-        }
-        (_, Err(message)) => *message != IDENTITY_CHANGED,
-        (Err(message), Ok(b)) => *message != IDENTITY_CHANGED && !b.user.is_empty(),
-    }
+    old.as_ref()
+        .is_ok_and(|a| !a.user.is_empty() && a.is_person_of(next))
+}
+
+/// Whether what is on screen may stay on screen. Another person or nobody must not see it.
+pub fn keeps_screen(message: &str) -> bool {
+    ![IDENTITY_CHANGED, api::SIGNED_OUT, api::OTHER_PERSON].contains(&message)
 }
 
 pub const LOST: &str =
@@ -86,11 +94,10 @@ pub fn run(
 ) {
     let client = crate::transport::client();
     let mut expected = None;
-    let mut delay = 4;
+    let mut delay = 1;
     let mut notice = None;
     let mut lost = None;
     let mut finished = false;
-    let mut visible = true;
     loop {
         let status = health(&client, &profile).and_then(|session| {
             let identity = (&session.link.workspace, &session.user);
@@ -106,14 +113,7 @@ pub fn run(
             }
             Ok(session)
         });
-        let wait = if status.is_ok() {
-            delay = 4;
-            2
-        } else {
-            let wait = delay;
-            delay = (delay * 2).min(30);
-            wait
-        };
+        let found = status.is_ok();
         if updates
             .send((
                 status.clone(),
@@ -126,18 +126,17 @@ pub fn run(
         }
         wake();
         let mut left = false;
-        let receive = || commands.recv().map_err(|_| RecvTimeoutError::Disconnected);
-        let mut next = if visible {
-            commands.recv_timeout(Duration::from_secs(wait))
+        // While the workspace answers, only a command is a reason to ask it anything.
+        let next = if found {
+            delay = 1;
+            commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            receive()
+            let wait = delay;
+            delay = (delay * 2).min(15);
+            commands.recv_timeout(Duration::from_secs(wait))
         };
-        while matches!(next, Ok(Command::Visible(false))) {
-            visible = false;
-            next = receive();
-        }
         match next {
-            Ok(Command::Visible(show)) => visible = show,
+            Ok(Command::Check) => {}
             Ok(Command::Bind((session, name, company))) => {
                 finished = true;
                 notice = Some(
@@ -389,7 +388,7 @@ mod tests {
                 .send(Command::Read(session.clone(), query, reply))
                 .unwrap();
             // The answer to the state before the command, then the one after it.
-            commands.send(Command::Visible(true)).unwrap();
+            commands.send(Command::Check).unwrap();
             thread::sleep(Duration::from_millis(200));
             updates.try_iter().any(|(_, lost, _)| lost == Some(LOST))
         };
@@ -499,14 +498,14 @@ mod tests {
         assert_eq!(s3.user, "u-ada");
         assert!(finished && notice.is_none());
 
-        cmd_tx.send(Command::Visible(false)).unwrap();
+        // Connected and left alone, the workspace is not asked again.
         assert!(matches!(
             upd_rx.recv_timeout(Duration::from_millis(2250)),
             Err(RecvTimeoutError::Timeout)
         ));
         // 6. Identity mismatch after bound is refused
         *user.lock().unwrap() = "u-other".into();
-        cmd_tx.send(Command::Visible(true)).unwrap();
+        cmd_tx.send(Command::Check).unwrap();
         let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(
             status.err(),

@@ -680,6 +680,9 @@ pub struct Panel {
     source_address: TextEdit,
     source_kind: SourceKind,
     pending: Option<Pending<Catalog>>,
+    /// The words the catalogue was read for.
+    asked: String,
+    again: navigation::Again<Catalog>,
     editing: Option<Pending<EditOutcome>>,
     editing_target: Option<EditTarget>,
     removed: Option<Plugin>,
@@ -697,6 +700,10 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub(crate) fn reread(&mut self) {
+        self.again.ask();
+    }
+
     fn preediting(&self) -> bool {
         self.query.preedit().is_some() || self.source_address.preedit().is_some()
     }
@@ -795,12 +802,12 @@ impl State {
             self.navigation.plugins.rows.clear();
         }
         self.navigation.plugins.notice = None;
+        self.navigation.plugins.again = Default::default();
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            self.navigation.plugins.pending = navigation::dispatch(
-                commands,
-                session,
-                Search(self.navigation.plugins.query.text.clone()),
-            );
+            let asked = self.navigation.plugins.query.text.clone();
+            self.navigation.plugins.asked.clone_from(&asked);
+            self.navigation.plugins.pending =
+                navigation::dispatch(commands, session, Search(asked));
         }
         if self.navigation.plugins.pending.is_none() {
             self.navigation.plugins.notice = Some(UNAVAILABLE);
@@ -1022,6 +1029,10 @@ impl State {
             self.suspend_screens();
             return true;
         }
+        let p = &mut self.navigation.plugins;
+        if p.pending.is_some() || p.installing.is_some() || p.editing.is_some() {
+            p.again.put_off();
+        }
         if let Some(result) = Pending::poll(&mut self.navigation.plugins.editing, EDIT_UNKNOWN) {
             let target = self.navigation.plugins.editing_target.take();
             match result {
@@ -1097,8 +1108,31 @@ impl State {
             }
             return true;
         }
-        let Some(result) = Pending::poll(&mut self.navigation.plugins.pending, UNAVAILABLE) else {
-            return false;
+        let panel = &mut self.navigation.plugins;
+        let result = match Pending::poll(&mut panel.pending, UNAVAILABLE) {
+            Some(result) => result,
+            // What changed elsewhere. A read that fails leaves what is shown.
+            None => {
+                let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+                    return false;
+                };
+                if panel.pending.is_some() || panel.installing.is_some() || panel.editing.is_some()
+                {
+                    return false;
+                }
+                let asked = &panel.asked;
+                match panel
+                    .again
+                    .poll(commands, session, || Search(asked.clone()))
+                {
+                    Some(Ok(catalog))
+                        if catalog.teams != panel.teams || catalog.plugins != panel.rows =>
+                    {
+                        Ok(catalog)
+                    }
+                    _ => return false,
+                }
+            }
         };
         match result {
             Ok(catalog) => {
@@ -1717,6 +1751,7 @@ mod tests {
             composer: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 

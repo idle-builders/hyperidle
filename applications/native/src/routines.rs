@@ -206,10 +206,17 @@ pub struct Panel {
     editor: authoring::Editor,
     rows: Vec<Workflow>,
     pending: Option<Pending<Vec<Workflow>>>,
+    again: navigation::Again<Vec<Workflow>>,
     updating: bool,
     removing: Option<String>,
     notice: Option<&'static str>,
     focus_after: Option<String>,
+}
+
+impl Panel {
+    pub(crate) fn reread(&mut self) {
+        self.again.ask();
+    }
 }
 
 impl State {
@@ -248,6 +255,7 @@ impl State {
         panel.notice = None;
         panel.updating = updating;
         panel.focus_after = focus_after;
+        panel.again = Default::default();
         panel.pending = match (&self.status, &self.commands) {
             (Ok(session), Some(commands)) => navigation::dispatch(commands, session, action),
             _ => None,
@@ -271,10 +279,27 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
+        let panel = &mut self.navigation.routines;
+        if panel.pending.is_some() || panel.editor.pending() {
+            panel.again.put_off();
+        }
         let author_changed = self.poll_author(tx);
         let panel = &mut self.navigation.routines;
         let Some(result) = Pending::poll(&mut panel.pending, ERROR) else {
-            return author_changed;
+            // What changed elsewhere, under the form and the focus as they are.
+            let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+                return author_changed;
+            };
+            if panel.pending.is_some() || panel.editor.pending() {
+                return author_changed;
+            }
+            return match panel.again.poll(commands, session, || Action::Load) {
+                Some(Ok(rows)) if rows != panel.rows => {
+                    panel.rows = rows;
+                    true
+                }
+                _ => author_changed,
+            };
         };
         let was_updating = panel.updating;
         panel.updating = false;
@@ -611,6 +636,7 @@ mod tests {
             composer: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 

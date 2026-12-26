@@ -94,6 +94,8 @@ struct Active {
     speech: Option<speech::Speech>,
     speech_failed: bool,
     signals: async_queue::Sender<Outgoing>,
+    /// What the app's live connection heard for this huddle.
+    heard: async_queue::UnboundedSender<Json>,
     members: Vec<String>,
 }
 
@@ -106,6 +108,8 @@ enum Event {
     SpeechFailed,
     Joined(Vec<String>),
     Signal(String, Json),
+    /// A frame for the app's live connection to send.
+    Send(String),
     Roster(Vec<String>),
     Left,
 }
@@ -186,6 +190,7 @@ async fn run(
     thread: String,
     join: Option<String>,
     mut signals: async_queue::Receiver<Outgoing>,
+    heard: async_queue::UnboundedReceiver<Json>,
     prev: Option<watch::Receiver<()>>,
     publish: impl Fn(Event) -> bool,
 ) -> Result<(), hyperidle_connect::Error> {
@@ -203,6 +208,7 @@ async fn run(
         &session.user,
         &thread,
         join.as_deref(),
+        heard,
     )
     .await?;
     let mut members = channel.members().to_vec();
@@ -235,10 +241,18 @@ async fn run(
                     Some(Outgoing::Signal(to, data)) => {
                         if to != session.user
                             && channel.members().contains(&to)
-                            && let Err(err) = channel.signal(&to, &data).await
                         {
-                            result = Err(err);
-                            break;
+                            match channel.signal(&to, &data) {
+                                Ok(frame) => {
+                                    if !publish(Event::Send(frame.to_string())) {
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    result = Err(err);
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -336,6 +350,7 @@ impl State {
             return;
         }
         let (signals, rx) = async_queue::channel(128);
+        let (heard, hear) = async_queue::unbounded_channel();
         let (tx, events) = mpsc::sync_channel(256);
         let session = session.clone();
         let thread = thread.clone();
@@ -357,11 +372,19 @@ impl State {
                     .enable_all()
                     .build()
                 {
-                    let _ = rt.block_on(run(worker_session, worker_thread, join, rx, prev, |e| {
-                        let sent = tx.try_send(e).is_ok();
-                        wake();
-                        sent
-                    }));
+                    let _ = rt.block_on(run(
+                        worker_session,
+                        worker_thread,
+                        join,
+                        rx,
+                        hear,
+                        prev,
+                        |e| {
+                            let sent = tx.try_send(e).is_ok();
+                            wake();
+                            sent
+                        },
+                    ));
                 }
                 drop(tx);
                 wake();
@@ -376,6 +399,7 @@ impl State {
             session,
             thread,
             signals,
+            heard,
             events,
             window: None,
             open: open_call,
@@ -383,6 +407,35 @@ impl State {
             speech_failed: false,
             members: vec![],
         });
+    }
+
+    /// A peer's signal, off the live connection.
+    pub(crate) fn huddle_signal(&mut self, huddle: &str, from: &str, data: &str) {
+        if let Some(active) = &self.reader.huddle.active
+            && let Ok(data) = serde_json::from_str::<Json>(data)
+        {
+            let _ = active.heard.send(
+                serde_json::json!({"type":"signal","from":from,"huddleId":huddle,"data":data}),
+            );
+        }
+    }
+
+    /// The huddle's thread changed: who is in it may have.
+    pub(crate) fn huddle_changed(&mut self, topic: &str) {
+        if let Some(active) = &self.reader.huddle.active
+            && topic.strip_prefix("thread:") == Some(&active.thread)
+        {
+            let _ = active
+                .heard
+                .send(serde_json::json!({"type":"update","topic":topic}));
+        }
+    }
+
+    /// Signals are lost with the connection, so the huddle is over.
+    pub(crate) fn huddle_dropped(&mut self) {
+        if let Some(active) = self.reader.huddle.active.take() {
+            self.reader.huddle.notice = Some((active.session, active.thread, OFFLINE));
+        }
     }
 
     pub(crate) fn poll_huddle(&mut self) -> bool {
@@ -406,7 +459,14 @@ impl State {
             && !self.you.open
             && !self.conversation.open
         {
-            active.poll(wake)
+            let mut send = Vec::new();
+            let result = active.poll(wake, &mut send);
+            if let Some(live) = &self.live {
+                for frame in send {
+                    live.order(crate::live::Order::Send(frame));
+                }
+            }
+            result
         } else {
             Err(None)
         };
@@ -440,7 +500,11 @@ impl Active {
         !session.user.is_empty() && self.session == *session && self.thread == thread
     }
 
-    fn poll(&mut self, wake: &rune::Waker) -> Result<bool, Option<&'static str>> {
+    fn poll(
+        &mut self,
+        wake: &rune::Waker,
+        send: &mut Vec<String>,
+    ) -> Result<bool, Option<&'static str>> {
         let mut changed = false;
         let was_failed = self.speech_failed;
         let mut outgoing = Vec::new();
@@ -491,6 +555,7 @@ impl Active {
         loop {
             match self.events.try_recv() {
                 Ok(Event::SpeechFailed) => self.speech_failed = true,
+                Ok(Event::Send(frame)) => send.push(frame),
                 Ok(Event::Joined(members)) => {
                     if self.window.is_some() {
                         continue;
@@ -584,6 +649,7 @@ mod tests {
     use super::*;
     use crate::local::Endpoint;
     use rune::{Env, Runtime};
+    use std::time::Instant;
 
     #[test]
     fn huddle_controls() {
@@ -621,6 +687,7 @@ mod tests {
             messages: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         };
         let mut rt = Runtime::new(
             state,
@@ -650,6 +717,7 @@ mod tests {
                 open: || None,
                 events: rx,
                 signals,
+                heard: async_queue::unbounded_channel().0,
                 speech: None,
                 speech_failed: false,
                 members: vec![],
@@ -710,6 +778,7 @@ mod tests {
             messages: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 
@@ -766,6 +835,7 @@ mod tests {
                 open: || None,
                 events: rx1,
                 signals: sig1,
+                heard: async_queue::unbounded_channel().0,
                 speech: None,
                 speech_failed: false,
                 members: vec![],
@@ -786,6 +856,7 @@ mod tests {
             open: || None,
             events: rx2,
             signals: sig2,
+            heard: async_queue::unbounded_channel().0,
             speech: None,
             speech_failed: false,
             members: vec![],
@@ -859,6 +930,7 @@ mod tests {
                 open: || None,
                 events: rx3,
                 signals: sig3,
+                heard: async_queue::unbounded_channel().0,
                 speech: None,
                 speech_failed: false,
                 members: vec![],
@@ -891,7 +963,7 @@ mod tests {
         let (sig_tx, _sig_rx) = async_queue::channel(4);
         let mut state = test_state(session.clone(), page);
         state.commands = Some(cmd_tx);
-        state.reader.next = Some(Instant::now() + Duration::from_secs(60));
+        state.reader.current = true;
         state.reader.huddle.active = Some(Active {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             session: session.clone(),
@@ -900,6 +972,7 @@ mod tests {
             open: || None,
             events: ev_rx,
             signals: sig_tx,
+            heard: async_queue::unbounded_channel().0,
             speech: None,
             speech_failed: false,
             members: vec![],
@@ -924,42 +997,6 @@ mod tests {
     }
 
     // Minimal pure-Rust RFC 6455 + HTTP local test server (no external network, no mic, no Keychain).
-    fn subscribe(
-        mut stream: std::net::TcpStream,
-        head: &str,
-    ) -> tungstenite::WebSocket<std::net::TcpStream> {
-        use std::io::Write;
-        let key = head
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("sec-websocket-key")
-                    .then(|| value.trim())
-            })
-            .unwrap();
-        let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
-        write!(stream,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").unwrap();
-        let mut ws = tungstenite::WebSocket::from_raw_socket(
-            stream,
-            tungstenite::protocol::Role::Server,
-            None,
-        );
-        ws.send(tungstenite::Message::text(r#"{"type":"connected"}"#))
-            .unwrap();
-        assert!(
-            ws.read()
-                .unwrap()
-                .into_text()
-                .unwrap()
-                .contains(r#""type":"subscribe""#)
-        );
-        ws.send(tungstenite::Message::text(
-            r#"{"type":"subscribed","topic":"thread:t"}"#,
-        ))
-        .unwrap();
-        ws
-    }
-
     fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String, String) {
         use std::io::Read;
         let mut buf = Vec::new();
@@ -1024,17 +1061,9 @@ mod tests {
             let srv = std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let mut stream = stream;
-                    let (line, head, body) = read_http_request(&mut stream);
+                    let (line, _, body) = read_http_request(&mut stream);
                     if line.starts_with("GET /api/health/auth ") {
                         write_http_json(&mut stream, r#"{"status":"ok","userId":"ada"}"#);
-                    } else if line.starts_with("POST /api/auth/ws-token ") {
-                        write_http_json(&mut stream, r#"{"token":"tok"}"#);
-                    } else if line.starts_with("GET /api/ws?") {
-                        let mut stream = subscribe(stream, &head);
-                        log_srv.lock().unwrap().push("subscribed".into());
-                        let _keep = std::thread::spawn(move || {
-                            let _ = stream.read();
-                        });
                     } else if line.starts_with("POST /api/actions/send_message ") {
                         log_srv.lock().unwrap().push("send_message".into());
                         write_http_json(
@@ -1060,12 +1089,15 @@ mod tests {
 
             let session = test_session("studio", "ada", "b1", port);
             let (sig_tx, sig_rx) = async_queue::channel(16);
+            let (_hear, heard) = async_queue::unbounded_channel();
             let worker = std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap();
-                let _ = rt.block_on(run(session, "t".into(), None, sig_rx, None, |_| false));
+                let _ = rt.block_on(run(session, "t".into(), None, sig_rx, heard, None, |_| {
+                    false
+                }));
             });
 
             refresh_reached_rx
@@ -1080,11 +1112,8 @@ mod tests {
                 *log.lock().unwrap()
             );
             let events = log.lock().unwrap().clone();
-            assert_eq!(
-                &events[..3],
-                &["subscribed", "send_message", "read_message"]
-            );
-            assert!(events[3].contains(r#""huddle":"leave""#));
+            assert_eq!(&events[..2], &["send_message", "read_message"]);
+            assert!(events[2].contains(r#""huddle":"leave""#));
             worker.join().unwrap();
             srv.join().unwrap();
         }
@@ -1093,24 +1122,13 @@ mod tests {
         {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
-            let (drop_ws_tx, drop_ws_rx) = mpsc::channel();
-            let drop_ws_rx = Arc::new(Mutex::new(Some(drop_ws_rx)));
             let (left_tx, left_rx) = mpsc::channel();
             let srv = std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let mut stream = stream;
-                    let (line, head, body) = read_http_request(&mut stream);
+                    let (line, _, body) = read_http_request(&mut stream);
                     if line.starts_with("GET /api/health/auth ") {
                         write_http_json(&mut stream, r#"{"status":"ok","userId":"ada"}"#);
-                    } else if line.starts_with("POST /api/auth/ws-token ") {
-                        write_http_json(&mut stream, r#"{"token":"tok"}"#);
-                    } else if line.starts_with("GET /api/ws?") {
-                        let stream = subscribe(stream, &head);
-                        let rx = drop_ws_rx.lock().unwrap().take().unwrap();
-                        std::thread::spawn(move || {
-                            let _ = rx.recv_timeout(Duration::from_secs(3));
-                            drop(stream);
-                        });
                     } else if line.starts_with("POST /api/actions/send_message ") {
                         write_http_json(
                             &mut stream,
@@ -1133,12 +1151,13 @@ mod tests {
             let session = test_session("studio", "ada", "b1", port);
             let (sig_tx, sig_rx) = async_queue::channel(16);
             let (ev_tx, ev_rx) = mpsc::sync_channel(16);
+            let (hear, heard) = async_queue::unbounded_channel();
             let worker = std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap();
-                let res = rt.block_on(run(session, "t".into(), None, sig_rx, None, |e| {
+                let res = rt.block_on(run(session, "t".into(), None, sig_rx, heard, None, |e| {
                     ev_tx.try_send(e).is_ok()
                 }));
                 drop(ev_tx);
@@ -1164,11 +1183,11 @@ mod tests {
                 "self-signal must not disconnect huddle"
             );
 
-            // Now drop the WS abruptly; worker must still send HTTP leave!
-            let _ = drop_ws_tx.send(());
+            // Now the live connection is lost; the worker must still send HTTP leave!
+            drop(hear);
             assert!(
                 left_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
-                "WS drop after join must still send HTTP leave"
+                "losing the connection after join must still send HTTP leave"
             );
             assert!(worker.join().unwrap().is_err());
             srv.join().unwrap();
@@ -1259,6 +1278,7 @@ mod tests {
             open: open_fake_call,
             events: ev_rx,
             signals: sig_tx,
+            heard: async_queue::unbounded_channel().0,
             speech: None,
             speech_failed: false,
             members: vec![],
@@ -1336,6 +1356,7 @@ mod tests {
             open: open_fake_call,
             events: ev_rx,
             signals: sig_tx,
+            heard: async_queue::unbounded_channel().0,
             speech: None,
             speech_failed: false,
             members: vec![],
@@ -1364,6 +1385,7 @@ mod tests {
             open: open_fake_call,
             events: ev_rx,
             signals: sig_tx,
+            heard: async_queue::unbounded_channel().0,
             speech: None,
             speech_failed: false,
             members: vec![],
@@ -1401,6 +1423,7 @@ mod tests {
         let prev2 = prev2.expect("second worker for same room must wait on first worker");
 
         let (sig_tx, sig_rx) = async_queue::channel(4);
+        let (_hear, ear) = async_queue::unbounded_channel();
         let (started_tx, started_rx) = mpsc::channel();
         let session = test_session("studio", "ada", "b1", 1);
         let worker2 = std::thread::spawn(move || {
@@ -1413,6 +1436,7 @@ mod tests {
                 "t-serial".into(),
                 None,
                 sig_rx,
+                ear,
                 Some(prev2),
                 |_| true,
             ));
@@ -1460,6 +1484,7 @@ mod tests {
             open: open_fake_call,
             events: ev_rx,
             signals: sig_tx,
+            heard: async_queue::unbounded_channel().0,
             speech: None,
             speech_failed: false,
             members: vec![],
@@ -1556,28 +1581,14 @@ echo '{"kind":"error","message":"Dictation off"}'"#,
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let says = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
-            let ws_signals = Arc::new(Mutex::new(Vec::<String>::new()));
             let (left_tx, left_rx) = mpsc::channel();
             let says_srv = says.clone();
-            let ws_sig_srv = ws_signals.clone();
             let srv = std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let mut stream = stream;
                     let (line, head, body) = read_http_request(&mut stream);
                     if line.starts_with("GET /api/health/auth ") {
                         write_http_json(&mut stream, r#"{"status":"ok","userId":"ada"}"#);
-                    } else if line.starts_with("POST /api/auth/ws-token ") {
-                        write_http_json(&mut stream, r#"{"token":"tok"}"#);
-                    } else if line.starts_with("GET /api/ws?") {
-                        let mut ws = subscribe(stream, &head);
-                        let ws_sig_srv = ws_sig_srv.clone();
-                        std::thread::spawn(move || {
-                            while let Ok(msg) = ws.read() {
-                                if let Ok(txt) = msg.into_text() {
-                                    ws_sig_srv.lock().unwrap().push(txt.to_string());
-                                }
-                            }
-                        });
                     } else if line.starts_with("POST /api/actions/send_message ") {
                         if body.contains(r#""huddle""#) {
                             write_http_json(
@@ -1614,13 +1625,14 @@ echo '{"kind":"error","message":"Dictation off"}'"#,
 
             let session = test_session("studio", "ada", "b1", port);
             let (sig_tx, sig_rx) = async_queue::channel(16);
+            let (_hear, ear) = async_queue::unbounded_channel();
             let (ev_tx, ev_rx) = mpsc::sync_channel(16);
             let worker = std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap();
-                let res = rt.block_on(run(session, "t".into(), None, sig_rx, None, |e| {
+                let res = rt.block_on(run(session, "t".into(), None, sig_rx, ear, None, |e| {
                     ev_tx.try_send(e).is_ok()
                 }));
                 drop(ev_tx);
@@ -1649,20 +1661,11 @@ echo '{"kind":"error","message":"Dictation off"}'"#,
                 ev_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
                 Event::SpeechFailed
             ));
-            // Wait for WebRTC signal to be relayed on WS, proving call is still usable!
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !ws_signals
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|s| s.contains(r#""to":"ben""#))
-            {
-                assert!(
-                    Instant::now() < deadline,
-                    "WebRTC signal must still flow after say error"
-                );
-                std::thread::sleep(Duration::from_millis(15));
-            }
+            // The WebRTC signal still goes out, proving the call is still usable!
+            assert!(matches!(
+                ev_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+                Event::Send(frame) if frame.contains(r#""to":"ben""#)
+            ));
             // Only the first utterance should have been posted; the second must be skipped after failure.
             let posted = says.lock().unwrap().clone();
             assert_eq!(
@@ -1688,16 +1691,9 @@ echo '{"kind":"error","message":"Dictation off"}'"#,
             let srv = std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let mut stream = stream;
-                    let (line, head, body) = read_http_request(&mut stream);
+                    let (line, _, body) = read_http_request(&mut stream);
                     if line.starts_with("GET /api/health/auth ") {
                         write_http_json(&mut stream, r#"{"status":"ok","userId":"ada"}"#);
-                    } else if line.starts_with("POST /api/auth/ws-token ") {
-                        write_http_json(&mut stream, r#"{"token":"tok"}"#);
-                    } else if line.starts_with("GET /api/ws?") {
-                        let mut ws = subscribe(stream, &head);
-                        std::thread::spawn(move || {
-                            let _ = ws.read();
-                        });
                     } else if line.starts_with("POST /api/actions/send_message ") {
                         if body.contains(r#""huddle""#) {
                             write_http_json(
@@ -1726,6 +1722,7 @@ echo '{"kind":"error","message":"Dictation off"}'"#,
 
             let session = test_session("studio", "ada", "b1", port);
             let (sig_tx, sig_rx) = async_queue::channel(16);
+            let (_hear, ear) = async_queue::unbounded_channel();
             let (ev_tx, ev_rx) = mpsc::sync_channel(16);
             let (resume, paused) = mpsc::channel();
             let worker = std::thread::spawn(move || {
@@ -1733,7 +1730,7 @@ echo '{"kind":"error","message":"Dictation off"}'"#,
                     .enable_all()
                     .build()
                     .unwrap();
-                let res = rt.block_on(run(session, "t".into(), None, sig_rx, None, |e| {
+                let res = rt.block_on(run(session, "t".into(), None, sig_rx, ear, None, |e| {
                     let joined = matches!(e, Event::Joined(_));
                     ev_tx.try_send(e).is_ok()
                         && (!joined || paused.recv_timeout(Duration::from_secs(3)).is_ok())

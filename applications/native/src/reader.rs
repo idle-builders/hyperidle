@@ -15,7 +15,7 @@ use rune_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     sync::mpsc::{self, Receiver, Sender},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const LIMIT: usize = 40;
@@ -960,8 +960,8 @@ pub struct Reader {
     app: Option<MessageApp>,
     pub(crate) pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
     queued: Option<Query>,
-    next: Option<Instant>,
-    failures: u32,
+    /// What is shown has been asked for, and nothing has changed since.
+    current: bool,
     notice: Option<&'static str>,
 }
 
@@ -1078,11 +1078,11 @@ impl Reader {
     }
 
     pub fn refresh_now(&mut self) {
-        self.next = None;
+        self.current = false;
     }
 
     pub(crate) fn loading(&self) -> bool {
-        self.next.is_none()
+        !self.current
     }
 
     pub(crate) fn has_notice(&self) -> bool {
@@ -1093,12 +1093,10 @@ impl Reader {
 impl State {
     pub fn suspend_reader(&mut self) {
         self.tasks = Default::default();
-        self.find.purge();
+        self.find = Default::default();
         self.reader = Reader {
             #[cfg(target_os = "macos")]
             wake: self.reader.wake.take(),
-            thread: self.reader.thread.take(),
-            document_discussion: self.reader.document_discussion,
             ..Reader::default()
         };
     }
@@ -1144,7 +1142,7 @@ impl State {
             {
                 self.read(Query::Window(thread.to_owned(), Window::Latest));
             } else {
-                self.reader.next = None;
+                self.reader.current = false;
             }
         }
     }
@@ -1191,6 +1189,7 @@ impl State {
             .send(app::Command::Read(session.clone(), query.clone(), reply))
             .is_ok()
         {
+            self.reader.current |= matches!(query, Query::Recent | Query::Window(..));
             self.reader.pending = Some((query, response));
         }
     }
@@ -1219,7 +1218,7 @@ impl State {
             .reader
             .detail_session
             .as_ref()
-            .is_some_and(|s| self.status.as_ref().ok() != Some(s))
+            .is_some_and(|s| !s.is_person_of(&self.status))
         {
             self.reader = Reader {
                 #[cfg(target_os = "macos")]
@@ -1249,14 +1248,6 @@ impl State {
                 self.reader.app = None;
             }
             let reader = &mut self.reader;
-            reader.failures = if result.is_ok() {
-                0
-            } else {
-                (reader.failures + 1).min(4)
-            };
-            let delay = Duration::from_secs((2 << reader.failures).min(30));
-            reader.next = Some(Instant::now() + delay);
-            tx.wake_after(delay);
             if result.is_ok()
                 && matches!(
                     reader.notice,
@@ -1298,7 +1289,7 @@ impl State {
                 }
                 (Query::Window(_, mode), Ok(Output::Page(page))) => {
                     if matches!(mode, Window::Follow) && !reader.following(tx) {
-                        reader.next = None;
+                        reader.current = false;
                         if let Some(query) = reader.queued.take() {
                             self.read(query);
                         }
@@ -1457,13 +1448,16 @@ impl State {
                     reader.detail = None;
                     reader.notice = Some("This message is too large to open.");
                 }
-                (_, _) => {
-                    reader.page = None;
+                (Query::Detail(..), _) => {
                     reader.detail = None;
-                    reader.matched = None;
-                    reader.recent.clear();
                     reader.notice = Some(INVALID);
                 }
+                // A re-read that fails leaves what is shown; the reconnect reads it again.
+                (
+                    Query::Recent | Query::Window(_, Window::Follow | Window::Refresh { .. }),
+                    Err(Failure::Other),
+                ) if reader.page.is_some() || !reader.recent.is_empty() => {}
+                (_, _) => reader.notice = Some(INVALID),
             }
             if let Some(query) = self.reader.queued.take() {
                 self.read(query);
@@ -1472,18 +1466,12 @@ impl State {
         }
         if self.navigation.is_home()
             && !self.you.open
+            && !self.find.active
             && !self.conversation.open
             && !self.reader.controls.open
-            && tx.window_visible()
             && self.reader.pending.is_none()
-            && self.reader.next.is_none_or(|next| Instant::now() >= next)
+            && !self.reader.current
         {
-            if self.find.active {
-                if let Some(query) = self.find.active_query().map(str::to_owned) {
-                    self.read(Query::Find(query));
-                }
-                return changed;
-            }
             let query = match (&self.reader.thread, &self.reader.page) {
                 (Some(id), _) if self.reader.following(tx) => {
                     Query::Window(id.clone(), Window::Follow)
@@ -1973,6 +1961,7 @@ fn select_during_refresh() {
         company: TextEdit::default(),
         commands: None,
         updates: None,
+        live: None,
         composer: Default::default(),
         messages: Default::default(),
         delivery: None,
@@ -2059,6 +2048,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
         company: Default::default(),
         commands: Some(commands),
         updates: None,
+        live: None,
         find: Default::default(),
         conversation: Default::default(),
         reader: Reader::test_thread(),
@@ -2112,6 +2102,7 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
         company: Default::default(),
         commands: None,
         updates: None,
+        live: None,
         tasks: Default::default(),
         you: Default::default(),
         composer: Default::default(),
@@ -2211,6 +2202,7 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
         company: Default::default(),
         commands: None,
         updates: None,
+        live: None,
         composer: Default::default(),
         delivery: None,
         find: Default::default(),
@@ -2356,6 +2348,7 @@ fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
         company: Default::default(),
         commands: None,
         updates: None,
+        live: None,
         tasks: Default::default(),
         you: Default::default(),
         composer: Default::default(),
@@ -2510,6 +2503,7 @@ fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
         messages: Default::default(),
         delivery: None,
         updates: None,
+        live: None,
     };
     let mut rt = Runtime::new(
         state,
@@ -2632,6 +2626,7 @@ fn detail_fixture(
         messages: Default::default(),
         delivery: None,
         updates: None,
+        live: None,
     };
     let mut rt = Runtime::new(
         state,
@@ -2814,7 +2809,7 @@ fn timeline_question_opens_exact_card_only_for_current_session() {
             ("other user", |s| {
                 s.status.as_mut().unwrap().user = "you".into()
             }),
-            ("signed out", |s| s.status = Err("Reconnecting…")),
+            ("signed out", |s| s.status = Err(crate::api::SIGNED_OUT)),
             ("other screen", |s| {
                 s.navigation.destination = crate::navigation::Destination::Work
             }),

@@ -276,7 +276,7 @@ impl InboxData {
 
 #[derive(Default)]
 pub struct Panel {
-    quiet: navigation::Quiet<(InboxData, HashSet<String>)>,
+    again: navigation::Again<(InboxData, HashSet<String>)>,
     pending: Option<Pending<InboxData>>,
     data: Option<InboxData>,
     notice: Option<&'static str>,
@@ -421,27 +421,21 @@ impl Request for Refresh {
 }
 
 impl Panel {
-    pub(crate) fn cancel_refresh(&mut self) {
-        self.quiet = Default::default();
+    pub(crate) fn reread(&mut self) {
+        self.again.ask();
     }
 }
 impl State {
-    pub(crate) fn refresh_visible_inbox(&mut self, tx: &mut Tx) -> bool {
+    pub(crate) fn reread_inbox(&mut self, tx: &mut Tx) -> bool {
         let p = &mut self.navigation.inbox;
         if p.pending.is_some() || p.data.is_none() {
-            p.cancel_refresh();
+            p.again.put_off();
             return false;
         }
         let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
             return false;
         };
-        let Some(Ok((mut data, unread))) = p.quiet.poll(
-            std::time::Instant::now(),
-            commands,
-            session,
-            || Refresh,
-            |d| tx.wake_after(d),
-        ) else {
+        let Some(Ok((mut data, unread))) = p.again.poll(commands, session, || Refresh) else {
             return false;
         };
         // A title that could not be read keeps the one already shown.
@@ -496,7 +490,7 @@ impl State {
         if panel.pending.is_some() {
             return;
         }
-        panel.cancel_refresh();
+        panel.again = Default::default();
         panel.data = None;
         panel.notice = None;
         panel.restore_focus = restore_focus;
@@ -948,6 +942,7 @@ pub(crate) mod tests {
             composer: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 
@@ -1228,7 +1223,7 @@ pub(crate) mod tests {
             )
         };
         let due = |live: &mut navigation::refresh_tests::Live| {
-            live.rt.update(|s, _| s.navigation.inbox.quiet.make_due());
+            live.rt.update(|s, _| s.navigation.inbox.again.ask());
         };
         live.answer("open_user", &inbox(&[row("n1", "null")]));
         live.answer("search_tasks", r#"[{"id":"task-n1","title":"Ship"}]"#);
@@ -1304,15 +1299,7 @@ pub(crate) mod tests {
         assert!(!live.poll());
         assert!(live.shows("New · Task updated · n2") && !live.shows(ERROR));
 
-        // Hiding drops a refresh before it is sent, and none starts while hidden.
         live.asked();
-        due(&mut live);
-        live.poll();
-        live.rt.update(|s, _| s.visibility(false));
-        due(&mut live);
-        live.poll_hidden();
-        live.work();
-        assert!(live.asked().is_empty());
 
         // A write drops a refresh read before it.
         due(&mut live);

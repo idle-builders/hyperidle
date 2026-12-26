@@ -1,6 +1,6 @@
 use crate::{
     State,
-    app::{Command, IDENTITY_CHANGED, Session, Status},
+    app::{Command, Session, Status},
     conversation::{Failure, Member, Output, Request},
     draft::{Record, new_key},
     local::{Connection, json},
@@ -56,6 +56,7 @@ fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> St
         composer: Default::default(),
         delivery: None,
         updates: None,
+        live: None,
     }
 }
 
@@ -546,15 +547,9 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
     assert!(requests.try_recv().is_err());
     assert_eq!(colliding_scope.load(&profile).unwrap(), Some(existing));
 
-    // 2. Transient offline + reconnect for same identity keeps pending ask; nav/denial/identity clears it.
+    // 2. Nav, denial, or identity change clears a pending ask.
     let pending = (s1.scope("t-pending"), "Q".into());
     rt.state.find.ask = Some(pending.clone());
-    rt.state.suspend_conversation(&Err(crate::api::OFFLINE));
-    assert_eq!(rt.state.find.ask, Some(pending.clone()));
-    let reconnected = session("ws-1", "u-1", "b-2");
-    rt.state.suspend_conversation(&Ok(reconnected));
-    assert_eq!(rt.state.find.ask, Some(pending.clone()));
-
     rt.state.navigate(Query::Recent);
     assert!(rt.state.find.ask.is_none());
 
@@ -562,13 +557,8 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
     rt.state.thread_denied(true);
     assert!(rt.state.find.ask.is_none());
 
-    rt.state.find.ask = Some(pending.clone());
-    rt.state.suspend_conversation(&Err(IDENTITY_CHANGED));
-    assert!(rt.state.find.ask.is_none());
-
     rt.state.find.ask = Some(pending);
-    rt.state
-        .suspend_conversation(&Ok(session("ws-1", "u-2", "b-2")));
+    rt.state.suspend_conversation();
     assert!(rt.state.find.ask.is_none());
 
     fs::remove_dir_all(profile).unwrap();

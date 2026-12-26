@@ -357,7 +357,7 @@ impl State {
                 if let Some((thread, _)) = self.you.address.clone() {
                     self.refresh_after_send(&thread, false, tx)
                 }
-                self.you.next = None;
+                self.you.current = false;
                 "Comment unavailable.".into()
             }
             None => {

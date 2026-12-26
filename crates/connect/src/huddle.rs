@@ -1,10 +1,7 @@
-//! A huddle owns a dedicated socket. Subscribe before joining, so a peer's
-//! offer cannot fall between reading the roster and starting to listen.
+//! A huddle's calls to the workspace. Its peers' signals and its thread's changes come over the
+//! app's one live connection, which hands them in here.
 use super::*;
-use futures_util::{SinkExt, StreamExt};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
-
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct Channel {
     http: Client,
@@ -14,7 +11,7 @@ pub struct Channel {
     thread: String,
     id: String,
     members: Vec<String>,
-    socket: Socket,
+    heard: UnboundedReceiver<Value>,
     active: bool,
     dirty: bool,
     pending: Option<Value>,
@@ -22,32 +19,6 @@ pub struct Channel {
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value == value.trim() && !value.chars().any(char::is_control)
-}
-
-async fn read_frame(socket: &mut Socket) -> Result<Value, Error> {
-    loop {
-        match socket.next().await {
-            Some(Ok(Message::Text(text))) => {
-                return serde_json::from_str(&text).map_err(|_| Error::Unavailable);
-            }
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-            _ => return Err(Error::Unavailable),
-        }
-    }
-}
-
-async fn send(socket: &mut Socket, value: Value) -> Result<(), Error> {
-    let data = value.to_string();
-    if data.len() > 65536 {
-        return Err(Error::Denied);
-    }
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        socket.send(Message::Text(data.into())),
-    )
-    .await
-    .map_err(|_| Error::Timeout)?
-    .map_err(|_| Error::Unavailable)
 }
 
 impl Drop for Channel {
@@ -82,6 +53,7 @@ impl Channel {
         user: &str,
         thread: &str,
         join: Option<&str>,
+        heard: UnboundedReceiver<Value>,
     ) -> Result<Self, Error> {
         if address(base)? != base {
             return Err(Error::Address);
@@ -107,39 +79,6 @@ impl Channel {
         if who["status"] != "ok" || who["userId"] != user {
             return Err(Error::Identity);
         }
-        let ticket = read(
-            http.post(format!("{base}/api/auth/ws-token"))
-                .header("X-API-Key", key)
-                .json(&json!({})),
-        )
-        .await?;
-        let mut url = Url::parse(&format!("{base}/api/ws")).map_err(|_| Error::Address)?;
-        url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
-            .map_err(|_| Error::Address)?;
-        url.query_pairs_mut()
-            .append_pair("token", required(&ticket, "token")?);
-        let socket = tokio::time::timeout(Duration::from_secs(8), async {
-            let (mut socket, _) = connect_async(url.as_str())
-                .await
-                .map_err(|_| Error::Unavailable)?;
-            if read_frame(&mut socket).await?["type"] != "connected" {
-                return Err(Error::Unavailable);
-            }
-            let topic = format!("thread:{thread}");
-            send(&mut socket, json!({"type":"subscribe","topic":topic})).await?;
-            loop {
-                let frame = read_frame(&mut socket).await?;
-                match frame["type"].as_str() {
-                    Some("subscribed") if frame["topic"] == topic => break,
-                    Some("forbidden") if frame["topic"] == topic => return Err(Error::Denied),
-                    Some("signal" | "signal_denied") => continue,
-                    _ => return Err(Error::Unavailable),
-                }
-            }
-            Ok(socket)
-        })
-        .await
-        .map_err(|_| Error::Timeout)??;
         let mut call = Self {
             http,
             base: base.into(),
@@ -148,7 +87,7 @@ impl Channel {
             thread: thread.into(),
             id: join.unwrap_or_default().into(),
             members: vec![],
-            socket,
+            heard,
             active: false,
             dirty: false,
             pending: None,
@@ -290,15 +229,16 @@ impl Channel {
         .await
         .map(|_| ())
     }
-    pub async fn signal(&mut self, to: &str, data: &Value) -> Result<(), Error> {
+    /// The frame that carries a signal to a peer in this huddle.
+    pub fn signal(&self, to: &str, data: &Value) -> Result<Value, Error> {
         if to == self.user || !self.members.iter().any(|m| m == to) {
             return Err(Error::Denied);
         }
-        send(
-            &mut self.socket,
-            json!({"type":"signal","huddleId":self.id,"to":to,"data":data}),
-        )
-        .await
+        let frame = json!({"type":"signal","huddleId":self.id,"to":to,"data":data});
+        if frame.to_string().len() > 65536 {
+            return Err(Error::Denied);
+        }
+        Ok(frame)
     }
     pub async fn leave(mut self) -> Result<(), Error> {
         let res = self.adjust("leave").await;
@@ -331,13 +271,10 @@ impl Channel {
                 }
                 return Ok(Some(json!({"type":"roster","members":self.members})));
             }
-            let frame = match read_frame(&mut self.socket).await {
-                Ok(frame) => frame,
-                Err(err) => {
-                    self.active = false;
-                    self.members.clear();
-                    return Err(err);
-                }
+            let Some(frame) = self.heard.recv().await else {
+                self.active = false;
+                self.members.clear();
+                return Err(Error::Unavailable);
             };
             match frame["type"].as_str() {
                 Some("update") if frame["topic"] == format!("thread:{}", self.thread) => {

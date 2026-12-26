@@ -6,6 +6,7 @@ use std::time::Duration;
 pub const SIGNED_OUT: &str = "Signed out. Open Workspaces to sign in again.";
 pub const OFFLINE: &str = "Workspace unavailable. Reconnecting…";
 pub const BAD_START: &str = "Check your name and company name, then try again.";
+pub const OTHER_PERSON: &str = "Workspace identity changed. Sign in again.";
 const INVALID: &str = "Unexpected workspace response. Checking again…";
 
 pub fn request(
@@ -60,7 +61,7 @@ pub fn request(
         && (person.is_empty()
             || data.get("userId").and_then(Value::as_str) != Some(person.as_str()))
     {
-        return Err("Workspace identity changed. Sign in again.");
+        return Err(OTHER_PERSON);
     }
     data.get(field)
         .and_then(Value::as_str)

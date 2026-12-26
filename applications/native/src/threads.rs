@@ -1459,6 +1459,7 @@ mod behavior {
             company: Default::default(),
             commands: Some(commands),
             updates: None,
+            live: None,
             reader: crate::reader::Reader::test_thread(),
             find: Default::default(),
             conversation: Default::default(),

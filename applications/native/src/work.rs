@@ -645,7 +645,7 @@ type PreviewOpener = Box<dyn FnMut(&str) -> Option<PreviewWindow>>;
 
 #[derive(Default)]
 pub struct Panel {
-    quiet: navigation::Quiet<Output>,
+    again: navigation::Again<Output>,
     #[cfg(target_os = "macos")]
     brief_preview: Option<BriefPreview>,
     #[cfg(target_os = "macos")]
@@ -726,8 +726,61 @@ impl Panel {
         self.reload_return_list = true;
     }
 
-    pub(crate) fn cancel_refresh(&mut self) {
-        self.quiet = Default::default();
+    pub(crate) fn reread(&mut self) {
+        self.again.ask();
+    }
+    /// What a change on screen made stale before it arrived.
+    fn put_off(&mut self) {
+        self.again.put_off();
+    }
+    pub(crate) fn topics(&self, me: &str) -> Vec<String> {
+        let Some(id) = &self.selected else {
+            return vec!["tasks".into(), "users".into(), me.into()];
+        };
+        let mut topics = vec![format!("task:{id}"), "users".into()];
+        if let Some(detail) = &self.detail {
+            if let Some(root) = detail.ancestors.first().filter(|a| a.id != *id) {
+                topics.push(format!("task:{}", root.id));
+            }
+            topics.push(format!("thread:{}", detail.thread_id));
+        }
+        topics
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_task(&mut self, id: &str, root: Option<&str>, thread: &str) {
+        let summary = |id: &str| TaskSummary {
+            order: order::Meta::default(),
+            id: id.into(),
+            title: id.into(),
+            team_id: "team".into(),
+            state: TaskState::InProgress,
+            paused: None,
+            need: None,
+            owner_id: None,
+        };
+        self.selected = Some(id.into());
+        self.detail = Some(TaskDetail {
+            workflow: None,
+            active_run_owner: false,
+            task: summary(id),
+            owner_name: None,
+            updated_at: None,
+            description: None,
+            description_html: false,
+            thread_id: thread.into(),
+            review_message_id: None,
+            done_when: vec![],
+            reasons: vec![],
+            dependencies: vec![],
+            notes: None,
+            outcome: None,
+            ancestors: root.into_iter().map(summary).collect(),
+            children: vec![],
+            open_below: OpenBelow::default(),
+            attachments: vec![],
+            source_document: None,
+        });
     }
     fn refresh_blocked(&self) -> bool {
         self.pending.is_some()
@@ -1057,7 +1110,7 @@ impl State {
             return;
         }
         self.navigation.marked_open = None;
-        p.cancel_refresh();
+        p.put_off();
         p.references = Default::default();
         p.pending = None;
         p.lifecycle = Default::default();
@@ -1202,7 +1255,7 @@ impl State {
             return;
         }
         let p = &mut self.navigation.work;
-        p.cancel_refresh();
+        p.put_off();
         p.planning = None;
         p.pending = None;
         p.lifecycle = Default::default();
@@ -1291,27 +1344,21 @@ impl State {
         }
     }
 
-    pub(crate) fn refresh_visible_work(&mut self, tx: &mut Tx) -> bool {
+    pub(crate) fn reread_work(&mut self, tx: &mut Tx) -> bool {
         let p = &mut self.navigation.work;
         if p.refresh_blocked() {
-            p.cancel_refresh();
+            p.put_off();
             return false;
         }
         let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
             return false;
         };
-        let Some(Ok(output)) = p.quiet.poll(
-            std::time::Instant::now(),
-            commands,
-            session,
-            || Load {
-                query: p.order.loaded_query.clone(),
-                team: p.team.clone(),
-                id: p.selected.clone(),
-                need_teams: p.teams.is_empty(),
-            },
-            |d| tx.wake_after(d),
-        ) else {
+        let Some(Ok(output)) = p.again.poll(commands, session, || Load {
+            query: p.order.loaded_query.clone(),
+            team: p.team.clone(),
+            id: p.selected.clone(),
+            need_teams: p.teams.is_empty(),
+        }) else {
             return false;
         };
         match output {
@@ -1399,7 +1446,7 @@ impl State {
         // Before any reply is taken: a refresh read before a change must not replace its result.
         let p = &mut self.navigation.work;
         if p.refresh_blocked() {
-            p.cancel_refresh();
+            p.put_off();
         }
         let mut changed = self.poll_references() | lifecycle::poll(self) | planning::poll(self);
         changed |= requests::poll(&mut self.navigation.work);
@@ -2023,6 +2070,7 @@ pub(crate) mod tests {
                 composer: Default::default(),
                 delivery: None,
                 updates: None,
+                live: None,
             },
             jobs,
         )
@@ -2310,8 +2358,19 @@ pub(crate) mod tests {
         live
     }
     fn due(live: &mut navigation::refresh_tests::Live) {
-        live.rt.update(|s, _| s.navigation.work.quiet.make_due());
+        live.rt.update(|s, _| s.navigation.work.again.ask());
         live.poll();
+    }
+
+    #[test]
+    fn an_open_screen_with_nothing_changing_asks_for_nothing() {
+        let mut live = live();
+        live.asked();
+        for _ in 0..200 {
+            live.poll();
+        }
+        assert_eq!(live.work(), 0);
+        assert!(live.asked().is_empty());
     }
 
     #[test]
@@ -2363,15 +2422,6 @@ pub(crate) mod tests {
         assert_eq!(live.work(), 1);
         assert!(!live.poll());
         assert!(live.shows("C · Accepted") && !live.shows(UNAVAILABLE));
-
-        // Hiding drops a refresh before it is sent, and none starts while hidden.
-        live.asked();
-        due(&mut live);
-        live.rt.update(|s, _| s.visibility(false));
-        live.rt.update(|s, _| s.navigation.work.quiet.make_due());
-        live.poll_hidden();
-        live.work();
-        assert!(live.asked().is_empty());
 
         // The filtered team is gone: its old rows must not stay.
         live.rt
@@ -2477,9 +2527,10 @@ pub(crate) mod tests {
         live.answer("open_task", &opened("A", r#""hold""#, "[]"));
         live.click("lifecycle-resume");
         due(&mut live);
-        assert!(!live.rt.state.navigation.work.quiet.in_flight());
+        assert!(!live.rt.state.navigation.work.again.in_flight());
         live.answer("edit_task", &opened("A", "null", "[]"));
-        assert_eq!(live.work(), 1);
+        // The read the first save put off is put off again, and never sent.
+        assert_eq!(live.work(), 2);
         live.poll();
         assert!(live.rt.find("lifecycle-pause").is_some());
     }

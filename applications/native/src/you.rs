@@ -25,7 +25,6 @@ use std::{
         Arc,
         mpsc::{self, Receiver, Sender},
     },
-    time::{Duration, Instant},
 };
 
 type Address = (String, String);
@@ -406,7 +405,6 @@ pub struct Panel {
     recovery: Vec<Address>,
     card: Option<Arc<Detail>>,
     card_owner: Option<(String, String)>,
-    suspended_owner: Option<(String, String)>,
     #[cfg(target_os = "macos")]
     preview: Option<hyperidle_viewer::Window>,
     #[cfg(target_os = "macos")]
@@ -420,8 +418,8 @@ pub struct Panel {
     reply: Option<(u64, Receiver<Result<Output>>)>,
     save: Option<(u64, Receiver<Result<Output>>)>,
     refresh: Option<(u64, Receiver<Result<Output>>)>,
-    next: Option<Instant>,
-    failures: u32,
+    /// What is shown has been asked for, and nothing has changed since.
+    current: bool,
     notice: Option<String>,
     blocked: bool,
 }
@@ -444,8 +442,25 @@ impl Panel {
             self.card_owner = self.card.as_ref().and(owner);
         }
     }
+    pub(crate) fn card_thread(&self) -> Option<&str> {
+        self.address.as_ref().map(|(thread, _)| thread.as_str())
+    }
+
+    pub(crate) fn card_task(&self) -> Option<&str> {
+        match self.card.as_deref().map(|card| &card.content) {
+            Some(Content::Review(review)) => review.task_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_card(&mut self, address: Address, card: Detail) {
+        self.address = Some(address);
+        self.card = Some(Arc::new(card));
+    }
+
     pub fn refresh_now(&mut self) {
-        self.next = None;
+        self.current = false;
     }
 
     fn can_open_conversation(&self) -> bool {
@@ -475,40 +490,13 @@ impl State {
         }
     }
 
-    pub fn suspend_you(&mut self, next: &Status) {
+    pub fn suspend_you(&mut self) {
         #[cfg(target_os = "macos")]
         let _ = self.save_comment();
-        let owner = match &self.status {
-            Ok(s) if !s.user.is_empty() => Some((s.link.workspace.clone(), s.user.clone())),
-            Err(_) => self.you.suspended_owner.take(),
-            _ => None,
-        };
-        let same = match (&owner, next) {
-            (Some((workspace, user)), Ok(_)) => same_identity(next, workspace, user),
-            (_, Err(message)) => {
-                *message != "Workspace identity changed. Close and reopen this window to reconnect."
-            }
-            _ => false,
-        };
-        let generation = self.you.generation.wrapping_add(1);
-        self.you = if same {
-            Panel {
-                open: self.you.open,
-                generation,
-                suspended_owner: if next.is_err() { owner } else { None },
-                address: self.you.address.clone(),
-                newer_rounds: std::mem::take(&mut self.you.newer_rounds),
-                before: self.you.before.clone(),
-                last_item: self.you.last_item.clone(),
-                list_order: std::mem::take(&mut self.you.list_order),
-                ..Panel::default()
-            }
-        } else {
-            Panel {
-                open: self.you.open,
-                generation,
-                ..Panel::default()
-            }
+        self.you = Panel {
+            open: self.you.open,
+            generation: self.you.generation.wrapping_add(1),
+            ..Panel::default()
         };
     }
 
@@ -566,6 +554,7 @@ impl State {
             }
         };
         self.you.reply = self.dispatch_you(request);
+        self.you.current = true;
         if self.you.reply.is_none() {
             self.you.sending = false;
         }
@@ -705,16 +694,14 @@ impl State {
         self.you.save = None;
         self.you.notice = None;
         self.you.blocked = false;
-        self.you.next = None;
-        self.you.failures = 0;
+        self.you.current = false;
         tx.clear_text_selection();
         self.request_you(Request::Card(address, Action::Open));
     }
 
     fn page_list(&mut self, before: Option<Cursor>) {
         self.you.before = before.clone();
-        self.you.next = None;
-        self.you.failures = 0;
+        self.you.current = false;
         self.request_you(Request::List(before));
     }
 
@@ -775,17 +762,6 @@ impl State {
             self.you.save =
                 self.dispatch_you(Request::Card(address, Action::Save(self.input_decision())));
         }
-    }
-
-    fn schedule_next_you(&mut self, ok: bool, tx: &mut Tx) {
-        self.you.failures = if ok {
-            0
-        } else {
-            (self.you.failures + 1).min(4)
-        };
-        let delay = Duration::from_secs((2 << self.you.failures).min(30));
-        self.you.next = Some(Instant::now() + delay);
-        tx.wake_after(delay);
     }
 
     pub fn poll_you(&mut self, tx: &mut Tx) -> bool {
@@ -853,9 +829,7 @@ impl State {
         }
         if let Some((generation, result)) = received(&mut self.you.refresh) {
             changed = true;
-            let ok = result.is_ok();
             if generation == self.you.generation {
-                self.schedule_next_you(ok, tx);
                 self.accept_you(result, true, tx);
             } else {
                 match result {
@@ -870,9 +844,7 @@ impl State {
         if let Some((generation, result)) = received(&mut self.you.reply) {
             changed = true;
             self.you.sending = false;
-            let ok = result.is_ok();
             if generation == self.you.generation {
-                self.schedule_next_you(ok, tx);
                 self.accept_you(result, false, tx);
             } else {
                 match result {
@@ -885,10 +857,9 @@ impl State {
             }
         }
         if self.you.open
-            && tx.window_visible()
             && self.you.reply.is_none()
             && self.you.refresh.is_none()
-            && self.you.next.is_none_or(|next| Instant::now() >= next)
+            && !self.you.current
         {
             let request = match self.you.address.clone() {
                 Some(address) if self.you.card.is_none() => Request::Card(address, Action::Open),
@@ -896,9 +867,7 @@ impl State {
                 None => Request::List(self.you.before.clone()),
             };
             self.you.refresh = self.dispatch_you(request);
-            if self.you.refresh.is_none() {
-                self.schedule_next_you(false, tx);
-            }
+            self.you.current = true;
         }
         changed
     }
@@ -975,8 +944,7 @@ impl State {
         {
             return;
         }
-        self.you.next = None;
-        self.you.failures = 0;
+        self.you.current = false;
         if let Some(address) = self.you.address.clone() {
             self.request_you(Request::Card(address, Action::Open));
         } else {
@@ -1126,7 +1094,7 @@ impl State {
                         self.you.generation = self.you.generation.wrapping_add(1);
                         self.you.refresh = self.dispatch_you(Request::List(None));
                     } else {
-                        self.you.next = None;
+                        self.you.current = false;
                     }
                 }
             }
@@ -1135,24 +1103,27 @@ impl State {
                 if self.you.address.as_ref() == Some(&address) || !background {
                     #[cfg(target_os = "macos")]
                     self.forget_denied_comment(&address);
-                    self.suspend_you(&self.status.clone());
-                    self.you.address = None;
-                    self.you.newer_rounds.clear();
+                    self.suspend_you();
                     self.you.notice = Some("Request unavailable".into());
                     self.you.refresh = self.dispatch_you(Request::List(None));
                     tx.clear_text_selection();
                 }
                 self.refresh_after_send(&thread, false, tx);
             }
+            // The workspace could not be confirmed. The worker says what happened to it.
             Ok(Output::Authentication) => {
-                self.suspend_you(&Err("Reconnecting…"));
-                self.suspend_reader();
-                self.suspend_screens();
-                self.suspend_composer(&Err("Reconnecting…"));
-                self.status = Err("Reconnecting…");
-                tx.clear_text_selection();
+                if !background || (self.you.card.is_none() && self.you.page.is_none()) {
+                    self.you.blocked = true;
+                    self.you.notice = Some(READ_ERROR.into());
+                }
             }
             Err(problem) => {
+                if background
+                    && problem == Problem::Read
+                    && (self.you.card.is_some() || self.you.page.is_some())
+                {
+                    return;
+                }
                 #[cfg(target_os = "macos")]
                 {
                     self.you.follow_element = None;
@@ -1172,7 +1143,7 @@ impl State {
                     tx.clear_text_selection();
                 }
                 if problem == Problem::Access {
-                    self.suspend_you(&self.status.clone());
+                    self.suspend_you();
                     self.you.notice = Some("Requests unavailable".into());
                     tx.clear_text_selection();
                 }

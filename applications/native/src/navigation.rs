@@ -160,8 +160,6 @@ pub(crate) struct Places {
     owner: Option<(String, String)>,
     /// Unsaved document drafts parked when leaving Knowledge.
     doc_drafts: std::collections::HashMap<crate::knowledge::DraftKey, crate::knowledge::DocEditor>,
-    /// The screen was locked away; the address is shown again once the person is back.
-    pub(crate) resume: bool,
 }
 
 /// The screen of today that shows a page.
@@ -293,8 +291,8 @@ impl State {
         self.navigation.knowledge.restore_drafts(drafts);
     }
 
-    /// Keeps what the open screen would otherwise lose when left or suspended.
-    pub(crate) fn save_kept(&mut self) {
+    /// Keeps what the open screen would otherwise lose when left.
+    fn save_kept(&mut self) {
         if !self.adopt_history() {
             return;
         }
@@ -699,9 +697,9 @@ impl State {
             Destination::Home => false,
             Destination::People => self.poll_people(tx),
             Destination::Plugins => self.poll_plugins(),
-            Destination::Work => self.poll_work(tx),
+            Destination::Work => self.poll_work(tx) | self.reread_work(tx),
             Destination::Workflows => self.poll_routines(tx),
-            Destination::Inbox => self.poll_inbox(tx),
+            Destination::Inbox => self.poll_inbox(tx) | self.reread_inbox(tx),
             Destination::Knowledge => self.poll_knowledge(tx),
         }
     }
@@ -741,75 +739,53 @@ pub fn home(base: El) -> El {
     )
 }
 
-use std::time::{Duration, Instant};
-pub(crate) struct Quiet<T> {
-    next: Option<Instant>,
-    failures: u32,
+/// The one way a screen reads again: at most one read under way, and one more for whatever
+/// changed meanwhile.
+pub(crate) struct Again<T> {
+    stale: bool,
     pending: Option<Pending<T>>,
 }
-impl<T> Default for Quiet<T> {
+
+impl<T> Default for Again<T> {
     fn default() -> Self {
         Self {
-            next: None,
-            failures: 0,
+            stale: false,
             pending: None,
         }
     }
 }
-impl<T: Send + 'static> Quiet<T> {
+
+impl<T: Send + 'static> Again<T> {
+    pub(crate) fn ask(&mut self) {
+        self.stale = true;
+    }
+
+    /// Drops the read under way, to make it later.
+    pub(crate) fn put_off(&mut self) {
+        self.stale |= self.pending.take().is_some();
+    }
+
     pub(crate) fn poll<R: Request<Output = T>>(
         &mut self,
-        now: Instant,
         commands: &Sender<Command>,
         session: &Session,
         request: impl FnOnce() -> R,
-        mut wake: impl FnMut(Duration),
     ) -> Option<Result<T>> {
-        let next = *self.next.get_or_insert(now + Duration::from_secs(5));
         if self.pending.is_none() {
-            if now < next {
-                wake(next - now);
+            if !std::mem::take(&mut self.stale) {
                 return None;
             }
             self.pending = dispatch(commands, session, request());
+            if self.pending.is_none() {
+                return Some(Err("Workspace unavailable."));
+            }
         }
-        let reply = if self.pending.is_none() {
-            Err("Workspace unavailable.")
-        } else {
-            Pending::poll(&mut self.pending, "Workspace unavailable.")?
-        };
-        self.failures = if reply.is_err() {
-            (self.failures + 1).min(3)
-        } else {
-            0
-        };
-        let delay = Duration::from_secs((5 << self.failures).min(30));
-        self.next = Some(now + delay);
-        wake(delay);
-        Some(reply)
-    }
-}
-
-impl State {
-    pub(crate) fn poll_visible_lists(&mut self, tx: &mut Tx) -> bool {
-        if !tx.window_visible() || !self.navigation.same_session(&self.status) {
-            self.navigation.work.cancel_refresh();
-            self.navigation.inbox.cancel_refresh();
-            return false;
-        }
-        match self.navigation.destination {
-            Destination::Work => self.refresh_visible_work(tx),
-            Destination::Inbox => self.refresh_visible_inbox(tx),
-            _ => false,
-        }
+        Pending::poll(&mut self.pending, "Workspace unavailable.")
     }
 }
 
 #[cfg(test)]
-impl<T> Quiet<T> {
-    pub(crate) fn make_due(&mut self) {
-        self.next = Some(Instant::now());
-    }
+impl<T> Again<T> {
     pub(crate) fn in_flight(&self) -> bool {
         self.pending.is_some()
     }
@@ -819,13 +795,7 @@ impl<T> Quiet<T> {
 pub(crate) mod refresh_tests {
     use super::*;
     use crate::work::tests::{read_http, write_http};
-    use std::{
-        collections::HashMap,
-        net::TcpListener,
-        sync::Mutex,
-        thread,
-        time::{Duration, Instant},
-    };
+    use std::{collections::HashMap, net::TcpListener, sync::Mutex, thread};
 
     // One screen against a real HTTP server whose answers a test can change.
     // An action without an answer fails with a 500.
@@ -890,12 +860,6 @@ pub(crate) mod refresh_tests {
             self.rt.update(|s, tx| changed = crate::poll(s, 0., tx));
             self.rt.frame(1.);
             changed
-        }
-        pub(crate) fn poll_hidden(&mut self) {
-            self.rt.update(|s, tx| {
-                tx.window_hidden = true;
-                crate::poll(s, 0., tx);
-            });
         }
         // Answer every queued request without polling, as the worker thread does.
         pub(crate) fn work(&self) -> usize {
@@ -990,46 +954,43 @@ pub(crate) mod refresh_tests {
         }
     }
     #[test]
-    fn refresh_waits_backs_off_and_can_drop_a_late_response() {
+    fn changes_during_a_read_lead_to_exactly_one_more() {
         let (state, jobs) = crate::work::tests::state();
         let session = state.status.unwrap();
         let commands = state.commands.unwrap();
-        let mut quiet = Quiet::default();
-        let start = Instant::now();
-        let run = |quiet: &mut Quiet<u32>, seconds| {
-            quiet.poll(
-                start + Duration::from_secs(seconds),
-                &commands,
-                &session,
-                || RequestNumber(7),
-                |_| {},
-            )
+        let mut read = Again::default();
+        let poll = |read: &mut Again<u32>| read.poll(&commands, &session, || RequestNumber(7));
+        let answer = || {
+            let mut asked = 0;
+            for command in jobs.try_iter() {
+                let Command::Screen(s, job) = command else {
+                    panic!()
+                };
+                job(&Client::new(), &s, &|| true);
+                asked += 1;
+            }
+            asked
         };
-        assert_eq!(run(&mut quiet, 0), None);
-        assert!(jobs.try_recv().is_err());
-        run(&mut quiet, 5);
-        let Command::Screen(s, job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        run(&mut quiet, 6);
-        assert!(jobs.try_recv().is_err());
-        drop(job);
-        assert!(matches!(run(&mut quiet, 7), Some(Err(_))));
-        run(&mut quiet, 12);
-        assert!(jobs.try_recv().is_err());
-        run(&mut quiet, 17);
-        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        job(&Client::new(), &s, &|| true);
-        assert_eq!(run(&mut quiet, 18), Some(Ok(7)));
-        run(&mut quiet, 23);
-        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        quiet = Quiet::default();
-        job(&Client::new(), &s, &|| panic!("stale request sent"));
-        assert_eq!(run(&mut quiet, 24), None);
+        assert_eq!(poll(&mut read), None);
+        assert_eq!(answer(), 0, "nothing changed, nothing asked");
+        read.ask();
+        assert_eq!(poll(&mut read), None);
+        read.ask();
+        read.ask();
+        assert_eq!(poll(&mut read), None);
+        assert_eq!(answer(), 1);
+        assert_eq!(poll(&mut read), Some(Ok(7)));
+        assert_eq!(poll(&mut read), None);
+        assert_eq!(answer(), 1);
+        assert_eq!(poll(&mut read), Some(Ok(7)));
+        assert_eq!(poll(&mut read), None);
+        assert_eq!(answer(), 0);
+        // One put off is made again.
+        read.ask();
+        poll(&mut read);
+        read.put_off();
+        assert_eq!(poll(&mut read), None);
+        assert_eq!(answer(), 2, "the dropped one and the one that replaces it");
     }
 }
 
@@ -1184,17 +1145,10 @@ mod walk_tests {
             "Unsaved notes"
         );
 
-        // Sleep and wake keep Work and Knowledge drafts and restore the screen.
-        let status = live.rt.state.status.clone();
-        live.rt.update(|s, tx| {
-            crate::power(s, rune::PowerEvent::WillSleep, tx);
-            assert!(s.navigation.is_home());
-            s.status = status.clone();
-            assert!(crate::poll(s, 0., tx));
-        });
-        live.settle();
+        // Sleep leaves the screen and the draft where they are.
+        live.rt
+            .update(|s, tx| crate::power(s, rune::PowerEvent::WillSleep, tx));
         assert_eq!(at(&live), ("/knowledge/d1".into(), Destination::Knowledge));
-        live.rt.update(|s, tx| s.edit_knowledge(false, tx));
         assert_eq!(
             live.rt.state.navigation.knowledge.edit_body_text_for_test(),
             "Unsaved notes"

@@ -539,6 +539,7 @@ echo '{"kind":"final","text":"last"}'"#,
                 company: Default::default(),
                 commands: Some(commands),
                 updates: None,
+                live: None,
                 find: Default::default(),
                 conversation: Default::default(),
                 reader: Reader::test_thread(),
@@ -1016,7 +1017,7 @@ exit 1"#,
             s.find.active = false;
             s.start_speech(&scope);
             let pid_suspend = s.composer.capture.as_ref().unwrap().helper.child.id();
-            s.suspend_composer(&Err("Reconnecting…"));
+            s.suspend_composer();
             assert!(s.composer.capture.is_none());
             assert!(s.composer.speech_problem.is_none());
             assert!(!process_alive(pid_suspend));

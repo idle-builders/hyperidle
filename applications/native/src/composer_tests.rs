@@ -48,6 +48,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         company: TextEdit::default(),
         commands: Some(commands),
         updates: None,
+        live: None,
         find: Default::default(),
         conversation: Default::default(),
         reader: Reader::test_thread(),
@@ -223,18 +224,12 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     runtime.frame(1. / 60.);
     runtime.state.profile = profile.clone();
     assert_eq!(unrelated.load(&profile).unwrap(), Some(draft.clone()));
-    runtime.state.suspend_composer(&Err(crate::api::OFFLINE));
-    let mut reconnected = runtime.state.status.clone().unwrap();
-    reconnected.link.boot = "boot-2".into();
-    runtime.state.suspend_composer(&Ok(reconnected));
     runtime.state.save_edit();
     assert_eq!(
         unrelated.load(&profile).unwrap().unwrap().text,
         format!("{}!", draft.text)
     );
-    runtime.state.suspend_composer(&Err(
-        "Workspace identity changed. Close and reopen this window to reconnect.",
-    ));
+    runtime.state.suspend_composer();
     unrelated.clear(&profile).unwrap();
     runtime.state.save_edit();
     assert_eq!(unrelated.load(&profile).unwrap(), None);
@@ -322,6 +317,7 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
         company: TextEdit::default(),
         commands: Some(commands),
         updates: None,
+        live: None,
         find: Default::default(),
         conversation: Default::default(),
         reader: Reader::test_thread(),
@@ -640,6 +636,7 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
         company: TextEdit::default(),
         commands: Some(commands),
         updates: None,
+        live: None,
         find: Default::default(),
         conversation: Default::default(),
         reader: Reader::test_thread(),

@@ -171,6 +171,23 @@ impl Panel {
         self.title.text = doc.title.clone();
         self.discipline.text = doc.discipline.clone().unwrap_or_default();
     }
+    /// Updates untouched inputs from a background re-read without disturbing typing or open menus.
+    pub fn refresh(&mut self, old: &DocumentView, doc: &DocumentView) {
+        let old_icon = old.icon.as_deref().unwrap_or_default();
+        if self.icon.text == old_icon && self.icon.preedit().is_none() {
+            self.icon.text = doc.icon.clone().unwrap_or_default();
+        }
+        if self.title.text == old.title && self.title.preedit().is_none() {
+            self.title.text = doc.title.clone();
+        }
+        let old_disc = old.discipline.as_deref().unwrap_or_default();
+        if self.discipline.text == old_disc && self.discipline.preedit().is_none() {
+            self.discipline.text = doc.discipline.clone().unwrap_or_default();
+        }
+    }
+    pub(crate) fn saving(&self) -> bool {
+        self.pending.is_some()
+    }
     pub fn preediting(&self) -> bool {
         self.icon.preedit().is_some()
             || self.title.preedit().is_some()

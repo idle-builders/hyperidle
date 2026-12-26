@@ -93,6 +93,10 @@ impl Composer {
         self.edit.is_composing() || self.notice == Some(SAVE_FAILED)
     }
 
+    pub(crate) fn stop_recording(&mut self) {
+        self.capture = None;
+    }
+
     pub(crate) fn recording(&self) -> bool {
         self.capture.is_some()
     }
@@ -290,27 +294,8 @@ impl State {
         }
     }
 
-    pub fn suspend_composer(&mut self, next: &crate::app::Status) {
-        self.composer.capture = None;
-        self.composer.speech_problem = None;
-        let same = match next {
-            Ok(session) if !session.user.is_empty() => {
-                self.composer.scope.as_ref().is_some_and(|scope| {
-                    scope.workspace == session.link.workspace && scope.user == session.user
-                })
-            }
-            Err(message) => {
-                *message != "Workspace identity changed. Close and reopen this window to reconnect."
-            }
-            _ => false,
-        };
-        if same {
-            self.composer.mentions = Mentions::default();
-            self.composer.checked = false;
-            self.composer.confirm_discard = false;
-        } else {
-            self.composer = Composer::default();
-        }
+    pub fn suspend_composer(&mut self) {
+        self.composer = Composer::default();
     }
 
     pub(crate) fn save_edit(&mut self) {
@@ -462,7 +447,9 @@ impl State {
                 self.composer = Composer::default();
                 self.messages.reset();
                 if lookup {
+                    let thread = self.reader.thread.take();
                     self.suspend_reader();
+                    self.reader.thread = thread;
                     tx.clear_text_selection();
                 } else {
                     self.thread_denied(cleared);

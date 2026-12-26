@@ -15,6 +15,7 @@ mod history;
 mod inbox;
 mod inline_page;
 mod knowledge;
+mod live;
 mod local;
 mod messages;
 mod navigation;
@@ -31,6 +32,7 @@ mod seen;
 mod send;
 mod settings;
 mod sharing;
+mod shown;
 mod sidebar_lists;
 mod task;
 mod task_api;
@@ -73,23 +75,19 @@ struct State {
     messages: messages::Panel,
     delivery: Option<composer::Delivery>,
     updates: Option<Receiver<Update>>,
+    live: Option<live::Live>,
 }
 
 impl State {
+    /// Seen again, the window makes sure it still shows the right person's workspace.
     fn visibility(&mut self, visible: bool) {
-        if !visible {
-            self.navigation.work.cancel_refresh();
-            self.navigation.inbox.cancel_refresh();
+        if visible && let Some(commands) = &self.commands {
+            let _ = commands.send(Command::Check);
         }
-        if visible && self.navigation.is_home() {
-            self.you.refresh_now();
-            if !self.you.open {
-                self.reader.refresh_now();
-            }
-        }
-        if let Some(commands) = &self.commands {
-            let _ = commands.send(Command::Visible(visible));
-        }
+    }
+
+    fn signed_in(&self) -> bool {
+        self.status.as_ref().is_ok_and(|s| !s.user.is_empty())
     }
 
     fn ready(&self) -> bool {
@@ -139,6 +137,8 @@ fn connect(state: &mut State, wake: rune::Waker) {
     }
     state.commands = Some(commands);
     state.updates = Some(updates);
+    let wake_live = wake.clone();
+    state.live = Some(live::Live::start(move || wake_live()));
     thread::spawn(move || app::run(profile, rx, tx, move || wake()));
 }
 
@@ -153,6 +153,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         .as_ref()
         .and_then(|updates| updates.try_recv().ok())
     {
+        // A dropped connection leaves the screen as it was.
+        let status = match status {
+            Err(message) if state.signed_in() && app::keeps_screen(message) => state.status.clone(),
+            status => status,
+        };
         if notice == Some(app::LOST) {
             state.lost = true;
             changed = true;
@@ -171,41 +176,25 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         {
             tx.focus("name", false);
         }
-        if state.status != status {
-            state.suspend_conversation(&status);
-            state.suspend_you(&status);
-            // A dropped connection keeps open forms for when it returns.
-            let same = app::same_person(&state.status, &status);
-            let tasks = std::mem::take(&mut state.tasks);
+        // Only another person, or nobody, takes what is open away.
+        if state.status != status && !app::same_person(&state.status, &status) {
+            state.suspend_conversation();
+            state.suspend_you();
             state.suspend_reader();
-            if same {
-                state.tasks = tasks;
-            }
-            if !state.navigation.is_home() {
-                tx.clear_text_selection();
-            }
-            if !same {
-                state.suspend_screens();
-            }
-            state.suspend_composer(&status);
-            state.suspend_message_edit(&status);
+            state.suspend_screens();
+            state.navigation.places = Default::default();
+            state.suspend_composer();
+            state.suspend_message_edit();
+            state.delivery = None;
+            tx.clear_text_selection();
         }
-        let switched = state.status != status;
         state.status = status;
         state.adopt_history();
-        if switched {
-            state.resume_you();
-            state.resume_conversation();
-        }
         state.notice = next_notice;
         state.pending &= !finished;
         changed = true;
     }
-    if state.navigation.places.resume && state.adopt_history() {
-        state.navigation.places.resume = false;
-        state.show(None, tx);
-        changed = true;
-    }
+    changed |= state.poll_live();
     #[cfg(target_os = "macos")]
     {
         changed |= state.reconcile_message_app();
@@ -223,7 +212,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             changed |= state.poll_reader(tx);
         } else {
             changed |= state.poll_screen(tx);
-            changed |= state.poll_visible_lists(tx);
         }
     }
     #[cfg(target_os = "macos")]
@@ -237,6 +225,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_mentions(tx);
     changed |= state.poll_tasks();
     state.reconcile_composer();
+    state.show_live();
     changed
 }
 
@@ -395,6 +384,7 @@ fn initial(profile: PathBuf) -> State {
         messages: messages::Panel::default(),
         delivery: None,
         updates: None,
+        live: None,
     }
 }
 
@@ -455,28 +445,24 @@ fn launch() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn power(s: &mut State, event: rune::PowerEvent, tx: &mut Tx) {
+fn power(s: &mut State, event: rune::PowerEvent, _: &mut Tx) {
     #[cfg(target_os = "macos")]
     if s.navigation.welcome.is_some() {
         return;
     }
     use rune::PowerEvent::*;
     match event {
+        // What is open stays; the message being written is saved in case the Mac is not woken.
         WillSleep | ScreenLocked | SessionInactive => {
-            s.visibility(false);
-            s.suspend_conversation(&Err("Reconnecting…"));
-            s.suspend_you(&Err("Reconnecting…"));
-            s.suspend_reader();
-            s.save_kept();
-            s.suspend_screens();
-            s.navigation.places.resume = true;
-            s.suspend_composer(&Err("Reconnecting…"));
-            s.suspend_message_edit(&Err("Reconnecting…"));
-            tx.clear_text_selection();
-            s.status = Err("Reconnecting…");
+            s.save_edit();
+            s.composer.stop_recording();
         }
         DidWake { user: true } | ScreenUnlocked | SessionActive => {
-            s.visibility(tx.window_visible())
+            if let Some(live) = &s.live {
+                live.order(live::Order::Reconnect);
+            }
+            // The window can still count as hidden at this moment.
+            s.visibility(true)
         }
         _ => {}
     }

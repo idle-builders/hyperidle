@@ -611,10 +611,13 @@ fn verify_workspace(port: u16) {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut a = Channel::open(&base, "ada", "ada", "call", None)
+        // The workspace says who is in the call; signals are handed across here.
+        let (to_a, heard_a) = tokio::sync::mpsc::unbounded_channel();
+        let (to_b, heard_b) = tokio::sync::mpsc::unbounded_channel();
+        let mut a = Channel::open(&base, "ada", "ada", "call", None, heard_a)
             .await
             .unwrap();
-        let mut b = Channel::open(&base, "ben", "ben", "call", Some(a.id()))
+        let mut b = Channel::open(&base, "ben", "ben", "call", Some(a.id()), heard_b)
             .await
             .unwrap();
         let left = Call::synthetic(440).unwrap();
@@ -634,14 +637,20 @@ fn verify_workspace(port: u16) {
             );
             pump(0.015);
             wake_count += recv.try_iter().count();
-            for (i, window, channel, hz) in [(0, &left, &mut a, 880.), (1, &right, &mut b, 440.)] {
+            for (i, window, channel, peer, me, hz) in [
+                (0, &left, &mut a, &to_b, "ada", 880.),
+                (1, &right, &mut b, &to_a, "ben", 440.),
+            ] {
                 for e in window.drain() {
                     match e["type"].as_str().unwrap() {
                         "ready" => {}
-                        "signal" => channel
-                            .signal(e["to"].as_str().unwrap(), &e["data"])
-                            .await
-                            .unwrap(),
+                        "signal" => {
+                            let mut frame = channel
+                                .signal(e["to"].as_str().unwrap(), &e["data"])
+                                .unwrap();
+                            frame["from"] = me.into();
+                            peer.send(frame).unwrap();
+                        }
                         "tone" => {
                             if (e["hz"].as_f64().unwrap() - hz).abs() < 18. {
                                 heard[i] = true

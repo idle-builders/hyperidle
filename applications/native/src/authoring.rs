@@ -1065,6 +1065,7 @@ mod tests {
                 composer: Default::default(),
                 delivery: None,
                 updates: None,
+                live: None,
             };
             let mut screen = Self {
                 rt: Runtime::new(state, crate::view, (720., 8000.), Env::new(false, 2.)),

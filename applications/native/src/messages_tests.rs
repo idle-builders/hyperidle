@@ -167,6 +167,7 @@ fn test_state(
         company: TextEdit::default(),
         commands: Some(commands),
         updates: None,
+        live: None,
         reader: Reader::test_thread_with(page),
         find: Default::default(),
         conversation: Default::default(),
@@ -607,7 +608,7 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     rt.frame(1. / 60.);
     assert!(cmd_rx.try_recv().is_err(), "Cmd+Enter blocked during IME");
 
-    // Clear IME preedit; host reconnect with same (workspace, user) and new boot preserves draft!
+    // Clear IME preedit; workspace restart for same (workspace, user) keeps the draft untouched.
     rt.update(|s, _| {
         if let Some(Active {
             stage: Stage::Editing(edit),
@@ -617,10 +618,8 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
             edit.cancel_composition();
         }
     });
-    rt.state.suspend_message_edit(&Err(crate::api::OFFLINE));
     let mut reconnected = session.clone();
     reconnected.link.boot = "b-2".into();
-    rt.state.suspend_message_edit(&Ok(reconnected.clone()));
     rt.state.status = Ok(reconnected.clone());
     rt.frame(1. / 60.);
     assert!(has_element(&rt, "message-edit"));
@@ -795,7 +794,7 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     // 7. Identity change wipes open edit cleanly.
     rt.update(|s, tx| s.open_message_edit("thread".into(), "m1".into(), tx));
     let _ = cmd_rx.try_recv().unwrap();
-    rt.state.suspend_message_edit(&Err(IDENTITY_CHANGED));
+    rt.state.suspend_message_edit();
     assert!(!rt.state.messages.is_open());
 
     // 8. ThreadDenied on save revokes thread and clears draft.

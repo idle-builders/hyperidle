@@ -425,6 +425,10 @@ pub struct Panel {
     pub(crate) discussion: crate::discussion::Panel,
     pub(crate) query: TextEdit,
     pending: Option<Pending<Vec<Document>>>,
+    /// The words the tree was read for.
+    asked: String,
+    list_again: navigation::Again<Vec<Document>>,
+    doc_again: navigation::Again<OpenOutcome>,
     pub(crate) rows: Vec<Document>,
     pub(crate) opened: Option<DocumentView>,
     pub(crate) sharing: crate::sharing::Panel,
@@ -472,8 +476,43 @@ impl Panel {
                     && doc.status.as_deref() != Some("archived")
             })
     }
+    pub(crate) fn reread_list(&mut self) {
+        self.list_again.ask();
+    }
+
+    pub(crate) fn reread_document(&mut self) {
+        self.doc_again.ask();
+    }
+
     pub(crate) fn opened_id(&self) -> Option<&str> {
         self.opened.as_ref().map(|doc| doc.id.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_opened(&mut self, id: &str) {
+        self.selected = Some(id.into());
+        self.opened = Some(DocumentView {
+            id: id.into(),
+            icon: None,
+            title: "Doc".into(),
+            body: "Body".into(),
+            format: Format::Markdown,
+            version: 1,
+            updated_by: "ada".into(),
+            author_name: Some("Ada".into()),
+            scope_kind: "factory".into(),
+            scope_id: None,
+            scope_name: None,
+            discipline: None,
+            status: Some("active".into()),
+            slot: "ordinary".into(),
+            parent_kind: None,
+            parent_id: None,
+            position: 0,
+            ancestors: vec![],
+            children: vec![],
+            siblings: vec![],
+        });
     }
 
     pub(crate) fn stash_drafts(&mut self) -> std::collections::HashMap<DraftKey, DocEditor> {
@@ -591,6 +630,7 @@ impl State {
         p.close_preview();
         p.opened = None;
         p.doc_notice = None;
+        p.doc_again = Default::default();
         p.selected = Some(id.clone());
         tx.clear_text_selection();
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
@@ -674,12 +714,14 @@ impl State {
         p.opened = None;
         p.selected = None;
         p.pending = None;
+        p.list_again = Default::default();
         p.rows.clear();
         p.search_notice = None;
         p.doc_notice = None;
         tx.clear_text_selection();
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            p.pending = navigation::dispatch(commands, session, Search(p.query.text.clone()));
+            p.asked.clone_from(&p.query.text);
+            p.pending = navigation::dispatch(commands, session, Search(p.asked.clone()));
         }
         if p.pending.is_none() {
             p.search_notice = Some(UNAVAILABLE);
@@ -701,6 +743,50 @@ impl State {
         }
     }
 
+    /// What changed elsewhere, taken in without moving. A draft being written or a save under way
+    /// puts the re-read off. A read that fails leaves what is shown.
+    fn reread_knowledge(&mut self, tx: &mut Tx) -> bool {
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return false;
+        };
+        let p = &mut self.navigation.knowledge;
+        let saving = p.editor.active || p.sharing.saving() || p.discussion.pending();
+        let mut changed = false;
+        if p.pending.is_none()
+            && !saving
+            && let Some(Ok(rows)) = p
+                .list_again
+                .poll(commands, session, || Search(p.asked.clone()))
+        {
+            changed = rows != p.rows;
+            (p.rows, p.search_notice) = (rows, None);
+        }
+        if p.opening.is_some() || saving || p.seen.is_some() {
+            return changed;
+        }
+        let Some(id) = p.opened.as_ref().map(|d| d.id.clone()) else {
+            return changed;
+        };
+        match p.doc_again.poll(commands, session, || Open(id.clone())) {
+            Some(Ok(OpenOutcome::Opened(doc))) if doc.id == id => {
+                if p.opened.as_ref() != Some(&doc) {
+                    if let Some(old) = &p.opened {
+                        p.sharing.refresh(old, &doc);
+                    }
+                    p.sync_saved_document(&doc);
+                    p.opened = Some(doc);
+                    changed = true;
+                }
+            }
+            Some(Ok(OpenOutcome::Denied(gone))) if gone == id => {
+                p.drop_denied_document(&gone, tx);
+                changed = true;
+            }
+            _ => {}
+        }
+        changed
+    }
+
     pub fn poll_knowledge(&mut self, tx: &mut Tx) -> bool {
         if self.navigation.destination != Destination::Knowledge {
             return false;
@@ -709,6 +795,15 @@ impl State {
             self.suspend_screens();
             tx.clear_text_selection();
             return true;
+        }
+        // Before any write settles: a re-read started before it must not overwrite its result.
+        let p = &mut self.navigation.knowledge;
+        let saving = p.editor.active || p.sharing.saving() || p.discussion.pending();
+        if p.pending.is_some() || saving {
+            p.list_again.put_off();
+        }
+        if p.opening.is_some() || saving || p.seen.is_some() {
+            p.doc_again.put_off();
         }
         let mut changed =
             self.poll_discussion(tx) | documents::poll(self, tx) | self.poll_sharing(tx);
@@ -764,6 +859,7 @@ impl State {
             }
             changed = true;
         }
+        changed |= self.reread_knowledge(tx);
         changed |= self.navigation.knowledge.reconcile_preview();
         if let Some(result) = Pending::poll(&mut self.navigation.knowledge.pending, UNAVAILABLE) {
             let p = &mut self.navigation.knowledge;
@@ -1328,6 +1424,7 @@ pub(crate) mod tests {
             composer: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 

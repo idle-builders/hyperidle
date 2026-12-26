@@ -288,6 +288,7 @@ mod tests {
             messages: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 

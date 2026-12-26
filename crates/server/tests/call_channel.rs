@@ -11,7 +11,7 @@ use axum::{
     response::IntoResponse,
     routing::{any, get, post},
 };
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use hyperidle_connect::{Error, huddle::Channel};
 use serde_json::{Value, json};
 use std::{
@@ -22,8 +22,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::Notify;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio::sync::{
+    Notify,
+    mpsc::{UnboundedSender, unbounded_channel},
+};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -41,6 +44,114 @@ impl ReadGate {
     fn disarm_and_release(&self) {
         *self.target_key.lock().unwrap() = None;
         self.release.notify_waiters();
+    }
+}
+
+/// A huddle with the live connection it would hang on in the app.
+struct Peer {
+    channel: Channel,
+    out: UnboundedSender<String>,
+}
+
+impl std::ops::Deref for Peer {
+    type Target = Channel;
+    fn deref(&self) -> &Channel {
+        &self.channel
+    }
+}
+
+impl std::ops::DerefMut for Peer {
+    fn deref_mut(&mut self) -> &mut Channel {
+        &mut self.channel
+    }
+}
+
+impl Peer {
+    async fn open(
+        base: &str,
+        key: &str,
+        user: &str,
+        thread: &str,
+        join: Option<&str>,
+    ) -> Result<Self, Error> {
+        let (hear, heard) = unbounded_channel();
+        let (out, mut outgoing) = unbounded_channel::<String>();
+        if let Some(mut ws) = subscribed(base, key, thread, &hear).await {
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        frame = outgoing.recv() => match frame {
+                            Some(frame) => {
+                                let _ = ws.send(Message::Text(frame.into())).await;
+                            }
+                            None => break,
+                        },
+                        message = ws.next() => match message {
+                            Some(Ok(Message::Text(text))) => {
+                                let _ = hear.send(serde_json::from_str(&text).unwrap());
+                            }
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                            _ => break,
+                        },
+                    }
+                }
+            });
+        }
+        let channel = Channel::open(base, key, user, thread, join, heard).await?;
+        Ok(Self { channel, out })
+    }
+
+    async fn signal(&mut self, to: &str, data: &Value) -> Result<(), Error> {
+        let frame = self.channel.signal(to, data)?;
+        self.out
+            .send(frame.to_string())
+            .map_err(|_| Error::Unavailable)
+    }
+
+    async fn leave(self) -> Result<(), Error> {
+        self.channel.leave().await
+    }
+}
+
+/// A socket that already listens to the thread, so nothing falls between joining and listening.
+async fn subscribed(
+    base: &str,
+    key: &str,
+    thread: &str,
+    hear: &UnboundedSender<Value>,
+) -> Option<Ws> {
+    let ticket: Value = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .ok()?
+        .post(format!("{base}/api/auth/ws-token"))
+        .header("X-API-Key", key)
+        .json(&json!({}))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let url = format!(
+        "ws{}/api/ws?token={}",
+        base.strip_prefix("http")?,
+        ticket["token"].as_str()?
+    );
+    let (mut ws, _) = connect_async(url).await.ok()?;
+    let topic = format!("thread:{thread}");
+    let subscribe = json!({"type":"subscribe","topic":topic}).to_string();
+    ws.send(Message::Text(subscribe.into())).await.ok()?;
+    loop {
+        let Message::Text(text) = ws.next().await?.ok()? else {
+            continue;
+        };
+        let frame: Value = serde_json::from_str(&text).ok()?;
+        if frame["topic"] == topic {
+            return (frame["type"] == "subscribed").then_some(ws);
+        }
+        let _ = hear.send(frame);
     }
 }
 
@@ -268,29 +379,22 @@ async fn rejects_redirects_and_insecure_addresses() {
 
     // Invalid scheme and non-canonical address must fail with Address before any request.
     assert_eq!(
-        Channel::open("ftp://example.org", "ada", "ada", "t", None)
+        Peer::open("ftp://example.org", "ada", "ada", "t", None)
             .await
             .err(),
         Some(Error::Address)
     );
     assert_eq!(
-        Channel::open(&format!("{addr}/"), "ada", "ada", "t", None)
+        Peer::open(&format!("{addr}/"), "ada", "ada", "t", None)
             .await
             .err(),
         Some(Error::Address)
     );
 
     // Every HTTP and WS step must reject 302 redirects without following them.
-    for (n, join) in [
-        (0, None),
-        (1, None),
-        (2, None),
-        (3, None),
-        (4, Some("h1")),
-        (5, None),
-    ] {
+    for (n, join) in [(0, None), (3, None), (4, Some("h1")), (5, None)] {
         stage.store(n, Ordering::SeqCst);
-        let err = Channel::open(&addr, "ada", "ada", "t", join).await.err();
+        let err = Peer::open(&addr, "ada", "ada", "t", join).await.err();
         assert_eq!(
             err,
             Some(Error::Unavailable),
@@ -306,7 +410,7 @@ async fn rejects_redirects_and_insecure_addresses() {
     // Interleaved signal before subscribe ack must not fail open(), and subscribe must precede create.
     events.lock().unwrap().clear();
     stage.store(6, Ordering::SeqCst);
-    let mut ch = Channel::open(&addr, "ada", "ada", "t", None).await.unwrap();
+    let mut ch = Peer::open(&addr, "ada", "ada", "t", None).await.unwrap();
     assert_eq!(*events.lock().unwrap(), vec!["subscribe", "create"]);
     assert_eq!(ch.id(), "h1");
     assert_eq!(ch.members(), ["ada"]);
@@ -339,7 +443,7 @@ async fn rejects_redirects_and_insecure_addresses() {
     // Subscribe must also precede join.
     events.lock().unwrap().clear();
     stage.store(7, Ordering::SeqCst);
-    let ch = Channel::open(&addr, "ada", "ada", "t", Some("h1"))
+    let ch = Peer::open(&addr, "ada", "ada", "t", Some("h1"))
         .await
         .unwrap();
     assert_eq!(*events.lock().unwrap(), vec!["subscribe", "join"]);
@@ -406,17 +510,17 @@ async fn exercise(url: &str, schema: &str) {
 
     // Stale identity, non-canonical base, and refused 422 actions.
     assert_eq!(
-        Channel::open(&format!("{addr}/"), "ada", "ada", "t", None)
+        Peer::open(&format!("{addr}/"), "ada", "ada", "t", None)
             .await
             .err(),
         Some(Error::Address)
     );
     assert_eq!(
-        Channel::open(&addr, "ada", "ben", "t", None).await.err(),
+        Peer::open(&addr, "ada", "ben", "t", None).await.err(),
         Some(Error::Identity)
     );
     assert_eq!(
-        Channel::open(&addr, "ada", "ada", "t", Some("missing-huddle"))
+        Peer::open(&addr, "ada", "ada", "t", Some("missing-huddle"))
             .await
             .err(),
         Some(Error::Denied)
@@ -425,16 +529,14 @@ async fn exercise(url: &str, schema: &str) {
     // Keep an extra non-runner WS open for ada (e.g. browser tab / app live-updates socket).
     let ada_other_ws = ws_open_extra(sock_addr, "/studio", "ada").await;
 
-    let mut a = Channel::open(&addr, "ada", "ada", "t", None).await.unwrap();
+    let mut a = Peer::open(&addr, "ada", "ada", "t", None).await.unwrap();
     let id = a.id().to_owned();
     assert_eq!(a.members(), ["ada"]);
     assert_eq!(
-        Channel::open(&addr, "cal", "cal", "t", Some(&id))
-            .await
-            .err(),
+        Peer::open(&addr, "cal", "cal", "t", Some(&id)).await.err(),
         Some(Error::Denied)
     );
-    let mut b = Channel::open(&addr, "ben", "ben", "t", Some(&id))
+    let mut b = Peer::open(&addr, "ben", "ben", "t", Some(&id))
         .await
         .unwrap();
     assert_eq!(b.members(), ["ada", "ben"]);
@@ -571,15 +673,13 @@ async fn exercise(url: &str, schema: &str) {
 
     // Joining an already-ended huddle is Denied (422), not Unavailable.
     assert_eq!(
-        Channel::open(&addr, "ben", "ben", "t", Some(&id))
-            .await
-            .err(),
+        Peer::open(&addr, "ben", "ben", "t", Some(&id)).await.err(),
         Some(Error::Denied)
     );
 
     // Late utterance carrying old huddle id must be rejected even when speaker joins a NEW huddle in the same thread.
-    let a_new = Channel::open(&addr, "ada", "ada", "t", None).await.unwrap();
-    let b_new = Channel::open(&addr, "ben", "ben", "t", Some(a_new.id()))
+    let a_new = Peer::open(&addr, "ada", "ada", "t", None).await.unwrap();
+    let b_new = Peer::open(&addr, "ben", "ben", "t", Some(a_new.id()))
         .await
         .unwrap();
     let wrong_huddle = reqwest::Client::new()
@@ -607,8 +707,8 @@ async fn exercise(url: &str, schema: &str) {
 
     // Simultaneous create on t3: exactly one wins, the other gets Denied (huddle_already_live).
     let (r_ada, r_ben) = tokio::join!(
-        Channel::open(&addr, "ada", "ada", "t3", None),
-        Channel::open(&addr, "ben", "ben", "t3", None)
+        Peer::open(&addr, "ada", "ada", "t3", None),
+        Peer::open(&addr, "ben", "ben", "t3", None)
     );
     let (mut host, host_name, second_name) = match (r_ada, r_ben) {
         (Ok(ch), Err(Error::Denied)) => (ch, "ada", "ben"),
@@ -624,8 +724,8 @@ async fn exercise(url: &str, schema: &str) {
 
     // Simultaneous join of two peers into id3 + immediate signaling across join order.
     let (r_second, r_dan) = tokio::join!(
-        Channel::open(&addr, second_name, second_name, "t3", Some(&id3)),
-        Channel::open(&addr, "dan", "dan", "t3", Some(&id3)),
+        Peer::open(&addr, second_name, second_name, "t3", Some(&id3)),
+        Peer::open(&addr, "dan", "dan", "t3", Some(&id3)),
     );
     let mut second = r_second.unwrap();
     let mut dan = r_dan.unwrap();
@@ -687,13 +787,13 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
 
-    // Cancellation of Channel::open() mid-refresh after adjust("join") committed must leave on drop,
+    // Cancellation of Peer::open() mid-refresh after adjust("join") committed must leave on drop,
     // even while the user holds another non-runner WS connection.
     let second_other_ws = ws_open_extra(sock_addr, "/studio", second_name).await;
     gate.arm(second_name);
     let entered = gate.entered.notified();
     {
-        let mut open_fut = std::pin::pin!(Channel::open(
+        let mut open_fut = std::pin::pin!(Peer::open(
             &addr,
             second_name,
             second_name,
@@ -756,8 +856,8 @@ async fn exercise(url: &str, schema: &str) {
     dan.leave().await.unwrap();
 
     // Key revocation while connected must not leak subsequent peer signals.
-    let mut a = Channel::open(&addr, "ada", "ada", "t", None).await.unwrap();
-    let mut b = Channel::open(&addr, "ben", "ben", "t", Some(a.id()))
+    let mut a = Peer::open(&addr, "ada", "ada", "t", None).await.unwrap();
+    let mut b = Peer::open(&addr, "ben", "ben", "t", Some(a.id()))
         .await
         .unwrap();
     db.read()
@@ -776,10 +876,8 @@ async fn exercise(url: &str, schema: &str) {
     b.leave().await.unwrap();
 
     // Thread membership revocation while connected returns Denied on refresh.
-    let b = Channel::open(&addr, "ben", "ben", "t3", None)
-        .await
-        .unwrap();
-    let mut d = Channel::open(&addr, "dan", "dan", "t3", Some(b.id()))
+    let b = Peer::open(&addr, "ben", "ben", "t3", None).await.unwrap();
+    let mut d = Peer::open(&addr, "dan", "dan", "t3", Some(b.id()))
         .await
         .unwrap();
     while let Ok(Ok(Some(_))) = tokio::time::timeout(Duration::from_millis(80), d.next()).await {}

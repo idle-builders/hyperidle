@@ -2,6 +2,7 @@ use super::*;
 use crate::{draft::new_key, local::Connection};
 use rune::{Env, Runtime, col};
 use rune_http::{ClientConfig, ProxyConfig};
+use std::time::Duration;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -113,6 +114,7 @@ fn state_for(profile: std::path::PathBuf, session: Session, commands: Sender<Com
         messages: Default::default(),
         delivery: None,
         updates: None,
+        live: None,
     }
 }
 
@@ -550,7 +552,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
     rt.state.you.edit = TextEdit::new("Dirty draft");
 
     // Force timer due -> schedules periodic Action::Refresh while visible
-    rt.state.you.next = Some(Instant::now() - Duration::from_secs(1));
+    rt.state.you.current = false;
     rt.update(|s, tx| {
         s.poll_you(tx);
     });
@@ -616,7 +618,7 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
     );
 
     // Start another refresh on r1, then navigate to r2 before the old refresh returns
-    rt.state.you.next = Some(Instant::now() - Duration::from_secs(1));
+    rt.state.you.current = false;
     rt.update(|s, tx| {
         s.poll_you(tx);
     });
@@ -917,10 +919,7 @@ fn preview_callback_blocks_stale_account_navigation_and_revision_changes() {
 
     // 6. suspend_you on account change clears card & invalidates stale callback.
     let (px, py) = reset_live_button(&mut rt);
-    rt.state.suspend_you(&Ok(Session {
-        user: "other-person".into(),
-        ..test_session(1)
-    }));
+    rt.state.suspend_you();
     click_stale_preview(&mut rt, px, py);
     assert!(rt.state.you.card.is_none());
     assert_eq!(rt.state.you.notice, None);
@@ -2638,16 +2637,16 @@ fn power_resume_reopens_only_the_same_person_and_workspace_review() {
         .unwrap();
         rt.update(|s, tx| assert!(s.poll_you(tx)));
         assert!(rt.state.you.card.is_some());
-        // Closing the lid can lock the screen first, so the review is suspended twice.
+        // Locked and asleep, the review stays as it was.
         for event in [ScreenLocked, WillSleep] {
             rt.update(|s, tx| crate::power(s, event, tx));
-            assert!(matches!(requests.try_recv(), Ok(Command::Visible(false))));
-            assert!(rt.state.you.card.is_none());
+            assert!(requests.try_recv().is_err());
+            assert!(rt.state.you.card.is_some());
         }
         rt.update(|s, tx| crate::power(s, DidWake { user: false }, tx));
         assert!(requests.try_recv().is_err());
         rt.update(|s, tx| crate::power(s, DidWake { user: true }, tx));
-        assert!(matches!(requests.try_recv(), Ok(Command::Visible(true))));
+        assert!(matches!(requests.try_recv(), Ok(Command::Check)));
         session.link.boot = "restart".into();
         match change {
             "account" => session.user = "new".into(),
@@ -2658,14 +2657,16 @@ fn power_resume_reopens_only_the_same_person_and_workspace_review() {
         rt.update(|s, tx| {
             crate::poll(s, 0., tx);
         });
-        match requests.try_recv().unwrap() {
-            Command::You(_, Request::Card(a, Action::Open), _) if change == "same" => {
-                assert_eq!(a, addr)
-            }
-            Command::You(_, Request::List(None), _) if change != "same" => {
-                assert!(rt.state.you.address.is_none())
-            }
-            _ => panic!("wrong resume target for {change}"),
+        // A restarted workspace leaves it; anyone else gets their own list.
+        if change == "same" {
+            assert!(rt.state.you.card.is_some());
+            assert_eq!(rt.state.you.address, Some(addr.clone()));
+        } else {
+            assert!(rt.state.you.address.is_none());
+            assert!(matches!(
+                requests.try_recv(),
+                Ok(Command::You(_, Request::List(None), _))
+            ));
         }
         assert!(requests.try_recv().is_err());
     }

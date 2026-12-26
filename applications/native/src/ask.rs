@@ -1,7 +1,4 @@
-use crate::{
-    State,
-    app::{IDENTITY_CHANGED, Status},
-};
+use crate::State;
 use rune::{TextEdit, Tx};
 
 impl State {
@@ -17,22 +14,6 @@ impl State {
             TextEdit::new(initial)
         };
         self.open_panel(Some(edit), tx);
-    }
-
-    pub(crate) fn suspend_ask(&mut self, next: &Status) {
-        let Some((scope, _)) = &self.find.ask else {
-            return;
-        };
-        let same = match next {
-            Ok(session) if !session.user.is_empty() => {
-                scope.workspace == session.link.workspace && scope.user == session.user
-            }
-            Err(message) => *message != IDENTITY_CHANGED,
-            _ => false,
-        };
-        if !same {
-            self.find.ask = None;
-        }
     }
 
     pub(crate) fn finish_ask(&mut self, thread: &str) {

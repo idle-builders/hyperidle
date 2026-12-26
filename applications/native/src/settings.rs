@@ -57,6 +57,10 @@ impl Panel {
         self.opened
     }
 
+    pub(crate) fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
     /// A sent change stays as it was sent until its result is known.
     fn open_field(&mut self, field: fn(&mut Self) -> &mut TextEdit) -> Option<&mut TextEdit> {
         (!self.locked && self.saving.is_none()).then(|| field(self))

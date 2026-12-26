@@ -194,14 +194,9 @@ impl Find {
         self.edit.focused = false;
     }
 
-    pub fn active_query(&self) -> Option<&str> {
-        self.active
-            .then(|| {
-                self.submitted
-                    .as_deref()
-                    .filter(|submitted| self.query() == Some(*submitted))
-            })
-            .flatten()
+    #[cfg(test)]
+    pub(crate) fn set_test_query(&mut self, query: &str) {
+        self.edit = TextEdit::new(query);
     }
 
     pub fn purge(&mut self) {
@@ -391,6 +386,7 @@ mod tests {
             composer: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         };
         let focused = |rt: &Runtime<State>| {
             rt.elements()
@@ -489,13 +485,13 @@ mod tests {
             submitted: Some("Day 7".into()),
             ..Default::default()
         };
-        assert_eq!(find.active_query(), Some("Day 7"));
+        assert_eq!(find.query(), Some("Day 7"));
         find.finish("Day 7".into(), Ok(vec![hit]));
         assert!(matches!(find.result, Some(Ok(ref hits)) if hits.len() == 1));
         find.finish("Day 7".into(), Err(Failure::Denied));
         assert_eq!(find.result, Some(Err(Failure::Denied)));
         find.purge();
-        assert_eq!(find.active_query(), None);
+        assert_eq!(find.submitted, None);
         find.finish("Day 7".into(), Ok(vec![]));
         assert_eq!(find.result, None);
     }

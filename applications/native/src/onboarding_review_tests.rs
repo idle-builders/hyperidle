@@ -331,13 +331,13 @@ fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
                 },
             });
             setup_case(s, tx);
-            let offline = Err("Offline");
-            s.suspend_conversation(&offline);
-            s.suspend_you(&offline);
+            let offline = Err(crate::api::SIGNED_OUT);
+            s.suspend_conversation();
+            s.suspend_you();
             s.suspend_reader();
             s.suspend_screens();
-            s.suspend_composer(&offline);
-            s.suspend_message_edit(&offline);
+            s.suspend_composer();
+            s.suspend_message_edit();
             s.status = offline;
         });
         rt.frame(1. / 60.);

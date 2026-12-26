@@ -309,6 +309,9 @@ impl Request for Inspect {
     }
 }
 
+type Listed = (Vec<Person>, Vec<Team>);
+type Inspected = (String, Vec<(String, &'static str)>, bool);
+
 #[derive(Default)]
 pub struct Panel {
     device: device::Panel,
@@ -317,8 +320,12 @@ pub struct Panel {
     team_name: TextEdit,
     team_notice: Option<&'static str>,
     saving_team: Option<Pending<crate::teams::Outcome>>,
-    browse: Option<Pending<(Vec<Person>, Vec<Team>)>>,
-    inspecting: Option<Pending<(String, Vec<(String, &'static str)>, bool)>>,
+    browse: Option<Pending<Listed>>,
+    inspecting: Option<Pending<Inspected>>,
+    /// The words the list was read for.
+    asked: String,
+    list_again: navigation::Again<Listed>,
+    person_again: navigation::Again<Inspected>,
     identity: Option<Pending<(String, String)>>,
     identity_alive: Option<std::sync::Arc<()>>,
     can_start_identity: bool,
@@ -344,6 +351,19 @@ impl Panel {
             || self.saving_team.is_some()
             || self.identity.is_some()
             || self.detail_notice.is_some()
+    }
+
+    pub(crate) fn reread_list(&mut self) {
+        self.list_again.ask();
+    }
+
+    pub(crate) fn reread_person(&mut self) {
+        self.person_again.ask();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_selected(&mut self, id: &str) {
+        self.selected = Some(id.into());
     }
 
     pub(crate) fn cancel_identity(&mut self) {
@@ -426,12 +446,12 @@ impl State {
         self.navigation.people.detail_notice = None;
         self.navigation.people.rows.clear();
         self.navigation.people.notice = None;
+        self.navigation.people.list_again = Default::default();
+        self.navigation.people.person_again = Default::default();
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            self.navigation.people.browse = navigation::dispatch(
-                commands,
-                session,
-                Browse(self.navigation.people.query.text.clone()),
-            );
+            let asked = self.navigation.people.query.text.clone();
+            self.navigation.people.asked.clone_from(&asked);
+            self.navigation.people.browse = navigation::dispatch(commands, session, Browse(asked));
         }
         if self.navigation.people.browse.is_none() {
             self.navigation.people.notice = Some(UNAVAILABLE);
@@ -457,6 +477,7 @@ impl State {
         self.navigation.people.clear_routines();
         self.navigation.people.device.reset();
         self.navigation.people.selected = Some(id.clone());
+        self.navigation.people.person_again = Default::default();
         self.navigation.people.detail = None;
         self.navigation.people.documents.clear();
         self.navigation.people.detail_notice = None;
@@ -618,6 +639,42 @@ impl State {
         tx.focus(target, false);
     }
 
+    /// What changed elsewhere, taken in without touching forms or focus. A read that fails
+    /// leaves what is shown.
+    fn reread_shown_people(&mut self) -> bool {
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return false;
+        };
+        let p = &mut self.navigation.people;
+        let writing = p.saving_team.is_some()
+            || p.identity.is_some()
+            || p.runner.is_some()
+            || p.settings.saving();
+        if writing {
+            return false;
+        }
+        let mut changed = false;
+        if p.browse.is_none()
+            && let Some(Ok((rows, teams))) = p
+                .list_again
+                .poll(commands, session, || Browse(p.asked.clone()))
+        {
+            changed = rows != p.rows || teams != p.teams;
+            (p.rows, p.teams, p.notice) = (rows, teams, None);
+        }
+        if p.inspecting.is_none()
+            && let Some(id) = &p.selected
+            && let Some(Ok((detail, documents, can_start))) =
+                p.person_again
+                    .poll(commands, session, || Inspect(id.clone()))
+        {
+            changed |= p.detail.as_ref() != Some(&detail) || documents != p.documents;
+            (p.detail, p.documents) = (Some(detail), documents);
+            (p.can_start_identity, p.detail_notice) = (can_start, None);
+        }
+        changed
+    }
+
     pub fn poll_people(&mut self, tx: &mut Tx) -> bool {
         if self.navigation.destination != Destination::People {
             return false;
@@ -625,6 +682,18 @@ impl State {
         if !self.navigation.same_session(&self.status) {
             self.suspend_screens();
             return true;
+        }
+        // Before any write settles: a re-read started before it must not overwrite its result.
+        let p = &mut self.navigation.people;
+        let writing = p.saving_team.is_some()
+            || p.identity.is_some()
+            || p.runner.is_some()
+            || p.settings.saving();
+        if writing || p.browse.is_some() {
+            p.list_again.put_off();
+        }
+        if writing || p.inspecting.is_some() {
+            p.person_again.put_off();
         }
         let mut changed = self.poll_settings();
         if let Some(result) = Pending::poll(
@@ -750,6 +819,7 @@ impl State {
                 }
             }
         }
+        changed |= self.reread_shown_people();
         let selected = self.navigation.people.selected.clone();
         let has_detail = self.navigation.people.detail.is_some();
         changed |= self
@@ -2464,6 +2534,7 @@ pub(crate) mod tests {
             composer: Default::default(),
             delivery: None,
             updates: None,
+            live: None,
         }
     }
 
