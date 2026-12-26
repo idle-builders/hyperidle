@@ -1,9 +1,9 @@
 use crate::design::controls::{Css, accent, button, fact_switch, input};
-use crate::design::{marks::meta, theme};
+use crate::design::{marks::meta, splash, theme};
 use crate::{State, local::WindowLock, workspaces::discover};
 use hyperidle_connect::{Account, Error, Login};
 use hyperidle_login::{self as login, Login as AtLogin};
-use rune::{El, ScrollSpec, TextStyle, Tx, Waker, col, text};
+use rune::{Cx, El, ScrollSpec, TextStyle, Tx, Waker, col, text};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -159,6 +159,8 @@ pub struct Welcome {
     login: Option<AtLogin>,
     step: Step,
     updates: Option<mpsc::Receiver<Result<Update>>>,
+    /// The splash's sentence while a workspace opens.
+    splash: &'static str,
     pub wake: Waker,
 }
 impl Welcome {
@@ -171,6 +173,7 @@ impl Welcome {
             login: login::status(),
             step: Step::Choose,
             updates: None,
+            splash: splash::STARTING,
             wake: std::sync::Arc::new(|| {}),
         }
     }
@@ -543,6 +546,11 @@ fn open(s: &mut State, choice: Choice) {
     let root = s.profile.clone();
     s.notice = None;
     w.step = Step::Opening;
+    w.splash = match &choice {
+        Choice::Create => splash::STARTING,
+        Choice::Existing(path) => splash::waiting(path),
+        Choice::Shared(_) => splash::CONNECTING,
+    };
     w.worker(move |_| {
         let (path, created_local) = match choice {
             Choice::Create => (reserve(&root, "Local")?, true),
@@ -784,7 +792,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
-pub fn view(s: &State, w: &Welcome) -> El {
+pub fn view(s: &State, w: &Welcome, cx: &mut Cx<State>) -> El {
+    if matches!(w.step, Step::Opening) {
+        return splash::view(cx, w.splash);
+    }
     let muted = theme().ink_2;
     let ink = theme().ink;
     let mut page = col()
@@ -793,6 +804,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
         .padding(36.)
         .gap(14.)
         .fill(theme().canvas)
+        .window_drag()
         .child(text("HyperIdle").font(TextStyle::new(32., 650.)).color(ink));
     let title = |label: &'static str| text(label).font(TextStyle::new(18., 550.)).color(ink);
     match &w.step {
@@ -803,7 +815,8 @@ pub fn view(s: &State, w: &Welcome) -> El {
                     .w_full()
                     .gap(6.)
                     .grow(1.)
-                    .scroll(ScrollSpec::default());
+                    .scroll(ScrollSpec::default())
+                    .no_window_drag();
                 for (i, entry) in w.list.iter().enumerate() {
                     let path = entry.path.clone();
                     let current = if w.current.as_ref() == Some(&path) {
@@ -958,7 +971,8 @@ pub fn view(s: &State, w: &Welcome) -> El {
         }
         Step::Stopping => page = page.child(title("Stopping workspace…")),
         Step::SigningOut => page = page.child(title("Signing out…")),
-        Step::Opening => page = page.child(title("Opening workspace…")),
+        // The splash above.
+        Step::Opening => {}
     }
     page.child(
         text(s.notice.unwrap_or(""))

@@ -42,17 +42,20 @@ mod teams;
 mod threads;
 mod transport;
 mod watching;
+mod window_state;
 mod work;
 mod workspaces;
 mod you;
 
 use crate::design::controls::{Css, accent, button, input};
 use app::{Command, Status};
-use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, text};
+use design::splash;
+use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Titlebar, Tx, col, text};
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::Instant,
 };
 
 type Update = (Status, Option<&'static str>, bool);
@@ -145,6 +148,9 @@ fn connect(state: &mut State, wake: rune::Waker) {
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    if let Some(left) = window_state::keeper(|k| k.tick(Instant::now())) {
+        tx.wake_after(left);
+    }
     #[cfg(target_os = "macos")]
     if state.navigation.welcome.is_some() {
         return onboarding::poll(state, tx);
@@ -240,7 +246,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     design::controls::defaults(cx, theme);
     #[cfg(target_os = "macos")]
     if let Some(w) = &state.navigation.welcome {
-        return onboarding::view(state, w);
+        return onboarding::view(state, w, cx);
+    }
+    if let Err(status) = state.status
+        && splash::is_waiting(status)
+    {
+        return splash::view(cx, status);
     }
     let ink = theme.ink;
     let muted = Color::srgb(0x655e53);
@@ -251,6 +262,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .padding(20.)
+        .pt(window_state::DRAG_TOP)
         .gap(9.)
         .fill(theme.canvas)
         // The old window walks its history on the mouse's side buttons, and on nothing else.
@@ -265,6 +277,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             }
             _ => false,
         })
+        .child(drag_top())
         .child(title);
     let base = if state.lost {
         base.child(
@@ -339,38 +352,53 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             } else {
                 "Start workspace"
             };
-            base.child(
-                text("Set up your workspace")
-                    .font(TextStyle::new(18., 550.))
-                    .color(ink),
+            // app.css `.first` / `.first-card`: the page moves the window, the form does not.
+            base.window_drag().child(
+                col()
+                    .w_full()
+                    .gap(theme.sp_2)
+                    .no_window_drag()
+                    .child(
+                        text("Set up your workspace")
+                            .font(TextStyle::new(18., 550.))
+                            .color(ink),
+                    )
+                    .child(
+                        input(&state.name, "name", "Your name")
+                            .on_edit(|s: &mut State| &mut s.name)
+                            .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("company", false)),
+                    )
+                    .child(
+                        input(&state.company, "company", "Company name")
+                            .on_edit(|s: &mut State| &mut s.company)
+                            .on_submit(|s: &mut State, _| s.submit()),
+                    )
+                    .child(
+                        accent("start", label)
+                            .focusable(enabled)
+                            .off(!enabled)
+                            .on_press(|s: &mut State| s.submit()),
+                    )
+                    .child(text(state.notice.unwrap_or("")).color(muted).wrap()),
             )
-            .child(
-                input(&state.name, "name", "Your name")
-                    .on_edit(|s: &mut State| &mut s.name)
-                    .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("company", false)),
-            )
-            .child(
-                input(&state.company, "company", "Company name")
-                    .on_edit(|s: &mut State| &mut s.company)
-                    .on_submit(|s: &mut State, _| s.submit()),
-            )
-            .child(
-                accent("start", label)
-                    .focusable(enabled)
-                    .off(!enabled)
-                    .on_press(|s: &mut State| s.submit()),
-            )
-            .child(text(state.notice.unwrap_or("")).color(muted).wrap())
         }
     }
+}
+
+/// The strip the window is moved by, where the old window's sidebar had it.
+fn drag_top() -> El {
+    rune::el()
+        .pin(Some(0.), Some(0.), Some(0.), None)
+        .h(window_state::DRAG_TOP)
+        .window_drag()
 }
 
 fn initial(profile: PathBuf) -> State {
     State {
         navigation: Default::default(),
         look: design::Look::load(&profile),
+        status: Err(splash::waiting(&profile)),
         profile,
-        status: Err("Connecting to workspace…"),
         notice: None,
         lost: false,
         pending: false,
@@ -430,19 +458,59 @@ fn launch() -> Result<(), &'static str> {
         _ => return Err(local::PROFILE),
     };
     let scheme = state.look.scheme();
-    AppSpec {
+    // One window is remembered per folder it was opened for: the Mac's own through the
+    // workspaces screen, as the old app's one window was.
+    let saved = window_state::keeper(|k| {
+        *k = window_state::Keeper::new(&state.profile);
+        k.open()
+    });
+    let app = AppSpec {
         setup: Some(setup),
         poll: Some(poll),
         fonts: design::FONTS,
         families: (design::FONT_UI, design::FONT_MONO),
-        ..AppSpec::without_init("HyperIdle", (720., 580.), view)
+        ..AppSpec::without_init("HyperIdle", (saved.width as f32, saved.height as f32), view)
     }
     .with_state(state)
     .font_smoothing(design::SMOOTHING)
     .color_scheme(scheme)
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
     .on_power(power)
-    .args(rune.iter().map(|arg| arg.to_string_lossy().into_owned()))
+    // main.ts: titleBarStyle "hiddenInset".
+    .titlebar(Titlebar::new(window_state::DRAG_TOP).traffic_lights(12., 11.))
+    .on_placement(|_: &mut State, placement, tx| {
+        let now = Instant::now();
+        let (fix, wake) = window_state::keeper(|k| {
+            let fix = k.correct(placement);
+            // A window still on its way to its saved place is not saved.
+            let wake = if fix == Default::default() {
+                k.placed(placement.into(), now)
+            } else {
+                None
+            };
+            (fix, wake)
+        });
+        if let Some(frame) = fix.frame {
+            tx.instant();
+            tx.set_window_frame(frame);
+        }
+        if fix.maximize {
+            tx.toggle_maximized();
+        }
+        if fix.full_screen {
+            tx.set_full_screen(true);
+        }
+        if let Some(left) = wake {
+            tx.wake_after(left);
+        }
+        false
+    })
+    .on_close(|_: &mut State, _| window_state::keeper(|k| k.close()))
+    .args(rune.iter().map(|arg| arg.to_string_lossy().into_owned()));
+    match (saved.x, saved.y) {
+        (Some(x), Some(y)) => app.logical_position((x, y)),
+        _ => app,
+    }
     .run();
     Ok(())
 }

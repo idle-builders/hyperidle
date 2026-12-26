@@ -356,7 +356,7 @@ function script(steps, dt = 0.1) {
 // A press cannot wait for what only changes words, so a picture that caught one of these on the
 // way is taken again on the real clock (`--realtime`) so the reply has time to land.
 const LOADING =
-	/\b(?:Checking (?:follow|requests|this device|delivery)|Loading(?: [a-z ]*)?|Searching(?: mentions)?|Connecting to workspace|Opening workspace|Reconnecting|Refreshing task state|Setting up|Working)…/;
+	/\b(?:(?:Starting server|Connecting to remote server)\.\.\.|(?:Checking (?:follow|requests|this device|delivery)|Loading(?: [a-z ]*)?|Searching(?: mentions)?|Opening workspace|Reconnecting|Refreshing task state|Setting up|Working)…)/;
 const NATIVE_ERROR =
 	/Workspace (?:unavailable|access denied)|Unexpected workspace response|Could not (?:load|open)|Unable to open/;
 

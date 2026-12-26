@@ -1,7 +1,7 @@
 //! Every token of the old app's tokens.css: the only file with raw values. `tokens.tsv` holds
 //! what the browser computes for that file, and the tests compare the two.
 
-use rune::{Color, Shadow, TextStyle};
+use rune::{Color, Family, Shadow, TextStyle};
 
 /// The font stacks Rune draws with: the embedded cuts' own family names, followed by the
 /// fallbacks the old app's CSS gives. On macOS, System Font, Hiragino Sans and Lucida Grande
@@ -12,6 +12,14 @@ pub const FONT_MONO: &str = r#""Space Mono", ui-monospace, SFMono-Regular, monos
 /// The browser's own `::placeholder` grey, light and dark: the old app's fields never set one.
 pub fn placeholder() -> Color {
     Color::srgb(0x757575)
+}
+
+/// splash.html `.status`: 13px of the Mac's own font at its natural line height.
+pub fn splash_status() -> TextStyle {
+    TextStyle::new(13., 400.)
+        .lh(16.)
+        .tracking(0.108)
+        .family(Family::Named("System Font"))
 }
 
 #[derive(Clone, Copy)]

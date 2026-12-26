@@ -21,6 +21,7 @@ pub mod marks;
 pub mod page;
 #[cfg(test)]
 mod page_tests;
+pub mod splash;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod surfaces;
 #[cfg(test)]
