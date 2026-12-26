@@ -1031,3 +1031,5 @@ mod task_prompt;
 pub mod worker;
 
 mod folders;
+mod git;
+mod mounts;

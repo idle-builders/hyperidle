@@ -103,10 +103,10 @@ fn slug(name: &str, run: bool) -> String {
             None => false,
         })
         .collect();
-    if component(&value).is_ok() {
-        value
-    } else {
+    if value.is_empty() {
         "agent".into()
+    } else {
+        value
     }
 }
 
@@ -272,4 +272,18 @@ fn prepare(
         model_provider,
         model_options,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_name_of_dots_stays_dots_as_it_did() {
+        for (name, expected) in [(".", "."), ("..", ".."), ("./.", ".."), ("-.-", ".")] {
+            assert_eq!(super::slug(name, false), expected, "{name}");
+        }
+        // Its folder is taken, so it gets the id's suffix like any taken name.
+        let root = tempfile::tempdir().unwrap();
+        let made = super::reserve(root.path(), "..", "two").unwrap();
+        assert_eq!(made, root.path().join("..-ad782e"));
+    }
 }

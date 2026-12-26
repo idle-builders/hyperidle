@@ -15,6 +15,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -166,6 +167,16 @@ fn choose_handover(prior: &NotesSnapshot, root: &Path, turn_text: &str) -> Optio
     (!is_blank(turn_text)).then(|| turn_text.to_owned())
 }
 
+/// Pre-run folder setup failed (attaching linked folders or `git init`): fail immediately without retry.
+#[derive(Debug)]
+struct SetupFailed(io::Error);
+impl std::error::Error for SetupFailed {}
+impl std::fmt::Display for SetupFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 fn failure_outcome(error: &io::Error) -> Outcome {
     if error
         .get_ref()
@@ -186,6 +197,7 @@ struct Active {
     space: PathBuf,
     prior_notes: NotesSnapshot,
 }
+mod cleanup;
 mod live;
 mod writeback;
 pub struct Worker {
@@ -200,6 +212,11 @@ pub struct Worker {
     active: Vec<Active>,
     db: Client,
     executor: Executor,
+    cleanup: Option<JoinHandle<()>>,
+    cleanup_cancel: CancellationToken,
+    /// Something happened that may have finished a task.
+    cleanup_due: bool,
+    cleaned: Instant,
     #[cfg(target_os = "macos")]
     awake: Option<crate::awake::Awake>,
 }
@@ -213,6 +230,8 @@ impl Drop for Worker {
         for a in self.active.drain(..) {
             let _ = self.runtime.block_on(a.turn);
         }
+        self.cleanup_cancel.cancel();
+        self.finish_cleanup();
     }
 }
 
@@ -279,6 +298,10 @@ impl Worker {
             active: vec![],
             db,
             executor,
+            cleanup: None,
+            cleanup_cancel: CancellationToken::new(),
+            cleanup_due: true,
+            cleaned: Instant::now(),
             #[cfg(target_os = "macos")]
             awake: None,
         })
@@ -400,6 +423,7 @@ impl Worker {
         let executor = self.executor.clone();
         let prior_notes = NotesSnapshot::capture(&space);
         let turn_space = space.clone();
+        let owner_folder = self.owner_folder(&payload)?;
         let root = self.root.clone();
         let ready = self.live.ready.clone();
         let turn = self.runtime.spawn(async move {
@@ -410,6 +434,16 @@ impl Worker {
                 }
             }
             let _wake = Wake(ready);
+            let (agent_space, folder) = (settings.space.clone(), turn_space.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Some(space) = agent_space {
+                    crate::mounts::mount(&space, &folder, owner_folder.as_deref())?;
+                }
+                crate::mounts::init_repository(&folder)
+            })
+            .await
+            .map_err(|e| io::Error::other(SetupFailed(io::Error::other(e))))?
+            .map_err(|e| io::Error::other(SetupFailed(e)))?;
             let actions = Actions::new(
                 local,
                 addr,
@@ -470,6 +504,51 @@ impl Worker {
         });
         Ok(())
     }
+    /// Where the task owner last worked, for a helper that shares the owner's repository copies.
+    fn owner_folder(&mut self, payload: &serde_json::Value) -> Result<Option<PathBuf>> {
+        let share = &payload["shareRepoOf"];
+        let (Some(task), Some(agent)) = (share["taskId"].as_str(), share["agentId"].as_str())
+        else {
+            return Ok(None);
+        };
+        let row = self.db.query_opt(
+            "SELECT sandbox_snapshot FROM sessions WHERE task_id=$1 AND agent_id=$2
+             ORDER BY started_at DESC LIMIT 1",
+            &[&task, &agent],
+        )?;
+        let folder: Option<String> = row.map(|r| r.try_get(0)).transpose()?.flatten();
+        Ok(folder.filter(|f| !f.is_empty()).map(PathBuf::from))
+    }
+    /// After each look at the inboxes, as the old runner did: at once when something happened,
+    /// else every half minute. Git works off the tick's thread.
+    fn start_cleanup(&mut self, keys: Vec<AgentRunnerKeyRow>) {
+        if let Some(job) = &self.cleanup {
+            if !job.is_finished() {
+                return;
+            }
+            self.cleanup = None;
+            self.cleaned = Instant::now();
+        }
+        if !(self.cleanup_due || self.cleaned.elapsed() >= Duration::from_secs(30)) {
+            return;
+        }
+        self.cleanup_due = false;
+        self.cleaned = Instant::now();
+        let (db, addr, cancel) = (
+            self.local.clone(),
+            self.addr.clone(),
+            self.cleanup_cancel.clone(),
+        );
+        self.cleanup = Some(
+            self.runtime
+                .spawn_blocking(move || cleanup::run(&db, &addr, &keys, &cancel)),
+        );
+    }
+    fn finish_cleanup(&mut self) {
+        if let Some(job) = self.cleanup.take() {
+            let _ = self.runtime.block_on(job);
+        }
+    }
     fn collect(&mut self, shutdown: bool) -> Result<()> {
         let mut first_err: Option<Error> = None;
         for index in (0..self.active.len()).rev() {
@@ -494,6 +573,7 @@ impl Worker {
                 continue;
             }
             let a = self.active.swap_remove(index);
+            self.cleanup_due = true;
             let result = self
                 .runtime
                 .block_on(a.turn)
@@ -532,35 +612,39 @@ impl Worker {
                     } else {
                         raw
                     };
-                    match decide(RetryInput {
-                        failure: FailureInput {
-                            outcome: failure_outcome(e),
-                            error_name: e
-                                .get_ref()
-                                .is_some_and(|c| c.is::<crate::Ineligible>())
-                                .then_some("NoEligibleHarnessError"),
-                            error_message: Some(&message),
-                        },
-                        agent_id: &a.lease.agent,
-                        harness_type: Some(&a.harness),
-                        attempt_count: i64::from(a.lease.attempt),
-                        previous_error: a.lease.previous_error.as_deref(),
-                    }) {
-                        RetryDecision::GiveUp { failure_reason } => {
-                            ResultOfTurn::Failed(failure_reason.unwrap_or(&message))
-                        }
-                        RetryDecision::Requeue { backoff_ms, .. }
-                        | RetryDecision::Pause { backoff_ms, .. } => {
-                            after = match timestamp(&mut self.db, backoff_ms as i64) {
-                                Ok(after) => after,
-                                Err(err) => {
-                                    first_err.get_or_insert(err);
-                                    continue;
+                    if e.get_ref().is_some_and(|c| c.is::<SetupFailed>()) {
+                        ResultOfTurn::Failed(&message)
+                    } else {
+                        match decide(RetryInput {
+                            failure: FailureInput {
+                                outcome: failure_outcome(e),
+                                error_name: e
+                                    .get_ref()
+                                    .is_some_and(|c| c.is::<crate::Ineligible>())
+                                    .then_some("NoEligibleHarnessError"),
+                                error_message: Some(&message),
+                            },
+                            agent_id: &a.lease.agent,
+                            harness_type: Some(&a.harness),
+                            attempt_count: i64::from(a.lease.attempt),
+                            previous_error: a.lease.previous_error.as_deref(),
+                        }) {
+                            RetryDecision::GiveUp { failure_reason } => {
+                                ResultOfTurn::Failed(failure_reason.unwrap_or(&message))
+                            }
+                            RetryDecision::Requeue { backoff_ms, .. }
+                            | RetryDecision::Pause { backoff_ms, .. } => {
+                                after = match timestamp(&mut self.db, backoff_ms as i64) {
+                                    Ok(after) => after,
+                                    Err(err) => {
+                                        first_err.get_or_insert(err);
+                                        continue;
+                                    }
+                                };
+                                ResultOfTurn::Retry {
+                                    after: &after,
+                                    error: &message,
                                 }
-                            };
-                            ResultOfTurn::Retry {
-                                after: &after,
-                                error: &message,
                             }
                         }
                     }
@@ -744,10 +828,10 @@ impl Worker {
         }
         let mut pickup_err: Option<Error> = None;
         let keys = self.sync_live()?;
-        for key in keys {
+        for key in &keys {
             let now = timestamp(&mut self.db, 0)?;
             match inbox::pickup(&mut self.db, self.addr.clone(), &key.agent_id, &now) {
-                Ok(_) => {}
+                Ok(acted) => self.cleanup_due |= acted > 0,
                 Err(ownership::Error::Storage(err)) => {
                     let _ = self.collect(false);
                     return Err(err.into());
@@ -764,6 +848,7 @@ impl Worker {
             }
         }
         self.collect(false)?;
+        self.start_cleanup(keys);
         let now = timestamp(&mut self.db, 0)?;
         if let Some(lease) = queue::claim(&mut self.db, "runner", &now, 15000)? {
             self.launch(lease)?;
@@ -827,6 +912,8 @@ impl Worker {
         if let Err(err) = self.collect(true) {
             first_err.get_or_insert(err);
         }
+        self.cleanup_cancel.cancel();
+        self.finish_cleanup();
         if let Err(err) = if self.revoked {
             self.retire()
         } else {

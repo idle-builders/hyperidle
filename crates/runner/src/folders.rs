@@ -42,7 +42,7 @@ pub(crate) fn execute(space: &Path, request: &Value) -> io::Result<Value> {
     execute_with(Some(space), request, || Ok(space.to_path_buf()))
 }
 
-fn is_reserved(name: &str) -> bool {
+pub(crate) fn is_reserved(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
         "conversations"

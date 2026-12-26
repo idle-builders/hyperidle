@@ -4438,3 +4438,302 @@ fn knowledge_writeback_edge_cases() {
     drafts.sort();
     assert_eq!(drafts, vec!["", "blocked deep", "blocked leaf"]);
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn linked_folders_are_mounted_shared_and_removed_when_the_task_is_finished() {
+    use crate::mounts::tests::{repo, sh};
+    crate::mounts::tests::isolate();
+    let h = Harness::new("folders");
+    h.seed_basic_workspace();
+    let root = std::fs::canonicalize(h.spaces.path()).unwrap();
+    let project = repo(&root.join("project"));
+    let mut db = h.local();
+    for (agent, name) in [("bot", "Bot"), ("bot2", "Bot2")] {
+        let space = root.join(name);
+        std::fs::create_dir(&space).unwrap();
+        std::os::unix::fs::symlink(&project, space.join("project")).unwrap();
+        db.execute(
+            "INSERT INTO agent_run_config(agent_user_id,space_path) VALUES($1,$2)",
+            &[&agent, &space.to_str().unwrap()],
+        )
+        .unwrap();
+    }
+    let owner_finish = Arc::new(AtomicBool::new(false));
+    let owner_finish_run = owner_finish.clone();
+    let helper_finish = Arc::new(AtomicBool::new(false));
+    let helper_finish_run = helper_finish.clone();
+    let seen = Arc::new(Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let seen_run = seen.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let (owner_finish, helper_finish, seen) = (
+                owner_finish_run.clone(),
+                helper_finish_run.clone(),
+                seen_run.clone(),
+            );
+            async move {
+                assert!(req.space.join(".git").is_dir());
+                let is_helper = req.space.to_string_lossy().contains("conversations");
+                seen.lock().unwrap().push(req.space);
+                let flag = if is_helper {
+                    helper_finish
+                } else {
+                    owner_finish
+                };
+                while !flag.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok(Turn {
+                    usage: None,
+                    id: "turn".into(),
+                    text: "Done".into(),
+                })
+            }
+        },
+    )
+    .unwrap();
+
+    let now = "2026-01-01T00:00:00.000Z";
+    let owned = root.join("Bot/tasks/task-1/project");
+    let shared = root.join("Bot2/conversations/th/project");
+    let turns = |count: usize| seen.lock().unwrap().len() == count;
+
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}
+        }),
+        "one",
+        now,
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(20), || turns(1));
+    assert_eq!(
+        sh(&owned, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "agent/Bot/tasks/task-1"
+    );
+
+    // Real helper shape: assistant turn in the task's thread, no taskId, with shareRepoOf.
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"assistant","sourceId":"msg-1",
+            "defaultAgentId":"bot2","streamId":"thread:th",
+            "callingThreadId":"th",
+            "shareRepoOf":{"taskId":"task-1","agentId":"bot"},
+            "sourceCorrelation":{"threadId":"th","messageId":"msg-1","userId":"person","agentId":"bot2"}
+        }),
+        "two",
+        now,
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(20), || turns(2));
+    assert_eq!(std::fs::read_link(&shared).unwrap(), owned);
+
+    // Owner finishes and task is done while the helper is STILL working in the shared copy:
+    // the owner's worktree must stay until the helper finishes too.
+    h.ws()
+        .batch_execute("UPDATE tasks SET state='done' WHERE id='task-1'")
+        .unwrap();
+    owner_finish.store(true, Ordering::SeqCst);
+    wait_until(Duration::from_secs(20), || {
+        worker.tick().unwrap();
+        worker.finish_cleanup();
+        db.query_one(
+            "SELECT count(*) FROM sessions WHERE agent_id='bot' AND state='done'",
+            &[],
+        )
+        .unwrap()
+        .get::<_, i64>(0)
+            == 1
+    });
+    worker.cleanup_due = true;
+    worker.tick().unwrap();
+    worker.finish_cleanup();
+    assert!(owned.join("README.md").is_file());
+
+    // Once the helper finishes, cleanup removes the owner's worktree and empty branch.
+    helper_finish.store(true, Ordering::SeqCst);
+    wait_until(Duration::from_secs(20), || {
+        worker.tick().unwrap();
+        worker.finish_cleanup();
+        !owned.exists()
+    });
+    let branches = sh(&project, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches, "main\n");
+    // The helper's link is not the helper's to remove.
+    assert!(std::fs::symlink_metadata(&shared).unwrap().is_symlink());
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_repository_that_cannot_be_attached_fails_immediately_without_retry() {
+    use crate::mounts::tests::{repo, sh};
+    crate::mounts::tests::isolate();
+    let h = Harness::new("attach");
+    h.seed_basic_workspace();
+    let root = std::fs::canonicalize(h.spaces.path()).unwrap();
+    let project = repo(&root.join("project"));
+    sh(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "agent/Bot/tasks/task-1",
+            "../blocking",
+        ],
+    );
+    let space = root.join("Bot");
+    std::fs::create_dir(&space).unwrap();
+    std::os::unix::fs::symlink(&project, space.join("project")).unwrap();
+    let mut db = h.local();
+    db.execute(
+        "INSERT INTO agent_run_config(agent_user_id,space_path) VALUES('bot',$1)",
+        &[&space.to_str().unwrap()],
+    )
+    .unwrap();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        |_: TurnRequest| async { panic!("the program must not start") },
+    )
+    .unwrap();
+    enqueue(
+        &mut db,
+        &json!({"sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"}}),
+        "run",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    let expected = "Could not attach repo 'project' to this run. The branch 'agent/Bot/tasks/task-1' is already checked out elsewhere.";
+    let mut ws = h.ws();
+    wait_until(Duration::from_secs(20), || {
+        worker.tick().unwrap();
+        ws.query_one(
+            "SELECT count(*) FROM agent_sessions WHERE state='ended' AND outcome='failed'",
+            &[],
+        )
+        .unwrap()
+        .get::<_, i64>(0)
+            == 1
+    });
+    // Zero retries: only the single failed request exists, no pending retry row was queued.
+    let rows: Vec<(String, Option<String>)> = db
+        .query(
+            "SELECT status, error_message FROM agent_session_requests",
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(rows, vec![("failed".into(), Some(expected.into()))]);
+    let reason: String = ws
+        .query_one(
+            "SELECT failure_reason FROM agent_sessions WHERE state='ended' AND outcome='failed'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(reason, expected);
+    // git init must not run when mounting fails.
+    assert!(!space.join("tasks/task-1/.git").exists());
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn git_init_runs_for_conversations_and_retries_without_clobbering_worktree() {
+    use crate::mounts::tests::repo;
+    crate::mounts::tests::isolate();
+    let h = Harness::new("conv_retry");
+    h.seed_basic_workspace();
+    let root = std::fs::canonicalize(h.spaces.path()).unwrap();
+    let project = repo(&root.join("project"));
+    let space = root.join("Bot");
+    std::fs::create_dir(&space).unwrap();
+    std::os::unix::fs::symlink(&project, space.join("project")).unwrap();
+    let mut db = h.local();
+    db.execute(
+        "INSERT INTO agent_run_config(agent_user_id,space_path) VALUES('bot',$1)",
+        &[&space.to_str().unwrap()],
+    )
+    .unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_run = attempts.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let attempts = attempts_run.clone();
+            async move {
+                assert!(req.space.join(".git").is_dir());
+                assert!(req.space.join("project/.git").is_file());
+                let n = attempts.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    std::fs::write(req.space.join("project/wip.txt"), "kept").unwrap();
+                    return Err(io::Error::other("transient crash"));
+                }
+                assert_eq!(
+                    std::fs::read_to_string(req.space.join("project/wip.txt")).unwrap(),
+                    "kept"
+                );
+                Ok(Turn {
+                    usage: None,
+                    id: "conv-turn".into(),
+                    text: "Recovered".into(),
+                })
+            }
+        },
+    )
+    .unwrap();
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"assistant","sourceId":"msg-conv",
+            "defaultAgentId":"bot","streamId":"thread:th",
+            "callingThreadId":"th",
+            "sourceCorrelation":{"threadId":"th","messageId":"msg-conv","userId":"person","agentId":"bot"}
+        }),
+        "conv",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    wait_until(Duration::from_secs(20), || {
+        worker.tick().unwrap();
+        // Fast-forward retry_after once the retry row is queued.
+        let _ = db.execute(
+            "UPDATE agent_session_requests SET retry_after='2020-01-01T00:00:00.000Z'
+             WHERE status='pending' AND retry_after IS NOT NULL",
+            &[],
+        );
+        attempts.load(Ordering::SeqCst) == 2
+            && db
+                .query_one(
+                    "SELECT count(*) FROM sessions WHERE agent_id='bot' AND state='done'",
+                    &[],
+                )
+                .unwrap()
+                .get::<_, i64>(0)
+                == 1
+    });
+    worker.shutdown().unwrap();
+}
