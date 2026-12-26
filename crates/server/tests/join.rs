@@ -360,35 +360,59 @@ fn join() {
         assert_eq!(post(a, &format!("{token}x"), json!({})).await.0, 401);
         assert_eq!(post(a, &token, json!({"company": " "})).await.0, 400);
 
-        // Oversized body returns JSON 413 PAYLOAD_TOO_LARGE (not plain text).
-        let socket = tokio::net::TcpStream::connect(a).await.unwrap();
-        let (mut rx, mut tx) = socket.into_split();
-        let auth_hdr = format!(
-            "POST /api/join HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-        );
-        let writer = tokio::spawn(async move {
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, auth_hdr.as_bytes()).await;
-            let chunk = [b' '; 65_536];
-            for _ in 0..32 {
-                let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, b"10000\r\n").await;
-                let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, &chunk).await;
-                let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, b"\r\n").await;
-            }
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, b"1\r\n \r\n").await;
-            let _ = tokio::io::AsyncWriteExt::flush(&mut tx).await;
-        });
-        let mut raw_413 = String::new();
-        let _ = tokio::io::AsyncReadExt::read_to_string(&mut rx, &mut raw_413).await;
-        let _ = writer.await;
-        let (head_413, body_413) = raw_413
-            .split_once("\r\n\r\n")
-            .unwrap_or_else(|| panic!("expected HTTP 413 response, got {raw_413:?}"));
-        assert_eq!(head_413.split_whitespace().nth(1), Some("413"));
-        assert_eq!(
-            serde_json::from_str::<Value>(body_413)
-                .unwrap_or_else(|e| panic!("non-JSON 413: {e}: {body_413:?}")),
-            json!({"error": "Request body too large", "code": "PAYLOAD_TOO_LARGE"})
-        );
+        // Unauthenticated POST /api/join must refuse with 401 before reading the body.
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut client = tokio::net::TcpStream::connect(a).await.unwrap();
+            client
+                .write_all(
+                    b"POST /api/join HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 10000000\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let mut response = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.read_to_string(&mut response),
+            )
+            .await
+            .expect("unauthenticated POST /api/join must not wait for body")
+            .unwrap();
+            let status: u16 = response.split_whitespace().nth(1).unwrap().parse().unwrap();
+            assert_eq!(status, 401, "{response}");
+        }
+
+        // Unauthenticated backchannel logout stays bounded by the default 2 MiB body limit.
+        {
+            use tokio::io::AsyncWriteExt;
+            let huge = format!("logout_token={}", "a".repeat(2_500_000));
+            let mut client = tokio::net::TcpStream::connect(a).await.unwrap();
+            let head = format!(
+                "POST /api/auth/backchannel-logout HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                huge.len()
+            );
+            client.write_all(head.as_bytes()).await.unwrap();
+            // The server stops reading once the 2 MiB limit trips, so write_all may see EPIPE/ECONNRESET.
+            let _ = client.write_all(huge.as_bytes()).await;
+            let mut status_line = String::new();
+            tokio::io::AsyncBufReadExt::read_line(
+                &mut tokio::io::BufReader::new(client),
+                &mut status_line,
+            )
+            .await
+            .unwrap();
+            let status: u16 = status_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert_eq!(status, 400, "{status_line}");
+        }
+
+        // No size limit on an authenticated join: a long body is read and judged by its fields.
+        let long = json!({"company": " ", "padding": "a".repeat(3_000_000)});
+        assert_eq!(post(a, &token, long).await.0, 400);
 
         let (status, v) = post(a, &token, json!({})).await;
         assert_eq!(status, 409);
@@ -533,7 +557,7 @@ fn join() {
             )
             .await
             .0,
-            503
+            500
         );
         assert_eq!(
             db_read
@@ -558,7 +582,7 @@ fn join() {
             )
             .await
             .unwrap();
-        assert_eq!(post(b, &token, json!({})).await.0, 503);
+        assert_eq!(post(b, &token, json!({})).await.0, 500);
         db_read
             .batch_execute("ALTER TABLE device_sessions DROP CONSTRAINT freeze_ada")
             .await

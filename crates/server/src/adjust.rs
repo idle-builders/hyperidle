@@ -16,8 +16,6 @@ pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
                 Field("host", crate::conversations::HOST, false),
                 Field("title", Nullable(&TextLimit(512, false)), false),
                 Field("members", Array(&Nonempty, true), false),
-                Field("addMembers", Array(&Nonempty, true), false),
-                Field("removeMembers", Array(&Nonempty, true), false),
                 Field("resolved", Boolean, false),
                 Field("pinned", Boolean, false),
                 Field(
@@ -82,18 +80,6 @@ pub fn problems(input: &Value) -> Vec<Value> {
     }
     if existing && input.get("host").is_some() {
         problems.push(json!({"code":"adjust_host_on_existing","message":"Host may only be set when creating a thread.","path":"host"}))
-    }
-    if existing && input.get("members").is_some() {
-        problems.push(json!({"code":"adjust_members_on_existing","message":"Members may only be listed when creating a thread. Use addMembers and removeMembers.","path":"members"}))
-    }
-    for field in ["addMembers", "removeMembers"] {
-        if !existing && input.get(field).is_some() {
-            problems.push(json!({"code":"adjust_members_on_new","message":"List the members of a new thread in members.","path":field}))
-        }
-    }
-    let (add, remove) = (ids(input, "addMembers"), ids(input, "removeMembers"));
-    if add.iter().any(|id| remove.contains(id)) {
-        problems.push(json!({"code":"adjust_member_conflict","message":"The same member cannot be both added and removed.","path":"removeMembers"}))
     }
     if let Some(msg) = input.get("message") {
         if !existing {
@@ -310,24 +296,14 @@ pub async fn write(
             )
             .await?
         }
-        // Applied to the list read under the lock, so another writer's change survives.
-        let (add, remove) = (ids(input, "addMembers"), ids(input, "removeMembers"));
-        let next = unique(
-            current
-                .iter()
-                .map(String::as_str)
-                .chain(add)
-                .filter(|id| !remove.contains(id)),
-        );
-        if next != current {
-            if next.is_empty() {
-                return Err(problem(
-                    json!({"code":"adjust_members_empty","message":"A thread keeps at least one member. Delete it instead.","path":"removeMembers"}),
-                ));
+        if input.get("members").is_some() {
+            let next = unique(ids(input, "members").into_iter());
+            let same = next.len() == current.len() && next.iter().all(|m| current.contains(m));
+            if !same {
+                before["members"] = json!(current);
+                state["members"] = json!(next);
+                after["members"] = json!(next);
             }
-            before["members"] = json!(current);
-            state["members"] = json!(next);
-            after["members"] = json!(next);
         }
         for (field, key) in [
             ("title", "title"),

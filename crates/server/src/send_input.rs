@@ -29,7 +29,6 @@ const INPUT: Rule = Object(
         Field("threadId", Nonempty, false),
         Field("recipients", Array(&Nonempty, true), false),
         Field("messageId", Nonempty, false),
-        Field("version", Nonempty, false),
         Field("clientKey", ClientKey, false),
         Field("text", TextLimit(262144, false), false),
         Field("format", Enum(&["markdown", "html"]), false),

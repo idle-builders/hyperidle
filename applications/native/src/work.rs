@@ -442,7 +442,7 @@ impl TaskDetail {
         };
         Some(Self {
             task,
-            active_run_owner: data.get("activeRunOwner").and_then(Value::as_bool) == Some(true),
+            active_run_owner: false,
             owner_name: None,
             updated_at,
             description,
@@ -809,6 +809,32 @@ enum Output {
     AccessDenied,
 }
 
+/// A task names its owner only by id. The owner's row has the name, and says
+/// whether it is a run that is still going.
+fn read_owner(client: &Client, link: &Connection, detail: &mut TaskDetail) {
+    let Some(id) = detail.task.owner_id.clone() else {
+        return;
+    };
+    let body = object([
+        ("ids", Value::Array(vec![id.as_str().into()])),
+        ("limit", 1u64.into()),
+    ]);
+    let Ok(users) = action(client, link, "search_users", body) else {
+        return;
+    };
+    let Some(user) = users
+        .as_array()
+        .and_then(|users| users.iter().find(|u| string(u, "id") == Some(&id)))
+    else {
+        return;
+    };
+    detail.owner_name = string(user, "name")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    detail.active_run_owner = crate::task_api::runs(user);
+}
+
 impl Request for Load {
     type Output = Output;
 
@@ -824,10 +850,7 @@ impl Request for Load {
                     let Some(mut d) = TaskDetail::parse(&data, &id) else {
                         return Err("Unexpected task response.");
                     };
-                    if let Some(uid) = d.task.owner_id.as_deref() {
-                        let m = crate::reader::resolve_user_names(client, &session.link, &[uid]);
-                        d.owner_name = m.get(uid).cloned();
-                    }
+                    read_owner(client, &session.link, &mut d);
                     Ok(Output::Detail(d))
                 }
                 Err(ApiError::Access) => Ok(Output::AccessDenied),
@@ -1314,6 +1337,7 @@ impl State {
                 if let Some(old) = &p.detail {
                     if detail.owner_name.is_none() && detail.task.owner_id == old.task.owner_id {
                         detail.owner_name = old.owner_name.clone();
+                        detail.active_run_owner = old.active_run_owner;
                     }
                     // Reloading documents would close the one being read; pick them up after.
                     // The same reload would move focus off a document button.
@@ -1403,12 +1427,14 @@ impl State {
             }
             Ok(Output::Saved(mut detail)) => {
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
-                    if detail.owner_name.is_none() {
-                        detail.owner_name = p
-                            .detail
-                            .as_ref()
-                            .filter(|d| d.task.owner_id == detail.task.owner_id)
-                            .and_then(|d| d.owner_name.clone());
+                    if let Some(old) = p
+                        .detail
+                        .as_ref()
+                        .filter(|d| d.task.owner_id == detail.task.owner_id)
+                        && detail.owner_name.is_none()
+                    {
+                        detail.owner_name = old.owner_name.clone();
+                        detail.active_run_owner = old.active_run_owner;
                     }
                     if let Some(row) = p.rows.iter_mut().find(|r| r.id == detail.task.id) {
                         *row = detail.task.clone();
@@ -2417,7 +2443,10 @@ pub(crate) mod tests {
         live.answer("edit_task", &opened("A", r#""hold""#, "[]"));
         live.click("lifecycle-pause");
         live.work();
-        assert_eq!(live.asked(), ["open_task", "search_users", "edit_task"]);
+        assert_eq!(
+            live.asked(),
+            ["open_task", "search_users", "edit_task", "search_users"]
+        );
         live.poll();
         assert!(
             live.rt.find("lifecycle-resume").is_some(),
@@ -2434,6 +2463,30 @@ pub(crate) mod tests {
         assert_eq!(live.work(), 1);
         live.poll();
         assert!(live.rt.find("lifecycle-pause").is_some());
+    }
+
+    #[test]
+    fn read_owner_learns_active_run_from_search_users() {
+        let mut live = live();
+        live.answer(
+            "search_users",
+            r#"[{"id":"owner","name":"Claude for Finn","run":true,"status":"active"}]"#,
+        );
+        live.click("work-task-a");
+        live.settle();
+        let detail = live.rt.state.navigation.work.detail.as_ref().unwrap();
+        assert_eq!(detail.owner_name.as_deref(), Some("Claude for Finn"));
+        assert!(detail.active_run_owner);
+        for user in [
+            r#"[{"id":"owner","name":"Claude for Finn","run":true,"status":"retired"}]"#,
+            r#"[{"id":"owner","name":"Ada","run":false,"status":"active"}]"#,
+        ] {
+            live.answer("search_users", user);
+            due(&mut live);
+            live.settle();
+            let detail = live.rt.state.navigation.work.detail.as_ref().unwrap();
+            assert!(!detail.active_run_owner, "{user}");
+        }
     }
 
     #[test]

@@ -18,35 +18,29 @@ const MUTED: u32 = 0x655e53;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const UNCONFIRMED: &str = "Save unconfirmed. Check the conversation before saving again.";
 const CHANGED: &str = "Message changed and can no longer be edited.";
-const RELOAD_FAILED: &str =
-    "Not saved: this message was changed elsewhere. Could not load the newer text. Try again.";
-const CONFLICT: &str = "Your draft is not saved. Saving replaces the text above.";
 const CONNECTION_CHANGED: &str = "Connection changed. Reopen the edit.";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Snapshot {
-    thread: String,
-    id: String,
-    version: String,
-    text: String,
-}
-
 pub enum Request {
-    Load { thread: String, id: String },
-    Save { original: Snapshot, text: String },
+    Load {
+        thread: String,
+        id: String,
+    },
+    Save {
+        thread: String,
+        id: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Loaded(Snapshot),
+    Loaded(String),
     Saved,
     Uneditable,
-    Conflict(Snapshot),
     Changed,
     NotFound,
     ThreadDenied,
     AuthChanged,
-    PreflightFailed,
     Refused(&'static str),
     Unknown,
 }
@@ -70,17 +64,9 @@ struct Active {
 
 enum Stage {
     Loading,
-    Editing {
-        original: Snapshot,
-        edit: TextEdit,
-        conflict: bool,
-    },
-    Blocked {
-        text: Option<String>,
-    },
-    Uncertain {
-        text: String,
-    },
+    Editing(TextEdit),
+    Blocked { text: Option<String> },
+    Uncertain { text: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,7 +111,7 @@ impl Panel {
         self.active
             .as_ref()
             .is_some_and(|active| match &active.stage {
-                Stage::Editing { edit, .. } => edit.is_composing(),
+                Stage::Editing(edit) => edit.is_composing(),
                 _ => false,
             })
     }
@@ -234,7 +220,7 @@ fn parse_editable_message(
     thread: &str,
     id: &str,
     user: &str,
-) -> Result<Snapshot, ParseFailure> {
+) -> Result<String, ParseFailure> {
     if thread.is_empty() || id.is_empty() || user.is_empty() {
         return Err(ParseFailure::Unexpected);
     }
@@ -267,15 +253,7 @@ fn parse_editable_message(
         .and_then(Value::as_object)
         .ok_or(ParseFailure::Unexpected)?;
     let text = plain_text(payload, false).ok_or(ParseFailure::Uneditable)?;
-    Ok(Snapshot {
-        thread: thread.into(),
-        id: id.into(),
-        version: unique_str(fields, "version")
-            .filter(|v| !v.is_empty())
-            .ok_or(ParseFailure::Unexpected)?
-            .into(),
-        text: text.into(),
-    })
+    Ok(text.into())
 }
 
 fn verify_saved_message(
@@ -338,36 +316,31 @@ fn exchange(
     body: Value,
     write: bool,
 ) -> Result<Value, Outcome> {
-    let fallback = if write {
-        Outcome::Unknown
-    } else {
-        Outcome::PreflightFailed
-    };
     let request = HttpRequest::post(format!("{}/api/{path}", session.link.endpoint))
         .header("X-API-Key", &session.link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .body(body.to_string().into_bytes());
-    let response = crate::transport::send(client, &request).map_err(|_| fallback_outcome(write))?;
+    let response = crate::transport::send(client, &request).map_err(|_| Outcome::Unknown)?;
     let status = response.status();
     match status {
         401 | 403 => return Err(Outcome::AuthChanged),
         200 | 400 | 422 => {}
-        _ => return Err(fallback),
+        _ => return Err(Outcome::Unknown),
     }
     let bytes = response
         .read_to_end_limited(MAX_RESPONSE_BYTES)
-        .map_err(|_| fallback_outcome(write))?;
+        .map_err(|_| Outcome::Unknown)?;
     let root = std::str::from_utf8(&bytes)
         .ok()
         .and_then(json)
-        .ok_or_else(|| fallback_outcome(write))?;
-    let fields = root.as_object().ok_or_else(|| fallback_outcome(write))?;
+        .ok_or(Outcome::Unknown)?;
+    let fields = root.as_object().ok_or(Outcome::Unknown)?;
     let ok = unique_field(fields, "ok").and_then(Value::as_bool);
     match (status, ok) {
         (200, Some(true)) => unique_field(fields, "data")
             .cloned()
-            .ok_or_else(|| fallback_outcome(write)),
+            .ok_or(Outcome::Unknown),
         (400, None) if write && unique_str(fields, "code") == Some("VALIDATION_ERROR") => {
             Err(Outcome::Refused("Check the message text."))
         }
@@ -375,7 +348,7 @@ fn exchange(
             let problems = unique_field(fields, "problems")
                 .and_then(Value::as_array)
                 .filter(|items| !items.is_empty())
-                .ok_or_else(|| fallback_outcome(write))?;
+                .ok_or(Outcome::Unknown)?;
             let codes = problems
                 .iter()
                 .map(|problem| {
@@ -385,7 +358,7 @@ fn exchange(
                         .filter(|code| !code.trim().is_empty())
                 })
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| fallback_outcome(write))?;
+                .ok_or(Outcome::Unknown)?;
             if codes.contains(&"no_person") {
                 return Err(Outcome::AuthChanged);
             }
@@ -397,8 +370,6 @@ fn exchange(
                     Err(Outcome::ThreadDenied)
                 } else if codes.contains(&"not_found") {
                     Err(Outcome::NotFound)
-                } else if codes.contains(&"message_changed") {
-                    Err(Outcome::Changed)
                 } else if codes
                     .iter()
                     .any(|code| matches!(*code, "not_your_message" | "message_immutable"))
@@ -414,18 +385,10 @@ fn exchange(
             } else if codes.contains(&"message_too_large") {
                 Err(Outcome::Refused("This message is too large to edit."))
             } else {
-                Err(Outcome::PreflightFailed)
+                Err(Outcome::Unknown)
             }
         }
-        _ => Err(fallback),
-    }
-}
-
-fn fallback_outcome(write: bool) -> Outcome {
-    if write {
-        Outcome::Unknown
-    } else {
-        Outcome::PreflightFailed
+        _ => Err(Outcome::Unknown),
     }
 }
 
@@ -444,12 +407,12 @@ fn load(client: &Client, session: &Session, thread: &str, id: &str) -> Outcome {
         .as_object()
         .and_then(|fields| unique_field(fields, "message"))
     else {
-        return Outcome::PreflightFailed;
+        return Outcome::Unknown;
     };
     match parse_editable_message(message, thread, id, &session.user) {
-        Ok(snapshot) => Outcome::Loaded(snapshot),
+        Ok(text) => Outcome::Loaded(text),
         Err(ParseFailure::Uneditable) => Outcome::Uneditable,
-        Err(ParseFailure::Unexpected) => Outcome::PreflightFailed,
+        Err(ParseFailure::Unexpected) => Outcome::Unknown,
     }
 }
 
@@ -461,7 +424,7 @@ impl Request {
         match self {
             Self::Load { thread, id } => {
                 if thread.is_empty() || id.is_empty() {
-                    return Outcome::PreflightFailed;
+                    return Outcome::Unknown;
                 }
                 let outcome = load(client, session, &thread, &id);
                 if verified() {
@@ -470,7 +433,7 @@ impl Request {
                     Outcome::AuthChanged
                 }
             }
-            Self::Save { original, text } => {
+            Self::Save { thread, id, text } => {
                 if !crate::composer::valid_text(&text) {
                     return Outcome::Refused("Check the message text.");
                 }
@@ -482,31 +445,13 @@ impl Request {
                     session,
                     "actions/send_message",
                     object([
-                        ("threadId", original.thread.as_str().into()),
-                        ("messageId", original.id.as_str().into()),
-                        ("version", original.version.as_str().into()),
+                        ("threadId", thread.as_str().into()),
+                        ("messageId", id.as_str().into()),
                         ("text", text.as_str().into()),
                     ]),
                     true,
                 ) {
-                    Ok(data) => verify_saved_message(
-                        &data,
-                        &original.thread,
-                        &original.id,
-                        &session.user,
-                        &text,
-                    ),
-                    // Nothing was written: fetch what the message says now.
-                    Err(Outcome::Changed) => {
-                        let current = load(client, session, &original.thread, &original.id);
-                        return match current {
-                            _ if !verified() => Outcome::AuthChanged,
-                            Outcome::Loaded(current) if current.text == text => Outcome::Saved,
-                            Outcome::Loaded(current) => Outcome::Conflict(current),
-                            Outcome::Refused(_) => Outcome::Uneditable,
-                            other => other,
-                        };
-                    }
+                    Ok(data) => verify_saved_message(&data, &thread, &id, &session.user, &text),
                     Err(outcome) => outcome,
                 };
                 if !verified() && outcome != Outcome::AuthChanged {
@@ -564,7 +509,7 @@ impl State {
         if let Some(active) = &self.messages.active
             && active.thread == thread
             && active.id == id
-            && matches!(active.stage, Stage::Editing { .. })
+            && matches!(active.stage, Stage::Editing(_))
             && active.pending.is_none()
         {
             tx.focus("message-edit", false);
@@ -634,9 +579,7 @@ impl State {
             return false;
         }
         match &active.stage {
-            Stage::Editing { edit, .. } => {
-                !edit.is_composing() && crate::composer::valid_text(&edit.text)
-            }
+            Stage::Editing(edit) => !edit.is_composing() && crate::composer::valid_text(&edit.text),
             _ => false,
         }
     }
@@ -651,7 +594,7 @@ impl State {
         let Some(active) = &mut self.messages.active else {
             return;
         };
-        let Stage::Editing { original, edit, .. } = &active.stage else {
+        let Stage::Editing(edit) = &active.stage else {
             return;
         };
         let generation = self.messages.generation.wrapping_add(1);
@@ -660,7 +603,8 @@ impl State {
             .send(Command::Message(
                 session.clone(),
                 Request::Save {
-                    original: original.clone(),
+                    thread: active.thread.clone(),
+                    id: active.id.clone(),
                     text: edit.text.clone(),
                 },
                 reply,
@@ -685,7 +629,7 @@ impl State {
         let outcome = match receiver.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => fallback_outcome(kind == PendingKind::Save),
+            Err(TryRecvError::Disconnected) => Outcome::Unknown,
         };
         active.pending = None;
         if generation != self.messages.generation {
@@ -698,15 +642,8 @@ impl State {
         let thread = active.thread.clone();
         let id = active.id.clone();
         match (kind, outcome) {
-            (PendingKind::Load, Outcome::Loaded(snapshot))
-                if snapshot.thread == thread && snapshot.id == id =>
-            {
-                let edit = TextEdit::new(&snapshot.text);
-                active.stage = Stage::Editing {
-                    original: snapshot,
-                    edit,
-                    conflict: false,
-                };
+            (PendingKind::Load, Outcome::Loaded(text)) => {
+                active.stage = Stage::Editing(TextEdit::new(&text));
                 active.notice = None;
                 tx.focus("message-edit", false);
             }
@@ -755,7 +692,7 @@ impl State {
             }
             (PendingKind::Save, Outcome::NotFound) => {
                 let saved = match &active.stage {
-                    Stage::Editing { edit, .. } => Some(edit.text.clone()),
+                    Stage::Editing(edit) => Some(edit.text.clone()),
                     _ => None,
                 };
                 active.stage = Stage::Blocked { text: saved };
@@ -764,22 +701,9 @@ impl State {
                 tx.wake_after(Duration::ZERO);
                 tx.focus("cancel-message-edit", false);
             }
-            (PendingKind::Save, Outcome::Conflict(current)) => {
-                if let Stage::Editing {
-                    original, conflict, ..
-                } = &mut active.stage
-                {
-                    *original = current;
-                    *conflict = true;
-                }
-                active.notice = Some(CONFLICT);
-                self.refresh_after_send(&thread, false, tx);
-                tx.wake_after(Duration::ZERO);
-                tx.focus("message-edit", false);
-            }
             (PendingKind::Save, Outcome::Uneditable | Outcome::Changed) => {
                 let saved = match &active.stage {
-                    Stage::Editing { edit, .. } => Some(edit.text.clone()),
+                    Stage::Editing(edit) => Some(edit.text.clone()),
                     _ => None,
                 };
                 active.stage = Stage::Blocked { text: saved };
@@ -792,24 +716,13 @@ impl State {
                 active.notice = Some(notice);
                 tx.focus("message-edit", false);
             }
-            (PendingKind::Save, Outcome::PreflightFailed) => {
-                // The newer text could not be loaded, so stop showing an older one as current.
-                if let Stage::Editing { conflict, .. } = &mut active.stage {
-                    *conflict = false;
-                }
-                active.notice = Some(RELOAD_FAILED);
-                tx.focus("save-message-edit", false);
-            }
             (PendingKind::Save, Outcome::AuthChanged) => {
-                if let Stage::Editing { conflict, .. } = &mut active.stage {
-                    *conflict = false;
-                }
                 active.notice = Some("Connection changed. Try saving again.");
                 tx.focus("cancel-message-edit", false);
             }
             (PendingKind::Save, Outcome::Unknown | Outcome::Loaded(_)) => {
                 let saved = match &active.stage {
-                    Stage::Editing { edit, .. } => edit.text.clone(),
+                    Stage::Editing(edit) => edit.text.clone(),
                     _ => String::new(),
                 };
                 active.stage = Stage::Uncertain { text: saved };
@@ -882,25 +795,13 @@ pub fn view(state: &State) -> Option<El> {
                 button("cancel-message-edit", "Cancel edit").on_press(State::cancel_message_edit),
             );
         }
-        Stage::Editing { edit, .. }
-            if matches!(active.pending, Some((_, PendingKind::Save, _))) =>
-        {
+        Stage::Editing(edit) if matches!(active.pending, Some((_, PendingKind::Save, _))) => {
             panel = panel
                 .child(readonly_copy("message-edit-readonly", &edit.text))
                 .child(text("Saving edit…").color(muted));
         }
-        Stage::Editing {
-            original,
-            edit,
-            conflict,
-        } => {
+        Stage::Editing(edit) => {
             let enabled = state.can_save_message_edit();
-            if *conflict {
-                panel = panel
-                    .child(text("This message was changed elsewhere. It now says:").color(muted))
-                    .child(readonly_copy("message-edit-current", &original.text))
-                    .child(text("Your draft:").color(muted));
-            }
             panel = panel
                 .child(
                     auto_grow(
@@ -916,7 +817,7 @@ pub fn view(state: &State) -> Option<El> {
                                     return None;
                                 }
                                 match &mut active.stage {
-                                    Stage::Editing { edit, .. } => Some(edit),
+                                    Stage::Editing(edit) => Some(edit),
                                     _ => None,
                                 }
                             })

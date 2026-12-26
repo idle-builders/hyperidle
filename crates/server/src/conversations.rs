@@ -43,33 +43,24 @@ pub fn parse(input: Value) -> Result<Value, Vec<Value>> {
     }
 }
 
-fn matches_text(row: &Value, needle: &str) -> bool {
-    let text = row["text"].as_str();
-    if row["html"] == true && text.is_some_and(|s| !s.is_empty()) {
-        let html = text.unwrap();
-        [crate::app_page::summary(html), crate::app_page::title(html)]
-            .into_iter()
-            .flatten()
-            .any(|s| s.to_lowercase().contains(needle))
-    } else {
-        [text, row["subtitle"].as_str()]
-            .into_iter()
-            .flatten()
-            .any(|s| s.to_lowercase().contains(needle))
-    }
+fn app_shows(row: &Value, needle: &str) -> bool {
+    let html = row["text"].as_str().unwrap_or_default();
+    [crate::app_page::summary(html), crate::app_page::title(html)]
+        .into_iter()
+        .flatten()
+        .any(|s| s.to_lowercase().contains(needle))
 }
 
+/// The threads a search matches: by title, or by what a member wrote in them.
 async fn hits(
     tx: &Transaction<'_>,
     actor: &str,
     query: &str,
     limit: usize,
-) -> Result<HashMap<String, Value>, Error> {
-    let mut found = HashMap::new();
+) -> Result<HashSet<String>, Error> {
+    let mut found = HashSet::new();
     let mut cursor = None;
     let needle = query.to_lowercase();
-    // Candidates for a thread are contiguous. Keep a title hit provisional until all its app metadata has been checked.
-    let mut pending: Option<String> = None;
     loop {
         let batch = crate::conversation_hits::candidates(tx, actor, query, cursor.as_ref()).await?;
         let ids: Vec<_> = batch
@@ -78,30 +69,16 @@ async fn hits(
             .collect();
         let visible = crate::visibility::threads(tx, actor, &ids).await?;
         for (row, id) in batch.iter().zip(&ids) {
-            if pending.as_ref().is_some_and(|p| p != id) {
-                found.insert(pending.take().unwrap(), Value::Null);
-                if found.len() == limit {
-                    return Ok(found);
-                }
-            }
-            if !visible.contains(id) || found.contains_key(id) {
+            if !visible.contains(id) || found.contains(id) {
                 continue;
             }
-            if matches_text(row, &needle) {
-                pending = None;
-                found.insert(id.clone(), row["messageId"].clone());
-                if found.len() == limit {
-                    return Ok(found);
-                }
-            } else if row["titleMatch"] == true {
-                if row["messageId"].is_null() {
-                    found.insert(id.clone(), Value::Null);
-                    if found.len() == limit {
-                        return Ok(found);
-                    }
-                } else {
-                    pending = Some(id.clone());
-                }
+            // An app is matched by what it shows, not by its source.
+            if row["html"] == true && !app_shows(row, &needle) {
+                continue;
+            }
+            found.insert(id.clone());
+            if found.len() == limit {
+                return Ok(found);
             }
         }
         if batch.len() < 50 {
@@ -109,15 +86,10 @@ async fn hits(
         }
         let mut last = batch.into_iter().last().unwrap();
         let id = ids.last().unwrap();
-        if !visible.contains(id) || found.contains_key(id) {
+        if !visible.contains(id) || found.contains(id) {
             last["messageId"] = Value::Null
         }
         cursor = Some(last);
-    }
-    if let Some(id) = pending
-        && found.len() < limit
-    {
-        found.insert(id, Value::Null);
     }
     Ok(found)
 }
@@ -137,7 +109,6 @@ pub async fn search(
     include_messages: bool,
 ) -> Result<Option<Value>, Error> {
     let viewer = input["member"].as_str().unwrap_or(actor);
-    let mut matched = HashMap::new();
     let mut member = None;
     let mut host = None;
     let mut ids = None;
@@ -156,8 +127,12 @@ pub async fn search(
         host = Some(kind);
         limit = None;
     } else if let Some(text) = input["text"].as_str() {
-        matched = hits(tx, actor, text, limit.unwrap_or(50)).await?;
-        ids = Some(matched.keys().cloned().collect());
+        ids = Some(
+            hits(tx, actor, text, limit.unwrap_or(50))
+                .await?
+                .into_iter()
+                .collect(),
+        );
     } else if input.get("member").is_some() || input["mine"] != false {
         member = Some(viewer)
     } else {
@@ -223,7 +198,7 @@ pub async fn search(
             .map(Some);
     }
     let mut last = HashMap::new();
-    for row in tx.query("SELECT DISTINCT ON(thread_id) thread_id,sender_id,payload,redacted_at FROM messages WHERE thread_id=ANY($1) AND deleted_at IS NULL ORDER BY thread_id,created_at DESC,id DESC",&[&keys]).await?{
+    for row in tx.query("SELECT DISTINCT ON(thread_id) thread_id,sender_id,payload FROM messages WHERE thread_id=ANY($1) AND deleted_at IS NULL ORDER BY thread_id,created_at DESC,id DESC",&[&keys]).await?{
  last.insert(row.try_get::<_,String>(0)?,row);
  }
     for (thread, id) in threads.iter_mut().zip(&keys) {
@@ -232,15 +207,12 @@ pub async fn search(
         let mut mentions = false;
         if let Some(r) = last.get(id) {
             sender = Some(r.try_get::<_, &str>("sender_id")?);
-            if r.try_get::<_, Option<&str>>("redacted_at")?.is_none() {
-                let raw = r.try_get::<_, &str>("payload")?;
-                (preview, mentions) = crate::app_page::preview(raw, actor);
-            }
+            let raw = r.try_get::<_, &str>("payload")?;
+            (preview, mentions) = crate::app_page::preview(raw, actor);
         }
         thread["lastSenderId"] = json!(sender);
         thread["lastMessagePreview"] = json!(preview);
         thread["mentionsYou"] = json!(mentions && sender != Some(actor));
-        thread["matchedMessageId"] = json!(matched.get(id));
         thread["need"] = need(cards.get(id).map(Vec::as_slice).unwrap_or_default(), viewer);
     }
     Ok(Some(Value::Array(threads)))
@@ -294,7 +266,7 @@ async fn active(tx: &Transaction<'_>, ids: &[String]) -> Result<HashMap<String, 
                         m.payload
                  FROM messages m LEFT JOIN users u ON u.id = m.sender_id
                  WHERE m.thread_id = ANY($1) AND m.type IN ('review', 'questionnaire')
-                   AND m.deleted_at IS NULL AND m.redacted_at IS NULL
+                   AND m.deleted_at IS NULL
              )
              SELECT id, type, thread_id, sender_id, created_at, resolved, agent,
                     CASE WHEN p IS NOT NULL AND jsonb_typeof(p->'taskId') = 'string' THEN p->>'taskId' END,
@@ -302,7 +274,6 @@ async fn active(tx: &Transaction<'_>, ids: &[String]) -> Result<HashMap<String, 
                     CASE WHEN p IS NOT NULL AND type = 'review' AND jsonb_typeof(p->'reviewer') = 'string' THEN nullif(p->>'reviewer', '') END,
                     CASE WHEN p IS NULL THEN payload END
              FROM asks
-             WHERE p IS NULL OR p->'redacted' IS DISTINCT FROM 'true'::jsonb
              ORDER BY created_at DESC, id DESC",
             &[&ids],
         )
@@ -317,9 +288,6 @@ async fn active(tx: &Transaction<'_>, ids: &[String]) -> Result<HashMap<String, 
         if let Some(raw) = row.try_get::<_, Option<&str>>(10)?
             && let Ok(p) = serde_json::from_str::<Value>(raw)
         {
-            if p["redacted"] == true {
-                continue;
-            }
             task = p["taskId"].as_str().map(str::to_owned);
             if kind == "review" {
                 previous = p["previousReviewId"].as_str().map(str::to_owned);
@@ -428,12 +396,9 @@ async fn detail(
 
 async fn history(tx: &Transaction<'_>, id: &str) -> Result<Vec<Value>, Error> {
     let mut messages = vec![];
-    for row in tx.query("SELECT id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload,md5(payload) FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC",&[&id]).await?{
- let redacted=row.try_get::<_,Option<&str>>(6)?;
- let mut payload:Value=serde_json::from_str(row.try_get(8)?).unwrap_or(Value::Null);
- let mut version=Some(row.try_get::<_,&str>(9)?);
- if redacted.is_some()||payload["redacted"]==true{payload=json!({"redacted":true});version=None}
- messages.push(json!({"id":row.try_get::<_,&str>(0)?,"threadId":id,"senderId":row.try_get::<_,&str>(1)?,"type":row.try_get::<_,&str>(2)?,"clientKey":row.try_get::<_,&str>(3)?,"resolvedAt":row.try_get::<_,Option<&str>>(4)?,"deletedAt":row.try_get::<_,Option<&str>>(5)?,"redactedAt":redacted,"createdAt":row.try_get::<_,&str>(7)?,"version":version,"payload":payload}));
+    for row in tx.query("SELECT id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC",&[&id]).await?{
+ let payload:Value=serde_json::from_str(row.try_get(8)?).unwrap_or(Value::Null);
+ messages.push(json!({"id":row.try_get::<_,&str>(0)?,"threadId":id,"senderId":row.try_get::<_,&str>(1)?,"type":row.try_get::<_,&str>(2)?,"clientKey":row.try_get::<_,&str>(3)?,"resolvedAt":row.try_get::<_,Option<&str>>(4)?,"deletedAt":row.try_get::<_,Option<&str>>(5)?,"redactedAt":row.try_get::<_,Option<&str>>(6)?,"createdAt":row.try_get::<_,&str>(7)?,"payload":payload}));
  }
     Ok(messages)
 }

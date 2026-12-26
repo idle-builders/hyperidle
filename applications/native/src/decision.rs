@@ -22,18 +22,8 @@ pub enum Decision {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Effect {
-    Current,
-    Historical,
-    Standalone,
-}
-
-#[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Sent {
-        message_id: String,
-        effect: Option<Effect>,
-    },
+    Sent { message_id: String },
     Unknown,
     Authentication,
     Denied,
@@ -304,28 +294,7 @@ impl<'a> Target<'a> {
         if message.get("redactedAt")? != &Value::Null {
             return None;
         }
-        let effect = if kind == "verdict" {
-            let source = if lookup { payload } else { data };
-            let effect = string(source, "verdictEffect")?;
-            if !lookup
-                && payload.get("verdictEffect").is_some()
-                && string(payload, "verdictEffect") != Some(effect)
-            {
-                return None;
-            }
-            Some(match effect {
-                "current" => Effect::Current,
-                "historical" => Effect::Historical,
-                "standalone" => Effect::Standalone,
-                _ => return None,
-            })
-        } else {
-            None
-        };
-        let mut actual = payload.as_object()?.to_vec();
-        if effect.is_some() {
-            actual.retain(|(name, _)| name != "verdictEffect");
-        }
+        let actual = payload.as_object()?;
         let expected = expected.as_object()?;
         if actual.len() != expected.len()
             || !expected
@@ -336,7 +305,6 @@ impl<'a> Target<'a> {
         }
         Some(Outcome::Sent {
             message_id: id.into(),
-            effect,
         })
     }
 }

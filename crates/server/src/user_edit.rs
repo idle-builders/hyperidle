@@ -16,7 +16,8 @@ pub enum Error {
 }
 
 impl From<tokio_postgres::Error> for Error {
-    fn from(_: tokio_postgres::Error) -> Self {
+    fn from(error: tokio_postgres::Error) -> Self {
+        crate::log_cause(&error);
         Self::Unavailable
     }
 }
@@ -124,10 +125,16 @@ async fn update(
     Ok(())
 }
 
+fn unavailable(cause: impl std::fmt::Display) -> Error {
+    crate::log_unexpected(cause);
+    Error::Unavailable
+}
+
 pub(super) fn new_key() -> Result<(String, String), Error> {
     use std::fmt::Write;
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
+    getrandom::fill(&mut bytes)
+        .map_err(|e| unavailable(format!("new_key randomness failed: {e}")))?;
     let mut key = String::with_capacity(64);
     for byte in bytes {
         write!(key, "{byte:02x}").unwrap();
@@ -167,7 +174,12 @@ impl Edit<'_> {
             object, id, self.tx, self.actor, self.now, kind, before, after,
         )
         .await
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|err| match err {
+            crate::changes::Error::Unavailable => Error::Unavailable,
+            crate::changes::Error::Problems(_) => {
+                unavailable("user change recording refused unexpectedly")
+            }
+        })?;
         self.notices.extend(event.notices);
         self.push_topic(format!("{object}:{id}"));
         self.push_topic(format!("{object}s"));
@@ -354,11 +366,11 @@ pub async fn write(
         crate::directory::rows(tx, &json!({"ids":[id]}))
             .await?
             .pop()
-            .ok_or(Error::Unavailable)?
+            .ok_or_else(|| unavailable("edit_user: existing user missing from directory"))?
     };
     let kind = if creating { &v["kind"] } else { &old["kind"] }
         .as_str()
-        .ok_or(Error::Unavailable)?;
+        .ok_or_else(|| unavailable("edit_user: stored user missing kind"))?;
     let touches = |section: &str| {
         v[section].as_object().is_some_and(|o| {
             o.values()
@@ -421,7 +433,7 @@ pub async fn write(
             before["teamIds"] = Value::Array(
                 old["teams"]
                     .as_array()
-                    .ok_or(Error::Unavailable)?
+                    .ok_or_else(|| unavailable("edit_user: stored user teams not an array"))?
                     .iter()
                     .map(|t| t["id"].clone())
                     .collect(),
@@ -476,12 +488,12 @@ pub async fn write(
     let name = v["name"]
         .as_str()
         .or_else(|| old["name"].as_str())
-        .ok_or(Error::Unavailable)?;
+        .ok_or_else(|| unavailable("edit_user: stored user missing name"))?;
     edit.documents(id, kind, name, v, creating).await?;
     // Build the response before commit so a failed read can't hide a successful rotation.
     let mut data = crate::profile::open(tx, if creating { id } else { actor }, Some(id), false)
         .await?
-        .ok_or(Error::Unavailable)?;
+        .ok_or_else(|| unavailable("edit_user: saved user missing from profile"))?;
     if let Some(key) = key {
         data["key"] = key.into();
     }

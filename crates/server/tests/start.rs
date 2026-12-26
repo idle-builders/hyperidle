@@ -119,7 +119,7 @@ async fn exercise_first_start(url: &str, schema: &str) {
     // Watch WS topics as the bound AI agent to verify rollback emits nothing and commit strips title.
     let mut watch_ws = ws_connect(a, "agent-secret", &["users", "conversations"]).await;
 
-    // Validation failures (400 VALIDATION_ERROR) and oversized body (413 PAYLOAD_TOO_LARGE JSON).
+    // Validation failures (400 VALIDATION_ERROR).
     let expected_400 =
         json!({"error":"Give your name and your company's name.","code":"VALIDATION_ERROR"});
     let over_80 = "a".repeat(81);
@@ -143,32 +143,10 @@ async fn exercise_first_start(url: &str, schema: &str) {
         let res = post(a, Some("secret"), &bad).await;
         assert_eq!((res.0, &res.1), (400, &expected_400), "bad body: {bad}");
     }
-    let socket = tokio::net::TcpStream::connect(a).await.unwrap();
-    let (mut rx, mut tx) = socket.into_split();
-    let writer = tokio::spawn(async move {
-        let header = "POST /api/start HTTP/1.1\r\nHost: localhost\r\nX-API-Key: secret\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-        let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, header.as_bytes()).await;
-        let chunk = [b' '; 65_536];
-        for _ in 0..32 {
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, b"10000\r\n").await;
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, &chunk).await;
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, b"\r\n").await;
-        }
-        let _ = tokio::io::AsyncWriteExt::write_all(&mut tx, b"1\r\n \r\n").await;
-        let _ = tokio::io::AsyncWriteExt::flush(&mut tx).await;
-    });
-    let mut raw_413 = String::new();
-    let _ = tokio::io::AsyncReadExt::read_to_string(&mut rx, &mut raw_413).await;
-    let _ = writer.await;
-    let (head_413, body_413) = raw_413
-        .split_once("\r\n\r\n")
-        .unwrap_or_else(|| panic!("expected HTTP 413 response, got {raw_413:?}"));
-    assert_eq!(head_413.split_whitespace().nth(1), Some("413"));
-    assert_eq!(
-        serde_json::from_str::<Value>(body_413)
-            .unwrap_or_else(|e| panic!("non-JSON 413: {e}: {body_413:?}")),
-        json!({"error":"Request body too large","code":"PAYLOAD_TOO_LARGE"})
-    );
+    // No size limit: a long body is read and judged by its fields.
+    let long = json!({"name": "a".repeat(3_000_000), "company": "Northwind"}).to_string();
+    let res = post(a, Some("secret"), &long).await;
+    assert_eq!((res.0, &res.1), (400, &expected_400));
 
     // Bound AI agent key cannot start the workspace even while zero humans exist.
     let (st, agent_start) = post(
@@ -198,7 +176,10 @@ async fn exercise_first_start(url: &str, schema: &str) {
     let (st, err_body) = post(a, Some("secret"), body_a).await;
     assert_eq!(
         (st, err_body),
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
     assert_eq!(
         db.read()
@@ -247,7 +228,10 @@ async fn exercise_first_start(url: &str, schema: &str) {
     let (st, err_body) = post(a, Some("secret"), body_a).await;
     assert_eq!(
         (st, err_body),
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
     assert_eq!(
         db.read()

@@ -116,7 +116,7 @@ async fn sessions_only_visible_before_limit() {
     let (st, bad_json) = call_raw(Some("person"), "{").await;
     assert_eq!(
         (st, bad_json["code"].as_str()),
-        (400, Some("VALIDATION_ERROR"))
+        (500, Some("INTERNAL_ERROR"))
     );
     for (input, code) in [
         (json!({"state":"done"}), "invalid_value"),

@@ -239,7 +239,7 @@ async fn exercise(url: &str, schema: &str) {
         json!({"id":id,"pinned":true}),
         json!({"id":id,"title":"Private"}),
         json!({"id":id,"position":0.0}),
-        json!({"id":id,"addMembers":["other","me","other"],"removeMembers":["outsider"]}),
+        json!({"id":id,"members":["other","me","other"]}),
         json!({"id":id,"resolved":false}),
         json!({"id":id,"deleted":false}),
     ] {
@@ -290,7 +290,7 @@ async fn exercise(url: &str, schema: &str) {
         .batch_execute("ALTER TABLE changes ADD CONSTRAINT fail_change CHECK(kind<>'changed')")
         .await
         .unwrap();
-    assert_eq!(call(update.clone()).await.0, 503);
+    assert_eq!(call(update.clone()).await.0, 500);
     db.read()
         .await
         .batch_execute("ALTER TABLE changes DROP CONSTRAINT fail_change")
@@ -310,7 +310,7 @@ async fn exercise(url: &str, schema: &str) {
     );
     assert_eq!(
         unchanged["data"]["messages"][1]["payload"],
-        json!({"redacted": true})
+        json!({"text":"secret"})
     );
     assert!(unchanged["data"]["messages"][3]["resolvedAt"].is_null());
     expect_no_ws(&mut member).await;
@@ -401,8 +401,7 @@ async fn exercise(url: &str, schema: &str) {
     let _ = next_ws(&mut global).await;
 
     // Removing a subscribed member while changing title sends content-free update on thread:<id> (no leak).
-    let (st, kick) =
-        call(json!({"id":id,"removeMembers":["other"],"title":"SecretAfterKick"})).await;
+    let (st, kick) = call(json!({"id":id,"members":["me"],"title":"SecretAfterKick"})).await;
     assert_eq!(st, 200, "{kick}");
     assert_eq!(
         next_ws(&mut member).await,
@@ -415,7 +414,7 @@ async fn exercise(url: &str, schema: &str) {
     }
 
     // Re-add other, subscribe, then delete with title change => content-free update, hidden from open/search.
-    assert_eq!(call(json!({"id":id,"addMembers":["other"]})).await.0, 200);
+    assert_eq!(call(json!({"id":id,"members":["me","other"]})).await.0, 200);
     let _ = next_ws(&mut global).await;
     let mut member = ws_connect(addr, "other-secret", &[&format!("thread:{id}")]).await;
 
@@ -444,7 +443,7 @@ async fn exercise(url: &str, schema: &str) {
         json!([])
     );
     assert_eq!(
-        call(json!({"id":id,"removeMembers":["other"]})).await.1["problems"][0]["code"],
+        call(json!({"id":id,"members":["me"]})).await.1["problems"][0]["code"],
         "thread_deleted"
     );
     assert_eq!(
@@ -453,7 +452,7 @@ async fn exercise(url: &str, schema: &str) {
     );
 
     // Restore makes thread openable again; second deleted:false is no-op.
-    let (st, restored) = call(json!({"id":id,"deleted":false,"addMembers":["other"]})).await;
+    let (st, restored) = call(json!({"id":id,"deleted":false,"members":["me","other"]})).await;
     assert_eq!(st, 200, "{restored}");
     assert!(restored["data"]["thread"]["deletedAt"].is_null());
     assert_eq!(
@@ -465,7 +464,7 @@ async fn exercise(url: &str, schema: &str) {
     let _ = next_ws(&mut global).await;
 
     // Self-removal on DM returns resulting ThreadView, then blocks future adjust/open.
-    let (st, left_dm) = call(json!({"id":id,"removeMembers":["me"]})).await;
+    let (st, left_dm) = call(json!({"id":id,"members":["other"]})).await;
     assert_eq!(st, 200, "{left_dm}");
     assert_eq!(left_dm["data"]["thread"]["members"], json!(["other"]));
     let _ = next_ws(&mut global).await;
@@ -513,7 +512,7 @@ async fn exercise(url: &str, schema: &str) {
     expect_no_ws(&mut global).await;
     // Even if outsider is added to participants on a private document thread, outsider still gets not_found.
     assert_eq!(
-        call(json!({"id":bot_doc_tid,"addMembers":["outsider"]}))
+        call(json!({"id":bot_doc_tid,"members":["me","outsider"]}))
             .await
             .0,
         200
@@ -963,7 +962,7 @@ async fn exercise(url: &str, schema: &str) {
     let before = doc_changes().await;
     let req = decide("apply", 7, "applied", 3);
     db.read().await.batch_execute("ALTER TABLE messages ADD CONSTRAINT refuse_settle CHECK(id <> 'apply' OR payload NOT LIKE '%settled%')").await.unwrap();
-    assert_eq!(call(req.clone()).await.0, 503);
+    assert_eq!(call(req.clone()).await.0, 500);
     assert_eq!(read_doc().await, ("😀 old tail".into(), 7));
     db.read()
         .await
@@ -1030,11 +1029,8 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
     let writes = [
-        (addr, json!({"id":room,"addMembers":["bot"]})),
-        (
-            member_addr,
-            json!({"id":room,"addMembers":["outsider"],"removeMembers":["other"]}),
-        ),
+        (addr, json!({"id":room,"members":["me","other","bot"]})),
+        (member_addr, json!({"id":room,"members":["me","outsider"]})),
     ]
     .map(|(to, request)| {
         tokio::spawn(
@@ -1048,29 +1044,39 @@ async fn exercise(url: &str, schema: &str) {
         assert_eq!(status, 200, "{reply}");
     }
     let opened = support::action(addr, "open_thread", Some("secret"), json!({"id":room})).await;
+    // Each writer gives the whole list, so the later one decides it.
     let mut kept: Vec<String> =
         serde_json::from_value(opened.1["data"]["thread"]["members"].clone()).unwrap();
     kept.sort();
-    assert_eq!(kept, ["bot", "me", "outsider"]);
+    assert!(
+        kept == ["bot", "me", "other"] || kept == ["me", "outsider"],
+        "{kept:?}"
+    );
     member_server.abort();
-    for (input, code) in [
+    for (input, expected_code) in [
+        (json!({"id":room,"addMembers":["bot"]}), "unrecognized_keys"),
         (
-            json!({"id":room,"members":["me"]}),
-            "adjust_members_on_existing",
+            json!({"id":room,"removeMembers":["bot"]}),
+            "unrecognized_keys",
         ),
-        (json!({"addMembers":["bot"]}), "adjust_members_on_new"),
-        (
-            json!({"id":room,"addMembers":["bot"],"removeMembers":["bot"]}),
-            "adjust_member_conflict",
-        ),
-        (
-            json!({"id":room,"removeMembers":["bot","me","outsider"]}),
-            "adjust_members_empty",
-        ),
+        (json!({"id":room,"members":[]}), "too_small"),
     ] {
         let (status, reply) = call(input).await;
-        assert_eq!((status, &reply["problems"][0]["code"]), (422, &json!(code)));
+        assert_eq!(status, 400, "{reply}");
+        assert_eq!(reply["code"], "VALIDATION_ERROR", "{reply}");
+        assert_eq!(
+            reply["details"]["issues"][0]["code"], expected_code,
+            "{reply}"
+        );
     }
+    // Unknown people in members are stored verbatim (matching the old server).
+    let (status, with_unknown) =
+        call(json!({"id":room,"members":["me","ghost-user","ghost-user"]})).await;
+    assert_eq!(status, 200, "{with_unknown}");
+    assert_eq!(
+        with_unknown["data"]["thread"]["members"],
+        json!(["me", "ghost-user"])
+    );
 
     // Duplicate requests racing on separate connections edit once.
     let db3 = std::sync::Arc::new(tokio::sync::RwLock::new(connect(url, schema).await));

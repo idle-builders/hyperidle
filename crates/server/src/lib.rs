@@ -71,9 +71,11 @@ mod workflow_input;
 mod workflows;
 use axum::{
     Extension, Json, Router,
+    extract::DefaultBodyLimit,
     extract::{OriginalUri, Request, State},
     http::{Method, StatusCode},
     middleware::{self, Next},
+    response::IntoResponse,
     response::Response,
     routing::get,
 };
@@ -336,12 +338,27 @@ fn router_with_log(
         )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
+        .layer(DefaultBodyLimit::disable())
+        .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
+    let api_not_found = axum::routing::any(not_found)
         .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
     let api = api
-        .route("/health", get(health))
-        .route("/ws", get(live::upgrade))
-        .merge(protected);
-    Ok(Router::new().nest("/api", api).with_state(ws))
+        .route(
+            "/health",
+            get(health).fallback_service(api_not_found.clone()),
+        )
+        .route("/ws", get(live::upgrade).fallback_service(api_not_found))
+        .merge(protected)
+        .method_not_allowed_fallback(not_found);
+    let app = Router::new()
+        .route("/health", get(root_health))
+        .nest("/api", api)
+        .fallback(outside_api)
+        .method_not_allowed_fallback(outside_api)
+        .with_state(ws);
+    Ok(Router::new()
+        .fallback_service(app)
+        .layer(middleware::map_response(strip_allow)))
 }
 
 fn now() -> String {
@@ -371,8 +388,22 @@ fn format_auth_log(
     )
 }
 
+async fn root_health() -> Json<Value> {
+    Json(json!({"status":"ok","timestamp":now(),"version":"0.0.0"}))
+}
+
 async fn health(State(ws): State<Workspace>) -> Json<Value> {
     Json(json!({"status":"ok","timestamp":now(),"version":ws.version}))
+}
+
+async fn strip_allow(mut response: Response) -> Response {
+    if matches!(
+        response.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND
+    ) {
+        response.headers_mut().remove(axum::http::header::ALLOW);
+    }
+    response
 }
 
 type Failure = (StatusCode, Json<Value>);
@@ -384,11 +415,51 @@ fn unauthorized() -> Failure {
     )
 }
 
-fn unavailable() -> Failure {
+/// The cause of an unexpected failure goes to the server's log, never to the
+/// caller. A database error's DETAIL can hold stored values, so it stays out.
+fn format_cause(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut line = format!("ERROR Unhandled error: {error}");
+    let mut next = error.source();
+    while let Some(cause) = next {
+        line += &match cause.downcast_ref::<tokio_postgres::error::DbError>() {
+            Some(db) => format!(": {} {}", db.code().code(), db.message()),
+            None => format!(": {cause}"),
+        };
+        next = cause.source();
+    }
+    line
+}
+
+fn log_cause(error: &(dyn std::error::Error + 'static)) {
+    eprintln!("{}", format_cause(error));
+}
+
+fn log_unexpected(cause: impl fmt::Display) {
+    eprintln!("ERROR Unhandled error: {cause}");
+}
+
+fn internal(error: impl std::error::Error + 'static) -> Failure {
+    log_cause(&error);
+    server_error()
+}
+
+fn unexpected(cause: impl fmt::Display) -> Failure {
+    log_unexpected(cause);
+    server_error()
+}
+
+fn server_error() -> Failure {
     (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error":"Workspace unavailable"})),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Internal server error","code":"INTERNAL_ERROR"})),
     )
+}
+
+async fn outside_api(uri: axum::http::Uri) -> Response {
+    if uri.path().starts_with("/api") {
+        return not_found().await.into_response();
+    }
+    (StatusCode::NOT_FOUND, "404 Not Found").into_response()
 }
 
 async fn not_found() -> Failure {
@@ -416,9 +487,9 @@ async fn authenticate(
     };
     let digest = Sha256::digest(key.as_bytes());
     let hash = format!("{digest:x}");
-    let (user_id, credential) = match ws.holder(&hash).await.map_err(|_| {
+    let (user_id, credential) = match ws.holder(&hash).await.map_err(|error| {
         ws.log_db_unavailable(&method, path);
-        unavailable()
+        internal(error)
     })? {
         Some(found) => found,
         None if bool::from(digest.as_slice().ct_eq(&ws.deployment.0)) => {
@@ -550,7 +621,7 @@ mod tests {
         let _ = driver.await;
         assert_eq!(
             hit(addr, "/api/health/auth", Some("deployment-top-secret")).await,
-            503
+            500
         );
 
         let lines = logs.lock().unwrap().clone();
@@ -568,5 +639,40 @@ mod tests {
         }
 
         server.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn format_cause_includes_sqlstate_and_omits_detail() {
+        let (db, connection) = tokio_postgres::connect(
+            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        let driver = tokio::spawn(connection);
+        db.batch_execute(
+            "create temp table secrets(id text primary key);
+             insert into secrets values ('super-secret-value-123');",
+        )
+        .await
+        .unwrap();
+        let err = db
+            .execute("insert into secrets values ('super-secret-value-123')", &[])
+            .await
+            .unwrap_err();
+        let raw_detail = err.as_db_error().and_then(|d| d.detail()).unwrap_or("");
+        assert!(
+            raw_detail.contains("super-secret-value-123"),
+            "test setup must produce a Postgres DETAIL containing the stored value: {err:?}"
+        );
+        let formatted = format_cause(&err);
+        assert!(formatted.contains("23505"), "{formatted}");
+        assert!(formatted.contains("duplicate key value"), "{formatted}");
+        assert!(
+            !formatted.contains("super-secret-value-123"),
+            "DETAIL must stay out of server logs: {formatted}"
+        );
+        driver.abort();
     }
 }

@@ -267,7 +267,7 @@ insert into tasks(id,team_id,title,state,thread_id,created_at,updated_at,positio
         raw("POST", &jh("deployment"), r#"{"limit":0}"#).await.0,
         400
     );
-    assert_eq!(raw("POST", &jh("person"), "{bad").await.0, 400);
+    assert_eq!(raw("POST", &jh("person"), "{bad").await.0, 500);
     for (body, code, field) in [
         ("[]", "invalid_type", None),
         (
@@ -302,7 +302,13 @@ insert into tasks(id,team_id,title,state,thread_id,created_at,updated_at,positio
     driver.abort();
     let _ = driver.await;
     let err = call(json!({})).await;
-    assert_eq!(err, (503, json!({"error":"Workspace unavailable"})));
+    assert_eq!(
+        err,
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
+    );
     server.abort();
 }
 
@@ -488,7 +494,7 @@ insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_i
     assert_eq!(leaf_view["children"], json!([]));
     assert_eq!(leaf_view["tokensActualRollup"], json!(2));
 
-    // HTTP contract: 422 problem shape, auth, deployment no_person vs validation order, 404, 503.
+    // HTTP contract: 422 problem shape, auth, deployment no_person vs validation order, 404, 500.
     assert_eq!(
         open("missing").await,
         (
@@ -519,7 +525,7 @@ insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_i
     );
     assert_eq!(raw("POST", &jh("deployment"), "{}").await.0, 400);
     assert_eq!(raw("POST", &[("X-API-Key", "person")], "").await.0, 400);
-    assert_eq!(raw("POST", &jh("person"), "{bad").await.0, 400);
+    assert_eq!(raw("POST", &jh("person"), "{bad").await.0, 500);
     for (body, code, field) in [
         ("[]", "invalid_type", None),
         ("{}", "invalid_type", Some("id")),
@@ -540,7 +546,10 @@ insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_i
     let _ = driver.await;
     assert_eq!(
         open("zero").await,
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
     server.abort();
 }

@@ -111,6 +111,91 @@ async fn native_health_over_tcp() {
     assert_eq!(info["version"], "1.2.3");
     assert_iso_utc_ms(&info["timestamp"]);
 
+    // Backward-compat /health outside /api works unauthenticated with version 0.0.0;
+    // HEAD succeeds with empty body, wrong method and unknown root paths return plain-text 404.
+    let (status, info) = get_json(addr, "/health", &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(info["status"], "ok");
+    assert_eq!(info["version"], "0.0.0");
+    assert_iso_utc_ms(&info["timestamp"]);
+    for path in ["/health", "/api/health"] {
+        let (status, head, body) = send(addr, "HEAD", path, &[]).await;
+        assert_eq!(status, 200, "{path}");
+        assert!(head.to_ascii_lowercase().contains("application/json"));
+        assert!(body.is_empty(), "{path}: {body:?}");
+    }
+    for (method, path) in [
+        ("POST", "/health"),
+        ("GET", "/nope"),
+        ("POST", "/nope"),
+        ("OPTIONS", "/nope"),
+    ] {
+        let (status, head, body) = send(addr, method, path, &[]).await;
+        assert_eq!(status, 404, "{method} {path}");
+        assert!(head.to_ascii_lowercase().contains("text/plain"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("\r\nallow:"), "{head}");
+        assert_eq!(body, "404 Not Found", "{method} {path}");
+    }
+    let (status, head, body) = send(addr, "HEAD", "/nope", &[]).await;
+    assert_eq!(status, 404);
+    assert!(head.to_ascii_lowercase().contains("text/plain"));
+    assert!(body.is_empty());
+
+    // Wrong method on /api/health requires auth first (401), then returns JSON 404 without Allow.
+    let (status, head, body) = send(addr, "POST", "/api/health", &[]).await;
+    assert_eq!(status, 401);
+    assert!(!head.to_ascii_lowercase().contains("\r\nallow:"), "{head}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"error":"Missing or invalid API key","code":"UNAUTHORIZED"})
+    );
+    for (method, path) in [
+        ("POST", "/api/health"),
+        ("PUT", "/api/health"),
+        ("GET", "/api/actions/open_user"),
+    ] {
+        let (status, head, body) = send(
+            addr,
+            method,
+            path,
+            &[("X-API-Key", "deployment-secret-key")],
+        )
+        .await;
+        assert_eq!(status, 404, "{method} {path}");
+        assert!(!head.to_ascii_lowercase().contains("\r\nallow:"), "{head}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"error":"Not found","code":"NOT_FOUND"})
+        );
+    }
+
+    // Unauthenticated POST with an unsent large Content-Length is rejected with 401 immediately
+    // without reading the body.
+    {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                b"POST /api/actions/send_message HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 10000000\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_string(&mut response),
+        )
+        .await
+        .expect("unauthenticated POST must reject without waiting for body")
+        .unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert_eq!(status, 401);
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            json!({"error":"Missing or invalid API key","code":"UNAUTHORIZED"})
+        );
+    }
+
     let unauthorized_body = json!({"error":"Missing or invalid API key","code":"UNAUTHORIZED"});
 
     // Missing, empty, wrong, different-length, bearer-only, and duplicate keys are rejected.
@@ -260,7 +345,7 @@ async fn native_health_over_tcp() {
         unauthorized_body
     );
 
-    // Corrupted user row with NULL id returns 503 instead of panicking/dropping the socket.
+    // Corrupted user row with NULL id returns 500 instead of panicking/dropping the socket.
     db.read()
         .await
         .execute(
@@ -270,10 +355,13 @@ async fn native_health_over_tcp() {
         .await
         .unwrap();
     let (status, error) = get_json(addr, "/api/health/auth", &[("X-API-Key", "null-id-key")]).await;
-    assert_eq!(status, 503);
-    assert_eq!(error, json!({"error":"Workspace unavailable"}));
+    assert_eq!(status, 500);
+    assert_eq!(
+        error,
+        json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+    );
 
-    // DB loss: /api/health stays 200, missing key stays 401, any supplied key returns 503 without leaking secrets.
+    // DB loss: /api/health stays 200, missing key stays 401, any supplied key returns 500 without leaking secrets.
     driver.abort();
     let _ = driver.await;
 
@@ -291,8 +379,11 @@ async fn native_health_over_tcp() {
         "wrong-secret-key",
     ] {
         let (status, error) = get_json(addr, "/api/health/auth", &[("X-API-Key", key)]).await;
-        assert_eq!(status, 503);
-        assert_eq!(error, json!({"error":"Workspace unavailable"}));
+        assert_eq!(status, 500);
+        assert_eq!(
+            error,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        );
         let serialized = error.to_string();
         assert!(!serialized.contains(key));
         assert!(!serialized.contains("deployment-secret-key"));
@@ -559,7 +650,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     let (status, err) = get_json(addr, &format!("/api/ws?token={ben_ticket}"), &[]).await;
     assert_eq!(
         (status, err["error"].as_str()),
-        (503, Some("Workspace unavailable"))
+        (500, Some("Internal server error"))
     );
     serve.abort();
 }

@@ -62,7 +62,7 @@ async fn exercise(url: &str, schema: &str) {
         .batch_execute("ALTER TABLE inbox ADD CONSTRAINT reject CHECK(false) NOT VALID")
         .await
         .unwrap();
-    assert_eq!(send(json!({"threadId":"t","text":"Rollback"})).await.0, 503);
+    assert_eq!(send(json!({"threadId":"t","text":"Rollback"})).await.0, 500);
     expect_no_ws(&mut private).await;
     expect_no_ws(&mut global).await;
     db.read()
@@ -71,7 +71,7 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
     assert_eq!(
-        send(json!({"threadId":"t","messageId":id,"version":result["data"]["message"]["version"],"text":"Edited only"}))
+        send(json!({"threadId":"t","messageId":id,"text":"Edited only"}))
             .await
             .0,
         200

@@ -301,7 +301,7 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
         task("secret", json!({"title":"Rollback","teamId":"t"}))
             .await
             .0,
-        503
+        500
     );
     expect_no_ws(&mut ws_other).await;
     expect_no_ws(&mut ws_me).await;
@@ -547,7 +547,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
         h.addr,
         "send_message",
         Some("secret"),
-        json!({"threadId": tid, "messageId": mid, "version": sent.1["data"]["message"]["version"], "text": "@Other edited"}),
+        json!({"threadId": tid, "messageId": mid, "text": "@Other edited"}),
     )
     .await;
     assert_eq!(edited.0, 200, "{edited:?}");

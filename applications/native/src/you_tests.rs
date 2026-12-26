@@ -683,15 +683,11 @@ fn refresh_while_visible_preserves_dirty_edit_and_ignores_stale_replies() {
             resolution: None,
             outcome: Some(Outcome::Sent {
                 message_id: "v2".into(),
-                effect: Some(Effect::Historical),
             }),
         }))
         .unwrap();
     rt.update(|s, tx| assert!(s.poll_you(tx)));
-    assert_eq!(
-        rt.state.you.notice.as_deref(),
-        Some("Reply saved on an earlier version")
-    );
+    assert_eq!(rt.state.you.notice.as_deref(), Some("Reply saved"));
     assert_eq!(rt.state.you.address, Some(("t".into(), "r2".into())));
 
     fs::remove_dir_all(profile).unwrap();
@@ -1037,7 +1033,7 @@ fn pending_retry_reconciles_and_blocks_resend_on_stale_or_changed_evidence() {
                     "already_landed" => Some((
                         200,
                         format!(
-                            r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","authorName":"Me","createdAt":"2026-01-01T00:00:01Z","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{{"decision":"approve","resolvesMessageId":"r1","verdictEffect":"current"}}}}}}}}"#
+                            r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","authorName":"Me","createdAt":"2026-01-01T00:00:01Z","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{{"decision":"approve","resolvesMessageId":"r1"}}}}}}}}"#
                         ),
                     )),
                     _ => Some((200, r#"{"ok":true,"data":{"message":null}}"#.into())),
@@ -1178,13 +1174,7 @@ fn pending_retry_reconciles_and_blocks_resend_on_stale_or_changed_evidence() {
         panic!("expected reconciled sent");
     };
     assert_eq!(*send_count.lock().unwrap(), 1);
-    assert!(matches!(
-        outcome,
-        Some(Outcome::Sent {
-            effect: Some(Effect::Current),
-            ..
-        })
-    ));
+    assert!(matches!(outcome, Some(Outcome::Sent { .. })));
     assert!(record.is_none());
 
     stop_server(port, handle);
@@ -1239,7 +1229,7 @@ fn eligible_pending_retry_sends_same_key_and_access_or_missing_criteria_block_se
                 Some((
                     200,
                     format!(
-                        r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","clientKey":"{key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{{"decision":"approve","resolvesMessageId":"r1","verdictEffect":"current"}}}},"verdictEffect":"current","thread":{{"id":"t","deletedAt":null}}}}}}"#
+                        r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","clientKey":"{key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{{"decision":"approve","resolvesMessageId":"r1"}}}},"thread":{{"id":"t","deletedAt":null}}}}}}"#
                     ),
                 ))
             }
@@ -1326,13 +1316,7 @@ fn eligible_pending_retry_sends_same_key_and_access_or_missing_criteria_block_se
     else {
         panic!("expected retried card");
     };
-    assert!(matches!(
-        outcome,
-        Some(Outcome::Sent {
-            effect: Some(Effect::Current),
-            ..
-        })
-    ));
+    assert!(matches!(outcome, Some(Outcome::Sent { .. })));
     assert!(record.is_none());
     let keys = send_keys.lock().unwrap();
     assert_eq!(keys.len(), 2);
@@ -1949,12 +1933,11 @@ fn supported_multipart_reviews_send_verdicts_without_preview_click_and_refuse_ch
             sent_srv.lock().unwrap().push(body.to_owned());
             let parsed = json(body).unwrap();
             let key = parsed.get("clientKey").unwrap().as_str().unwrap();
-            let mut verdict = parsed.get("verdict").unwrap().as_object().unwrap().to_vec();
-            verdict.push(("verdictEffect".into(), "standalone".into()));
+            let verdict = parsed.get("verdict").unwrap().as_object().unwrap().to_vec();
             Some((
                 200,
                 format!(
-                    r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","clientKey":"{key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{}}},"verdictEffect":"standalone","thread":{{"id":"t","deletedAt":null}}}}}}"#,
+                    r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"person","clientKey":"{key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{}}},"thread":{{"id":"t","deletedAt":null}}}}}}"#,
                     Value::Object(verdict)
                 ),
             ))
@@ -1997,13 +1980,7 @@ fn supported_multipart_reviews_send_verdicts_without_preview_click_and_refuse_ch
     .unwrap() else {
         panic!("expected approve sent");
     };
-    assert!(matches!(
-        outcome,
-        Some(Outcome::Sent {
-            effect: Some(Effect::Standalone),
-            ..
-        })
-    ));
+    assert!(matches!(outcome, Some(Outcome::Sent { .. })));
     assert_eq!(sent_bodies.lock().unwrap().len(), 1);
 
     // 3. Explicit Reject with reason also succeeds without opening preview.

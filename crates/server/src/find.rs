@@ -2,7 +2,6 @@ use crate::{
     AuthenticatedUser, Failure, Workspace, app_page,
     conversation_hits::{Mode, page},
     excerpt::{excerpt, trim},
-    unavailable,
 };
 use axum::{
     Extension, Json,
@@ -40,10 +39,10 @@ pub(super) async fn get(
         .read_only(true)
         .start()
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let result = search(&tx, &actor, q).await;
-    tx.rollback().await.map_err(|_| unavailable())?;
-    result.map(Json).map_err(|_| unavailable())
+    tx.rollback().await.map_err(crate::internal)?;
+    result.map(Json).map_err(crate::internal)
 }
 
 fn snippet(text: &str, html: bool, fallback: &str, q: &str) -> Option<String> {
@@ -122,23 +121,6 @@ async fn search(tx: &Transaction<'_>, actor: &str, q: &str) -> Result<Value, Err
     Ok(json!({"work":work,"documents":documents,"apps":apps,"conversations":conversations}))
 }
 
-fn matching_display_text(row: &Value, needle: &str) -> Option<String> {
-    let raw = row["text"].as_str();
-    if row["html"] == true && raw.is_some_and(|s| !s.is_empty()) {
-        let html = raw.unwrap();
-        [app_page::summary(html), app_page::title(html)]
-            .into_iter()
-            .flatten()
-            .find(|s| s.to_lowercase().contains(needle))
-    } else {
-        [raw, row["subtitle"].as_str()]
-            .into_iter()
-            .flatten()
-            .find(|s| s.to_lowercase().contains(needle))
-            .map(str::to_owned)
-    }
-}
-
 async fn messages(
     tx: &Transaction<'_>,
     actor: &str,
@@ -147,19 +129,12 @@ async fn messages(
 ) -> Result<Vec<Value>, Error> {
     let mut hits: Vec<Value> = vec![];
     let mut cursor = None;
-    let needle = q.to_lowercase();
     loop {
         let batch = page(tx, actor, q, cursor.as_ref(), mode).await?;
         let ids: Vec<_> = batch.iter().map(|v| text(v, "id").to_owned()).collect();
         let visible = crate::visibility::threads(tx, actor, &ids).await?;
         for v in &batch {
             let id = text(v, "id");
-            if mode == Mode::Find
-                && hits.len() == LIMIT
-                && hits.last().is_some_and(|h| h["id"] != id)
-            {
-                return Ok(hits);
-            }
             if !visible.contains(id) {
                 continue;
             }
@@ -174,29 +149,29 @@ async fn messages(
                 }
                 continue;
             }
-            // Rows are contiguous per thread. A verified message can replace its title-only hit across pages.
-            let same = hits.last().is_some_and(|h| h["id"] == id);
-            if same && !hits.last().unwrap()["matchedMessageId"].is_null() {
+            // Rows are contiguous per thread: its first row with something to show is its hit.
+            if hits.last().is_some_and(|h| h["id"] == id) {
                 continue;
             }
+            let raw = v["text"].as_str();
+            let (shown, name) = match raw {
+                Some(html) if v["html"] == true && !html.is_empty() => {
+                    (app_page::summary(html), app_page::title(html))
+                }
+                _ => (raw.map(str::to_owned), None),
+            };
             let stored = text(v, "title");
-            let (message, s) =
-                if let Some(s) = matching_display_text(v, &needle).and_then(|t| excerpt(&t, q)) {
-                    (v["messageId"].clone(), s)
-                } else if !same
-                    && stored.to_lowercase().contains(&needle)
-                    && let Some(s) = excerpt(stored, q)
-                {
-                    (Value::Null, s)
-                } else {
-                    continue;
-                };
-            if same {
-                hits.pop();
-            }
-            let finalized = !message.is_null() || v["messageId"].is_null();
-            hits.push(json!({"id":id,"title":stored,"matchedMessageId":message,"snippet":s,"team":null,"at":v["lastActiveAt"]}));
-            if hits.len() == LIMIT && finalized {
+            let Some(s) = [shown.as_deref(), name.as_deref(), Some(stored)]
+                .into_iter()
+                .flatten()
+                .find_map(|t| excerpt(t, q))
+            else {
+                continue;
+            };
+            hits.push(
+                json!({"id":id,"title":stored,"snippet":s,"team":null,"at":v["lastActiveAt"]}),
+            );
+            if hits.len() == LIMIT {
                 return Ok(hits);
             }
         }
@@ -206,9 +181,7 @@ async fn messages(
         let mut last = batch.into_iter().last().unwrap();
         if mode == Mode::Find
             && (!visible.contains(text(&last, "id"))
-                || hits
-                    .last()
-                    .is_some_and(|h| h["id"] == last["id"] && !h["matchedMessageId"].is_null()))
+                || hits.last().is_some_and(|h| h["id"] == last["id"]))
         {
             last["messageId"] = Value::Null;
         }
@@ -226,11 +199,10 @@ async fn titles(tx: &Transaction<'_>, hits: &mut [Value]) -> Result<(), Error> {
     if ids.is_empty() {
         return Ok(());
     }
-    let rows=tx.query("SELECT DISTINCT ON (thread_id) thread_id,label,html FROM messages m
+    let rows=tx.query("SELECT DISTINCT ON (thread_id) thread_id,p->>'text',coalesce(p->>'format'='html',false) FROM messages
  CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(payload,'jsonb') THEN payload::jsonb END p) a
- CROSS JOIN LATERAL (SELECT CASE WHEN m.type='answer' AND jsonb_typeof(p->'option')='string' AND p->>'option'<>'' THEN p->>'option' WHEN jsonb_typeof(p->'text')='string' THEN p->>'text' END label,coalesce(m.type='plain' AND p->>'format'='html',false) html) b
- WHERE thread_id=ANY($1) AND deleted_at IS NULL AND redacted_at IS NULL AND m.type IN ('plain','answer')
- AND p->'redacted' IS DISTINCT FROM 'true'::jsonb AND label IS NOT NULL ORDER BY thread_id,created_at,id",&[&ids]).await?;
+ WHERE thread_id=ANY($1) AND deleted_at IS NULL AND redacted_at IS NULL
+ AND p->'redacted' IS DISTINCT FROM 'true'::jsonb AND jsonb_typeof(p->'text')='string' ORDER BY thread_id,created_at,id",&[&ids]).await?;
     for hit in hits
         .iter_mut()
         .filter(|h| trim(text(h, "title")).is_empty())

@@ -29,28 +29,15 @@ const MESSAGE_DISPLAY: &str = r#"
                     THEN m.payload::jsonb END AS payload
     ) AS parsed
     CROSS JOIN LATERAL (
-        SELECT CASE m.type
-            WHEN 'plain' THEN payload->>'text'
-            WHEN 'questionnaire' THEN payload->>'question'
-            WHEN 'answer' THEN coalesce(nullif(payload->>'option', ''), payload->>'text')
-            WHEN 'review' THEN payload->>'title'
-            WHEN 'verdict' THEN payload->>'note'
-        END AS display_text,
-        CASE WHEN m.type = 'questionnaire' THEN payload->>'title' END AS subtitle,
-        coalesce(m.type = 'plain' AND parsed.payload->>'format' = 'html', false) AS html
-        FROM (
-            SELECT jsonb_object_agg(key, value) AS payload
-            FROM jsonb_each(CASE WHEN jsonb_typeof(parsed.payload) = 'object'
-                                 THEN parsed.payload END)
-            WHERE jsonb_typeof(value) = 'string'
-        ) AS strings
+        SELECT CASE WHEN jsonb_typeof(parsed.payload->'text') = 'string'
+                    THEN parsed.payload->>'text' END AS display_text,
+               coalesce(parsed.payload->>'format' = 'html', false) AS html
     ) AS display
     WHERE m.thread_id = t.id
       AND m.deleted_at IS NULL AND m.redacted_at IS NULL
       AND parsed.payload->'redacted' IS DISTINCT FROM 'true'::jsonb
       AND ((display.html AND display.display_text ILIKE $3 ESCAPE '\')
-        OR (NOT display.html AND (display.display_text ILIKE $2 ESCAPE '\'
-                                OR display.subtitle ILIKE $2 ESCAPE '\')))
+        OR (NOT display.html AND display.display_text ILIKE $2 ESCAPE '\'))
 "#;
 
 pub async fn page(
@@ -88,7 +75,7 @@ pub async fn page(
                     'id', t.id, 'hostKind', t.host_kind, 'hostId', t.host_id,
                     'lastActiveAt', t.last_active_at, 'participants', t.participants,
                     'messageId', m.id, 'messageAt', m.created_at,
-                    'text', m.display_text, 'subtitle', m.subtitle,
+                    'text', m.display_text,
                     'html', coalesce(m.html, false), 'titleMatch', title.matches
                 )::text
                 FROM threads AS t
@@ -97,7 +84,7 @@ pub async fn page(
                                 THEN t.participants::jsonb END AS members,
                            coalesce(t.title ILIKE $2 ESCAPE '\', false) AS matches
                 ) AS title
-                LEFT JOIN LATERAL ({MESSAGE_DISPLAY}) AS m ON {MEMBER_CHECK}
+                LEFT JOIN LATERAL ({MESSAGE_DISPLAY}) AS m ON NOT title.matches AND {MEMBER_CHECK}
                 WHERE t.deleted_at IS NULL
                   AND (title.matches OR m.id IS NOT NULL)
                   AND ($4::text IS NULL OR (t.last_active_at, t.id) < ($4, $5)
@@ -128,7 +115,7 @@ pub async fn page(
                     'id', t.id, 'title', t.title, 'hostKind', t.host_kind, 'hostId', t.host_id,
                     'lastActiveAt', t.last_active_at, 'participants', t.participants,
                     'messageId', m.id, 'messageAt', m.created_at,
-                    'text', m.display_text, 'subtitle', m.subtitle,
+                    'text', m.display_text,
                     'html', coalesce(m.html, false), 'titleMatch', title.matches
                 )::text
                 FROM threads AS t
@@ -265,21 +252,19 @@ mod tests {
         .unwrap();
 
         let hits = candidates(&db, "actor", "100%_", None).await.unwrap();
-        assert_eq!(hits.len(), 4);
+        assert_eq!(hits.len(), 3);
         assert_eq!(
             hits[0],
             serde_json::json!({
                 "id": "z", "hostKind": "document", "hostId": "host", "lastActiveAt": "2",
                 "participants": "[\"other\"]", "messageId": null, "messageAt": null,
-                "text": null, "subtitle": null, "html": false, "titleMatch": true
+                "text": null, "html": false, "titleMatch": true
             })
         );
         assert_eq!(hits[1]["messageId"], "a");
-        assert_eq!(hits[2]["messageId"], "b");
-        assert_eq!(hits[2]["text"], "Which?");
-        assert_eq!(hits[2]["subtitle"], "100%_");
-        assert_eq!(hits[3]["messageId"], "k");
-        assert_eq!(hits[3]["html"], true);
+        // Only a message's text is searched, so the questionnaire `b` is not a hit.
+        assert_eq!(hits[2]["messageId"], "k");
+        assert_eq!(hits[2]["html"], true);
         assert_eq!(
             candidates(&db, "actor", "100%_", Some(&hits[1]))
                 .await
@@ -316,7 +301,7 @@ mod tests {
               ('t_del',   'user',     'u1', '9', '["actor"]',       '50%_\slash', '2026'),
               ('t_nm',    'document', 'd1', '5', '["other"]',       '50%_\slash', NULL),
               ('t_empty', 'user',     'u1', '5', '["actor",""]',    NULL,         NULL),
-              ('t_tie_b', 'team',     'tm', '5', '["actor"]',       '50%_\slash', NULL),
+              ('t_tie_b', 'team',     'tm', '5', '["actor"]',       NULL,         NULL),
               ('t_tie_a', 'team',     'tm', '5', '["actor"]',       NULL,         NULL);
             INSERT INTO messages VALUES
               ('nm1', 't_nm',    '1', 'plain',  '{"text":"50%_\\slash"}', NULL, NULL),
@@ -354,8 +339,8 @@ mod tests {
             pairs,
             vec![
                 (Some("t_tie_b"), Some("b01"), Some(false)),
-                (Some("t_tie_b"), Some("b03"), Some(false)),
-                (Some("t_tie_b"), Some("b04"), Some(false)),
+                (Some("t_tie_b"), Some("b02"), Some(false)),
+                (Some("t_tie_b"), Some("b05"), Some(false)),
                 (Some("t_tie_b"), Some("b07"), Some(false)),
                 (Some("t_tie_b"), Some("b09"), Some(true)),
                 (Some("t_tie_a"), Some("a01"), Some(false)),
@@ -363,7 +348,7 @@ mod tests {
                 (Some("t_nm"), None, Some(false)),
             ]
         );
-        // Same-timestamp message tie cursor advances to b03 within t_tie_b.
+        // Same-timestamp message tie cursor advances to b02 within t_tie_b.
         assert_eq!(
             candidates(&db, "actor", r"50%_\slash", Some(&hits[0]))
                 .await

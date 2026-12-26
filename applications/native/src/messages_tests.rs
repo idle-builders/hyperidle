@@ -42,7 +42,7 @@ fn read_row(id: &str, text: &str, extra_payload: &str) -> String {
         format!(",{extra_payload}")
     };
     format!(
-        r#"{{"id":"{id}","threadId":"thread","senderId":"person","authorName":"Person","createdAt":"2026-01-01T00:00:00Z","resolvedAt":null,"redactedAt":null,"truncated":false,"version":"v-{text}","type":"plain","payload":{{"text":"{text}"{extra}}}}}"#
+        r#"{{"id":"{id}","threadId":"thread","senderId":"person","authorName":"Person","createdAt":"2026-01-01T00:00:00Z","resolvedAt":null,"redactedAt":null,"truncated":false,"type":"plain","payload":{{"text":"{text}"{extra}}}}}"#
     )
 }
 
@@ -121,7 +121,7 @@ fn run_script(
             hits_srv.fetch_add(1, Ordering::SeqCst);
             let (line, sent) = read_http_request(&mut stream);
             if expected_path.ends_with("send_message") {
-                assert!(sent.contains(r#""version":"v-"#), "{sent}");
+                assert!(!sent.contains("version"), "{sent}");
             }
             assert_eq!(line, format!("POST {expected_path} HTTP/1.1"));
             if let Some((status, body)) = reply {
@@ -207,15 +207,8 @@ fn own_plain_whitelist_allows_mentions_and_refuses_lossy_or_foreign_rows() {
     assert!(preview_editable(&plain, "person"));
     assert!(!preview_editable(&plain, "other"));
     assert!(!preview_editable(&plain, ""));
-    let snap = parse_editable_message(&plain, "thread", "m", "person").unwrap();
-    assert_eq!(snap.text, "hello");
-    assert_eq!(snap.version, "v-hello");
-    let unversioned =
-        json(&read_row("m", "hello", "").replace(r#""version":"v-hello","#, "")).unwrap();
-    assert!(matches!(
-        parse_editable_message(&unversioned, "thread", "m", "person"),
-        Err(ParseFailure::Unexpected)
-    ));
+    let text = parse_editable_message(&plain, "thread", "m", "person").unwrap();
+    assert_eq!(text, "hello");
 
     // Own plain message with markdown format + mention refs is editable; preview can be truncated.
     let mention_ref = r#""format":"markdown","refs":[{"kind":"mention","identityId":"a1","displayName":"Ada","sourceText":"@Ada"}]"#;
@@ -227,8 +220,8 @@ fn own_plain_whitelist_allows_mentions_and_refuses_lossy_or_foreign_rows() {
         parse_editable_message(&truncated_preview, "thread", "m", "person"),
         Err(ParseFailure::Unexpected)
     ));
-    let mention_snap = parse_editable_message(&with_mentions, "thread", "m", "person").unwrap();
-    assert_eq!(mention_snap.text, "Hi @Ada");
+    let mention_text = parse_editable_message(&with_mentions, "thread", "m", "person").unwrap();
+    assert_eq!(mention_text, "Hi @Ada");
 
     // Every lossy or unsupported payload field must be refused.
     for extra in [
@@ -280,7 +273,7 @@ fn own_plain_whitelist_allows_mentions_and_refuses_lossy_or_foreign_rows() {
 }
 
 #[test]
-fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_text() {
+fn save_accepts_server_stamps_and_writes_once() {
     let client = no_proxy_client();
     let mention_extra =
         r#""refs":[{"kind":"mention","identityId":"a1","displayName":"Ada","sourceText":"@Ada"}]"#;
@@ -299,9 +292,10 @@ fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_te
         },
     );
     assert_eq!(hits, 1);
-    let Outcome::Loaded(snapshot) = loaded else {
-        panic!("expected loaded snapshot, got {loaded:?}");
+    let Outcome::Loaded(text) = loaded else {
+        panic!("expected loaded message, got {loaded:?}");
     };
+    assert_eq!(text, "Hi @Ada");
 
     // Happy path: save returns server-stamped mention refs + live huddle.
     let saved_body = save_ack(
@@ -313,7 +307,8 @@ fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_te
         vec![("/api/actions/send_message", Some((200, saved_body)))],
         |session| {
             Request::Save {
-                original: snapshot.clone(),
+                thread: "thread".into(),
+                id: "m".into(),
                 text: "Hi @Ada updated".into(),
             }
             .run(&client, &session, || true)
@@ -322,73 +317,11 @@ fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_te
     assert_eq!(saved, Outcome::Saved);
     assert_eq!(hits, 1);
 
-    // The server refused a changed message: the save reads it again and never writes twice.
-    let row = |text: &str, extra: &str| {
-        format!(
-            r#"{{"ok":true,"data":{{"message":{}}}}}"#,
-            read_row("m", text, extra)
-        )
-    };
-    let newer = parse_editable_message(
-        &json(&read_row("m", "edited elsewhere", mention_extra)).unwrap(),
-        "thread",
-        "m",
-        "person",
-    )
-    .unwrap();
-    for (status, body, expected) in [
-        (
-            200,
-            row("edited elsewhere", mention_extra),
-            Outcome::Conflict(newer),
-        ),
-        (200, row("new", ""), Outcome::Saved),
-        (
-            200,
-            row("Hi @Ada", r#""anchor":{"quote":"x"}"#),
-            Outcome::Uneditable,
-        ),
-        (
-            422,
-            r#"{"ok":false,"problems":[{"code":"message_too_large","message":"big"}]}"#.into(),
-            Outcome::Uneditable,
-        ),
-        (
-            422,
-            r#"{"ok":false,"problems":[{"code":"not_found","message":"gone"}]}"#.into(),
-            Outcome::NotFound,
-        ),
-        (401, "{}".into(), Outcome::AuthChanged),
-        (500, "{}".into(), Outcome::PreflightFailed),
-    ] {
-        let (outcome, hits) = run_script(
-            vec![
-                (
-                    "/api/actions/send_message",
-                    Some((
-                        422,
-                        r#"{"ok":false,"problems":[{"code":"message_changed","message":"no"}]}"#
-                            .into(),
-                    )),
-                ),
-                ("/api/reads/read_message", Some((status, body))),
-            ],
-            |session| {
-                Request::Save {
-                    original: snapshot.clone(),
-                    text: "new".into(),
-                }
-                .run(&client, &session, || true)
-            },
-        );
-        assert_eq!(outcome, expected);
-        assert_eq!(hits, 2);
-    }
-
     // A changed connection never writes.
     let (outcome, hits) = run_script(vec![], |session| {
         Request::Save {
-            original: snapshot.clone(),
+            thread: "thread".into(),
+            id: "m".into(),
             text: "new".into(),
         }
         .run(&client, &session, || false)
@@ -405,7 +338,8 @@ fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_te
         )],
         |session| {
             Request::Save {
-                original: snapshot.clone(),
+                thread: "thread".into(),
+                id: "m".into(),
                 text: "new".into(),
             }
             .run(&client, &session, || {
@@ -419,7 +353,8 @@ fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_te
     // Invalid text refuses locally with zero HTTP requests.
     let (outcome, hits) = run_script(vec![], |session| {
         Request::Save {
-            original: snapshot.clone(),
+            thread: "thread".into(),
+            id: "m".into(),
             text: "   \n\t ".into(),
         }
         .run(&client, &session, || true)
@@ -431,13 +366,6 @@ fn save_accepts_server_stamps_and_a_changed_message_comes_back_with_the_newer_te
 #[test]
 fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
     let client = no_proxy_client();
-    let original = parse_editable_message(
-        &json(&read_row("m", "hello", "")).unwrap(),
-        "thread",
-        "m",
-        "person",
-    )
-    .unwrap();
     // Ambiguous outcomes (dropped connection, 500, malformed 200, mismatched ack, duplicate ok).
     for reply in [
         None,
@@ -455,7 +383,8 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
     ] {
         let (outcome, hits) = run_script(vec![("/api/actions/send_message", reply)], |session| {
             Request::Save {
-                original: original.clone(),
+                thread: "thread".into(),
+                id: "m".into(),
                 text: "edited".into(),
             }
             .run(&client, &session, || true)
@@ -500,6 +429,15 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
             ),
             Outcome::Saved,
         ),
+        // Redacted meanwhile: flagged as Changed.
+        (
+            200,
+            save_ack("m", "edited", "").replace(
+                r#""redactedAt":null"#,
+                r#""redactedAt":"2026-01-01T00:00:00Z""#,
+            ),
+            Outcome::Changed,
+        ),
         (
             422,
             r#"{"ok":false,"problems":[{"code":"text_too_long","message":"no"}]}"#.into(),
@@ -528,7 +466,8 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
             vec![("/api/actions/send_message", Some((status, body)))],
             |session| {
                 Request::Save {
-                    original: original.clone(),
+                    thread: "thread".into(),
+                    id: "m".into(),
                     text: "edited".into(),
                 }
                 .run(&client, &session, || true)
@@ -643,7 +582,7 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     rt.update(|s, tx| {
         tx.focus("message-edit", false);
         if let Some(Active {
-            stage: Stage::Editing { edit, .. },
+            stage: Stage::Editing(edit),
             ..
         }) = &mut s.messages.active
         {
@@ -676,7 +615,7 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     // Clear IME preedit; host reconnect with same (workspace, user) and new boot preserves draft!
     rt.update(|s, _| {
         if let Some(Active {
-            stage: Stage::Editing { edit, .. },
+            stage: Stage::Editing(edit),
             ..
         }) = &mut s.messages.active
         {
@@ -697,13 +636,13 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     rt.key(cmd_enter.clone());
     rt.key_up(cmd_enter.clone());
     rt.frame(1. / 60.);
-    let Command::Message(sent_session, Request::Save { original, text }, save_reply) =
+    let Command::Message(sent_session, Request::Save { id, text, .. }, save_reply) =
         cmd_rx.try_recv().unwrap()
     else {
         panic!("expected Save");
     };
     assert_eq!(sent_session.link.boot, "b-2");
-    assert_eq!(original.id, "m2");
+    assert_eq!(id, "m2");
     assert!(text.contains("line two"));
     assert!(rt.state.messages.is_saving());
     rt.key(esc.clone());
@@ -822,7 +761,7 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     for invalid in ["   \n\t", &"🦀".repeat(8193)] {
         rt.update(|s, _| {
             if let Some(Active {
-                stage: Stage::Editing { edit, .. },
+                stage: Stage::Editing(edit),
                 ..
             }) = &mut s.messages.active
             {
@@ -836,7 +775,7 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
     }
     rt.update(|s, _| {
         if let Some(Active {
-            stage: Stage::Editing { edit, .. },
+            stage: Stage::Editing(edit),
             ..
         }) = &mut s.messages.active
         {
@@ -851,56 +790,6 @@ fn keyboard_independent_draft_cancel_ambiguous_save_and_stale_lifecycle() {
         panic!("expected Save");
     };
     assert_eq!(text, "Updated first message");
-    // Changed elsewhere meanwhile: both texts stay visible, and saving again answers the newer one.
-    let newer = parse_editable_message(
-        &json(&read_row("m1", "Newer text", "")).unwrap(),
-        "thread",
-        "m1",
-        "person",
-    )
-    .unwrap();
-    save_ok.send(Outcome::Conflict(newer)).unwrap();
-    rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
-    rt.frame(1. / 60.);
-    assert_eq!(
-        element_text(&rt, "message-edit-current").as_deref(),
-        Some("Newer text")
-    );
-    assert_eq!(
-        element_text(&rt, "message-edit-notice").as_deref(),
-        Some(CONFLICT)
-    );
-    assert_eq!(focused_key(&rt).as_deref(), Some("message-edit"));
-    rt.update(|s, _| s.save_message_edit());
-    let Command::Message(_, Request::Save { original, text }, save_ok) = cmd_rx.try_recv().unwrap()
-    else {
-        panic!("expected Save");
-    };
-    assert_eq!(original.version, "v-Newer text");
-    assert_eq!(text, "Updated first message");
-    // Changed again, and the newest text cannot be loaded: the older one is no longer shown.
-    let mut save_ok = save_ok;
-    for failure in [Outcome::PreflightFailed, Outcome::AuthChanged] {
-        if let Some(Active {
-            stage: Stage::Editing { conflict, .. },
-            ..
-        }) = &mut rt.state.messages.active
-        {
-            *conflict = true;
-        }
-        save_ok.send(failure).unwrap();
-        rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
-        rt.frame(1. / 60.);
-        assert!(!has_element(&rt, "message-edit-current"));
-        assert!(has_element(&rt, "message-edit"));
-        rt.update(|s, _| s.save_message_edit());
-        let Command::Message(_, Request::Save { text, .. }, next) = cmd_rx.try_recv().unwrap()
-        else {
-            panic!("expected Save");
-        };
-        assert_eq!(text, "Updated first message");
-        save_ok = next;
-    }
     save_ok.send(Outcome::Saved).unwrap();
     rt.update(|s, tx| assert!(s.poll_message_edit(tx)));
     rt.frame(1. / 60.);

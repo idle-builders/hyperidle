@@ -120,7 +120,7 @@ INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) 
     }
 
     // Valid ISO-8601 cursors beyond Postgres's +-15:59 text cast limit and year 0000
-    // must not fail with 503.
+    // must not fail with 500.
     let (code, wide_tz) = call(
         "secret",
         json!({"before": {"createdAt": "2025-01-01T20:00:00+20:00", "messageId": "b"}}),

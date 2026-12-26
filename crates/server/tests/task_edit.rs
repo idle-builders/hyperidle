@@ -80,7 +80,7 @@ async fn exercise(url: &str, schema: &str) {
     .await;
     assert_eq!(run.0, 200, "{run:?}");
     assert!(run.1["data"]["task"]["ownerAgentId"].is_string());
-    assert_eq!(run.1["data"]["activeRunOwner"], true);
+    assert!(run.1["data"].get("activeRunOwner").is_none());
     assert_eq!(
         db.read()
             .await
@@ -92,14 +92,12 @@ async fn exercise(url: &str, schema: &str) {
     );
     let proposed = edit(json!({"title":"Queued","teamId":"t"})).await;
     let id = &proposed.1["data"]["task"]["id"];
-    assert!(proposed.1["data"]["activeRunOwner"].is_null());
     let start = json!({"id":id,"state":"accepted","startRun":true});
     let started = edit(start.clone()).await;
     assert_eq!(
         started.1["data"]["task"]["state"], "accepted",
         "{started:?}"
     );
-    assert_eq!(started.1["data"]["activeRunOwner"], true);
     let duplicate = edit(start).await;
     assert_eq!(
         duplicate.1["problems"][0]["code"], "run_already_owns",
@@ -109,10 +107,8 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(stopped.1["data"]["task"]["paused"], "stopped");
     let again = edit(json!({"id":id,"paused":null})).await;
     assert!(again.1["data"]["task"]["paused"].is_null(), "{again:?}");
-    assert_eq!(again.1["data"]["activeRunOwner"], true);
     let assigned = edit(json!({"id":id,"ownerAgentId":"agent"})).await;
     assert_eq!(assigned.0, 200, "{assigned:?}");
-    assert!(assigned.1["data"]["activeRunOwner"].is_null());
     let mut socket = ws_connect(addr, "runner-secret", &["user:agent"]).await;
     let make = json!({"title":"Write","teamId":"t","ownerAgentId":"agent","state":"accepted"});
     let counts = async || {
@@ -124,7 +120,7 @@ async fn exercise(url: &str, schema: &str) {
         .batch_execute("ALTER TABLE inbox ADD CONSTRAINT reject CHECK(false) NOT VALID")
         .await
         .unwrap();
-    assert_eq!(edit(make.clone()).await.0, 503);
+    assert_eq!(edit(make.clone()).await.0, 500);
     let new = counts().await;
     for i in 0..5 {
         assert_eq!(old.get::<_, i64>(i), new.get::<_, i64>(i))
@@ -324,7 +320,7 @@ fn dependency_guards_and_empty_parent() {
         let edit =
             async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
 
-        // Empty parentTaskId on create must return 422 parent_not_found, not 503 FK error.
+        // Empty parentTaskId on create must return 422 parent_not_found, not 500 FK error.
         let too_far = edit(json!({"teamId":"t","title":"Too far","position":2147483648_i64})).await;
         assert_eq!(too_far.0, 400);
         let last = edit(json!({"teamId":"t","title":"Last","position":i32::MAX})).await;
@@ -759,7 +755,7 @@ fn pause_stop_resume_and_transaction_rollback() {
             )
             .await
             .unwrap();
-        assert_eq!(edit(json!({"id":"p-root","paused":null})).await.0, 503);
+        assert_eq!(edit(json!({"id":"p-root","paused":null})).await.0, 500);
         let still_stopped: String = db
             .read()
             .await
@@ -903,7 +899,7 @@ fn pause_stop_resume_and_transaction_rollback() {
             )
             .await
             .unwrap();
-        assert_eq!(edit(json!({"id":"rb-task","startRun":true})).await.0, 503);
+        assert_eq!(edit(json!({"id":"rb-task","startRun":true})).await.0, 500);
         let run_users: i64 = db
             .read()
             .await
@@ -955,7 +951,7 @@ fn pause_stop_resume_and_transaction_rollback() {
             edit(json!({"id":"rb-task","ownerAgentId":"agent2"}))
                 .await
                 .0,
-            503
+            500
         );
         let run_status: String = db
             .read()
@@ -1126,7 +1122,7 @@ fn completion_releases_only_ready_dependents() {
             .batch_execute("ALTER TABLE inbox ADD CONSTRAINT fail_wake CHECK(reason<>'task_run')")
             .await
             .unwrap();
-        assert_eq!(finish("b").await.0, 503);
+        assert_eq!(finish("b").await.0, 500);
         assert_eq!(state("b").await, "in_progress");
         assert_eq!(state("waiting").await, "hold");
         expect_no_ws(&mut ws).await;

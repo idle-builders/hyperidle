@@ -27,12 +27,7 @@ fn validation(issues: Vec<Value>) -> Failure {
         ),
     )
 }
-fn malformed_json() -> Failure {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({"error":"Malformed JSON in request body","code":"VALIDATION_ERROR"})),
-    )
-}
+/// The media types the old server read a body from.
 fn is_json_content_type(headers: &HeaderMap) -> bool {
     let Some(raw) = headers
         .get(header::CONTENT_TYPE)
@@ -40,15 +35,29 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
     else {
         return false;
     };
-    let media = raw.split(';').next().unwrap_or("").trim();
-    let Some((ty, sub)) = media.split_once('/') else {
+    let raw = raw.to_ascii_lowercase();
+    let Some(rest) = raw.strip_prefix("application/") else {
         return false;
     };
-    ty.eq_ignore_ascii_case("application")
-        && (sub.eq_ignore_ascii_case("json")
-            || sub
-                .rsplit_once('+')
-                .is_some_and(|(p, s)| !p.is_empty() && s.eq_ignore_ascii_case("json")))
+    let mut parts = rest.split(';');
+    let sub = parts.next().unwrap_or("");
+    let json = sub == "json"
+        || sub.strip_suffix("+json").is_some_and(|vendor| {
+            !vendor.is_empty()
+                && vendor
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b"-.".contains(&b))
+        });
+    json && parts.all(|parameter| {
+        parameter
+            .trim_start()
+            .split_once('=')
+            .is_some_and(|(name, value)| {
+                !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !value.is_empty()
+            })
+    })
 }
 
 pub(super) async fn list_requests(
@@ -69,11 +78,11 @@ pub(super) async fn list_requests(
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .start()
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let result = crate::requests::list(&tx, &actor, &input).await;
-    tx.rollback().await.map_err(|_| unavailable())?;
+    tx.rollback().await.map_err(crate::internal)?;
     drop(db);
-    let data = result.map_err(|_| unavailable())?;
+    let data = result.map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":data})))
 }
 
@@ -184,7 +193,7 @@ pub(super) async fn search_workflows(
     let search = action_input(headers, body, &actor, parse_search)?;
     let rows = crate::workflows::search(&*ws.inbox.db.read().await, &actor, search)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":rows})))
 }
 
@@ -239,9 +248,9 @@ async fn read(
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .start()
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let result = crate::reads::read(&tx, &actor, &input, single).await;
-    tx.rollback().await.map_err(|_| unavailable())?;
+    tx.rollback().await.map_err(crate::internal)?;
     drop(db);
     let fail = |code: &str, message: &str| {
         (
@@ -249,7 +258,7 @@ async fn read(
             Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
         )
     };
-    let data = match result.map_err(|_| unavailable())? {
+    let data = match result.map_err(crate::internal)? {
         Missing => return Err(fail("not_found", "Not found")),
         AnchorMissing => return Err(fail("anchor_missing", "Message anchor not found")),
         Found(data) => data,
@@ -371,7 +380,7 @@ pub(super) async fn search_sessions(
     let search = action_input(headers, body, &actor, session_input)?;
     let rows = crate::sessions::search(&*ws.inbox.db.read().await, &actor, search)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":rows})))
 }
 fn id_input(input: Value) -> Result<String, Failure> {
@@ -414,7 +423,7 @@ pub(super) async fn stop_session(
     };
     match crate::stop::request(&*ws.inbox.db.read().await, &actor, &id, &now())
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
     {
         Inserted { agent, inbox_id } => ws.inbox.inserted(agent, inbox_id),
         Unchanged => {}
@@ -532,7 +541,7 @@ pub(super) async fn edit_session(
     // The body may have arrived after ownership changed. Lock the credential
     // through commit so a late start cannot outlive the old runner.
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let check = match credential {
         Credential::Device => {
             "SELECT FROM device_sessions WHERE user_id=$1 AND key_hash=$2 FOR SHARE"
@@ -543,15 +552,15 @@ pub(super) async fn edit_session(
     if tx
         .query_opt(check, &[&actor, &hash])
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
         .is_none()
     {
-        tx.rollback().await.map_err(|_| unavailable())?;
+        tx.rollback().await.map_err(crate::internal)?;
         return Err(unauthorized());
     }
     let Some((session, applied)) = crate::report::record(tx, &actor, &input, &now())
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
     else {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -573,22 +582,12 @@ pub(super) async fn edit_session(
 }
 
 fn action_body(headers: HeaderMap, body: Result<Bytes, BytesRejection>) -> Result<Value, Failure> {
-    let value = if is_json_content_type(&headers) {
-        let bytes = body.map_err(|e| {
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(json!({"error":"Request body too large","code":"PAYLOAD_TOO_LARGE"})),
-                )
-            } else {
-                malformed_json()
-            }
-        })?;
-        serde_json::from_slice(&bytes).map_err(|_| malformed_json())?
-    } else {
-        json!({})
-    };
-    Ok(value)
+    if !is_json_content_type(&headers) {
+        return Ok(json!({}));
+    }
+    // Malformed JSON was an unexpected failure to the old server.
+    let bytes = body.map_err(crate::internal)?;
+    serde_json::from_slice(&bytes).map_err(crate::internal)
 }
 
 fn profile_input(input: Value) -> Result<(Option<String>, bool), Failure> {
@@ -634,7 +633,7 @@ pub(super) async fn open_user(
         unread,
     )
     .await
-    .map_err(|_| unavailable())?
+    .map_err(crate::internal)?
     else {
         let id = target.unwrap_or_default();
         return Err((
@@ -735,9 +734,9 @@ pub(super) async fn search_users(
     let input = action_input(headers, body, &actor, directory_input)?;
     let mut rows = crate::directory::rows(&*ws.inbox.db.read().await, &input)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let collator = icu_collator::Collator::try_new(Default::default(), Default::default())
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     rows.sort_by(|a, b| {
         collator.compare(
             a["name"].as_str().unwrap_or_default(),
@@ -871,10 +870,10 @@ pub(super) async fn search_tasks(
     let db = ws.inbox.db.read().await;
     let mut tasks = crate::task_rows::rows(&db, &input)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     crate::task_search::annotate(&db, &actor, &mut tasks)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":tasks})))
 }
 
@@ -919,7 +918,7 @@ async fn save_user(
     key: Option<String>,
 ) -> Result<Json<Value>, Failure> {
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_user", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(Json(json!({"ok":true,"data":data})));
@@ -928,7 +927,7 @@ async fn save_user(
         // Take the same table lock order as logout, then hold the session until commit.
         tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(crate::internal)?;
         let row = tx
             .query_opt(
                 "SELECT key_hash FROM device_sessions WHERE key_hash=$1 OR key_hash=(
@@ -937,7 +936,7 @@ async fn save_user(
                 &[&hash, &actor],
             )
             .await
-            .map_err(|_| unavailable())?
+            .map_err(crate::internal)?
             .ok_or_else(unauthorized)?;
         Some(row.get::<_, String>(0))
     } else {
@@ -945,7 +944,9 @@ async fn save_user(
     };
     if automatic {
         // Lock before checking for an existing key. Only an explicit move can replace one.
-        let id = input["id"].as_str().ok_or_else(unavailable)?;
+        let id = input["id"]
+            .as_str()
+            .ok_or_else(|| crate::unexpected("claim_agent: missing validated user id"))?;
         let eligible = tx
             .query_opt(
                 "SELECT 1 FROM users a WHERE a.id=$1 AND a.id<>'system:propagation' AND a.kind='ai'
@@ -958,33 +959,35 @@ async fn save_user(
                 &[&id, &actor],
             )
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(crate::internal)?;
         if eligible.is_none() {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Ok(Json(json!({"ok":true,"data":{"key":null}})));
         }
     }
     let saved = match crate::user_edit::write(&tx, &actor, &input, &now()).await {
         Ok(saved) => saved,
         Err(err) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(match err {
                 crate::user_edit::Error::Problems(p) => refused(p),
-                crate::user_edit::Error::Unavailable => unavailable(),
+                crate::user_edit::Error::Unavailable => server_error(),
             });
         }
     };
     if let Some(device) = device {
-        let id = input["id"].as_str().ok_or_else(unavailable)?;
+        let id = input["id"]
+            .as_str()
+            .ok_or_else(|| crate::unexpected("save_user: missing validated user id"))?;
         tx.execute(
             "UPDATE users SET runner_device_hash=$2 WHERE id=$1",
             &[&id, &device],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     }
     receipt.keep(&tx, &actor, &saved.data).await?;
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for old in saved.revoked {
         ws.inbox.revoke(&old);
@@ -1007,7 +1010,7 @@ pub(super) async fn open_task(
     let id = action_input(headers, body, &actor, id_input)?;
     let Some(data) = crate::task_view::open(&*ws.inbox.db.read().await, &actor, &id)
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
     else {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1042,22 +1045,22 @@ pub(super) async fn search_documents(
             .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
             .start()
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(crate::internal)?;
         let result = crate::documents::session(&tx, &actor, session).await;
         match result {
             Ok(data) => {
-                tx.commit().await.map_err(|_| unavailable())?;
+                tx.commit().await.map_err(crate::internal)?;
                 data
             }
-            Err(_) => {
+            Err(error) => {
                 let _ = tx.rollback().await;
-                return Err(unavailable());
+                return Err(crate::internal(error));
             }
         }
     } else {
         crate::document_rows::search(&*ws.inbox.db.read().await, &actor, &input, titles_only)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(crate::internal)?
     };
     Ok(Json(json!({"ok":true,"data":data})))
 }
@@ -1074,7 +1077,7 @@ pub(super) async fn open_document(
     let id = input["id"].as_str().unwrap();
     let data = crate::documents::open(&*ws.inbox.db.read().await, &actor, id)
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
         .ok_or_else(|| {
             refused(vec![
                 json!({"code":"not_found","message":format!("Document {id} not found")}),
@@ -1112,7 +1115,7 @@ pub(super) async fn adjust_thread(
         return Err(refused(problems));
     }
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "adjust_thread", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(Json(json!({"ok":true,"data":data})));
@@ -1120,15 +1123,15 @@ pub(super) async fn adjust_thread(
     let saved = match crate::adjust::write(&tx, &actor, &input, &now(), history).await {
         Ok(saved) => saved,
         Err(e) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(match e {
                 crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => unavailable(),
+                crate::changes::Error::Unavailable => server_error(),
             });
         }
     };
     receipt.keep(&tx, &actor, &saved.view).await?;
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for event in saved.events {
         event.publish(&ws.inbox)
@@ -1170,14 +1173,14 @@ pub(super) async fn send_message(
         crate::send_input::parse(v).map_err(validation)
     })?;
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let saved = match crate::send::write(&tx, &actor, &input, &run, &now()).await {
         Ok(saved) => saved,
         Err(e) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(match e {
                 crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => unavailable(),
+                crate::changes::Error::Unavailable => server_error(),
             });
         }
     };
@@ -1187,18 +1190,18 @@ pub(super) async fn send_message(
             Some(id) if saved.data["message"]["payload"]["huddle"] == id => {
                 crate::live::speaking(&tx, id, &actor)
                     .await
-                    .map_err(|_| unavailable())?
+                    .map_err(crate::internal)?
             }
             _ => false,
         };
         if !allowed {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(refused(vec![
                 json!({"code":"huddle_ended","message":"You are no longer in this huddle."}),
             ]));
         }
     }
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for event in saved.changes {
         event.publish(&ws.inbox)
@@ -1221,7 +1224,7 @@ pub(super) async fn edit_document(
         crate::document_input::edit(v).map_err(validation)
     })?;
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_document", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(Json(json!({"ok":true,"data":data})));
@@ -1229,15 +1232,15 @@ pub(super) async fn edit_document(
     let saved = match crate::document_edit::write(&tx, &actor, &input, &run, &now()).await {
         Ok(saved) => saved,
         Err(err) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(match err {
                 crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => unavailable(),
+                crate::changes::Error::Unavailable => server_error(),
             });
         }
     };
     receipt.keep(&tx, &actor, &saved.view).await?;
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for event in saved.events {
         event.publish(&ws.inbox)
@@ -1284,11 +1287,11 @@ async fn conversations(
         .read_only(true)
         .start()
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let data = crate::conversations::search(&tx, &actor, &input, open, history).await;
-    tx.rollback().await.map_err(|_| unavailable())?;
+    tx.rollback().await.map_err(crate::internal)?;
     drop(db);
-    let Some(data) = data.map_err(|_| unavailable())? else {
+    let Some(data) = data.map_err(crate::internal)? else {
         return Err(refused(vec![json!({
             "code": "not_found",
             "message": format!("Thread {} not found", input["id"].as_str().unwrap())
@@ -1308,7 +1311,7 @@ pub(super) async fn edit_task(
         crate::task_input::parse(v).map_err(validation)
     })?;
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_task", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(Json(json!({"ok":true,"data":data})));
@@ -1316,15 +1319,15 @@ pub(super) async fn edit_task(
     let saved = match crate::task_edit::write(&tx, &actor, &input, &now()).await {
         Ok(saved) => saved,
         Err(e) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(match e {
                 crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => unavailable(),
+                crate::changes::Error::Unavailable => server_error(),
             });
         }
     };
     receipt.keep(&tx, &actor, &saved.saved.view).await?;
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for event in saved.saved.events {
         event.publish(&ws.inbox)
@@ -1346,7 +1349,7 @@ pub(super) async fn edit_workflow(
         crate::workflow_input::parse(v).map_err(validation)
     })?;
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_workflow", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(Json(json!({"ok":true,"data":data})));
@@ -1357,17 +1360,17 @@ pub(super) async fn edit_workflow(
         {
             Ok(saved) => saved,
             Err(e) => {
-                tx.rollback().await.map_err(|_| unavailable())?;
+                tx.rollback().await.map_err(crate::internal)?;
                 return Err(match e {
                     crate::changes::Error::Problems(p) => refused(p),
-                    crate::changes::Error::Unavailable => unavailable(),
+                    crate::changes::Error::Unavailable => server_error(),
                 });
             }
         };
     let (views, effects) = saved;
     let views = Value::Array(views);
     receipt.keep(&tx, &actor, &views).await?;
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     effects.publish(&ws.inbox);
     Ok(Json(json!({"ok":true,"data":views})))
@@ -1386,21 +1389,21 @@ pub(super) async fn search_plugins(
     let db = ws.inbox.db.read().await;
     let rows = plugins::installed(&*db, &actor)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let teams = db
         .query("SELECT team_id FROM user_teams WHERE user_id=$1", &[&actor])
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
         .into_iter()
         .map(|row| row.try_get::<_, String>(0))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     drop(db);
     let data = tokio::task::spawn_blocking(move || {
         plugins::list(rows, &input, &teams, bundles.map(|Extension(b)| b))
     })
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":data})))
 }
 
@@ -1430,7 +1433,7 @@ pub(super) async fn edit_plugin(
     let receipt = Receipt::new(key, "edit_plugin", &input);
     // An answered install does not need its source again.
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         drop(tx);
         drop(db);
@@ -1444,7 +1447,9 @@ pub(super) async fn edit_plugin(
                 "On a shared server only bundled plugins can be installed.".into(),
             ));
         }
-        let team = source["scope"]["teamId"].as_str().ok_or_else(unavailable)?;
+        let team = source["scope"]["teamId"]
+            .as_str()
+            .ok_or_else(|| crate::unexpected("edit_plugin: missing validated teamId"))?;
         if ws
             .inbox
             .db
@@ -1452,7 +1457,7 @@ pub(super) async fn edit_plugin(
             .await
             .query_opt("SELECT 1 FROM teams WHERE id=$1", &[&team])
             .await
-            .map_err(|_| unavailable())?
+            .map_err(crate::internal)?
             .is_none()
         {
             return Err(unknown_team(team));
@@ -1465,14 +1470,14 @@ pub(super) async fn edit_plugin(
                 plugin_files::stage(config, source, bundles.map(|b| b.0))
             })
             .await
-            .map_err(|_| unavailable())?
+            .map_err(crate::internal)?
             .map_err(failed)?,
         )
     } else {
         None
     };
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         drop(tx);
         drop(db);
@@ -1481,10 +1486,10 @@ pub(super) async fn edit_plugin(
     let (saved, prior) = match plugin_edit::write(&tx, &actor, &input, snapshot.as_ref()).await {
         Ok(s) => s,
         Err(e) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(match e {
                 changes::Error::Problems(p) => refused(p),
-                changes::Error::Unavailable => unavailable(),
+                changes::Error::Unavailable => server_error(),
             });
         }
     };
@@ -1498,9 +1503,9 @@ pub(super) async fn edit_plugin(
         {
             Ok(None) => Some(old),
             Ok(Some(_)) => None,
-            Err(_) => {
+            Err(error) => {
                 let _ = tx.rollback().await;
-                return Err(unavailable());
+                return Err(crate::internal(error));
             }
         },
         _ => None,
@@ -1508,7 +1513,7 @@ pub(super) async fn edit_plugin(
     // If COMMIT loses its reply the database may already reference the snapshot.
     let kept = snapshot.map(|s| s.files.keep());
     receipt.keep(&tx, &actor, &saved.view).await?;
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for event in saved.events {
         event.publish(&ws.inbox);
@@ -1532,6 +1537,6 @@ async fn installed(
         view
     })
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":data})))
 }

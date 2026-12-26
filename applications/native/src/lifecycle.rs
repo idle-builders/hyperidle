@@ -82,7 +82,10 @@ impl Request for Operation {
             let body = patch(&self.id, self.version.as_deref(), &edit);
             return Ok(match action(client, &session.link, "edit_task", body) {
                 Ok(data) => match TaskDetail::parse(&data, &self.id) {
-                    Some(detail) => Reply::Updated(self.id, Box::new(detail)),
+                    Some(mut detail) => {
+                        read_owner(client, &session.link, &mut detail);
+                        Reply::Updated(self.id, Box::new(detail))
+                    }
                     None => Reply::Refresh(self.id, UNKNOWN),
                 },
                 Err(ApiError::Stale) => Reply::Refresh(
@@ -508,18 +511,10 @@ mod tests {
             let panel = &mut s.navigation.work;
             panel.pending = None;
             panel.selected = Some("part".into());
-            let mut data = json(&task_view("part", "accepted", "null", "null", "v1")).unwrap();
-            data.as_object_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|(k, _)| k == "data")
-                .unwrap()
-                .1
-                .as_object_mut()
-                .unwrap()
-                .push(("activeRunOwner".into(), true.into()));
+            let data = json(&task_view("part", "accepted", "null", "null", "v1")).unwrap();
             let mut detail = TaskDetail::parse(data.get("data").unwrap(), "part").unwrap();
             detail.review_message_id = Some("card".into());
+            detail.active_run_owner = true;
             panel.detail = Some(detail);
         });
         rt.frame(1.);

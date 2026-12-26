@@ -70,7 +70,6 @@ async fn exercise(url: &str, schema: &str) {
     let (status, v) = get("%20Notes%20").await;
     assert_eq!(status, 200, "{v}");
     assert!(!v.to_string().contains("hidden"));
-    assert_eq!(v["conversations"][0]["matchedMessageId"], "a1");
     assert_eq!(v["conversations"][0]["snippet"], "Notes for May");
     assert_eq!(v["conversations"][1]["title"], "Notes & more");
     assert_eq!(v["work"][0]["team"], "Team");
@@ -278,20 +277,12 @@ async fn exercise_edge_cases(url: &str, schema: &str) {
     assert_eq!(
         convs
             .iter()
-            .map(|c| (
-                c["id"].as_str().unwrap(),
-                c["matchedMessageId"].as_str(),
-                c["snippet"].as_str().unwrap()
-            ))
+            .map(|c| (c["id"].as_str().unwrap(), c["snippet"].as_str().unwrap()))
             .collect::<Vec<_>>(),
         vec![
-            ("read-a", Some("repeat-00"), "Repeat #42 item 0"),
-            ("read-b", None, "Launch 100%_ready #42"),
-            (
-                "read-c",
-                Some("read-c-hash"),
-                "Follow-up #42 and zebra_100%"
-            ),
+            ("read-a", "Repeat #42 item 0"),
+            ("read-b", "Launch 100%_ready #42"),
+            ("read-c", "Follow-up #42 and zebra_100%"),
         ]
     );
     assert_eq!(
@@ -311,7 +302,6 @@ async fn exercise_edge_cases(url: &str, schema: &str) {
     let (st, ent) = get("/api/search?q=%3C%26%3E", Some("secret")).await;
     assert_eq!(st, 200, "{ent}");
     assert_eq!(ent["conversations"][0]["id"], "read-c");
-    assert_eq!(ent["conversations"][0]["matchedMessageId"], "read-c-app");
     assert_eq!(ent["conversations"][0]["snippet"], "zebra_100% <&>");
     let app_ids: Vec<_> = ent["apps"]
         .as_array()
@@ -353,28 +343,22 @@ async fn exercise_edge_cases(url: &str, schema: &str) {
     );
     assert_eq!(z["apps"][1]["id"], "read-c-app");
 
-    // Literal matching: **Day** 7 in title and HTML <title> does NOT match "Day 7";
-    // title-and-msg waits across >50 decoys for its real answer; questionnaire matches literal title "Day 7".
+    // A hit is the first message or title with something to show, markdown marks dropped:
+    // an app named **Day** 7 is shown for "Day 7", a questionnaire's title is not searched.
     let (st, day) = get("/api/search?q=Day%207", Some("secret")).await;
     assert_eq!(st, 200, "{day}");
     let day_convs: Vec<_> = day["conversations"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| {
-            (
-                c["id"].as_str().unwrap(),
-                c["matchedMessageId"].as_str(),
-                c["snippet"].as_str().unwrap(),
-            )
-        })
+        .map(|c| (c["id"].as_str().unwrap(), c["snippet"].as_str().unwrap()))
         .collect();
     assert_eq!(
         day_convs,
         vec![
-            ("title-and-msg", Some("title-and-msg-real"), "Day 7"),
-            ("title-only", None, "Day 7 notes"),
-            ("struct-th", Some("struct-q"), "Day 7"),
+            ("literal-md", "Day 7"),
+            ("title-and-msg", "Day 7 plan"),
+            ("title-only", "Day 7 notes"),
         ]
     );
 
@@ -385,22 +369,20 @@ async fn exercise_edge_cases(url: &str, schema: &str) {
     assert_eq!(notitle["apps"][0]["snippet"], "untitled-app-needle");
 
     // Structured message types, string redacted:"true" visible, Greek final sigma, and hidden fields/redacted/malformed/wildcards excluded.
-    for (q, expected_msg) in [
-        ("Picked%20answer", "struct-a"),
-        ("Fallback%20answer", "struct-a2"),
-        ("Release%20review", "struct-r"),
-        ("Fix%20header", "struct-v"),
-        ("string-redacted-visible", "read-c-str-redacted"),
-        ("%CE%BF%CF%82", "greek-app"),
+    // Only a message's text is searched: not an answer's option, a review's title or a verdict's note.
+    for q in [
+        "Fallback%20answer",
+        "string-redacted-visible",
+        "%CE%BF%CF%82",
     ] {
         let (st, r) = get(&format!("/api/search?q={q}"), Some("secret")).await;
         assert_eq!(st, 200, "{q}: {r}");
-        assert_eq!(
-            r["conversations"][0]["matchedMessageId"], expected_msg,
-            "{q}: {r}"
-        );
+        assert!(r["conversations"][0]["id"].is_string(), "{q}: {r}");
     }
     for q in [
+        "Picked%20answer",
+        "Release%20review",
+        "Fix%20header",
         "removedonly",
         "brokenonly",
         "codeonly",

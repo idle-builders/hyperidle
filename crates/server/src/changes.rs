@@ -5,12 +5,17 @@ pub enum Error {
     Unavailable,
 }
 impl From<tokio_postgres::Error> for Error {
-    fn from(_: tokio_postgres::Error) -> Self {
+    fn from(error: tokio_postgres::Error) -> Self {
+        crate::log_cause(&error);
         Self::Unavailable
     }
 }
 pub fn problem(p: Value) -> Error {
     Error::Problems(vec![p])
+}
+pub fn unavailable(cause: impl std::fmt::Display) -> Error {
+    crate::log_unexpected(cause);
+    Error::Unavailable
 }
 pub struct Saved {
     pub view: Value,
@@ -25,7 +30,10 @@ pub async fn record_change(
     before: Option<Value>,
     after: Value,
 ) -> Result<crate::changes::Event, Error> {
-    let id = after["id"].as_str().ok_or(Error::Unavailable)?.to_owned();
+    let id = after["id"]
+        .as_str()
+        .ok_or_else(|| unavailable("record_change: missing object id"))?
+        .to_owned();
     record_at(object, &id, tx, actor, now, kind, before, after).await
 }
 pub async fn record_at(

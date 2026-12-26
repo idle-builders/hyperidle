@@ -90,7 +90,7 @@ async fn exercise(url: &str, schema: &str) {
 
     // Atomic rollback on identity insert failure: reverts user, team, changes, and emits zero WS updates.
     let (st, v) = call(json!({"id":"me","name":"Wrong","teams":["New"],"identity":"FAIL"})).await;
-    assert_eq!(st, 503, "{v}");
+    assert_eq!(st, 500, "{v}");
     let ok: bool = db
         .read()
         .await
@@ -285,7 +285,7 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
     let (st, err_v) = call(json!({"id":id,"key":"new"})).await;
-    assert_eq!(st, 503);
+    assert_eq!(st, 500);
     assert!(err_v.get("data").is_none());
     assert_eq!(
         db.read()
@@ -439,7 +439,7 @@ async fn exercise(url: &str, schema: &str) {
         edit(addr, "other-secret", json!({"id":id,"status":"retired"}))
             .await
             .0,
-        503
+        500
     );
     let still_active: bool = db
         .read()

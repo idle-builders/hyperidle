@@ -1,5 +1,5 @@
 use super::*;
-use axum::{body::Bytes, extract::rejection::BytesRejection, http::HeaderMap};
+use axum::{body::Body, http::HeaderMap};
 use jsonwebtoken::{
     Algorithm, DecodingKey, Header, Validation, decode, decode_header,
     jwk::{Jwk, KeyOperations, PublicKeyUse},
@@ -99,19 +99,6 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .filter(|_| values.next().is_none())
-}
-
-fn read_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Failure> {
-    body.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({"error":"Request body too large","code":"PAYLOAD_TOO_LARGE"})),
-            )
-        } else {
-            invalid("Name your company.")
-        }
-    })
 }
 
 fn parse_company(bytes: &[u8]) -> Result<Option<String>, Failure> {
@@ -305,11 +292,11 @@ async fn provider_logout(
         return Err(bad());
     }
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     // Serialize with join so an old ID token cannot recreate a revoked session.
     tx.batch_execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
         &[&claim(&claims, "iss").ok_or_else(bad)?, &sub, &sid, &issued];
     tx.execute(
@@ -319,7 +306,7 @@ async fn provider_logout(
         params,
     )
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(crate::internal)?;
     let rows = tx
         .query(
             "DELETE FROM device_sessions WHERE issuer=$1 AND ($2::text IS NULL OR subject=$2)
@@ -327,7 +314,7 @@ async fn provider_logout(
             params,
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let hashes = rows.into_iter().map(|r| r.get(0)).collect();
     finish_logout(tx, &ws, hashes).await?;
     Ok(StatusCode::OK)
@@ -345,17 +332,17 @@ async fn finish_logout(
             &[&hashes],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let ids: Vec<String> = agents.iter().map(|r| r.get(1)).collect();
     let topics = crate::sessions::stop_agents(&tx, &ids, &now())
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     hashes.extend(
         agents
             .into_iter()
             .filter_map(|r| r.get::<_, Option<String>>(0)),
     );
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     if !ids.is_empty() {
         ws.inbox.changed("users".into());
     }
@@ -377,7 +364,7 @@ async fn join_tx(
 ) -> Result<(String, Option<user_edit::Saved>), Failure> {
     tx.batch_execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let (sub, sid, issued) = session;
     if tx
         .query_opt(
@@ -386,7 +373,7 @@ async fn join_tx(
             &[&issuer, &sub, &sid, &issued],
         )
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
         .is_some()
     {
         return Err(denied());
@@ -397,7 +384,7 @@ async fn join_tx(
             &[&issuer, &sub],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     let mut created = None;
     let id = if let Some(row) = known {
         row.get::<_, String>(0)
@@ -405,11 +392,11 @@ async fn join_tx(
         let team = tx
             .query_opt("SELECT name FROM teams WHERE is_global", &[])
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(crate::internal)?;
         let has_human = tx
             .query_opt("SELECT 1 FROM users WHERE kind='human' LIMIT 1", &[])
             .await
-            .map_err(|_| unavailable())?
+            .map_err(crate::internal)?
             .is_some();
         let role = if has_human { "member" } else { "founder" };
         let company = team
@@ -429,28 +416,28 @@ async fn join_tx(
                     .and_then(|v| v["message"].as_str())
                     .unwrap_or("You were not made."),
             ),
-            _ => unavailable(),
+            _ => server_error(),
         })?;
         let id = saved.data["user"]["id"]
             .as_str()
-            .ok_or_else(unavailable)?
+            .ok_or_else(|| crate::unexpected("join: created user missing id"))?
             .to_owned();
         tx.execute(
             "UPDATE users SET oidc_issuer=$2,oidc_subject=$3 WHERE id=$1",
             &[&id, &issuer, &sub],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
         created = Some(saved);
         id
     };
-    let (key, hash) = user_edit::new_key().map_err(|_| unavailable())?;
+    let (key, hash) = user_edit::new_key().map_err(|_| crate::server_error())?;
     tx.execute(
         "INSERT INTO device_sessions(user_id,key_hash,issuer,subject,sid,issued) VALUES ($1,$2,$3,$4,$5,$6)",
         &[&id, &hash, &issuer, &sub, &sid, &issued],
     )
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(crate::internal)?;
     Ok((key, created))
 }
 
@@ -466,17 +453,17 @@ pub(super) async fn sign_out(
         ));
     }
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     if tx
         .execute(
             "DELETE FROM device_sessions WHERE user_id=$1 AND key_hash=$2",
             &[&id, &hash],
         )
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
         == 0
     {
         return Err(unauthorized());
@@ -489,11 +476,13 @@ async fn join(
     State(ws): State<Workspace>,
     Extension(config): Extension<SignIn>,
     headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Result<Json<Value>, Failure> {
     let token = bearer_token(&headers).ok_or_else(denied)?;
-    let bytes = read_body(body)?;
     let identity = config.verified(token, false).await?;
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .map_err(|_| invalid("Name your company."))?;
     if identity.get("events").is_some()
         || (identity.get("sid").is_some() && claim(&identity, "sid").is_none())
     {
@@ -512,11 +501,11 @@ async fn join(
         .find(|s| !is_blank(s))
         .unwrap_or("Member");
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     let (key, created) = match join_tx(&tx, issuer, session, name, company).await {
         Ok(result) => result,
         Err(err) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(err);
         }
     };
@@ -528,9 +517,9 @@ async fn join(
             &[&issuer],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     if stale.is_empty() {
-        tx.commit().await.map_err(|_| unavailable())?;
+        tx.commit().await.map_err(crate::internal)?;
     } else {
         finish_logout(tx, &ws, stale.into_iter().map(|r| r.get(0)).collect()).await?;
     }

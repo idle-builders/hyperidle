@@ -147,7 +147,7 @@ async fn apply_once() {
 
     // Failed insert rolls back completely (no row, no WS nudge) and retry with same reportId succeeds.
     let bad_new = json!({"id":"rb","taskId":"t","threadId":"th","state":"running","reportId":"70000000-0000-4000-8000-000000000099","tokensJson":"bad-json"});
-    assert_eq!(call("bot", &bad_new).await.0, 503);
+    assert_eq!(call("bot", &bad_new).await.0, 500);
     let rb_count: i64 = db
         .read()
         .await
@@ -208,7 +208,7 @@ async fn apply_once() {
     input["failureReason"] = json!("boom");
     input["handoverNotes"] = json!("saved");
     input["tokensJson"] = json!("bad-json");
-    assert_eq!(call("bot", &input).await.0, 503);
+    assert_eq!(call("bot", &input).await.0, 500);
     check("running", false, "in_progress", "running", 4, 1).await;
 
     input["tokensJson"] = json!("{\"fast\":3}");

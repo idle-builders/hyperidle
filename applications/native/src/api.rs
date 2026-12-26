@@ -679,15 +679,12 @@ mod tests {
 
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
         let search = Query::Find("Day 7 & %".into());
-        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7","matchedMessageId":"answer"},{"id":"s","title":"Day 7","snippet":"Day 7","matchedMessageId":null}],"work":[],"documents":[],"apps":[]}"#;
+        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7"},{"id":"s","title":"Day 7","snippet":"Day 7"}],"work":[],"documents":[],"apps":[]}"#;
         let (port, server) = serve_once("200 OK", "", body);
         let Ok(Output::Found(hits)) = search.load(&client, &link(port)) else {
             panic!("expected conversation hits");
         };
-        assert_eq!(
-            hits[0].window(),
-            Query::Window("t".into(), Window::Match("answer".into()))
-        );
+        assert_eq!(hits[0].window(), Query::Window("t".into(), Window::Latest));
         assert_eq!(hits[1].window(), Query::Window("s".into(), Window::Latest));
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /api/search?q=Day%207%20%26%20%25 "));
@@ -698,7 +695,7 @@ mod tests {
         server.join().unwrap();
 
         let body = r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Trial"},"rows":[{"id":"answer","threadId":"t","createdAt":"now","type":"answer","payload":{"text":"Day 7"}}]}}"#;
-        let anchored = hits[0].window();
+        let anchored = Query::Window("t".into(), Window::Match("answer".into()));
         let (port, server) = serve_once("200 OK", "", body);
         let Ok(Output::Page(page)) = anchored.load(&client, &link(port)) else {
             panic!("expected a window containing the answer");

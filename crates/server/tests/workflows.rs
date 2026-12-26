@@ -123,8 +123,8 @@ async fn workflow_search() {
             )
             .await,
             (
-                400,
-                json!({"error":"Malformed JSON in request body","code":"VALIDATION_ERROR"})
+                500,
+                json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
             )
         );
     }
@@ -279,7 +279,7 @@ async fn workflow_search() {
         vec!["w1", "w3"]
     );
 
-    // Corrupted NULL row and DB loss return 503 instead of panicking.
+    // Corrupted NULL row and DB loss return 500 instead of panicking.
     db.read()
         .await
         .execute(
@@ -290,13 +290,19 @@ async fn workflow_search() {
         .unwrap();
     assert_eq!(
         search(addr, "person", json!({"ids":["w-bad"]})).await,
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
     driver.abort();
     let _ = driver.await;
     assert_eq!(
         search(addr, "person", json!({})).await,
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
     server.abort();
 }

@@ -313,7 +313,7 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
         (&json!("d_01"), &json!("d_32"))
     );
 
-    // Concurrent row update from another DB connection must not abort forSession with 503.
+    // Concurrent row update from another DB connection must not abort forSession with 500.
     let (mut db2, conn2) = url
         .parse::<tokio_postgres::Config>()
         .unwrap()
@@ -372,7 +372,7 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
     let (st, v) = in_flight.await.unwrap();
     assert_eq!(st, 200, "{v}");
 
-    // HTTP contract: 401, 403 deployment key (400 before 403), malformed JSON, missing CT, charset, 404 GET, 503 DB loss.
+    // HTTP contract: 401, 403 deployment key (400 before 403), malformed JSON, missing CT, charset, 404 GET, 500 DB loss.
     assert_eq!(
         support::action(addr, "search_documents", None, json!({}))
             .await
@@ -456,7 +456,7 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
         )
         .await
         .0,
-        400
+        500
     );
     assert_eq!(
         support::raw_path(
@@ -526,11 +526,17 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
     let _ = driver.await;
     assert_eq!(
         call("search_documents", json!({})).await,
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
     assert_eq!(
         open("root").await,
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
 
     server.abort();

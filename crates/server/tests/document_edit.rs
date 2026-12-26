@@ -407,7 +407,7 @@ async fn exercise(url: &str, schema: &str) {
         edit(json!({"id":"contrib","title":"Lost","body":"lost"}))
             .await
             .0,
-        503
+        500
     );
     expect_no_ws(&mut global).await;
     expect_no_ws(&mut direct).await;

@@ -29,16 +29,7 @@ pub(super) async fn create(
     Extension(AuthenticatedUser(actor, digest)): Extension<AuthenticatedUser>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
-    let bytes = body.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({"error":"Request body too large","code":"PAYLOAD_TOO_LARGE"})),
-            )
-        } else {
-            bad_start()
-        }
-    })?;
+    let bytes = body.map_err(|_| bad_start())?;
     let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let (Some(name), Some(company)) = (field(&body, "name"), field(&body, "company")) else {
         return Err(bad_start());
@@ -47,21 +38,21 @@ pub(super) async fn create(
         return Err(conflict());
     }
     let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(|_| unavailable())?;
+    let tx = db.transaction().await.map_err(crate::internal)?;
     // Also serialize with ordinary user creation on another server connection.
     tx.batch_execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     if tx
         .query_opt(
             "SELECT 1 FROM users WHERE kind='human' OR key_hash=$1 LIMIT 1",
             &[&digest],
         )
         .await
-        .map_err(|_| unavailable())?
+        .map_err(crate::internal)?
         .is_some()
     {
-        tx.rollback().await.map_err(|_| unavailable())?;
+        tx.rollback().await.map_err(crate::internal)?;
         return Err(conflict());
     }
     let at = now();
@@ -73,28 +64,38 @@ pub(super) async fn create(
             &at,
         )
         .await
-        .map_err(|_| unavailable())?;
-        let id = person.data["user"]["id"].as_str().ok_or_else(unavailable)?;
+        .map_err(|err| match err {
+            user_edit::Error::Problems(_) => crate::unexpected("start: founder creation refused"),
+            user_edit::Error::Unavailable => crate::server_error(),
+        })?;
+        let id = person.data["user"]["id"]
+            .as_str()
+            .ok_or_else(|| crate::unexpected("start: founder missing id"))?;
         tx.query_one(
             "UPDATE users SET key_hash=$2 WHERE id=$1 RETURNING id",
             &[&id, &digest],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
         let thread = adjust::write(&tx, id, &json!({"title":"Getting started"}), &at, false)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|err| match err {
+                changes::Error::Problems(_) => {
+                    crate::unexpected("start: Getting started thread creation refused")
+                }
+                changes::Error::Unavailable => crate::server_error(),
+            })?;
         Ok((person, thread))
     }
     .await;
     let (person, thread) = match result {
         Ok(pair) => pair,
         Err(err) => {
-            tx.rollback().await.map_err(|_| unavailable())?;
+            tx.rollback().await.map_err(crate::internal)?;
             return Err(err);
         }
     };
-    tx.commit().await.map_err(|_| unavailable())?;
+    tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for (recipient, id) in person.notices {
         ws.inbox.inserted(recipient, id)

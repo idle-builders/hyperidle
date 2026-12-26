@@ -254,7 +254,9 @@ impl Graph<'_> {
         Ok(())
     }
     async fn cascade(&mut self, prev: &Value, next: &Value) -> Result<(), Error> {
-        let id = next["id"].as_str().ok_or(Error::Unavailable)?;
+        let id = next["id"]
+            .as_str()
+            .ok_or_else(|| crate::changes::unavailable("task cascade: missing id"))?;
         let kill = next["state"] == "killed" && prev["state"] != "killed";
         let pause = !prev.is_null() && prev["paused"] != next["paused"];
         if !kill && !pause {
@@ -393,7 +395,8 @@ impl Graph<'_> {
             let Some(agent) = owner.filter(|a| !members.iter().any(|m| m == a)) else {
                 return Ok(id.into());
             };
-            json!({"id":id,"addMembers":[agent]})
+            let members: Vec<_> = members.iter().map(String::as_str).chain([agent]).collect();
+            json!({"id":id,"members":members})
         } else {
             json!({"host":{"kind":"team","id":next["teamId"]},"members":owner.into_iter().collect::<Vec<_>>()})
         };
@@ -401,7 +404,7 @@ impl Graph<'_> {
         self.events.extend(saved.events);
         Ok(saved.view["thread"]["id"]
             .as_str()
-            .ok_or(Error::Unavailable)?
+            .ok_or_else(|| crate::changes::unavailable("task thread view missing id"))?
             .into())
     }
     async fn persist(
@@ -411,10 +414,13 @@ impl Graph<'_> {
         next: &mut Value,
     ) -> Result<crate::changes::Event, Error> {
         let create = prev.is_null();
-        let id = next["id"].as_str().ok_or(Error::Unavailable)?.to_owned();
+        let id = next["id"]
+            .as_str()
+            .ok_or_else(|| crate::changes::unavailable("task persist: missing id"))?
+            .to_owned();
         let team = next["teamId"]
             .as_str()
-            .ok_or(Error::Unavailable)?
+            .ok_or_else(|| crate::changes::unavailable("task persist: missing teamId"))?
             .to_owned();
         let parent = next["parentTaskId"].as_str().map(str::to_owned);
         if create {
@@ -439,7 +445,7 @@ impl Graph<'_> {
         let position = next["position"]
             .as_i64()
             .and_then(|n| i32::try_from(n).ok())
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| crate::changes::unavailable("task persist: invalid position"))?;
         let criteria = next["doneWhen"].to_string();
         let reasons = next["reasons"].to_string();
         let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
@@ -479,9 +485,19 @@ impl Graph<'_> {
         }
         let mut before = json!({"id":id});
         let mut after = before.clone();
-        for (k, v) in next.as_object().ok_or(Error::Unavailable)? {
+        for (k, v) in next
+            .as_object()
+            .ok_or_else(|| crate::changes::unavailable("task persist: next is not an object"))?
+        {
             if matches!(k.as_str(), "id" | "need" | "notes" | "completedAt")
                 || (!create && v == &prev[k])
+                // A new task has none of these yet.
+                || (create
+                    && (k.starts_with("outcome")
+                        || matches!(
+                            k.as_str(),
+                            "reviewMessageId" | "archivedAt" | "tokensActualJson"
+                        )))
             {
                 continue;
             }
@@ -547,7 +563,10 @@ impl Graph<'_> {
             Value::Null
         };
         let create = prev.is_null();
-        let id = input["id"].as_str().ok_or(Error::Unavailable)?.to_owned();
+        let id = input["id"]
+            .as_str()
+            .ok_or_else(|| crate::changes::unavailable("task write: missing id"))?
+            .to_owned();
         if create && let Some(parent) = input["parentTaskId"].as_str() {
             let row = self
                 .tx
@@ -747,7 +766,7 @@ pub async fn stage(
     let id = graph.edit(input, internal).await?;
     let view = crate::task_view::open(tx.client(), actor, &id)
         .await?
-        .ok_or(Error::Unavailable)?;
+        .ok_or_else(|| crate::changes::unavailable("edit_task: saved task missing from view"))?;
     Ok(Written {
         saved: Saved {
             view,

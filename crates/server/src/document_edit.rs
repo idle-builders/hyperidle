@@ -25,7 +25,9 @@ async fn lookup(
         return Ok(None);
     };
     Ok(Some((
-        serde_json::from_str(row.try_get(0)?).map_err(|_| Error::Unavailable)?,
+        serde_json::from_str(row.try_get(0)?).map_err(|e| {
+            crate::changes::unavailable(format!("stored document projection JSON: {e}"))
+        })?,
         row.try_get(1)?,
     )))
 }
@@ -229,7 +231,9 @@ pub async fn save(
     }
     let (pk, pid) = parent.unzip();
     let pos = if let Some(n) = v["position"].as_f64() {
-        i32::try_from(n as i64).map_err(|_| Error::Unavailable)?
+        i32::try_from(n as i64).map_err(|e| {
+            crate::changes::unavailable(format!("document position out of range: {e}"))
+        })?
     } else if create || parent != previous {
         tree::position(tx, pk, pid).await?
     } else {
@@ -264,7 +268,8 @@ pub async fn save(
         )
         .await?
         .ok_or_else(stale)?;
-    let doc = serde_json::from_str(row.try_get(0)?).map_err(|_| Error::Unavailable)?;
+    let doc = serde_json::from_str(row.try_get(0)?)
+        .map_err(|e| crate::changes::unavailable(format!("saved document projection JSON: {e}")))?;
     let mut events = vec![audit(tx, actor, now, (!create).then_some(&old), patch).await?];
     if !create && (old["scopeKind"] != scope || old["scopeId"].as_str() != owner) {
         for child in tree::narrow(tx, &id, scope, owner, now).await? {

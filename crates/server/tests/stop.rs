@@ -126,7 +126,7 @@ async fn only_one_stop_notification() {
     }
     runner.batch_execute("commit").await.unwrap();
     let race_res = race_fut.await;
-    // Failed insert (CHECK violation) -> 503 and no WS nudge.
+    // Failed insert (CHECK violation) -> 500 and no WS nudge.
     let fail_res = post("owner", path, json!({"id":"fail"})).await;
     // Concurrent + sequential duplicates produce one inbox row and one WS nudge to agent only.
     let (a, b) = tokio::join!(
@@ -155,7 +155,7 @@ async fn only_one_stop_notification() {
     for res in [no_ws, ended_res, race_res, a, b, dup] {
         assert_eq!(res, ok);
     }
-    assert_eq!(checks, [401, 404, 400, 400, 400, 400, 400, 403]);
+    assert_eq!(checks, [401, 404, 400, 400, 400, 400, 500, 403]);
     assert_eq!(
         probs[0],
         (
@@ -173,7 +173,13 @@ async fn only_one_stop_notification() {
         (422, "\"not_found\"".into(), "\"Session not found.\"".into())
     );
     assert!(race_blocked);
-    assert_eq!(fail_res, (503, json!({"error":"Workspace unavailable"})));
+    assert_eq!(
+        fail_res,
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
+    );
     assert_eq!(
         update,
         json!({"topic":"user:agent","type":"update","kind":"inbox","data":{"id":id}})

@@ -26,7 +26,7 @@ impl Edit<'_, '_> {
             .await?
             .into_iter()
             .find(|v| v["id"] == self.id)
-            .ok_or(Error::Unavailable)
+            .ok_or_else(|| crate::changes::unavailable("edit_plugin: saved plugin missing"))
     }
     async fn document(&mut self, input: Value) -> Result<(), Error> {
         let saved =
@@ -70,7 +70,11 @@ impl Edit<'_, '_> {
                     self.document(json!({"id":key,"status":status})).await?;
                 }
             }
-            _ => return Err(Error::Unavailable),
+            other => {
+                return Err(crate::changes::unavailable(format!(
+                    "edit_plugin: unknown stored contribution kind {other:?}"
+                )));
+            }
         }
         Ok(())
     }
@@ -176,7 +180,7 @@ impl Edit<'_, '_> {
         self.tx.execute("INSERT INTO plugins(id,name,version,description,state,installed_by,installed_at,updated_at,scope_kind,scope_team_id,source_kind,source_address,install_path)
  VALUES($1,$2,$3,$4,'enabled',$5,$6,$6,'team',$7,$8,$9,$10)
  ON CONFLICT(id) DO UPDATE SET version=$3,description=$4,state='enabled',installed_by=$5,updated_at=$6,disabled_at=NULL,removed_at=NULL,source_kind=$8,source_address=$9,install_path=$10",
- &[&self.id,&name,&m["version"].as_str(),&m["description"].as_str(),&self.actor,&self.now,&self.team,&source["kind"].as_str(),&s.address,&s.files.path().to_str().ok_or(Error::Unavailable)?]).await?;
+ &[&self.id,&name,&m["version"].as_str(),&m["description"].as_str(),&self.actor,&self.now,&self.team,&source["kind"].as_str(),&s.address,&s.files.path().to_str().ok_or_else(|| crate::changes::unavailable("edit_plugin: non-UTF-8 install path"))?]).await?;
         let mut keep = Vec::new();
         for a in m["agents"].as_array().unwrap() {
             let key = parts::agent(name, a["id"].as_str().unwrap(), self.team);
@@ -310,7 +314,9 @@ impl Edit<'_, '_> {
             crate::plugin_manifest::parse(std::path::Path::new(&path))
         })
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|e| {
+            crate::changes::unavailable(format!("edit_plugin: manifest task failed: {e}"))
+        })?
         .map_err(|_| missing())?;
         let name = m["name"].as_str().unwrap();
         match kind.as_str() {
@@ -389,7 +395,10 @@ pub async fn write(
     let id = if let Some(s) = snapshot {
         format!("{}@{team}", s.manifest["name"].as_str().unwrap())
     } else {
-        v["id"].as_str().ok_or(Error::Unavailable)?.to_owned()
+        v["id"]
+            .as_str()
+            .ok_or_else(|| crate::changes::unavailable("edit_plugin: missing validated plugin id"))?
+            .to_owned()
     };
     tx.query_one("SELECT pg_advisory_xact_lock(105902,hashtext($1))", &[&id])
         .await?;

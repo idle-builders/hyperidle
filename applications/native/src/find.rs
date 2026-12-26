@@ -68,13 +68,9 @@ impl Hit {
     fn parse(value: &Value) -> Option<Self> {
         let string = |key| value.get(key)?.as_str().map(str::to_owned);
         let id = string("id").filter(|id| !id.is_empty())?;
-        let message = match value.get("matchedMessageId")? {
-            Value::Null => None,
-            value => Some(value.as_str().filter(|id| !id.is_empty())?.to_owned()),
-        };
         Some(Self {
             category: Category::Conversation,
-            target: Target::Conversation(id, message),
+            target: Target::Conversation(id, None),
             title: string("title")?,
             snippet: string("snippet")?,
         })
@@ -389,7 +385,7 @@ mod tests {
 
     #[test]
     fn parses_all_sources_and_exact_app_message() {
-        let hits = parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit","matchedMessageId":"m"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"document","id":"a","title":"App Doc","snippet":"doc","on":{"kind":"task","id":"w"}},{"kind":"message","id":"m","title":"App","snippet":"metadata","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap();
+        let hits = parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"document","id":"a","title":"App Doc","snippet":"doc","on":{"kind":"task","id":"w"}},{"kind":"message","id":"m","title":"App","snippet":"metadata","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap();
         assert_eq!(hits.len(), 5);
         assert_eq!(
             hits[4].window(),
@@ -455,7 +451,7 @@ mod tests {
             rt.frame(1. / 60.);
         };
         let hits = || {
-            parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit","matchedMessageId":"m"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"message","id":"m","title":"App","snippet":"meta","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap()
+            parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"message","id":"m","title":"App","snippet":"meta","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap()
         };
         let esc = KeyEvent {
             key: Key::Escape,
@@ -534,22 +530,10 @@ mod tests {
 
     #[test]
     fn find_parses_title_only_rejects_empty_and_expires_or_drops_stale_results() {
-        assert!(Hit::parse(&json(r#"{"id":"s","title":"T","snippet":"S"}"#).unwrap()).is_none());
-        let title_only = Hit::parse(
-            &json(r#"{"id":"s","title":"Day 7","snippet":"Day 7","matchedMessageId":null}"#)
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            title_only.window(),
-            Query::Window("s".into(), Window::Latest)
-        );
-        assert!(
-            Hit::parse(
-                &json(r#"{"id":"s","title":"T","snippet":"S","matchedMessageId":""}"#).unwrap()
-            )
-            .is_none()
-        );
+        assert!(Hit::parse(&json(r#"{"id":"s","title":"T"}"#).unwrap()).is_none());
+        let hit =
+            Hit::parse(&json(r#"{"id":"s","title":"Day 7","snippet":"Day 7"}"#).unwrap()).unwrap();
+        assert_eq!(hit.window(), Query::Window("s".into(), Window::Latest));
 
         let mut find = Find {
             active: true,
@@ -558,7 +542,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(find.active_query(), Some("Day 7"));
-        find.finish("Day 7".into(), Ok(vec![title_only]), &mut Tx::default());
+        find.finish("Day 7".into(), Ok(vec![hit]), &mut Tx::default());
         assert!(matches!(find.result, Some(Ok(ref hits)) if hits.len() == 1));
         find.finish("Day 7".into(), Err(Failure::Denied), &mut Tx::default());
         assert_eq!(find.result, Some(Err(Failure::Denied)));

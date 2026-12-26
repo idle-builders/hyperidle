@@ -307,6 +307,12 @@ pub fn list(link: &Connection, thread_id: &str) -> Result<Vec<Task>, Failure> {
     rows(&data, LIMIT, |data| task(data, thread_id))
 }
 
+/// A run that is still going.
+pub(crate) fn runs(user: &Value) -> bool {
+    user.get("run").and_then(Value::as_bool) == Some(true)
+        && field(user, "status") != Some("retired")
+}
+
 pub fn status(link: &Connection, thread_id: &str, id: &str) -> Result<Status, Failure> {
     let data = call(link, "open_task", object([("id", id.into())]))?;
     let task = data
@@ -314,12 +320,21 @@ pub fn status(link: &Connection, thread_id: &str, id: &str) -> Result<Status, Fa
         .and_then(|data| task(data, thread_id))
         .filter(|task| task.id == id)
         .ok_or(Failure::InvalidResponse)?;
+    // The owner's row says whether it is a run that is still going; without it, one can be started.
+    let active_run_owner = task.owner_id.as_deref().is_some_and(|id| {
+        let body = object([("ids", Value::Array(vec![id.into()]))]);
+        call(link, "search_users", body).is_ok_and(|users| {
+            users
+                .as_array()
+                .is_some_and(|users| users.iter().any(|u| field(u, "id") == Some(id) && runs(u)))
+        })
+    });
     let latest_session = match &task.owner_id {
         Some(owner) => latest_session(link, id, owner),
         None => Ok(None),
     };
     Ok(Status {
-        active_run_owner: data.get("activeRunOwner").and_then(Value::as_bool) == Some(true),
+        active_run_owner,
         task,
         latest_session,
     })

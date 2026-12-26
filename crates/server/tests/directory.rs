@@ -302,12 +302,15 @@ async fn directory_filters_edges_teams_and_defects() {
         false
     );
 
-    // Regression: NULL org_edges.mechanism returns 503 instead of panicking.
+    // Regression: NULL org_edges.mechanism returns 500 instead of panicking.
     let bad_edge = "insert into org_edges values ('bad','bob',null,'design','2025')";
     db.read().await.execute(bad_edge, &[]).await.unwrap();
     assert_eq!(
         search(addr, "bob-key", json!({"ids":["bob"]})).await,
-        (503, json!({"error":"Workspace unavailable"}))
+        (
+            500,
+            json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
+        )
     );
     server.abort();
 }

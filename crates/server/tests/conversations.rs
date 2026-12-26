@@ -67,18 +67,12 @@ async fn exercise(url: &str, schema: &str) {
             .len(),
         1
     );
-    assert_eq!(
-        list(json!({"text":"Hi"})).await.1["data"][0]["matchedMessageId"],
-        "a"
-    );
+    assert_eq!(list(json!({"text":"Hi"})).await.1["data"][0]["id"], "t");
     assert_eq!(
         list(json!({"text":"private body"})).await.1["data"],
         json!([])
     );
-    assert_eq!(
-        list(json!({"text":"Notes"})).await.1["data"][0]["matchedMessageId"],
-        Value::Null
-    );
+    assert_eq!(list(json!({"text":"Notes"})).await.1["data"][0]["id"], "t");
     assert_eq!(list(json!({"mine":false})).await.1["data"], json!([]));
     assert_eq!(
         list(json!({"ids":[],"text":"Notes"})).await.1["data"],
@@ -154,7 +148,7 @@ async fn setup_server(
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn redaction_hides_payload_and_column_redacted_text() {
+fn redacted_messages_are_shown_as_stored_and_not_searched() {
     support::migrated(async |url, schema| {
         let (_db, addr, server) = setup_server(
             url,
@@ -187,68 +181,39 @@ fn redaction_hides_payload_and_column_redacted_text() {
             .map(|r| (r["id"].as_str().unwrap(), r))
             .collect();
 
-        for id in ["t-payload", "t-html", "t-col", "t-nul"] {
+        // As the old server: a redacted message is still previewed from what is stored,
+        // and open_thread returns that payload untouched. Only search leaves it out.
+        for (id, preview, mentions, need) in [
+            ("t-payload", "secret-payload-text", true, Value::Null),
+            ("t-html", "App: Secret App Title", false, Value::Null),
+            ("t-col", "secret-column-text", true, Value::Null),
+            ("t-nul", "secret-nul\0", false, json!("review")),
+        ] {
             let row = by_id[id];
             assert_eq!(row["lastSenderId"], "other", "{id}: {row}");
-            assert_eq!(row["lastMessagePreview"], Value::Null, "{id}: {row}");
-            assert_eq!(row["mentionsYou"], false, "{id}: {row}");
-            assert_eq!(row["need"], Value::Null, "{id}: {row}");
-            // A version is made from the text, so a hidden message has none.
-            let opened =
-                support::action(addr, "open_thread", Some("secret"), json!({"id":id})).await;
-            let message = &opened.1["data"]["messages"][0];
-            assert_eq!(message["version"], Value::Null, "{id}: {message}");
-            let read = support::raw_path(
-                addr,
-                "POST",
-                "/api/reads/read_message",
-                &[
-                    ("Content-Type", "application/json"),
-                    ("X-API-Key", "secret"),
-                ],
-                &json!({"threadId":id,"messageId":message["id"]}).to_string(),
-            )
-            .await;
-            assert_eq!(read.0, 200, "{id}: {read:?}");
-            assert_eq!(read.1["data"]["message"]["version"], Value::Null, "{id}");
+            assert_eq!(row["lastMessagePreview"], preview, "{id}: {row}");
+            assert_eq!(row["mentionsYou"], mentions, "{id}: {row}");
+            assert_eq!(row["need"], need, "{id}: {row}");
         }
-
-        let raw_list = listed.to_string();
-        for forbidden in [
-            "secret-payload-text",
-            "Secret App Title",
-            "secret-column-text",
-            "secret-nul",
-        ] {
-            assert!(
-                !raw_list.contains(forbidden),
-                "leaked {forbidden} in {raw_list}"
-            );
-        }
-
-        for id in ["t-payload", "t-html", "t-col", "t-nul"] {
-            let (st, opened) =
-                support::action(addr, "open_thread", Some("secret"), json!({"id": id})).await;
-            assert_eq!(st, 200, "{id}: {opened}");
-            assert_eq!(
-                opened["data"]["messages"][0]["payload"],
-                json!({"redacted": true}),
-                "{id}"
-            );
-            assert_eq!(opened["data"]["headMessageId"], Value::Null, "{id}");
-            let raw = opened.to_string();
-            for forbidden in [
-                "secret-payload-text",
-                "Secret App Title",
-                "secret-column-text",
-                "secret-nul",
-            ] {
-                assert!(
-                    !raw.contains(forbidden),
-                    "leaked {forbidden} in open_thread({id}): {raw}"
-                );
-            }
-        }
+        let (_, opened) = support::action(
+            addr,
+            "open_thread",
+            Some("secret"),
+            json!({"id":"t-payload"}),
+        )
+        .await;
+        assert_eq!(
+            opened["data"]["messages"][0]["payload"],
+            json!({"text":"secret-payload-text","redacted":true,"refs":[{"kind":"mention","identityId":"me"}]})
+        );
+        let (_, found) = support::action(
+            addr,
+            "search_threads",
+            Some("secret"),
+            json!({"text":"secret-"}),
+        )
+        .await;
+        assert_eq!(found["data"], json!([]));
 
         for query in [
             "secret-payload-text",
@@ -573,7 +538,6 @@ fn permissions_before_limits_private_hosts_and_memberships() {
         .await;
         assert_eq!(st, 200);
         assert_eq!(title_hit["data"][0]["id"], "team-unjoined");
-        assert_eq!(title_hit["data"][0]["matchedMessageId"], Value::Null);
         let (st, msg_miss) = support::action(
             addr,
             "search_threads",
@@ -754,16 +718,11 @@ fn title_and_html_fallback_across_over_50_candidates() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| (r["id"].as_str().unwrap(), r["matchedMessageId"].clone()))
+            .map(|r| r["id"].as_str().unwrap())
             .collect();
         assert_eq!(
             hits,
-            vec![
-                ("title-and-msg", json!("title-and-msg-answer")),
-                ("title-only", Value::Null),
-                ("decoys-html", json!("decoys-html-match")),
-                ("html-summary", json!("html-summary-match")),
-            ]
+            ["title-and-msg", "title-only", "decoys-html", "html-summary"]
         );
 
         // Limit = 1 with >50 decoys stops at the top match without exceeding limit.
@@ -777,7 +736,6 @@ fn title_and_html_fallback_across_over_50_candidates() {
         assert_eq!(st, 200);
         assert_eq!(top1["data"].as_array().unwrap().len(), 1);
         assert_eq!(top1["data"][0]["id"], "title-and-msg");
-        assert_eq!(top1["data"][0]["matchedMessageId"], "title-and-msg-answer");
 
         // Limit = 1 when the newest hit is title-only with 55 decoys.
         let (st, title_top1) = support::action(
@@ -790,7 +748,6 @@ fn title_and_html_fallback_across_over_50_candidates() {
         assert_eq!(st, 200);
         assert_eq!(title_top1["data"].as_array().unwrap().len(), 1);
         assert_eq!(title_top1["data"][0]["id"], "title-only");
-        assert_eq!(title_top1["data"][0]["matchedMessageId"], Value::Null);
 
         // Decoded HTML entities & description summary.
         let (st, ent) = support::action(
@@ -803,7 +760,6 @@ fn title_and_html_fallback_across_over_50_candidates() {
         assert_eq!(st, 200);
         assert_eq!(ent["data"].as_array().unwrap().len(), 1);
         assert_eq!(ent["data"][0]["id"], "decoys-html");
-        assert_eq!(ent["data"][0]["matchedMessageId"], "decoys-html-match");
 
         let (st, sum) = support::action(
             addr,
@@ -815,7 +771,6 @@ fn title_and_html_fallback_across_over_50_candidates() {
         assert_eq!(st, 200);
         assert_eq!(sum["data"].as_array().unwrap().len(), 1);
         assert_eq!(sum["data"][0]["id"], "html-summary");
-        assert_eq!(sum["data"][0]["matchedMessageId"], "html-summary-match");
 
         // Unicode final sigma case folding in HTML title.
         let (st, gr) = support::action(
@@ -828,7 +783,6 @@ fn title_and_html_fallback_across_over_50_candidates() {
         assert_eq!(st, 200);
         assert_eq!(gr["data"].as_array().unwrap().len(), 1);
         assert_eq!(gr["data"][0]["id"], "greek");
-        assert_eq!(gr["data"][0]["matchedMessageId"], "greek-match");
 
         // Literal %, _, \ in title search.
         for q in ["50%", "_off", "\\today"] {

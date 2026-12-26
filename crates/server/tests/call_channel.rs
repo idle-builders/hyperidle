@@ -788,7 +788,7 @@ async fn exercise(url: &str, schema: &str) {
         "POST",
         "/studio/api/actions/adjust_thread",
         &[("Content-Type", "application/json"), ("X-API-Key", "ben")],
-        &json!({"id":"t3","removeMembers":["ada","dan"]}).to_string(),
+        &json!({"id":"t3","members":["ben"]}).to_string(),
     )
     .await;
     assert_eq!(st, 200, "{body}");

@@ -145,9 +145,9 @@ pub(super) async fn issue(
         .inbox
         .tickets
         .lock()
-        .map_err(|_| unavailable())?
+        .map_err(|_| crate::unexpected("ws ticket store lock poisoned"))?
         .issue(json!([id, hash]).to_string(), millis())
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
     Ok(Json(json!({"token":token,"expiresAt":expires})))
 }
 
@@ -184,15 +184,15 @@ pub(super) async fn upgrade(
         .inbox
         .tickets
         .lock()
-        .map_err(|_| unavailable())?
+        .map_err(|_| crate::unexpected("ws ticket store lock poisoned"))?
         .consume(token, millis())
         .ok_or_else(rejected)?;
     let (actor, hash): (String, String) = serde_json::from_str(&binding).map_err(|_| rejected())?;
     let revoked = (!actor.is_empty()).then(|| ws.inbox.revoked.subscribe());
     if !actor.is_empty() {
-        let ok = check_access(&ws, &actor, &hash).await.map_err(|_| {
+        let ok = check_access(&ws, &actor, &hash).await.map_err(|error| {
             ws.log_db_unavailable(&Method::GET, path);
-            unavailable()
+            crate::internal(error)
         })?;
         if !ok {
             return Err(rejected());

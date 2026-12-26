@@ -287,7 +287,7 @@ fn live_rollups() {
             .batch_execute("ALTER TABLE inbox ADD CONSTRAINT reject CHECK(false) NOT VALID")
             .await
             .unwrap();
-        assert_eq!(edit(json!({"id":child_id,"paused":null})).await.0, 503);
+        assert_eq!(edit(json!({"id":child_id,"paused":null})).await.0, 500);
         let failed_edit = edit(json!({
             "title":"Rolled back",
             "parentTaskId":mid_id,
@@ -296,7 +296,7 @@ fn live_rollups() {
             "state":"accepted"
         }))
         .await;
-        assert_eq!(failed_edit.0, 503, "{failed_edit:?}");
+        assert_eq!(failed_edit.0, 500, "{failed_edit:?}");
         let failed_send = support::action(
             addr,
             "send_message",
@@ -304,7 +304,7 @@ fn live_rollups() {
             json!({"threadId":child_thread,"text":"@Writer rolled back","refs":[{"kind":"mention","identityId":"agent","displayName":"Writer","sourceText":"@Writer"}]}),
         )
         .await;
-        assert_eq!(failed_send.0, 503, "{failed_send:?}");
+        assert_eq!(failed_send.0, 500, "{failed_send:?}");
         expect_no_ws(&mut ws).await;
         expect_no_ws(&mut ws_agent).await;
         db.read()

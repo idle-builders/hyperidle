@@ -35,8 +35,7 @@ fn lost_ack_recovers_exact_historical_verdict_without_resending() {
             let key = pending.key.unwrap();
             assert_eq!(sent, pending.text);
             assert_eq!(json(&sent).unwrap().get("clientKey"), Some(&Value::from(key.as_str())));
-            let mut payload = json(&sent).unwrap().get("verdict").unwrap().as_object().unwrap().to_vec();
-            payload.push(("verdictEffect".into(), "historical".into()));
+            let payload = json(&sent).unwrap().get("verdict").unwrap().as_object().unwrap().to_vec();
             let response = format!(
                 r#"{{"ok":true,"data":{{"message":{{"id":"m","threadId":"t","senderId":"u","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{}}}}}}}"#,
                 Value::Object(payload)
@@ -60,7 +59,6 @@ fn lost_ack_recovers_exact_historical_verdict_without_resending() {
             target.reconcile(&client).unwrap(),
             Outcome::Sent {
                 message_id: "m".into(),
-                effect: Some(Effect::Historical)
             }
         );
         assert_eq!(other.send(&client).unwrap(), Outcome::Unknown);
@@ -142,9 +140,9 @@ fn dropped_verdict_recovers_via_replay_and_distinguishes_offline_from_denial() {
             );
             exchange(&listener, "/api/reads/read_message", Some((200, &wrong_type)));
 
-            // 2. Retry replays exact verdict against send_message envelope with verdictEffect.
+            // 2. Retry replays exact verdict against send_message envelope.
             let replay_body = format!(
-                r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"u","clientKey":"{pending_key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{{"decision":"approve","resolvesMessageId":"r1","verdictEffect":"current"}}}},"verdictEffect":"current","thread":{{"id":"t","deletedAt":null}}}}}}"#
+                r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"u","clientKey":"{pending_key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{{"decision":"approve","resolvesMessageId":"r1"}}}},"thread":{{"id":"t","deletedAt":null}}}}}}"#
             );
             let retried = exchange(
                 &listener,
@@ -183,7 +181,6 @@ fn dropped_verdict_recovers_via_replay_and_distinguishes_offline_from_denial() {
             target.retry(&client).unwrap(),
             Outcome::Sent {
                 message_id: "v1".into(),
-                effect: Some(Effect::Current),
             }
         );
         assert!(target.load().unwrap().is_none());
@@ -302,7 +299,7 @@ fn key_scope_isolation_and_stale_completion_protection() {
                 .save_draft(&Decision::Reject("Newer draft".into()))
                 .unwrap();
             let body = format!(
-                r#"{{"ok":true,"data":{{"message":{{"id":"v","threadId":"t","senderId":"u1","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{{"decision":"approve","resolvesMessageId":"r","verdictEffect":"standalone"}}}}}}}}"#
+                r#"{{"ok":true,"data":{{"message":{{"id":"v","threadId":"t","senderId":"u1","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{{"decision":"approve","resolvesMessageId":"r"}}}}}}}}"#
             );
             write!(
                 stream,
@@ -316,7 +313,6 @@ fn key_scope_isolation_and_stale_completion_protection() {
             target.reconcile(&client).unwrap(),
             Outcome::Sent {
                 message_id: "v".into(),
-                effect: Some(Effect::Standalone),
             }
         );
         server.join().unwrap();

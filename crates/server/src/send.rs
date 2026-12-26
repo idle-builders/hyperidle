@@ -69,9 +69,6 @@ fn same_body(kind: &str, mut stored: Value, candidate: &Value) -> bool {
     if obj.get("redacted") == Some(&Value::Bool(true)) {
         return false;
     }
-    if kind == "verdict" {
-        obj.remove("verdictEffect");
-    }
     if kind == "plain" {
         obj.remove("huddle");
         if candidate.get("refs").is_none()
@@ -93,17 +90,10 @@ async fn output(
     id: &str,
 ) -> Result<Value, Error> {
     let thread = crate::conversations::thread_after_write(tx, actor, thread_id).await?;
-    let msg=tx.query_one("SELECT sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload,md5(payload) FROM messages WHERE id=$1 AND thread_id=$2",&[&id,&thread_id]).await?;
-    let p: Value = serde_json::from_str(msg.try_get(7)?).map_err(|_| Error::Unavailable)?;
-    let mut data = json!({"thread":thread,"message":{"id":id,"threadId":thread_id,"senderId":msg.try_get::<_,&str>(0)?,"type":msg.try_get::<_,&str>(1)?,"clientKey":msg.try_get::<_,&str>(2)?,"resolvedAt":msg.try_get::<_,Option<&str>>(3)?,"deletedAt":msg.try_get::<_,Option<&str>>(4)?,"redactedAt":msg.try_get::<_,Option<&str>>(5)?,"createdAt":msg.try_get::<_,&str>(6)?,"version":msg.try_get::<_,&str>(8)?,"payload":p}});
-    if data["message"]["type"] == "verdict"
-        && matches!(
-            p["verdictEffect"].as_str(),
-            Some("standalone" | "current" | "historical")
-        )
-    {
-        data["verdictEffect"] = p["verdictEffect"].clone();
-    }
+    let msg=tx.query_one("SELECT sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE id=$1 AND thread_id=$2",&[&id,&thread_id]).await?;
+    let p: Value = serde_json::from_str(msg.try_get(7)?)
+        .map_err(|e| crate::changes::unavailable(format!("stored message payload JSON: {e}")))?;
+    let data = json!({"thread":thread,"message":{"id":id,"threadId":thread_id,"senderId":msg.try_get::<_,&str>(0)?,"type":msg.try_get::<_,&str>(1)?,"clientKey":msg.try_get::<_,&str>(2)?,"resolvedAt":msg.try_get::<_,Option<&str>>(3)?,"deletedAt":msg.try_get::<_,Option<&str>>(4)?,"redactedAt":msg.try_get::<_,Option<&str>>(5)?,"createdAt":msg.try_get::<_,&str>(6)?,"payload":p}});
     Ok(data)
 }
 
@@ -219,7 +209,9 @@ impl Conversation<'_> {
         tx: &Transaction<'_>,
         payload: &mut Value,
     ) -> Result<Vec<String>, Error> {
-        let body = payload["text"].as_str().ok_or(Error::Unavailable)?;
+        let body = payload["text"]
+            .as_str()
+            .ok_or_else(|| crate::changes::unavailable("plain message payload missing text"))?;
         if !body.contains('@') {
             return Ok(vec![]);
         }
@@ -381,7 +373,9 @@ impl ReviewTask {
             }
             "approve" => {
                 let old = self.criteria.clone();
-                let lines = self.criteria.as_array_mut().ok_or(Error::Unavailable)?;
+                let lines = self.criteria.as_array_mut().ok_or_else(|| {
+                    crate::changes::unavailable("stored task done_when is not an array")
+                })?;
                 for line in lines.iter_mut() {
                     if line["by"] == "review" && line["state"] == "open" {
                         line["state"] = json!("met")
@@ -514,14 +508,13 @@ pub async fn write(
     if let Some(id) = prior_id {
         if let Some(r) = tx
             .query_opt(
-                "SELECT payload FROM messages WHERE id=$1 AND type='review' AND deleted_at IS NULL AND redacted_at IS NULL",
+                "SELECT payload FROM messages WHERE id=$1 AND type='review'",
                 &[&id],
             )
             .await?
         {
             task_id = serde_json::from_str::<Value>(r.try_get(0)?)
                 .ok()
-                .filter(|p| p["redacted"] != true)
                 .and_then(|p| {
                     text(&p, "taskId")
                         .filter(|s| !s.trim().is_empty())
@@ -576,7 +569,7 @@ pub async fn write(
     let mut asker = None;
     let mut historical = false;
     if let Some(id) = edit.or(reply.as_deref()) {
-        let target=tx.query_opt("SELECT type,payload,sender_id,resolved_at,deleted_at,redacted_at,thread_id,md5(payload) FROM messages WHERE id=$1 FOR UPDATE",&[&id]).await?;
+        let target=tx.query_opt("SELECT type,payload,sender_id,resolved_at,deleted_at,redacted_at,thread_id FROM messages WHERE id=$1 FOR UPDATE",&[&id]).await?;
         let missing_message = || {
             fail(
                 "not_found",
@@ -594,7 +587,9 @@ pub async fn write(
             }
         })?;
         let old_kind: &str = r.try_get(0)?;
-        let old: Value = serde_json::from_str(r.try_get(1)?).map_err(|_| changed())?;
+        let old: Value = serde_json::from_str(r.try_get(1)?).map_err(|e| {
+            crate::changes::unavailable(format!("stored target message payload JSON: {e}"))
+        })?;
         let author: &str = r.try_get(2)?;
         if r.try_get::<_, &str>(6)? != thread {
             return Err(if edit.is_some() {
@@ -612,9 +607,11 @@ pub async fn write(
                 "Only the author can edit a message.",
             ));
         }
-        if r.try_get::<_, Option<&str>>(4)?.is_some()
-            || r.try_get::<_, Option<&str>>(5)?.is_some()
-            || old["redacted"] == true
+        // An author may still edit a deleted or redacted message; a reply may not resolve one.
+        if edit.is_none()
+            && (r.try_get::<_, Option<&str>>(4)?.is_some()
+                || r.try_get::<_, Option<&str>>(5)?.is_some()
+                || old["redacted"] == true)
         {
             return Err(changed());
         }
@@ -636,15 +633,6 @@ pub async fn write(
                     "This submitted message cannot be edited.",
                 ));
             }
-            let Some(version) = text(input, "version") else {
-                return Err(fail(
-                    "overwrite_needs_version",
-                    "Pass the version of the message you are editing. open_thread shows it.",
-                ));
-            };
-            if version != r.try_get::<_, &str>(7)? {
-                return Err(changed());
-            }
             before = Some(json!({"messageId":id,"type":old_kind,"payload":old}));
         } else {
             if kind == "verdict" {
@@ -659,13 +647,6 @@ pub async fn write(
                 }
                 historical = task_id.is_some()
                     && task.as_ref().and_then(|t| t.current.as_deref()) != Some(id);
-                payload["verdictEffect"] = json!(if historical {
-                    "historical"
-                } else if task_id.is_some() {
-                    "current"
-                } else {
-                    "standalone"
-                });
             }
             let issues = send_rules::resolves(input, old_kind, &old);
             if !issues.is_empty() {
@@ -762,7 +743,9 @@ pub async fn write(
         c.deliver(
             tx,
             id,
-            change.data["id"].as_str().ok_or(Error::Unavailable)?,
+            change.data["id"]
+                .as_str()
+                .ok_or_else(|| crate::changes::unavailable("message change missing id"))?,
             &mentioned,
             asker.as_deref().zip(reply.as_deref()),
             &mut nudges,

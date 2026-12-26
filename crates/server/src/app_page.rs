@@ -103,10 +103,6 @@ pub fn preview(raw: &str, viewer: &str) -> (Option<String>, bool) {
     let Ok(payload) = serde_json::from_str::<Value>(raw) else {
         return (None, false);
     };
-    if payload["redacted"].as_bool() == Some(true) {
-        return (None, false);
-    }
-
     if payload["format"].as_str() == Some("html") {
         let html = js_text(&payload["text"]);
         let label =
@@ -258,20 +254,13 @@ mod tests {
     }
 
     #[test]
-    fn hides_payload_redacted_messages() {
+    fn previews_what_is_stored_of_a_redacted_message() {
         assert_eq!(
             preview(
                 r#"{"text":"secret","redacted":true,"refs":[{"kind":"mention","identityId":"me"}]}"#,
                 "me"
             ),
-            (None, false)
-        );
-        assert_eq!(
-            preview(
-                r#"{"format":"html","text":"<title>Secret</title>","redacted":true}"#,
-                "me"
-            ),
-            (None, false)
+            (Some("secret".into()), true)
         );
         assert_eq!(
             preview(

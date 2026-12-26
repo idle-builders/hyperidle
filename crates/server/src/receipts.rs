@@ -1,6 +1,6 @@
 //! A write whose reply was lost can be sent again. The key and the reply are stored in
 //! the transaction that makes the change, so the second one answers without writing.
-use crate::{Failure, unavailable};
+use crate::Failure;
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
@@ -59,7 +59,7 @@ impl Receipt {
                 &[&actor, key],
             )
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(crate::internal)?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -71,7 +71,7 @@ impl Receipt {
         }
         serde_json::from_str(row.get(1))
             .map(Some)
-            .map_err(|_| unavailable())
+            .map_err(crate::internal)
     }
 
     pub async fn keep(
@@ -88,13 +88,13 @@ impl Receipt {
             &[],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
         tx.execute(
             "INSERT INTO write_receipts(user_id,key,request,reply) VALUES($1,$2::text::uuid,$3,$4)",
             &[&actor, key, &self.request, &reply.to_string()],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(crate::internal)?;
         Ok(())
     }
 }

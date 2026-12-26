@@ -71,7 +71,7 @@ async fn exercise(url: &str, schema: &str) {
         send(json!({"threadId":"hidden","text":"Leak"})).await.0,
         422
     );
-    let edit = send(json!({"threadId":"t","messageId":original["id"],"version":original["version"],"text":"Edited"})).await;
+    let edit = send(json!({"threadId":"t","messageId":original["id"],"text":"Edited"})).await;
     assert_eq!(
         edit.1["data"]["message"]["payload"]["text"], "Edited",
         "{edit:?}"
@@ -114,61 +114,60 @@ async fn exercise(url: &str, schema: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener.local_addr().unwrap();
     let server2 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    // Two writers start from the same text: one wins, the other is told and nothing is lost.
-    let stored = &edit.1["data"]["message"];
-    let read = support::raw_path(
-        addr,
-        "POST",
-        "/api/reads/read_message",
-        &[
-            ("Content-Type", "application/json"),
-            ("X-API-Key", "secret"),
-        ],
-        &json!({"threadId":"t","messageId":stored["id"]}).to_string(),
-    )
+    // There is no version to pass: editing again replaces the text, and `version` is not an input.
+    let id = &edit.1["data"]["message"]["id"];
+    assert!(edit.1["data"]["message"].get("version").is_none());
+    let again = send(json!({"threadId":"t","messageId":id,"text":"Three"})).await;
+    assert_eq!(
+        again.1["data"]["message"]["payload"]["text"], "Three",
+        "{again:?}"
+    );
+    let bad_version =
+        send(json!({"threadId":"t","messageId":id,"version":"v","text":"Four"})).await;
+    assert_eq!(bad_version.0, 400, "{bad_version:?}");
+    assert_eq!(bad_version.1["code"], "VALIDATION_ERROR", "{bad_version:?}");
+    assert_eq!(
+        bad_version.1["details"]["issues"][0]["code"], "unrecognized_keys",
+        "{bad_version:?}"
+    );
+    // Authenticated send_message accepts payloads larger than 2 MiB (e.g., large review images).
+    let large_parts: Vec<Value> = (0..3)
+        .map(|i| {
+            json!({
+                "kind": "image",
+                "id": format!("img-{i}"),
+                "label": "L",
+                "title": "T",
+                "url": format!("data:image/png,{}", "a".repeat(900_000)),
+            })
+        })
+        .collect();
+    let large = send(json!({
+        "threadId": "missing-thread",
+        "review": {"title": "Big", "reasoning": ["One"], "parts": large_parts}
+    }))
     .await;
-    assert_eq!(read.1["data"]["message"]["version"], stored["version"]);
-    let opened = support::action(addr, "open_thread", Some("secret"), json!({"id":"t"})).await;
-    assert!(
-        opened.1["data"]["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["id"] == stored["id"] && m["version"] == stored["version"])
-    );
-    let edit_to = |text: &str, version: &Value| json!({"threadId":"t","messageId":stored["id"],"version":version,"text":text});
-    let (one, two) = tokio::join!(
-        send(edit_to("One", &stored["version"])),
-        support::action(
-            addr2,
-            "send_message",
-            Some("secret"),
-            edit_to("Two", &stored["version"])
-        )
-    );
-    let (won, lost, text) = if one.0 == 200 {
-        (one, two, "One")
-    } else {
-        (two, one, "Two")
-    };
-    assert_eq!((won.0, lost.0), (200, 422), "{won:?} {lost:?}");
-    assert_eq!(lost.1["problems"][0]["code"], "message_changed");
-    let now = &won.1["data"]["message"];
-    assert_eq!(now["payload"]["text"], text);
+    assert_eq!(large.0, 422, "{large:?}");
+    assert_eq!(large.1["problems"][0]["code"], "not_found");
     assert_eq!(
-        send(json!({"threadId":"t","messageId":stored["id"],"text":"Blind"}))
+        other(json!({"threadId":"t","messageId":id,"text":"Theirs"}))
             .await
-            .1["problems"][0]["code"],
-        "overwrite_needs_version"
+            .1["problems"][0],
+        json!({"code":"not_your_message","message":"Only the author can edit a message."})
     );
-    assert_eq!(
-        send(json!({"threadId":"t","version":now["version"],"text":"No id"}))
+    // The author may still edit a deleted or redacted message.
+    for column in ["deleted_at", "redacted_at"] {
+        db.read()
             .await
-            .1["problems"][0]["code"],
-        "version_needs_message"
-    );
-    let again = send(edit_to("Three", &now["version"])).await;
-    assert_eq!(again.1["data"]["message"]["payload"]["text"], "Three");
+            .execute(
+                &format!("UPDATE messages SET {column}='2026' WHERE id=$1"),
+                &[&id.as_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        let gone = send(json!({"threadId":"t","messageId":id,"text":column})).await;
+        assert_eq!(gone.0, 200, "{gone:?}");
+    }
     let race = json!({"recipients":["other"],"text":"@codex draft","clientKey":"ask-0001"});
     let (a, b) = tokio::join!(
         send(race.clone()),
@@ -192,7 +191,7 @@ async fn exercise(url: &str, schema: &str) {
         send(json!({"recipients":["outsider"],"text":"@codex rollback"}))
             .await
             .0,
-        503
+        500
     );
     let row = counts().await;
     for i in 0..4 {
@@ -207,9 +206,17 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(second.0, 200, "{second:?}");
     let verdict = |r: &Value| json!({"threadId":"t","verdict":{"decision":"approve","resolvesMessageId":r["data"]["message"]["id"]}});
     let historical = other(verdict(&first.1)).await;
+    assert_eq!(historical.0, 200, "{historical:?}");
+    assert!(historical.1["data"].get("verdictEffect").is_none());
+    // A verdict on the older card leaves the task in review.
     assert_eq!(
-        historical.1["data"]["verdictEffect"], "historical",
-        "{historical:?}"
+        db.read()
+            .await
+            .query_one("SELECT state FROM tasks WHERE id='task'", &[])
+            .await
+            .unwrap()
+            .get::<_, &str>(0),
+        "review"
     );
     let current = verdict(&second.1);
     assert_eq!(
@@ -221,7 +228,7 @@ async fn exercise(url: &str, schema: &str) {
         support::action(addr2, "send_message", Some("other-secret"), current)
     );
     let (win, lose) = if a.0 == 200 { (a, b) } else { (b, a) };
-    assert_eq!(win.1["data"]["verdictEffect"], "current", "{win:?}");
+    assert_eq!(win.0, 200, "{win:?}");
     assert_eq!(lose.1["problems"][0]["code"], "verdict_race", "{lose:?}");
     assert!(db.read().await.query_one("SELECT state='done' AND review_message_id IS NULL AND done_when::jsonb->0->>'state'='met' FROM tasks WHERE id='task'",&[]).await.unwrap().get::<_,bool>(0));
     server2.abort();
@@ -361,7 +368,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         )
         .await;
         assert_eq!(st, 200, "{approved}");
-        assert_eq!(approved["data"]["verdictEffect"], "current");
+        assert!(approved["data"].get("verdictEffect").is_none());
         assert_eq!(
             db.read()
                 .await
@@ -458,7 +465,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
             addr,
             "send_message",
             Some("bot-secret"),
-            json!({"threadId":"thr","messageId":dep_rev_id,"version":dep_rev["data"]["message"]["version"],"text":"Withdrawn"}),
+            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
         )
         .await;
         assert_eq!(st, 422, "{wd}");
@@ -490,7 +497,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
             addr,
             "send_message",
             Some("bot-secret"),
-            json!({"threadId":"thr","messageId":dep_rev_id,"version":dep_rev["data"]["message"]["version"],"text":"Withdrawn"}),
+            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
         )
         .await;
         assert_eq!(st, 200, "{wd_ok}");
@@ -574,7 +581,7 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
         assert_eq!(st, 200, "{sys_doc}");
         assert_eq!(sys_doc["data"]["thread"]["members"], json!(["me"]));
 
-        // 2. system:propagation posting a document-anchored comment on a private doc returns 422 anchor_needs_review (not 503).
+        // 2. system:propagation posting a document-anchored comment on a private doc returns 422 anchor_needs_review (not 500).
         let (st, sys_anchor) = support::action(
             addr,
             "send_message",
@@ -657,7 +664,7 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
             addr,
             "send_message",
             Some("secret"),
-            json!({"threadId":"team_thr","messageId":msg_id,"version":sent["data"]["message"]["version"],"text":"edited secret body"}),
+            json!({"threadId":"team_thr","messageId":msg_id,"text":"edited secret body"}),
         )
         .await;
         assert_eq!(st, 200, "{edited}");
@@ -782,7 +789,7 @@ fn approved_review_releases_ready_dependents_with_rollback_and_races() {
             json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":rev_a_id}}),
         )
         .await;
-        assert_eq!(st, 503, "{failed}");
+        assert_eq!(st, 500, "{failed}");
         let rb = db
             .read()
             .await

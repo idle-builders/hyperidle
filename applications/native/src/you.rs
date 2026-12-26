@@ -8,7 +8,7 @@ use crate::{
         self, Content, Cursor, Detail, Failure, Page, Resolution, ReviewMaterial, TaskContext,
         TaskRound,
     },
-    decision::{Decision, Effect, Outcome, Target},
+    decision::{Decision, Outcome, Target},
     draft::Record,
     local::json,
 };
@@ -1101,10 +1101,6 @@ impl State {
                 let resolved = card.as_ref().is_some_and(|c| c.resolved_at.is_some());
                 if !background || outcome.is_some() {
                     self.you.notice = match outcome.as_ref() {
-                        Some(Outcome::Sent {
-                            effect: Some(Effect::Historical),
-                            ..
-                        }) => Some("Reply saved on an earlier version".into()),
                         Some(Outcome::Sent { .. }) => Some("Reply saved".into()),
                         Some(Outcome::Stale) if resolved => Some(match &resolution {
                             Some(res) => {

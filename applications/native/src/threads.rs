@@ -483,15 +483,19 @@ impl Request {
                 if !verified() {
                     return Err(Failure::Other);
                 }
-                let field = if add { "addMembers" } else { "removeMembers" };
+                // The whole list is sent: the one just read, with this person added or left out.
+                let members: Vec<Value> = current
+                    .member_ids
+                    .iter()
+                    .filter(|member| **member != target)
+                    .chain(add.then_some(&target))
+                    .map(|member| member.as_str().into())
+                    .collect();
                 let data = call_action(
                     client,
                     link,
                     "adjust_thread",
-                    object([
-                        ("id", id.into()),
-                        (field, Value::Array(vec![target.as_str().into()])),
-                    ]),
+                    object([("id", id.into()), ("members", Value::Array(members))]),
                     true,
                 )?;
                 let updated = Detail::parse(&data, id, &session.user)?;
@@ -1589,7 +1593,10 @@ mod behavior {
                     body,
                     object([
                         ("id", "thread".into()),
-                        ("addMembers", Value::Array(vec!["a".into()]))
+                        (
+                            "members",
+                            Value::Array(vec!["u".into(), "other".into(), "a".into()])
+                        )
                     ])
                 );
                 write_http(&mut socket, "500 Error", "");
@@ -1637,7 +1644,7 @@ mod behavior {
                     body,
                     object([
                         ("id", "thread".into()),
-                        ("removeMembers", Value::Array(vec!["a".into()]))
+                        ("members", Value::Array(vec!["u".into(), "other".into()]))
                     ])
                 );
                 write_http(
