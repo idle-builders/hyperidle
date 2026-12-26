@@ -506,7 +506,7 @@ mod tests {
         let (mut s, jobs) = super::super::tests::state();
         let (tell, updates) = std::sync::mpsc::channel();
         s.updates = Some(updates);
-        s.open_work(&mut Tx::default());
+        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
         s.navigation.work.pending = None;
         s.navigation.work.planning = Some(Draft {
             team: "team".into(),
@@ -564,7 +564,7 @@ mod tests {
         let (mut s, jobs) = super::super::tests::state();
         let (tell, updates) = std::sync::mpsc::channel();
         s.updates = Some(updates);
-        s.open_work(&mut Tx::default());
+        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
         let app::Command::Screen(session, search) = jobs.try_recv().unwrap() else {
             panic!("expected a search");
         };
@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn html_missing_version_notice_blank_version_and_markdown_unaffected() {
         let (mut s, _jobs) = super::super::tests::state();
-        s.open_work(&mut Tx::default());
+        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
         s.navigation.work.planning = Some(Draft {
             id: Some("task".into()),
             version: None,

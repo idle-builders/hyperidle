@@ -2190,7 +2190,7 @@ pub(crate) mod tests {
         rt.update(|s, tx| {
             s.cancel_conversation(tx);
             s.open_people(tx);
-            s.open_knowledge(tx);
+            s.go_new(crate::route::Page::Knowledge.into(), tx);
             s.open_knowledge_document("identity".into(), tx);
         });
         rt.frame(1. / 60.);
@@ -2535,6 +2535,9 @@ pub(crate) mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         }
     }
 
@@ -2996,7 +2999,7 @@ pub(crate) mod tests {
                 .any(|el| !el.exiting && el.key.as_deref() == Some("people-detail-retry"))
         );
 
-        // First Escape closes detail and focuses person-ada; second Escape closes People to home-people.
+        // First Escape closes detail and focuses person-ada; second Escape closes People.
         rt.key(KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),
@@ -3012,7 +3015,7 @@ pub(crate) mod tests {
         });
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert_eq!(focused_key(&rt).as_deref(), Some("home-people"));
+        assert_eq!(focused_key(&rt), None);
     }
 
     #[test]
@@ -3131,7 +3134,7 @@ pub(crate) mod tests {
         rt.update(|state, _| state.search_people());
         assert!(jobs.try_recv().is_err());
 
-        // Ending IME preedit lets Escape close People and restore focus to home-people.
+        // Ending IME preedit lets Escape close People and leave no focus.
         rt.ime(Ime::Commit("あ".into()));
         rt.frame(1. / 60.);
         rt.key(KeyEvent {
@@ -3142,7 +3145,7 @@ pub(crate) mod tests {
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.navigation.people.browse.is_none());
         assert!(rt.state.navigation.people.inspecting.is_none());
-        assert_eq!(focused_key(&rt).as_deref(), Some("home-people"));
+        assert_eq!(focused_key(&rt), None);
     }
 
     #[test]

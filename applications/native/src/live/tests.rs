@@ -485,8 +485,8 @@ fn topics_per_screen_match_what_each_screen_shows() {
     assert!(state.topics().is_empty(), "signed out has no topics");
     state.status = Ok(session);
 
-    // 1. Conversations list
-    assert_eq!(state.topics(), topics(&["conversations", "tasks", "users"]));
+    // 1. No conversation open: the sidebar's topics are its own.
+    assert_eq!(state.topics(), topics(&["tasks", "users"]));
 
     // 2. Open conversation thread
     state.reader.thread = Some("t1".into());

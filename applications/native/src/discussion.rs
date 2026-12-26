@@ -584,7 +584,7 @@ impl State {
             .then_some((id, if decision { "detail" } else { "resolve" }));
         c.pending = pending;
         if c.pending.is_some() {
-            tx.focus("recent", false);
+            tx.focus("thread-controls", false);
         }
     }
 
@@ -1123,6 +1123,9 @@ mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         };
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         let foc = |rt: &Runtime<State>| {
@@ -1153,7 +1156,7 @@ mod tests {
                 }
             }
         };
-        rt.update(|st, tx| st.open_knowledge(tx));
+        rt.update(|st, tx| st.go_new(crate::route::Page::Knowledge.into(), tx));
         step(&mut rt, None, true);
         rt.update(|st, tx| st.open_knowledge_document("d".into(), tx));
         step(&mut rt, None, true);
@@ -1163,7 +1166,7 @@ mod tests {
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert_eq!(rt.state.reader.thread_id(), Some("t"));
         assert!(rt.state.reader.document_discussion);
-        assert_eq!(foc(&rt).as_deref(), Some("recent"));
+        assert_eq!(foc(&rt), None);
         let rows = r#"{"thread":{"id":"thread","computedTitle":"Thread"},"rows":[{"id":"m1","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"One"}},{"id":"m2","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"Two"}}]}"#;
         rt.update(|st, _| {
             st.reader =
@@ -1179,7 +1182,7 @@ mod tests {
         rt.frame(1. / 60.);
         rt.update(|st, _| st.reader.document_discussion = true);
         step(&mut rt, Some("resolve-m1"), true);
-        assert_eq!(foc(&rt).as_deref(), Some("recent"));
+        assert_eq!(foc(&rt).as_deref(), Some("thread-controls"));
         step(&mut rt, None, false);
         assert_eq!(foc(&rt).as_deref(), Some("resolve-m1"));
         assert!(rt.find("resolve-notice-m1").is_some() && rt.find("resolve-notice-m2").is_none());

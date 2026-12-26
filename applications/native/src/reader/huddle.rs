@@ -688,6 +688,9 @@ mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         };
         let mut rt = Runtime::new(
             state,
@@ -779,6 +782,9 @@ mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         }
     }
 

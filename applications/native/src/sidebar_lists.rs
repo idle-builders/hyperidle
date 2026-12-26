@@ -4,14 +4,6 @@
 //!
 //! Each list is in priority order: what you owe first, then what is new to you, then the rest. "New
 //! to you" is an unread notification about the thing.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the sidebar screens that draw these are not built yet"
-    )
-)]
-
 use crate::reader::{parse_iso_ms, string};
 use hyperidle_domain::{needs::Need, transitions::TaskState};
 use icu_collator::{Collator, CollatorBorrowed};
@@ -123,6 +115,10 @@ pub struct DocRow<'a> {
 }
 
 /// What a notification is about.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
+)]
 #[derive(Clone, Copy, Default)]
 pub struct Change<'a> {
     /// "task", "thread", "document" or "user".
@@ -147,6 +143,10 @@ pub struct InboxRow<'a> {
     pub change: Option<Change<'a>>,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
+)]
 #[derive(Clone, Copy)]
 pub struct Notification<'a> {
     pub id: &'a str,
@@ -281,6 +281,10 @@ pub fn reorder_ids<'a>(ids: &[&'a str], from: &str, to: &str) -> Vec<&'a str> {
 }
 
 /// "1 task", "6 tasks".
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the team menu counts with this, in package 3.6")
+)]
 pub fn count_tasks(n: usize) -> String {
     format!("{n} {}", if n == 1 { "task" } else { "tasks" })
 }
@@ -332,6 +336,10 @@ fn month_and_day(days: i64) -> (usize, i64) {
 }
 
 /// The program as a run's name spells it: "claude" is "Claude", as in "Claude for Finn".
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "packages 3.5 to 3.8 name runs with this")
+)]
 pub fn program_name(program: &str) -> String {
     let mut letters = program.chars();
     letters.next().map_or_else(String::new, |first| {
@@ -682,6 +690,10 @@ pub fn first_doc(tree: &[Doc]) -> Option<&str> {
 }
 
 /// Whether a message names you with an @mention.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
+)]
 fn mentions(change: &Change, you: &str) -> bool {
     change.refs.and_then(Value::as_array).is_some_and(|refs| {
         refs.iter()
@@ -690,6 +702,10 @@ fn mentions(change: &Change, you: &str) -> bool {
 }
 
 /// What a notification says happened, in words.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
+)]
 pub fn note_what(change: &Change, names: &Names, you: &str) -> String {
     let who = names.get(change.actor).map_or("Someone", String::as_str);
     let message = change.kind == "message";

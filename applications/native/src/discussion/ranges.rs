@@ -402,7 +402,7 @@ mod tests {
         );
         let mut rt = Runtime::new(state, crate::view, (900., 1600.), Env::new(false, 2.));
         rt.update(|s, tx| {
-            s.open_knowledge(tx);
+            s.go_new(crate::route::Page::Knowledge.into(), tx);
             let k = &mut s.navigation.knowledge;
             k.selected = Some("d".into());
             k.opened = Some(parsed(2, "😀 old"));

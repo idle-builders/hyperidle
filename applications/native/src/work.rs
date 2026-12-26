@@ -1825,13 +1825,12 @@ pub fn view(state: &State, base: El) -> El {
                 .find(|team| team.id == detail.task.team_id)
                 .map(|team| team.name.as_str())
                 .unwrap_or("Team name unavailable");
-            let thread_label = state
-                .reader
-                .recent
-                .iter()
-                .find(|thread| thread.id == detail.thread_id)
-                .map(|thread| thread.title.as_str())
-                .unwrap_or_else(|| detail.thread_label());
+            // The sidebar has read every conversation's title.
+            let titles = state.sidebar.as_ref().and_then(|s| s.data.threads());
+            let thread_label = titles
+                .as_ref()
+                .and_then(|threads| threads.iter().find(|t| t.id == detail.thread_id))
+                .map_or_else(|| detail.thread_label(), |t| t.title);
             body = body
                 .child(line("Team", team_name))
                 .child(line("Owner", detail.owner_label()))
@@ -2071,6 +2070,9 @@ pub(crate) mod tests {
                 delivery: None,
                 updates: None,
                 live: None,
+                sidebar: None,
+                wake: None,
+                moment: None,
             },
             jobs,
         )
@@ -2136,7 +2138,7 @@ pub(crate) mod tests {
     fn planning_requires_confirmation_and_never_resends_uncertain_write() {
         let (s, jobs) = state();
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         let _ = jobs.try_recv().unwrap();
         rt.update(|s, _| {
             s.navigation.work.pending = None;
@@ -2352,7 +2354,8 @@ pub(crate) mod tests {
         );
         live.answer("open_task", &opened("A", "null", "[]"));
         live.answer("search_users", r#"[{"id":"owner","name":"Ada"}]"#);
-        live.rt.update(|s, tx| s.open_work(tx));
+        live.rt
+            .update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         live.settle();
         assert!(live.shows("A · Accepted"), "{:?}", live.shown());
         live
@@ -2563,7 +2566,7 @@ pub(crate) mod tests {
     fn navigation_error_retry_ime_detail_escape_and_identity() {
         let (s, jobs) = state();
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Work);
         assert_eq!(focused_key(&rt).as_deref(), Some("work-query"));
@@ -2677,7 +2680,7 @@ pub(crate) mod tests {
         assert!(rt.state.navigation.work.team.is_none());
         assert!(jobs.try_recv().is_err());
 
-        // Ending IME lets Escape close Work and restore focus to home-work.
+        // Ending IME lets Escape close Work and leave no focus.
         rt.ime(Ime::Commit("あ".into()));
         rt.frame(1. / 60.);
         rt.key(KeyEvent {
@@ -2686,10 +2689,10 @@ pub(crate) mod tests {
         });
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert_eq!(focused_key(&rt).as_deref(), Some("home-work"));
+        assert_eq!(focused_key(&rt), None);
 
         // Identity change resets Work screen via poll_screen.
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         rt.state.status.as_mut().unwrap().user = "other".into();
         rt.update(|s, tx| assert!(s.poll_screen(tx)));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
@@ -2917,15 +2920,38 @@ pub(crate) mod tests {
         server.join().unwrap();
 
         let mut rt = Runtime::new(s, crate::view, (720., 720.), Env::new(false, 2.));
-        let rec = r#"[{"id":"fa8e","computedTitle":"Release","position":0,"pinned":false,"resolvedAt":null,"lastActiveAt":"2026-01-01T00:00:00Z"}]"#;
+        let titles = crate::sidebar_data::tests::answering(std::collections::HashMap::from([(
+            "search_threads",
+            r#"{"ok":true,"data":[{"id":"fa8e","computedTitle":"Release","lastActiveAt":"2026-01-01T00:00:00Z"}]}"#.into(),
+        )]));
         let dep = r#"{"id":"dep-1","teamId":"team-1","title":"Prep","state":"done"}"#;
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.teams = teams;
             s.navigation.work.rows = vec![TaskSummary::parse(&json(dep).unwrap()).unwrap()];
-            s.reader.recent = crate::ordering::parse(json(rec).unwrap()).unwrap();
+            let session = crate::app::Session {
+                link: titles.clone(),
+                user: "u".into(),
+            };
+            s.sidebar = Some(crate::sidebar::Sidebar::new(
+                &session,
+                &s.profile,
+                std::sync::Arc::new(|| {}),
+            ));
         });
+        for _ in 0..500 {
+            let mut read = false;
+            rt.update(|s, _| {
+                let data = &mut s.sidebar.as_mut().unwrap().data;
+                data.poll();
+                read = data.threads().is_some();
+            });
+            if read {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
         let show = |rt: &mut Runtime<State>, d: TaskDetail, wants: &[&str], bans: &[&str]| {
             rt.update(|s, _| {
                 let w = &mut s.navigation.work;
@@ -3098,7 +3124,7 @@ pub(crate) mod tests {
 
         // UI state: AccessDenied wipes cached teams, rows, selection, and moves focus to work-back.
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
             panic!()
         };
@@ -3153,7 +3179,7 @@ pub(crate) mod tests {
         let (mut s, jobs) = state();
         s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         // open_work establishes the identity used by screen dispatch.
-        s.open_work(&mut Tx::default());
+        s.go_new(crate::route::Page::Work.into(), &mut Tx::default());
         let _ = jobs.try_recv();
         s.navigation.work.pending = None;
         let bodies = ["a", "b", "c"]
@@ -3206,7 +3232,7 @@ pub(crate) mod tests {
             rt.frame(1. / 60.);
         };
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
         });
@@ -3312,7 +3338,7 @@ pub(crate) mod tests {
         assert!(matches!(res, Output::List { .. }));
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
             s.navigation.work.rows = vec![sum("d1", "done", 0, "")];
@@ -3325,7 +3351,7 @@ pub(crate) mod tests {
         assert_eq!(rt.state.navigation.work.notice, Some(ACCESS_DENIED));
         assert!(rt.state.navigation.work.rows.is_empty());
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
             s.write_work(vec![object([
@@ -3404,7 +3430,7 @@ pub(crate) mod tests {
         let detail = TaskDetail::parse(&raw, "t1").unwrap();
         assert_eq!(detail.description.as_deref(), Some("   "));
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
             s.navigation.work.selected = Some("t1".into());
@@ -3458,7 +3484,7 @@ pub(crate) mod tests {
         let mut rt = Runtime::new(s, crate::view, (720., 800.), Env::new(false, 2.));
         let open_work_detail = |rt: &mut Runtime<State>, detail: TaskDetail| {
             rt.update(|s, tx| {
-                s.open_work(tx);
+                s.go_new(crate::route::Page::Work.into(), tx);
                 let _ = jobs.try_recv();
                 s.navigation.work.pending = None;
                 s.navigation.work.selected = Some(detail.task.id.clone());
@@ -3636,7 +3662,7 @@ pub(crate) mod tests {
         let (px, py) = rt.find("task-brief-preview").expect("preview button");
         click_at(&mut rt, px, py);
         let w6 = windows.lock().unwrap().last().unwrap().clone();
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.try_recv();
         assert!(
             w6.load(Ordering::SeqCst),
@@ -3705,7 +3731,8 @@ pub(crate) mod tests {
         let before = opened.lock().unwrap().len();
         let (px, py) = rt.find("task-brief-preview").expect("preview button");
         rt.state.status.as_mut().unwrap().user = "other-user".into();
-        rt.state.open_work(&mut Tx::default());
+        rt.state
+            .go_new(crate::route::Page::Work.into(), &mut Tx::default());
         let _ = jobs.try_recv();
         rt.state.navigation.work.pending = None;
         rt.state.navigation.work.selected = Some("t1".into());
@@ -3805,7 +3832,7 @@ pub(crate) mod tests {
         };
 
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
             s.open_work_task("t1".into(), false, tx);
@@ -3889,7 +3916,7 @@ pub(crate) mod tests {
     fn follow_toggle_error_preserves_detail_and_review_opens_you() {
         let (s, jobs) = state();
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         let _ = jobs.try_recv().unwrap();
         let raw = json(r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"review","dependencies":null,"threadId":"th-1","reviewMessageId":"rev-1","notes":null,"reasons":[],"paused":null,"need":"review"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th-1"}"#).unwrap();
         let detail = TaskDetail::parse(&raw, "t1").unwrap();
@@ -3936,7 +3963,7 @@ pub(crate) mod tests {
         };
         assert_eq!(addr, ("th-1".into(), "rev-1".into()));
 
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         let _ = jobs.try_recv().unwrap();
         rt.state.you.open = false;
         rt.state.status.as_mut().unwrap().user = "other".into();

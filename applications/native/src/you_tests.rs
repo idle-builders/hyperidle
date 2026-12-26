@@ -115,6 +115,9 @@ fn state_for(profile: std::path::PathBuf, session: Session, commands: Sender<Com
         delivery: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
     }
 }
 
@@ -2346,7 +2349,7 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
             crate::reader::Window::Match("r".into())
         )]
     );
-    assert_eq!(focused(&rt).as_deref(), Some("recent"));
+    assert_eq!(focused(&rt).as_deref(), Some("thread-controls"));
     click(&mut rt, "open-request-r");
     assert!(rt.state.you.open);
     work(&mut rt);

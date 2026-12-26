@@ -192,13 +192,10 @@ impl Welcome {
     }
 }
 
+/// Where another workspace is chosen: your own page, or before anyone is signed in.
 fn on_home(s: &State) -> bool {
-    s.status.is_err()
-        || (s.navigation.is_home()
-            && !s.you.open
-            && !s.find.active
-            && !s.conversation.open
-            && s.reader.thread_id().is_none())
+    !s.signed_in()
+        || (s.navigation.is_home() && s.you.on_list() && !s.find.active && !s.conversation.open)
 }
 
 fn can_switch(s: &State) -> bool {
@@ -208,13 +205,6 @@ fn can_switch(s: &State) -> bool {
         && !s.reader.in_huddle()
         && !s.composer.recording()
         && !s.messages.is_saving()
-        && !matches!(
-            s.reader.pending,
-            Some((
-                crate::reader::Query::Archive(..) | crate::reader::Query::Position(_),
-                _
-            ))
-        )
         && (s.status.is_err()
             || (!s.composer.unsaved() && !s.messages.is_open() && !s.conversation.open))
 }

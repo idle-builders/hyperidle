@@ -468,6 +468,11 @@ impl Panel {
         false
     }
 
+    /// Whether a document is being written: in the editor, with something typed.
+    pub(crate) fn writing(&self) -> bool {
+        self.editor.active && self.editor.typed
+    }
+
     pub(crate) fn can_annotate(&self) -> bool {
         !self.editor.active
             && self.opened.as_ref().is_some_and(|doc| {
@@ -1425,6 +1430,9 @@ pub(crate) mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         }
     }
 
@@ -1756,7 +1764,7 @@ pub(crate) mod tests {
         rt.frame(1. / 60.);
 
         // Open Knowledge: focuses query, fits search row in viewport.
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         rt.frame(1. / 60.);
         assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-query"));
         let elements = rt.elements();
@@ -1941,14 +1949,14 @@ pub(crate) mod tests {
         );
         assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-query"));
 
-        // Escape with no document open returns to Home and focuses home-knowledge.
+        // Escape with no document open returns to Home and leaves no focus.
         rt.key(KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),
         });
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert_eq!(focused_key(&rt).as_deref(), Some("home-knowledge"));
+        assert_eq!(focused_key(&rt), None);
 
         server.join().unwrap();
     }
@@ -1959,7 +1967,7 @@ pub(crate) mod tests {
         let s = session("w", "u", 1);
         let state = state_with(PathBuf::new(), Ok(s.clone()), commands, Default::default());
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         rt.frame(1. / 60.);
         let Command::Screen(_, initial_job) = jobs.recv().unwrap() else {
             panic!()
@@ -2008,7 +2016,7 @@ pub(crate) mod tests {
         let s1 = session("w", "u", 1);
         let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         rt.state.navigation.knowledge.pending = None;
         let open_doc = |rt: &mut Runtime<State>| {
@@ -2070,7 +2078,7 @@ pub(crate) mod tests {
         let s1 = session("w", "u", 1);
         let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         rt.state.navigation.knowledge.pending = None;
 
@@ -2153,7 +2161,7 @@ pub(crate) mod tests {
         let s1 = session("w", "u", 1);
         let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         rt.state.navigation.knowledge.pending = None;
         install_opener(&mut rt.state.navigation.knowledge);
@@ -2265,7 +2273,7 @@ pub(crate) mod tests {
 
         // 9. Leaving Knowledge (close_screen) closes preview.
         rt.state.status = Ok(s1);
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         rt.state.navigation.knowledge.pending = None;
         install_opener(&mut rt.state.navigation.knowledge);

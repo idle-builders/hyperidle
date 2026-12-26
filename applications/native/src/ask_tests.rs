@@ -57,6 +57,9 @@ fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> St
         delivery: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
     }
 }
 
@@ -148,7 +151,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
     // Open Find, type a question, and launch Ask from Find.
     rt.update(|s, tx| s.show_find(tx));
     rt.frame(1. / 60.);
-    let _ = requests.try_recv(); // initial Recent
+    let _ = requests.try_recv(); // the first read
     rt.paste("What changed?");
     rt.frame(1. / 60.);
     click(&mut rt, "ask-from-find");
@@ -550,7 +553,7 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
     // 2. Nav, denial, or identity change clears a pending ask.
     let pending = (s1.scope("t-pending"), "Q".into());
     rt.state.find.ask = Some(pending.clone());
-    rt.state.navigate(Query::Recent);
+    rt.state.clear_reader();
     assert!(rt.state.find.ask.is_none());
 
     rt.state.find.ask = Some(pending.clone());

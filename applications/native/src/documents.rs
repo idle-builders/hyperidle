@@ -53,6 +53,8 @@ pub struct Editor {
     key: crate::transport::WriteKey,
     parent: Option<String>,
     pub(super) active: bool,
+    /// Something was typed since it was opened.
+    pub(super) typed: bool,
     title: TextEdit,
     pub(super) body: TextEdit,
     target: Option<(String, u64)>,
@@ -73,6 +75,7 @@ impl Panel {
         if !e.active {
             return;
         }
+        e.typed = false;
         e.latest = None;
         e.comparing = None;
         e.loading = None;
@@ -697,7 +700,8 @@ pub fn view(panel: &Panel) -> El {
     page = page
         .child(
             input(&e.title, "document-edit-title", "Title")
-                .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.title),
+                .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.title)
+                .on_input_change(|s: &mut State, _| s.navigation.knowledge.editor.typed = true),
         )
         .child(
             rune::text_input(&e.body, TextStyle::new(15., 400.))
@@ -707,7 +711,8 @@ pub fn view(panel: &Panel) -> El {
                 .label("Markdown body")
                 .w_full()
                 .h(160.)
-                .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.body),
+                .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.body)
+                .on_input_change(|s: &mut State, _| s.navigation.knowledge.editor.typed = true),
         );
     if e.parent.is_some() {
         page = page.child(note("This document will use the parent’s team."));
@@ -942,7 +947,7 @@ mod behavior {
             Default::default(),
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         rt.update(|s, _| {
             let e = &mut s.navigation.knowledge.editor;
@@ -1073,7 +1078,7 @@ mod behavior {
             Default::default(),
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         rt.update(|s, _| {
             let p = &mut s.navigation.knowledge;
@@ -1237,7 +1242,7 @@ mod behavior {
             Default::default(),
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         let seed_conflict = |rt: &mut Runtime<State>, id: &str| {
             rt.update(|s, _| {
@@ -1337,7 +1342,7 @@ mod behavior {
         // 6. Direct action after workspace switch suspends immediately without dispatching.
         rt.update(|s, tx| {
             s.status = Ok(current.clone());
-            s.open_knowledge(tx);
+            s.go_new(crate::route::Page::Knowledge.into(), tx);
         });
         let _ = jobs.recv().unwrap();
         seed_conflict(&mut rt, "doc");
@@ -1385,7 +1390,7 @@ mod behavior {
             Default::default(),
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
 
         // Start comparing doc-a, then switch to doc-b before doc-a's Compare finishes.
@@ -1576,7 +1581,7 @@ mod behavior {
             Default::default(),
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
 
         // Opened HTML doc hides Edit Markdown and refuses edit_knowledge(false).
@@ -1690,7 +1695,7 @@ mod behavior {
             Default::default(),
         );
         let mut rt = Runtime::new(state, crate::view, (900., 1800.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_knowledge(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         let _ = jobs.recv().unwrap();
         rt.state.navigation.knowledge.pending = None;
         (rt, jobs)

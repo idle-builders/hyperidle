@@ -70,7 +70,7 @@ fn format_tree(nodes: &[Doc], depth: usize, out: &mut Vec<String>) {
 }
 
 /// A real local HTTP server answering the five sidebar actions from a fixed map.
-fn answering(replies: HashMap<&'static str, String>) -> Connection {
+pub(crate) fn answering(replies: HashMap<&'static str, String>) -> Connection {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {

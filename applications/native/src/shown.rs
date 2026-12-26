@@ -49,9 +49,8 @@ impl State {
             }
             Destination::Home => {
                 let mut topics = named(&["tasks", "users"]);
-                match self.reader.thread_id() {
-                    Some(thread) => topics.push(format!("thread:{thread}")),
-                    None => topics.push("conversations".into()),
+                if let Some(thread) = self.reader.thread_id() {
+                    topics.push(format!("thread:{thread}"));
                 }
                 vec![(Part::Reader, topics)]
             }
@@ -79,8 +78,13 @@ impl State {
         }
     }
 
+    /// The open screen's and, beside it, the sidebar's.
     pub(crate) fn topics(&self) -> BTreeSet<String> {
-        self.parts().into_iter().flat_map(|(_, t)| t).collect()
+        let mut topics: BTreeSet<String> = self.parts().into_iter().flat_map(|(_, t)| t).collect();
+        if let Some(sidebar) = &self.sidebar {
+            topics.extend(sidebar.data.topics());
+        }
+        topics
     }
 
     fn reread_part(&mut self, part: Part) {
@@ -100,6 +104,9 @@ impl State {
 
     /// Something under `topic` changed: what shows it reads again.
     pub(crate) fn changed(&mut self, topic: &str) {
+        if let Some(sidebar) = &mut self.sidebar {
+            sidebar.data.changed(topic);
+        }
         #[cfg(target_os = "macos")]
         self.huddle_changed(topic);
         for (part, topics) in self.parts() {
@@ -116,6 +123,9 @@ impl State {
             match event {
                 live::Event::Changed(topic) => self.changed(&topic),
                 live::Event::Again => {
+                    if let Some(sidebar) = &mut self.sidebar {
+                        sidebar.data.reload();
+                    }
                     for (part, _) in self.parts() {
                         self.reread_part(part);
                     }

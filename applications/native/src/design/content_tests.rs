@@ -770,26 +770,32 @@ fn a_thousand_virtualized_memoized_messages_stay_fast_on_redraw() {
             .w(700.)
             .h(800.)
             .scroll(rune::ScrollSpec::default())
-            .child(col().w_full().gap(12.).virtual_rows(
-                s.msgs.len(),
-                180.,
-                |_, i| format!("m-{i}").into(),
-                move |s: &Conv, i| {
-                    let key = format!("b-{i}");
-                    let m = &s.msgs[i];
-                    rune::memo(key.clone(), m.as_str(), || {
-                        content::prose(content::rich_text(
-                            &key,
-                            m,
-                            &["@Maya Chen"],
-                            t.t_lead,
-                            t.ink_2,
-                            follow,
-                        ))
-                        .key(key)
-                    })
-                },
-            ))
+            .child(
+                col()
+                    .w_full()
+                    .gap(12.)
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows(
+                        s.msgs.len(),
+                        180.,
+                        |_, i| format!("m-{i}").into(),
+                        move |s: &Conv, i| {
+                            let key = format!("b-{i}");
+                            let m = &s.msgs[i];
+                            rune::memo(key.clone(), m.as_str(), || {
+                                content::prose(content::rich_text(
+                                    &key,
+                                    m,
+                                    &["@Maya Chen"],
+                                    t.t_lead,
+                                    t.ink_2,
+                                    follow,
+                                ))
+                                .key(key)
+                            })
+                        },
+                    ),
+            )
     };
     let mut rt = Runtime::new(
         Conv { msgs, tick: 0 },

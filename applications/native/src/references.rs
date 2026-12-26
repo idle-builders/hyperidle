@@ -251,7 +251,7 @@ mod tests {
             });
             r.frame(1. / 60.);
         };
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         let _ = jobs.try_recv();
         rt.update(|s, tx| s.open_work_task("t1".into(), false, tx));
         go(&mut rt, None);

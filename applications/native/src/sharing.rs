@@ -598,7 +598,7 @@ mod tests {
         };
 
         // Load tree: icon from search_documents displays in tree label.
-        rt.update(|st, tx| st.open_knowledge(tx));
+        rt.update(|st, tx| st.go_new(crate::route::Page::Knowledge.into(), tx));
         step(&mut rt);
         assert_eq!(
             label(&rt, "document-child").as_deref(),
@@ -915,7 +915,7 @@ mod tests {
         };
         let has =
             |rt: &Runtime<State>, k| rt.elements().iter().any(|e| e.key.as_deref() == Some(k));
-        rt.update(|st, tx| st.open_knowledge(tx));
+        rt.update(|st, tx| st.go_new(crate::route::Page::Knowledge.into(), tx));
         step(&mut rt);
         rt.update(|st, tx| st.open_knowledge_document("child".into(), tx));
         step(&mut rt);

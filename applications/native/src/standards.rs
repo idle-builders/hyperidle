@@ -332,7 +332,7 @@ mod tests {
             Env::new(false, 2.),
         );
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
             s.navigation.work.selected = Some("t".into());

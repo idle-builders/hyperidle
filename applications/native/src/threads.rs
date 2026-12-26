@@ -609,6 +609,7 @@ impl State {
         self.reader.controls.last_focus = None;
         self.reader.controls.reset_member_search();
         self.thread_request(Request::Load, None);
+        tx.instant();
         tx.focus("thread-controls-close", false);
     }
 
@@ -1460,6 +1461,9 @@ mod behavior {
             commands: Some(commands),
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
             reader: crate::reader::Reader::test_thread(),
             find: Default::default(),
             conversation: Default::default(),

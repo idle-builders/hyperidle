@@ -1752,6 +1752,9 @@ mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         }
     }
 
@@ -2747,7 +2750,7 @@ mod tests {
         rt.update(|state, _| state.install_plugin("discipline-skills".into()));
         assert!(jobs.try_recv().is_err());
 
-        // Ending IME preedit lets Escape close Plugins and restore focus to home-plugins.
+        // Ending IME preedit lets Escape close Plugins and leave no focus.
         rt.ime(Ime::Commit("あ".into()));
         rt.frame(1. / 60.);
         rt.key(KeyEvent {
@@ -2757,7 +2760,7 @@ mod tests {
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.navigation.plugins.pending.is_none());
-        assert_eq!(focused_key(&rt).as_deref(), Some("home-plugins"));
+        assert_eq!(focused_key(&rt), None);
     }
 
     #[test]

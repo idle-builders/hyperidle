@@ -226,6 +226,10 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 			(url) => url.hostname !== "127.0.0.1",
 			(route) => route.abort(),
 		);
+		// main.tsx sets data-shell="desktop" when this bridge exists, giving the desktop top inset.
+		await context.addInitScript((apiKey) => {
+			window.__HYPERIDLE__ = { apiKey };
+		}, FINN_KEY);
 		// Opening a thing marks it read, which would change what the next screen shows.
 		await context.route("**/api/actions/edit_*", (route) =>
 			route.fulfill({ json: { ok: true, data: {} } }),
@@ -266,7 +270,7 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 				throw new Error(`Missing ?${key}=${expected.searchParams.get(key)} on ${landed.href}`);
 			}
 		}
-		if (parts.length >= 2) {
+		if (landed.pathname.split("/").filter(Boolean).length >= 2) {
 			const pane = page.locator("section.detail, section.thread, section.rev, .wide").first();
 			if (!(await pane.innerText().catch(() => "")).trim()) {
 				throw new Error(`Detail pane empty on ${landed.pathname}`);
@@ -388,6 +392,8 @@ async function nativePicture(dir, screen, look) {
 }
 
 function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
+	// A view switch is remembered in the folder all native pictures share.
+	fs.rmSync(path.join(dir, "sidebar-views"), { force: true });
 	const steps = path.join(TEMP, "steps.json");
 	const events = script(screen.native, take > 1 ? 0.25 : 1);
 	const last = events.at(-1)?.t ?? 0;
@@ -414,7 +420,8 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 			"--script",
 			steps,
 		],
-		{ env: env(), stdio: ["ignore", "ignore", "pipe"] },
+		// The old browser's clock and time zone; only a debug build reads the first.
+		{ env: env({ HYPERIDLE_NOW: MOMENT, TZ: "UTC" }), stdio: ["ignore", "ignore", "pipe"] },
 	);
 	let log = "";
 	child.stderr.on("data", (data) => (log = (log + data).slice(-4000)));

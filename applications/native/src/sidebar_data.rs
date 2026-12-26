@@ -1,9 +1,5 @@
 //! What the sidebar loads: the old `Sidebar.tsx`'s five reads, handed to the rules in
 //! `sidebar_lists` as their rows.
-#![expect(
-    dead_code,
-    reason = "the sidebar screens that draw these are not built yet"
-)]
 
 use crate::{
     app::Session,
@@ -26,6 +22,7 @@ pub struct SidebarData {
     threads: Load,
     tasks: Load,
     docs: Load,
+    revision: u64,
 }
 
 fn rows(value: Option<&Value>) -> impl Iterator<Item = &Value> {
@@ -145,6 +142,7 @@ impl SidebarData {
                 r#"{"inTree":true,"scopeKind":"team","slot":"ordinary"}"#,
                 &["documents"],
             ),
+            revision: 0,
         }
     }
 
@@ -195,15 +193,33 @@ impl SidebarData {
 
     /// Takes what has arrived. Returns whether anything did.
     pub fn poll(&mut self) -> bool {
-        self.loads()
+        let changed = self
+            .loads()
             .into_iter()
-            .fold(false, |changed, load| load.poll() | changed)
+            .fold(false, |changed, load| load.poll() | changed);
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Bumps whenever any sidebar read lands a new answer.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn you(&self) -> &str {
         self.me
             .data()
             .and_then(|d| string(d.get("user")?, "id"))
+            .unwrap_or("")
+    }
+
+    /// The signed-in person's full name.
+    pub fn your_name(&self) -> &str {
+        self.me
+            .data()
+            .and_then(|d| string(d.get("user")?, "name"))
             .unwrap_or("")
     }
 
@@ -262,4 +278,4 @@ impl SidebarData {
 
 #[cfg(test)]
 #[path = "sidebar_data_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -2,15 +2,19 @@ use crate::design::controls::{button, input};
 #[cfg(test)]
 use crate::reader::Window;
 use crate::{
-    State,
+    State, app,
     local::{Connection, json},
-    reader::{Failure, Query},
+    reader::{Failure, Output, Query},
     route::Route,
 };
-use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
-use std::{fmt::Write as _, time::Duration};
+use std::{
+    fmt::Write as _,
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Category {
@@ -178,10 +182,15 @@ pub struct Find {
     pub(crate) ask: Option<(crate::draft::Scope, String)>,
     edit: TextEdit,
     submitted: Option<String>,
+    pending: Option<(String, Receiver<Result<Output, Failure>>)>,
     result: Option<Result<Vec<Hit>, Failure>>,
 }
 
 impl Find {
+    pub(crate) fn preediting(&self) -> bool {
+        self.edit.preedit().is_some()
+    }
+
     pub(crate) fn ask_initial_text(&self) -> String {
         if self.edit.preedit().is_none() {
             self.edit.text.trim().to_owned()
@@ -202,6 +211,7 @@ impl Find {
     pub fn purge(&mut self) {
         self.result = None;
         self.submitted = None;
+        self.pending = None;
     }
 
     fn query(&self) -> Option<&str> {
@@ -224,21 +234,70 @@ impl State {
             self.find.purge();
             return;
         };
-        self.find.result = None;
-        self.find.submitted = Some(query.clone());
-        self.navigate(Query::Find(query));
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return;
+        };
+        let (reply, response) = mpsc::channel();
+        if commands
+            .send(app::Command::Read(
+                session.clone(),
+                Query::Find(query.clone()),
+                reply,
+            ))
+            .is_ok()
+        {
+            self.find.result = None;
+            self.find.submitted = Some(query.clone());
+            self.find.pending = Some((query, response));
+        }
+    }
+
+    pub(crate) fn poll_find(&mut self) -> bool {
+        let result =
+            self.find
+                .pending
+                .as_ref()
+                .and_then(|(_, response)| match response.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(Failure::Other)),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        let Some(result) = result else {
+            return false;
+        };
+        let (query, _) = self.find.pending.take().unwrap();
+        self.find.finish(
+            query,
+            result.and_then(|output| match output {
+                Output::Found(hits) => Ok(hits),
+                _ => Err(Failure::Other),
+            }),
+        );
+        true
     }
 
     pub fn show_find(&mut self, tx: &mut Tx) {
-        self.navigation.reset();
+        if self.conversation.creating {
+            return;
+        }
         self.find.active = true;
         tx.clear_text_selection();
         tx.focus("find-query", false);
         if self.find.query().is_some() {
             self.submit_find();
-        } else {
-            self.navigate(Query::Recent);
         }
+    }
+
+    pub fn close_find(&mut self, tx: &mut Tx) {
+        if self.conversation.creating {
+            return;
+        }
+        if self.conversation.asking() {
+            self.conversation = Default::default();
+        }
+        self.find = Find::default();
+        tx.clear_text_selection();
+        tx.focus("open-find", false);
     }
 
     fn open_find_hit(&mut self, target: Target, tx: &mut Tx) {
@@ -257,13 +316,15 @@ impl State {
 pub fn view(state: &State, base: El) -> El {
     let find = &state.find;
     let mut base = base
-        .child(
-            button("close-find", "All conversations").on_press(|s: &mut State, tx: &mut Tx| {
-                s.find = Find::default();
-                s.go_new(crate::route::Page::Conversations.into(), tx);
-                tx.focus("open-find", false);
-            }),
-        )
+        .on_key_preview(|s: &mut State, event, tx| {
+            let plain = !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
+            if plain && matches!(event.key, Key::Escape) && !s.find.preediting() {
+                s.close_find(tx);
+                return true;
+            }
+            false
+        })
+        .child(button("close-find", "Close").on_press(State::close_find))
         .child(
             row()
                 .gap(8.)
@@ -387,6 +448,9 @@ mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         };
         let focused = |rt: &Runtime<State>| {
             rt.elements()

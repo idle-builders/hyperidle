@@ -233,9 +233,6 @@ pub fn run(
                 wake();
             }
             Ok(Command::Read(session, query, reply)) => {
-                if matches!(query, Query::Archive(..) | Query::Position(..)) {
-                    crate::transport::begin_write();
-                }
                 let result = if !session.user.is_empty()
                     && status.as_ref() == Ok(&session)
                     && health(&client, &profile).as_ref() == Ok(&session)
@@ -381,19 +378,27 @@ mod tests {
             super::run(std::env::temp_dir().join("hi-absent"), jobs, tell, || {})
         });
         let session = crate::work::tests::state().0.status.unwrap();
-        let told = |query| {
+        let told = |request| {
             let (reply, gone) = mpsc::channel();
             drop(gone);
             commands
-                .send(Command::Read(session.clone(), query, reply))
+                .send(Command::Threads(
+                    session.clone(),
+                    "thread".into(),
+                    request,
+                    reply,
+                ))
                 .unwrap();
             // The answer to the state before the command, then the one after it.
             commands.send(Command::Check).unwrap();
             thread::sleep(Duration::from_millis(200));
             updates.try_iter().any(|(_, lost, _)| lost == Some(LOST))
         };
-        assert!(!told(Query::Recent), "a read is not a change");
-        assert!(told(Query::Archive("thread".into(), true)));
+        assert!(
+            !told(crate::threads::Request::Load),
+            "a read is not a change"
+        );
+        assert!(told(crate::threads::Request::Pin(true)));
         drop(commands);
         worker.join().unwrap();
     }

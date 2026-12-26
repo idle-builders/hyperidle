@@ -22,7 +22,6 @@ mod messages;
 mod navigation;
 #[cfg(target_os = "macos")]
 mod onboarding;
-mod ordering;
 mod people;
 mod plugins;
 mod reader;
@@ -34,6 +33,7 @@ mod send;
 mod settings;
 mod sharing;
 mod shown;
+mod sidebar;
 mod sidebar_data;
 mod sidebar_lists;
 mod task;
@@ -81,6 +81,11 @@ struct State {
     delivery: Option<composer::Delivery>,
     updates: Option<Receiver<Update>>,
     live: Option<live::Live>,
+    /// The signed-in person's sidebar.
+    sidebar: Option<sidebar::Sidebar>,
+    wake: Option<rune::Waker>,
+    /// The moment to show ages from, when not the Mac's own.
+    moment: Option<i64>,
 }
 
 impl State {
@@ -140,6 +145,7 @@ fn connect(state: &mut State, wake: rune::Waker) {
     {
         state.reader.wake = Some(wake.clone())
     }
+    state.wake = Some(wake.clone());
     state.commands = Some(commands);
     state.updates = Some(updates);
     let wake_live = wake.clone();
@@ -194,10 +200,12 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             state.suspend_composer();
             state.suspend_message_edit();
             state.delivery = None;
+            state.sidebar = None;
             tx.clear_text_selection();
         }
         state.status = status;
         state.adopt_history();
+        state.sync_sidebar();
         state.notice = next_notice;
         state.pending &= !finished;
         changed = true;
@@ -213,12 +221,16 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         .as_ref()
         .is_ok_and(|session| !session.user.is_empty())
     {
+        changed |= state.poll_find();
         if state.navigation.is_home() {
             changed |= state.poll_you(tx);
             changed |= state.poll_conversation(tx);
             changed |= state.poll_thread_controls(tx);
             changed |= state.poll_reader(tx);
         } else {
+            if state.find.active && state.conversation.asking() {
+                changed |= state.poll_conversation(tx);
+            }
             changed |= state.poll_screen(tx);
         }
     }
@@ -233,6 +245,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_mentions(tx);
     changed |= state.poll_tasks();
     state.reconcile_composer();
+    changed |= state.poll_sidebar(tx);
     state.show_live();
     changed
 }
@@ -255,41 +268,39 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let ink = theme.ink;
     let muted = Color::srgb(0x655e53);
-    let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
-    #[cfg(target_os = "macos")]
-    let title = onboarding::header(state, title);
-    let base = col()
-        .w_full()
-        .h_full()
-        .padding(20.)
-        .pt(window_state::DRAG_TOP)
-        .gap(9.)
-        .fill(theme.canvas)
-        // The old window walks its history on the mouse's side buttons, and on nothing else.
-        .on_button(|s: &mut State, button, tx| match button {
-            rune::PointerButton::Back => {
-                s.back(tx);
-                true
-            }
-            rune::PointerButton::Forward => {
-                s.forward(tx);
-                true
-            }
-            _ => false,
-        })
-        .child(drag_top())
-        .child(title);
-    let base = if state.lost {
-        base.child(
-            rune::row()
-                .gap(9.)
-                .child(text(app::LOST).color(ink).wrap())
-                .child(button("lost-dismiss", "Dismiss").on_press(|s: &mut State| s.lost = false)),
-        )
-    } else {
-        base
+    let make_base = || {
+        let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
+        #[cfg(target_os = "macos")]
+        let title = onboarding::header(state, title);
+        let base = col()
+            .w_full()
+            .h_full()
+            .padding(20.)
+            .pt(window_state::DRAG_TOP)
+            .gap(9.)
+            .fill(theme.canvas)
+            .child(title);
+        // Signed in, the sidebar's top moves the window; until then a strip over the page does.
+        let base = if state.signed_in() {
+            base
+        } else {
+            base.child(drag_top())
+        };
+        if state.lost {
+            base.child(
+                rune::row()
+                    .gap(9.)
+                    .child(text(app::LOST).color(ink).wrap().shrink().min_w(0.))
+                    .child(
+                        button("lost-dismiss", "Dismiss").on_press(|s: &mut State| s.lost = false),
+                    ),
+            )
+        } else {
+            base
+        }
     };
-    match &state.status {
+    let base = make_base();
+    let screen = match &state.status {
         Err(message) => base.child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
             navigation::view(state, base)
@@ -382,7 +393,75 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .child(text(state.notice.unwrap_or("")).color(muted).wrap()),
             )
         }
-    }
+    };
+    // Find lies over the open screen without unmounting it, so scroll and unsent edits survive.
+    let screen = if state.signed_in() && state.find.active {
+        let overlay = if state.conversation.asking() {
+            conversation::view(
+                state,
+                make_base().on_key_preview(|s: &mut State, event, tx| {
+                    let plain =
+                        !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
+                    if plain
+                        && matches!(event.key, rune::Key::Escape)
+                        && !s.conversation.preediting()
+                    {
+                        s.cancel_conversation(tx);
+                        return true;
+                    }
+                    false
+                }),
+            )
+        } else {
+            find::view(state, make_base())
+        };
+        col()
+            .w_full()
+            .h_full()
+            .child(screen.hidden(true))
+            .child(overlay)
+    } else {
+        screen
+    };
+    let screen = if state.sidebar.is_some() && state.signed_in() {
+        frame(state, screen, theme)
+    } else {
+        screen
+    };
+    // The old window walks its history on the mouse's side buttons, and on nothing else.
+    screen.on_button(|s: &mut State, button, tx| match button {
+        rune::PointerButton::Back => {
+            s.back(tx);
+            true
+        }
+        rune::PointerButton::Forward => {
+            s.forward(tx);
+            true
+        }
+        _ => false,
+    })
+}
+
+/// app.css `.frame`: the sidebar, and the open screen beside it.
+fn frame(state: &State, screen: El, theme: design::Theme) -> El {
+    let Some(sidebar) = &state.sidebar else {
+        return screen;
+    };
+    let screen = state.bare().unwrap_or(screen);
+    rune::row()
+        .w_full()
+        .h_full()
+        .fill(theme.canvas)
+        .child(sidebar::view(state, sidebar))
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .min_h(0.)
+                .h_full()
+                .child(screen),
+        )
 }
 
 /// The strip the window is moved by, where the old window's sidebar had it.
@@ -415,6 +494,9 @@ fn initial(profile: PathBuf) -> State {
         delivery: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: sidebar::moment(),
     }
 }
 
@@ -476,6 +558,7 @@ fn launch() -> Result<(), &'static str> {
     .color_scheme(scheme)
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
     .on_power(power)
+    .on_key_capture(sidebar::keys)
     // main.ts: titleBarStyle "hiddenInset".
     .titlebar(Titlebar::new(window_state::DRAG_TOP).traffic_lights(12., 11.))
     .on_placement(|_: &mut State, placement, tx| {

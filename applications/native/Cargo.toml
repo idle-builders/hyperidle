@@ -13,7 +13,7 @@ hyperidle-connect={path="../../crates/connect"}
 icu_collator = "2.4.1"
 native-tls="0.2"
 tungstenite="0.29"
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false, features = ["accessibility", "metal-backend", "png", "text-edit", "uber-shaders", "macos-standard-menus", "woff2", "layer-effects"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false, features = ["accessibility", "metal-backend", "png", "text-edit", "uber-shaders", "macos-standard-menus", "woff2", "layer-effects", "virtual-list"] }
 rune-http = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1" }
 rune-json = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1" }
 

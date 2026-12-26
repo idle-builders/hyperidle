@@ -507,7 +507,7 @@ mod tests {
         let session = state.status.clone().unwrap();
         let mut rt = Runtime::new(state, crate::view, (900., 1100.), Env::new(false, 2.));
         rt.update(|s, tx| {
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.recv().unwrap();
             let panel = &mut s.navigation.work;
             panel.pending = None;
@@ -730,7 +730,7 @@ mod tests {
         state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
         let session = state.status.clone().unwrap();
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_work(tx));
+        rt.update(|s, tx| s.go_new(crate::route::Page::Work.into(), tx));
         let _ = jobs.recv().unwrap();
 
         let v1 = task_view("t1", "accepted", "null", "null", "v1");

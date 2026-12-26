@@ -23,8 +23,6 @@ const RUN_MS: i64 = 5 * 60_000;
 pub const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const INVALID: &str = "Unexpected workspace response.";
-const ARCHIVE_UNCONFIRMED: &str = "Conversation change unconfirmed. Refresh to check.";
-const POSITION_UNCONFIRMED: &str = "Position change unconfirmed. Refresh to inspect current order.";
 
 pub(crate) fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field)?.as_str()
@@ -731,9 +729,6 @@ pub enum Window {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
-    Recent,
-    Archive(String, bool),
-    Position(Vec<(String, u32)>),
     Find(String),
     Window(String, Window),
     Detail(String, String),
@@ -827,7 +822,6 @@ pub(crate) fn resolve_user_names(
 
 #[derive(Debug, PartialEq)]
 pub enum Output {
-    Recent(Vec<crate::ordering::Item>),
     Found(Vec<crate::find::Hit>),
     Page(Page),
     Detail(String, Option<crate::discussion::Proposal>),
@@ -838,34 +832,6 @@ impl Query {
     pub fn load(&self, client: &Client, link: &Connection) -> Result<Output, Failure> {
         match self {
             Self::Find(query) => crate::find::load(client, link, query).map(Output::Found),
-            Self::Archive(id, resolved) => {
-                let body = object([("id", id.as_str().into()), ("resolved", (*resolved).into())]);
-                let data = crate::threads::call_action(client, link, "adjust_thread", body, true)?;
-                let thread = data.get("thread").ok_or(Failure::Other)?;
-                if string(thread, "id") != Some(id.as_str())
-                    || !match thread.get("resolvedAt") {
-                        Some(Value::Null) => !resolved,
-                        Some(Value::String(at)) => *resolved && !at.is_empty(),
-                        _ => false,
-                    }
-                {
-                    return Err(Failure::Other);
-                }
-                Self::Recent.load(client, link)
-            }
-            Self::Position(changes) => {
-                crate::ordering::apply_positions(client, link, changes)?;
-                Self::Recent.load(client, link)
-            }
-            Self::Recent => {
-                let data = post(
-                    client,
-                    link,
-                    "/api/actions/search_threads",
-                    object([("mine", true.into())]),
-                )?;
-                crate::ordering::parse(data).map(Output::Recent)
-            }
             Self::Window(id, window) => {
                 let mut fields = vec![
                     ("id".into(), id.as_str().into()),
@@ -951,17 +917,16 @@ pub struct Reader {
     folds: HashSet<String>,
     matched: Option<String>,
     pub(crate) thread: Option<String>,
-    pub(crate) recent: Vec<crate::ordering::Item>,
-    pub(crate) ordering: crate::ordering::List,
     page: Option<Page>,
     detail: Option<(String, String, Option<crate::discussion::Proposal>)>,
     detail_session: Option<app::Session>,
     #[cfg(target_os = "macos")]
     app: Option<MessageApp>,
-    pub(crate) pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
+    pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
     queued: Option<Query>,
     /// What is shown has been asked for, and nothing has changed since.
     current: bool,
+    pub(crate) focus_controls: bool,
     notice: Option<&'static str>,
 }
 
@@ -1080,14 +1045,6 @@ impl Reader {
     pub fn refresh_now(&mut self) {
         self.current = false;
     }
-
-    pub(crate) fn loading(&self) -> bool {
-        !self.current
-    }
-
-    pub(crate) fn has_notice(&self) -> bool {
-        self.notice.is_some()
-    }
 }
 
 impl State {
@@ -1128,7 +1085,6 @@ impl State {
             }),
             ..Reader::default()
         };
-        self.read(Query::Recent);
     }
 
     pub fn refresh_after_send(&mut self, thread: &str, foreground: bool, tx: &Tx) {
@@ -1144,25 +1100,6 @@ impl State {
             } else {
                 self.reader.current = false;
             }
-        }
-    }
-
-    pub(crate) fn read_order_position(&mut self, changes: Vec<(String, u32)>) {
-        if !changes.is_empty() && self.reader.pending.is_none() {
-            if self.reader.notice == Some(POSITION_UNCONFIRMED) {
-                self.reader.notice = None;
-            }
-            self.read(Query::Position(changes));
-        }
-    }
-
-    pub(crate) fn read_archive(&mut self, id: String, resolved: bool) {
-        // A list refresh is replaceable; the archive reply brings a newer list.
-        if matches!(self.reader.pending, Some((Query::Recent, _))) && self.reader.queued.is_none() {
-            self.reader.pending = None;
-        }
-        if self.reader.pending.is_none() {
-            self.read(Query::Archive(id, resolved));
         }
     }
 
@@ -1189,24 +1126,27 @@ impl State {
             .send(app::Command::Read(session.clone(), query.clone(), reply))
             .is_ok()
         {
-            self.reader.current |= matches!(query, Query::Recent | Query::Window(..));
+            self.reader.current |= matches!(query, Query::Window(..));
             self.reader.pending = Some((query, response));
         }
     }
 
-    pub fn navigate(&mut self, query: Query) {
+    /// Closes the conversation that is open.
+    pub(crate) fn clear_reader(&mut self) {
         self.save_edit();
         self.find.ask = None;
         self.tasks = Default::default();
-        let ordering = std::mem::take(&mut self.reader.ordering);
         self.reader = Reader {
             #[cfg(target_os = "macos")]
             wake: self.reader.wake.take(),
-            ordering,
             ..Reader::default()
         };
         self.composer = Default::default();
         self.messages.reset();
+    }
+
+    pub fn navigate(&mut self, query: Query) {
+        self.clear_reader();
         if let Query::Window(id, _) = &query {
             self.reader.thread = Some(id.clone());
         }
@@ -1228,7 +1168,7 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let changed = self.poll_comment_resolution(tx);
+        let changed = self.poll_find() | self.poll_comment_resolution(tx);
         let result =
             self.reader
                 .pending
@@ -1248,45 +1188,11 @@ impl State {
                 self.reader.app = None;
             }
             let reader = &mut self.reader;
-            if result.is_ok()
-                && matches!(
-                    reader.notice,
-                    Some(
-                        INVALID
-                            | ARCHIVE_UNCONFIRMED
-                            | POSITION_UNCONFIRMED
-                            | "Workspace access unavailable."
-                    )
-                )
-            {
+            if result.is_ok() && reader.notice == Some(INVALID) {
                 reader.notice = None;
             }
             match (query, result) {
-                (Query::Find(query), result) => self.find.finish(
-                    query,
-                    result.and_then(|output| match output {
-                        Output::Found(hits) => Ok(hits),
-                        _ => Err(Failure::Other),
-                    }),
-                ),
-                (Query::Archive(..), Err(_)) => reader.notice = Some(ARCHIVE_UNCONFIRMED),
-                (query, Ok(Output::Recent(recent))) => {
-                    if let Query::Archive(id, _) = query
-                        && tx
-                            .focused()
-                            .is_none_or(|key| key == format!("archive-{id}"))
-                    {
-                        tx.focus(
-                            if reader.ordering.archived {
-                                "order-archived"
-                            } else {
-                                "order-inbox"
-                            },
-                            true,
-                        );
-                    }
-                    reader.recent = recent;
-                }
+                (Query::Find(_), _) => {}
                 (Query::Window(_, mode), Ok(Output::Page(page))) => {
                     if matches!(mode, Window::Follow) && !reader.following(tx) {
                         reader.current = false;
@@ -1345,8 +1251,12 @@ impl State {
                             reader.detail = None;
                         }
                     }
+                    let focus = std::mem::take(&mut reader.focus_controls);
                     self.open_composer(&thread);
                     self.finish_ask(&thread);
+                    if focus && !self.find.active && !self.you.open && self.navigation.is_home() {
+                        tx.focus("thread-controls", false);
+                    }
                 }
                 (Query::Detail(thread, id), Ok(Output::App(html))) => {
                     #[cfg(target_os = "macos")]
@@ -1417,19 +1327,12 @@ impl State {
                         Some("The matching message is unavailable. Showing latest messages.");
                     reader.queued = Some(Query::Window(id, Window::Latest));
                 }
-                (Query::Recent, Err(Failure::Denied)) => {
-                    reader.recent.clear();
-                    reader.notice = Some("Workspace access unavailable.");
-                }
                 (Query::Detail(thread, _), Err(Failure::Denied)) => {
                     // A disappearing message says nothing about access to the thread.
                     reader.page = None;
                     reader.detail = None;
                     reader.notice = Some("Message unavailable.");
                     reader.queued = Some(Query::Window(thread, Window::Latest));
-                }
-                (Query::Position(..), Err(_)) => {
-                    reader.notice = Some(POSITION_UNCONFIRMED);
                 }
                 (_, Err(Failure::Denied)) => {
                     let cleared = self
@@ -1454,9 +1357,9 @@ impl State {
                 }
                 // A re-read that fails leaves what is shown; the reconnect reads it again.
                 (
-                    Query::Recent | Query::Window(_, Window::Follow | Window::Refresh { .. }),
+                    Query::Window(_, Window::Follow | Window::Refresh { .. }),
                     Err(Failure::Other),
-                ) if reader.page.is_some() || !reader.recent.is_empty() => {}
+                ) if reader.page.is_some() => {}
                 (_, _) => reader.notice = Some(INVALID),
             }
             if let Some(query) = self.reader.queued.take() {
@@ -1469,14 +1372,13 @@ impl State {
             && !self.find.active
             && !self.conversation.open
             && !self.reader.controls.open
+            && let Some(id) = self.reader.thread.clone()
             && self.reader.pending.is_none()
             && !self.reader.current
         {
-            let query = match (&self.reader.thread, &self.reader.page) {
-                (Some(id), _) if self.reader.following(tx) => {
-                    Query::Window(id.clone(), Window::Follow)
-                }
-                (Some(id), page) => {
+            let query = match &self.reader.page {
+                _ if self.reader.following(tx) => Query::Window(id, Window::Follow),
+                page => {
                     let mode = page
                         .as_ref()
                         .and_then(|p| {
@@ -1503,9 +1405,8 @@ impl State {
                             })
                         })
                         .unwrap_or(Window::Latest);
-                    Query::Window(id.clone(), mode)
+                    Query::Window(id, mode)
                 }
-                _ => Query::Recent,
             };
             self.read(query);
         }
@@ -1519,11 +1420,8 @@ pub fn note(words: impl Into<String>) -> El {
 }
 
 pub fn view(state: &State, base: El) -> El {
-    if state.conversation.open {
+    if state.conversation.open && !state.conversation.asking() {
         return crate::conversation::view(state, base);
-    }
-    if state.find.active {
-        return crate::find::view(state, base);
     }
     let reader = &state.reader;
     let mut base = base;
@@ -1540,41 +1438,13 @@ pub fn view(state: &State, base: El) -> El {
         base = base.child(text(notice).color(Color::srgb(MUTED)).wrap());
     }
     let Some(id) = reader.thread.as_ref() else {
-        let list = crate::ordering::view(state, &reader.recent);
-        return crate::navigation::home(base)
-            .child(button("open-you", "You").on_press(State::open_your_page))
-            .child(button("open-find", "Find").on_press(State::show_find))
-            .child(button("new-conversation", "New conversation").on_press(State::new_conversation))
-            .child(
-                text("Conversations")
-                    .font(TextStyle::new(19., 650.))
-                    .color(Color::srgb(INK)),
-            )
-            .child(
-                col()
-                    .key("conversation-list")
-                    .grow(1.)
-                    .shrink()
-                    .scroll(ScrollSpec::default())
-                    .child(list),
-            );
+        return base;
     };
 
-    let top = row()
-        .gap(8.)
-        .child(
-            button("recent", "All conversations").on_press(|s: &mut State, tx: &mut Tx| {
-                s.find = Default::default();
-                s.go_new(crate::route::Page::Conversations.into(), tx);
-            }),
-        );
     #[cfg(target_os = "macos")]
-    let top = if reader.controls.open || state.tasks.is_open() {
-        top
-    } else {
-        huddle::controls(state, top)
-    };
-    base = base.child(top);
+    if !(reader.controls.open || state.tasks.is_open()) {
+        base = base.child(huddle::controls(state, row().gap(8.)));
+    }
     let Some(page) = &reader.page else {
         return base.child(text("Loading conversation…").color(Color::srgb(MUTED)));
     };
@@ -1962,6 +1832,9 @@ fn select_during_refresh() {
         commands: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
         composer: Default::default(),
         messages: Default::default(),
         delivery: None,
@@ -2049,6 +1922,9 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
         commands: Some(commands),
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
         find: Default::default(),
         conversation: Default::default(),
         reader: Reader::test_thread(),
@@ -2103,6 +1979,9 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
         commands: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
         tasks: Default::default(),
         you: Default::default(),
         composer: Default::default(),
@@ -2203,6 +2082,9 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
         commands: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
         composer: Default::default(),
         delivery: None,
         find: Default::default(),
@@ -2349,6 +2231,9 @@ fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
         commands: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
         tasks: Default::default(),
         you: Default::default(),
         composer: Default::default(),
@@ -2504,6 +2389,9 @@ fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
         delivery: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
     };
     let mut rt = Runtime::new(
         state,
@@ -2627,6 +2515,9 @@ fn detail_fixture(
         delivery: None,
         updates: None,
         live: None,
+        sidebar: None,
+        wake: None,
+        moment: None,
     };
     let mut rt = Runtime::new(
         state,

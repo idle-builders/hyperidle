@@ -629,7 +629,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         rt.update(|s, tx| {
             s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-            s.open_work(tx);
+            s.go_new(crate::route::Page::Work.into(), tx);
             let _ = jobs.try_recv();
             s.navigation.work.pending = None;
             s.navigation.work.query = TextEdit::new("ship");

@@ -425,6 +425,11 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// The request list, not one request.
+    pub(crate) fn on_list(&self) -> bool {
+        self.open && self.address.is_none()
+    }
+
     fn card_matches_session(&self, status: &Status) -> bool {
         self.card_owner
             .as_ref()
@@ -1262,6 +1267,17 @@ pub fn view(state: &State, mut base: El) -> El {
                 s.back(tx);
             },
         ));
+    }
+    // Screens without a place in the sidebar: pieces 8-10 remove these.
+    if panel.on_list() {
+        base = base.child(
+            rune::row()
+                .gap(crate::design::theme().sp_2)
+                .child(button("you-people", "People").on_press(State::open_people))
+                .child(button("you-plugins", "Plugins").on_press(State::open_plugins))
+                .child(button("you-workflows", "Workflows").on_press(State::open_routines))
+                .child(button("you-inbox", "Inbox").on_press(State::open_inbox)),
+        );
     }
     base = base.child(
         button(

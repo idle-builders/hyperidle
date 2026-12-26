@@ -584,13 +584,6 @@ mod tests {
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
         for (query, path, payload, body, status) in [
             (
-                Query::Recent,
-                "actions/search_threads",
-                r#""mine":true"#,
-                r#"{"ok":true,"data":[{"id":"t","computedTitle":"Title","pinned":false,"position":0,"resolvedAt":null,"lastActiveAt":"now","need":null}]}"#,
-                "200 OK",
-            ),
-            (
                 Query::Window("t".into(), Window::Latest),
                 "reads/read_thread_window",
                 r#""limit":40"#,
@@ -619,14 +612,10 @@ mod tests {
             assert!(raw.contains("X-API-Key: k\r\n"));
             assert!(raw.contains(payload), "{raw}");
             match query {
-                Query::Archive(..) | Query::Find(..) | Query::Position(..) => unreachable!(),
-                Query::Recent => assert_eq!(
-                    result,
-                    crate::ordering::parse(crate::local::json(r#"[{"id":"t","computedTitle":"Title","pinned":false,"position":0,"resolvedAt":null,"lastActiveAt":"now"}]"#).unwrap()).map(Output::Recent)
-                ),
+                Query::Find(..) => unreachable!(),
                 Query::Window(..) => assert!(matches!(result, Ok(Output::Page(_)))),
                 Query::Detail(..) if status.starts_with("200") => {
-                    assert_eq!(result, Ok(Output::Detail("Exact <text>".into(),None)))
+                    assert_eq!(result, Ok(Output::Detail("Exact <text>".into(), None)))
                 }
                 Query::Detail(..) => assert_eq!(result, Err(Failure::Denied)),
             }

@@ -943,6 +943,9 @@ pub(crate) mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         }
     }
 
@@ -1917,12 +1920,12 @@ pub(crate) mod tests {
         assert_eq!(focused_key(&rt).as_deref(), Some("inbox-refresh"));
         assert!(rt.state.navigation.inbox.data.as_ref().unwrap().follows[0].paused);
 
-        // 5. Open exact thread message source navigates to Window::Match("m-42") and focuses "recent".
+        // 5. Open exact thread message source navigates to Window::Match("m-42").
         rt.update(|_, tx| tx.focus("source-n-1", false));
         rt.frame(1. / 60.);
         press_space(&mut rt);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert_eq!(focused_key(&rt).as_deref(), Some("recent"));
+        assert_eq!(focused_key(&rt), None);
         let Command::Read(_, query, _) = jobs.try_recv().unwrap() else {
             panic!("expected reader query")
         };
@@ -1931,7 +1934,7 @@ pub(crate) mod tests {
             Query::Window("t-1".into(), Window::Match("m-42".into()))
         );
 
-        // 6. Modified Escape does not close Inbox; bare Escape closes and restores focus to home-inbox.
+        // 6. Modified Escape does not close Inbox; bare Escape closes and leaves no focus.
         rt.state.reader = Default::default();
         rt.update(|s, tx| {
             s.record(crate::route::Route::parse("/conversations"));
@@ -1955,7 +1958,7 @@ pub(crate) mod tests {
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.navigation.inbox.pending.is_none());
-        assert_eq!(focused_key(&rt).as_deref(), Some("home-inbox"));
+        assert_eq!(focused_key(&rt), None);
 
         server.join().unwrap();
     }

@@ -1,13 +1,5 @@
 //! One way to load and to fail, the equal of the old `useAction` and `call`: the last good
 //! answer, the server's reason beside it, and `reload`.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the screens that load through this are not built yet"
-    )
-)]
-
 use crate::local::{Connection, json};
 use rune::Waker;
 use rune_http::{Client, Request};
@@ -66,6 +58,10 @@ impl Load {
     }
 
     /// Why the last read was refused, in the server's words.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "screens rebuilt later show the reason")
+    )]
     pub fn problem(&self) -> Option<&str> {
         self.problem.as_deref()
     }

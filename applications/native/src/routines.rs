@@ -637,6 +637,9 @@ mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         }
     }
 
@@ -848,8 +851,11 @@ mod tests {
         );
         rt.frame(1. / 60.);
 
-        // Open Workflows from Home via keyboard (Space on home-workflows).
-        rt.update(|_, tx| tx.focus("home-workflows", false));
+        // Open Workflows from your page via keyboard (Space on you-workflows).
+        rt.update(|s, tx| s.open_your_page(tx));
+        rt.frame(1. / 60.);
+        while jobs.try_recv().is_ok() {}
+        rt.update(|_, tx| tx.focus("you-workflows", false));
         rt.frame(1. / 60.);
         let space = KeyEvent {
             key: Key::Text(" ".into()),
@@ -938,7 +944,7 @@ mod tests {
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.navigation.routines.rows.is_empty());
-        assert_eq!(focused_key(&rt).as_deref(), Some("home-workflows"));
+        assert_eq!(focused_key(&rt).as_deref(), Some("you-people"));
         let verified_calls = AtomicUsize::new(0);
         cancelled_job(&client, &s1, &|| {
             verified_calls.fetch_add(1, Ordering::SeqCst);

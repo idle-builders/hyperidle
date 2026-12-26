@@ -524,6 +524,10 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub(crate) fn asking(&self) -> bool {
+        self.open && self.question.is_some()
+    }
+
     pub fn preediting(&self) -> bool {
         self.title.preedit().is_some()
             || self.search.preedit().is_some()
@@ -948,6 +952,13 @@ impl State {
             }
             Ok(Output::Created(id)) => {
                 let ask_text = self.conversation.ask_message();
+                self.save_kept();
+                if self.you.open {
+                    self.close_you(tx);
+                }
+                if !self.navigation.is_home() {
+                    self.navigation.reset();
+                }
                 self.conversation = Panel::default();
                 self.find.active = false;
                 self.find.purge();
@@ -1233,6 +1244,9 @@ mod tests {
             delivery: None,
             updates: None,
             live: None,
+            sidebar: None,
+            wake: None,
+            moment: None,
         }
     }
 
@@ -1283,7 +1297,8 @@ mod tests {
         existing_scope.save(&profile, &existing_draft).unwrap();
 
         let (commands, requests) = mpsc::channel();
-        let state = state_with(profile.clone(), Ok(s1.clone()), commands);
+        let mut state = state_with(profile.clone(), Ok(s1.clone()), commands);
+        state.sync_sidebar();
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.update(|s, tx| s.open_conversation(tx));
         rt.frame(1. / 60.);
@@ -1391,7 +1406,7 @@ mod tests {
         rt.update(|s, _| s.create_conversation());
         assert!(requests.try_recv().is_err());
 
-        // Escape returns to Recent and restores focus to New conversation.
+        // Escape closes it and focuses the sidebar's New conversation.
         let escape = KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),

@@ -1,11 +1,10 @@
-use crate::design::controls::button;
 use crate::{
     State,
     app::{Command, Session, Status},
     reader::{Query, Window},
     route::{AppRef, History, Page, Route},
 };
-use rune::{El, Tx, row};
+use rune::{El, Tx};
 use rune_http::Client;
 use std::sync::{
     Arc,
@@ -130,21 +129,6 @@ pub enum Destination {
     Knowledge,
 }
 
-impl Destination {
-    /// The button on the conversation list that leads here.
-    fn home_button(self) -> Option<&'static str> {
-        match self {
-            Self::Home => None,
-            Self::People => Some("home-people"),
-            Self::Plugins => Some("home-plugins"),
-            Self::Work => Some("home-work"),
-            Self::Workflows => Some("home-workflows"),
-            Self::Inbox => Some("home-inbox"),
-            Self::Knowledge => Some("home-knowledge"),
-        }
-    }
-}
-
 /// What a history entry's screen needs to look the same on return.
 #[derive(Default)]
 pub(crate) struct Kept {
@@ -248,6 +232,7 @@ impl State {
         }
         let owner = (session.link.workspace.clone(), session.user.clone());
         self.save_edit();
+        self.keep_drafts();
         self.navigation.reset();
         self.navigation.destination = destination;
         self.navigation.owner = Some(owner);
@@ -286,13 +271,21 @@ impl State {
                 && target.is_some_and(|route| matches!(route.page, Page::Work | Page::Task { .. })))
     }
 
+    /// Parks what is being written in a document before its screen is dropped.
+    pub(crate) fn keep_drafts(&mut self) {
+        if self.navigation.destination == Destination::Knowledge {
+            let drafts = self.navigation.knowledge.stash_drafts();
+            self.navigation.places.doc_drafts.extend(drafts);
+        }
+    }
+
     fn restore_doc_drafts(&mut self) {
         let drafts = std::mem::take(&mut self.navigation.places.doc_drafts);
         self.navigation.knowledge.restore_drafts(drafts);
     }
 
     /// Keeps what the open screen would otherwise lose when left.
-    fn save_kept(&mut self) {
+    pub(crate) fn save_kept(&mut self) {
         if !self.adopt_history() {
             return;
         }
@@ -324,10 +317,7 @@ impl State {
                 };
             }
         }
-        if self.navigation.destination == Destination::Knowledge {
-            let drafts = self.navigation.knowledge.stash_drafts();
-            self.navigation.places.doc_drafts.extend(drafts);
-        }
+        self.keep_drafts();
     }
 
     /// Readies the history for a move away from what is on screen.
@@ -370,15 +360,14 @@ impl State {
     }
 
     /// Goes there unless the address already is that.
-    pub(crate) fn go_new(&mut self, route: Route, tx: &mut Tx) -> bool {
+    pub(crate) fn go_new(&mut self, route: Route, tx: &mut Tx) {
         if !self.leaving(Some(&route)) {
-            return false;
+            return;
         }
         if *self.navigation.places.history.current() != route {
             self.navigation.places.history.push(route);
         }
         self.show(None, tx);
-        true
     }
 
     /// A link in the app: following one to where you are replaces the entry.
@@ -453,7 +442,7 @@ impl State {
     }
 
     /// Whether the screen is one without an address, lying over the current one.
-    fn overlaid(&self) -> bool {
+    pub(crate) fn overlaid(&self) -> bool {
         let Ok(session) = &self.status else {
             return false;
         };
@@ -485,7 +474,12 @@ impl State {
     }
 
     /// Lifts the screen lying over the current address.
-    fn uncover(&mut self, tx: &mut Tx) {
+    pub(crate) fn uncover(&mut self, tx: &mut Tx) {
+        if self.find.active {
+            self.close_find(tx);
+            return;
+        }
+        self.follow_address();
         // A conversation stays loaded underneath, where the person had scrolled it.
         let current = self.navigation.places.history.current();
         let loaded = current.app.is_none()
@@ -494,16 +488,12 @@ impl State {
                 Page::Conversation { id, review: None, .. } if self.reader.is_thread(id)
             );
         if loaded && (!self.navigation.is_home() || self.you.open) {
-            let left = self.navigation.destination;
             if self.you.open {
                 self.close_you(tx);
             }
             self.navigation.reset();
             tx.clear_text_selection();
             self.reader.refresh_now();
-            if let Some(key) = left.home_button() {
-                tx.focus(key, false);
-            }
         } else {
             self.show(None, tx);
         }
@@ -525,6 +515,10 @@ impl State {
                 .history
                 .replace(Page::Conversations.into());
         }
+        if let Some(home) = self.bare_home() {
+            self.navigation.places.history.replace(home);
+        }
+        self.follow_address();
         let (page, named) = shown(self.navigation.places.history.current().clone());
         let message = message.or(named);
         let screen = screen_of(&page, &me);
@@ -545,12 +539,7 @@ impl State {
         match page {
             Page::Conversations | Page::Start => {
                 if self.reader.thread.is_some() {
-                    self.navigate(Query::Recent);
-                } else {
-                    self.reader.refresh_now();
-                }
-                if let Some(key) = left.home_button() {
-                    tx.focus(key, false);
+                    self.clear_reader();
                 }
             }
             Page::NewConversation { .. } => {
@@ -565,7 +554,8 @@ impl State {
                     tx.clear_text_selection();
                     let window = message.map_or(Window::Latest, Window::Match);
                     self.navigate(Query::Window(id, window));
-                    tx.focus("recent", false);
+                    self.reader.focus_controls = true;
+                    tx.focus("thread-controls", false);
                 }
             }
             Page::Conversation {
@@ -648,10 +638,6 @@ impl State {
         }
     }
 
-    pub fn open_knowledge(&mut self, tx: &mut Tx) {
-        self.go_new(Page::Knowledge.into(), tx);
-    }
-
     fn open_knowledge_list(&mut self, tx: &mut Tx) {
         if self.open_destination(Destination::Knowledge, "knowledge-query", tx) {
             self.search_knowledge(tx);
@@ -662,10 +648,6 @@ impl State {
         if self.open_destination(Destination::People, "people-query", tx) {
             self.search_people();
         }
-    }
-
-    pub fn open_work(&mut self, tx: &mut Tx) {
-        self.go_new(Page::Work.into(), tx);
     }
 
     pub fn open_routines(&mut self, tx: &mut Tx) {
@@ -724,19 +706,6 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Inbox => crate::inbox::view(state, base),
         Destination::Knowledge => crate::knowledge::view(state, base),
     }
-}
-
-pub fn home(base: El) -> El {
-    base.child(
-        row()
-            .gap(7.)
-            .child(button("home-people", "People").on_press(State::open_people))
-            .child(button("home-plugins", "Plugins").on_press(State::open_plugins))
-            .child(button("home-work", "Work").on_press(State::open_work))
-            .child(button("home-workflows", "Workflows").on_press(State::open_routines))
-            .child(button("home-inbox", "Inbox").on_press(State::open_inbox))
-            .child(button("home-knowledge", "Knowledge").on_press(State::open_knowledge)),
-    )
 }
 
 /// The one way a screen reads again: at most one read under way, and one more for whatever
