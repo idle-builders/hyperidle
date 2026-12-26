@@ -1,8 +1,11 @@
 use crate::design::controls::{button, input};
+#[cfg(test)]
+use crate::reader::Window;
 use crate::{
     State,
     local::{Connection, json},
-    reader::{Failure, Query, Window},
+    reader::{Failure, Query},
+    route::Route,
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request};
@@ -176,26 +179,9 @@ pub struct Find {
     edit: TextEdit,
     submitted: Option<String>,
     result: Option<Result<Vec<Hit>, Failure>>,
-    return_to: Option<String>,
 }
 
 impl Find {
-    pub fn can_go_back(&self) -> bool {
-        self.return_to.is_some()
-    }
-
-    pub(crate) fn return_target(&self) -> Option<String> {
-        self.return_to.clone()
-    }
-
-    pub fn set_return(&mut self, key: String) {
-        self.return_to = Some(key);
-    }
-
-    pub fn clear_return(&mut self) {
-        self.return_to = None;
-    }
-
     pub(crate) fn ask_initial_text(&self) -> String {
         if self.edit.preedit().is_none() {
             self.edit.text.trim().to_owned()
@@ -229,19 +215,9 @@ impl Find {
             .then_some(query)
     }
 
-    pub fn finish(&mut self, query: String, result: Result<Vec<Hit>, Failure>, tx: &mut Tx) {
+    pub fn finish(&mut self, query: String, result: Result<Vec<Hit>, Failure>) {
         if !self.active || self.submitted.as_deref() != Some(&query) {
             return;
-        }
-        if let Some(id) = self.return_to.take()
-            && result
-                .as_ref()
-                .is_ok_and(|hits| hits.iter().any(|hit| hit.key() == id))
-            && self.query() == Some(&query)
-        {
-            let key = format!("find-hit-{id}");
-            tx.focus(key.clone(), false);
-            tx.scroll_into_view(key);
         }
         self.result = Some(result);
     }
@@ -266,34 +242,19 @@ impl State {
         if self.find.query().is_some() {
             self.submit_find();
         } else {
-            self.find.clear_return();
             self.navigate(Query::Recent);
         }
     }
 
-    fn open_find_hit(&mut self, id: String, target: Target, tx: &mut Tx) {
+    fn open_find_hit(&mut self, target: Target, tx: &mut Tx) {
         match target {
-            Target::Work(task_id) => {
-                if self.open_find_work(task_id, id, tx) {
-                    self.find.active = false;
-                    self.find.purge();
-                }
+            Target::Work(id) => {
+                self.go(Route::task(id), tx);
             }
-            Target::Document(doc_id) => {
-                if self.open_find_document(doc_id, id, tx) {
-                    self.find.active = false;
-                    self.find.purge();
-                }
+            Target::Document(id) => {
+                self.go(Route::document(id), tx);
             }
-            Target::Conversation(thread_id, message) => {
-                tx.clear_text_selection();
-                tx.focus("back-to-find", false);
-                self.find.active = false;
-                self.find.purge();
-                self.find.set_return(id);
-                let mode = message.map_or(Window::Latest, Window::Match);
-                self.navigate(Query::Window(thread_id, mode));
-            }
+            Target::Conversation(thread_id, message) => self.go_to_message(thread_id, message, tx),
         }
     }
 }
@@ -304,7 +265,7 @@ pub fn view(state: &State, base: El) -> El {
         .child(
             button("close-find", "All conversations").on_press(|s: &mut State, tx: &mut Tx| {
                 s.find = Find::default();
-                s.navigate(Query::Recent);
+                s.go_new(crate::route::Page::Conversations.into(), tx);
                 tx.focus("open-find", false);
             }),
         )
@@ -318,10 +279,7 @@ pub fn view(state: &State, base: El) -> El {
                         "Find work, knowledge and conversations",
                     )
                     .on_edit(|s: &mut State| &mut s.find.edit)
-                    .on_input_change(|s: &mut State, _| {
-                        s.find.purge();
-                        s.find.clear_return();
-                    })
+                    .on_input_change(|s: &mut State, _| s.find.purge())
                     .on_submit(|s: &mut State, _| s.submit_find()),
                 )
                 .child(button("submit-find", "Search").on_press(|s: &mut State| s.submit_find())),
@@ -350,7 +308,7 @@ pub fn view(state: &State, base: El) -> El {
                             .gap(3.)
                             .child(button(format!("find-hit-{id}"), &label).on_press(
                                 move |s: &mut State, tx: &mut Tx| {
-                                    s.open_find_hit(id.clone(), target.clone(), tx);
+                                    s.open_find_hit(target.clone(), tx);
                                 },
                             ))
                             .child(
@@ -400,9 +358,7 @@ mod tests {
 
     #[test]
     fn rune_find_back_focus_and_denial_across_categories() {
-        use crate::{
-            app::Command, app::Session, local::Connection, navigation::Destination, reader::Output,
-        };
+        use crate::{app::Command, app::Session, local::Connection, reader::Output};
         use rune::{Env, Key, KeyEvent, Mods, Runtime};
         use std::{io::Write, net::TcpListener, path::PathBuf, sync::mpsc, thread};
 
@@ -470,20 +426,24 @@ mod tests {
                 .any(|e| e.key.as_deref() == Some("find-hit-apps-t-m"))
         );
 
-        // Work hit -> Escape returns to Find and restores focus to exact hit.
-        rt.update(|s, tx| s.open_find_hit("work-w-".into(), Target::Work("w".into()), tx));
+        let address =
+            |rt: &Runtime<State>| rt.state.navigation.places.history.current().to_string();
+
+        // Find lies over the page, so Back from a hit leaves to where Find was opened.
+        rt.update(|s, tx| s.open_find_hit(Target::Work("w".into()), tx));
         rt.frame(1. / 60.);
         assert_eq!(
-            (rt.state.navigation.destination, focused(&rt).as_deref()),
-            (Destination::Work, Some("work-list"))
+            (address(&rt).as_str(), focused(&rt).as_deref()),
+            ("/work/w", Some("work-list"))
         );
         let _ = jobs.try_recv().unwrap();
         rt.key(esc.clone());
         rt.frame(1. / 60.);
-        deliver_find(&mut rt, Ok(hits()));
-        assert_eq!(focused(&rt).as_deref(), Some("find-hit-work-w-"));
+        assert_eq!(address(&rt), "/conversations");
+        assert!(!rt.state.find.active && rt.state.navigation.is_home());
+        while jobs.try_recv().is_ok() {}
 
-        // Knowledge 422 denial focuses knowledge-back, hides empty notice; Escape -> Find denial focuses find-query.
+        // Knowledge 422 denial focuses knowledge-back and hides the empty notice.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         rt.state.status.as_mut().unwrap().link.endpoint =
             crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
@@ -494,7 +454,7 @@ mod tests {
             write!(s, "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).unwrap();
             let _ = s.flush();
         });
-        rt.update(|s, tx| s.open_find_hit("documents-d-".into(), Target::Document("d".into()), tx));
+        rt.update(|s, tx| s.open_find_hit(Target::Document("d".into()), tx));
         let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
             panic!()
         };
@@ -514,18 +474,6 @@ mod tests {
                 .iter()
                 .any(|e| e.key.as_deref() == Some("knowledge-empty"))
         );
-
-        rt.key(esc);
-        rt.frame(1. / 60.);
-        deliver_find(&mut rt, Err(Failure::Denied));
-        assert_eq!(focused(&rt).as_deref(), Some("find-query"));
-        assert!(!rt.state.find.can_go_back());
-
-        // Suspending screens clears return_to so Home screens never hijack Back to Find.
-        rt.update(|s, tx| s.open_find_hit("work-w-".into(), Target::Work("w".into()), tx));
-        let _ = jobs.try_recv().unwrap();
-        rt.update(|s, _| s.suspend_screens());
-        assert!(!rt.state.find.can_go_back());
     }
 
     #[test]
@@ -542,13 +490,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(find.active_query(), Some("Day 7"));
-        find.finish("Day 7".into(), Ok(vec![hit]), &mut Tx::default());
+        find.finish("Day 7".into(), Ok(vec![hit]));
         assert!(matches!(find.result, Some(Ok(ref hits)) if hits.len() == 1));
-        find.finish("Day 7".into(), Err(Failure::Denied), &mut Tx::default());
+        find.finish("Day 7".into(), Err(Failure::Denied));
         assert_eq!(find.result, Some(Err(Failure::Denied)));
         find.purge();
         assert_eq!(find.active_query(), None);
-        find.finish("Day 7".into(), Ok(vec![]), &mut Tx::default());
+        find.finish("Day 7".into(), Ok(vec![]));
         assert_eq!(find.result, None);
     }
 }

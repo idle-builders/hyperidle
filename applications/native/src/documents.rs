@@ -31,7 +31,7 @@ enum CompareOutcome {
 }
 
 #[derive(Hash, PartialEq, Eq)]
-pub(super) enum DraftKey {
+pub(crate) enum DraftKey {
     New,
     Child(String),
     Edit(String),
@@ -54,7 +54,7 @@ pub struct Editor {
     parent: Option<String>,
     pub(super) active: bool,
     title: TextEdit,
-    body: TextEdit,
+    pub(super) body: TextEdit,
     target: Option<(String, u64)>,
     teams: Vec<crate::task_api::Team>,
     team: Option<String>,
@@ -628,6 +628,7 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                     p.seen = None;
                     p.seen_notice = None;
                 }
+                let created_id = created.then(|| doc.id.clone());
                 if created || p.selected.as_deref() == Some(doc.id.as_str()) {
                     p.selected = Some(doc.id.clone());
                     p.sharing.opened(&doc);
@@ -637,6 +638,15 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                     notice: Some("Saved. Search to refresh documents."),
                     ..Default::default()
                 };
+                if let Some(id) = created_id
+                    && state.adopt_history()
+                {
+                    state
+                        .navigation
+                        .places
+                        .history
+                        .push(crate::route::Route::document(id));
+                }
             }
             Err(message) => {
                 p.editor.notice = Some(message);

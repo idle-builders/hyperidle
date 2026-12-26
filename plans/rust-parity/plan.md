@@ -24,14 +24,14 @@ Two packages run at once only when they share no files. Builders and reviewers f
 |---|---|---|
 | 1 | Side-by-side check: the demo company in both apps, the same requests sent to both servers, answers compared field by field, old answers kept as test data. Old and native screens pictured from the same data | the demo company of J45 |
 | 2 | Design system: every colour, size, font, shadow and motion of the old app in light and dark, every shared part and icon, a page that shows them all, and a check that refuses raw values | A, B5, B6, F10, J3 |
-| 3 | Window and sidebar: lists, bell, badges, addresses, back and forward, live updates | B1-4, B7-25, B33, B35, B36, B48, C5, D1-12, E1-6, E8-10, E39, E51, F32-34, J1, J2, J4 |
+| 3 | Window and sidebar: lists, bell, badges, addresses, back and forward, live updates | B1-4, B8-25, B33, B35, B36, B48, C5, D1-12, E1-6, E8-10, E39, E51, F32-34, J1, J2, J4 |
 | 4 | Server rules | G, H, K1, K2, K4-6, K8, K9, E34, E35, F36, J25-28, J43, J47, J48, J51 |
 | 5 | Agents: rights, model and effort, linked folders, connected services, waiting and steering, retries and notices, instructions | I, B37, B40, F20, F22, F23, F28, K3, K7, K12, K13, K16, J31, J40, J41 |
 | 6 | Conversation | B31, C1-4, C6, C8-54, D41, D63-70, E44, F8, F47, F48 |
 | 7 | Task | B34, D13-40, F59, F61, F62, F66 |
 | 8 | Documents | E7, E11-33, E36-38, E40-43, E45, E46, E49, E50 |
 | 9 | Review | B32, D42-62, E47, F50 |
-| 10 | People, team, plugins, workflows, your own page | F1-7, F9, F11-19, F21, F24-27, F29-31, F35, F37-46, F49, F52-58, F60, F64, F65, F67, F68 |
+| 10 | People, team, plugins, workflows, your own page | B7, F1-7, F9, F11-19, F21, F24-27, F29-31, F35, F37-46, F49, F52-58, F60, F64, F65, F67, F68 |
 | 11 | Find, first start, huddle, dictation | B26-30, B38, B39, B41, C7, C55-61, F51, F63, J23, J24, J35, J36, J44 |
 | 12 | Mac app: menu bar icon, menus, notifications, logs, error dialogs, hourly backups | B42-47, J5-14, J17-21, J29, J30, J32, J37-39, J46, J52 |
 | 13 | Updates, release, hosting files, website | J22, J45, J53-61 |

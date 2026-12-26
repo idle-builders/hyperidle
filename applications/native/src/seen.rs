@@ -273,7 +273,7 @@ mod tests {
             .unwrap()
         };
         let (mut state, jobs) = crate::work::tests::state();
-        state.open_source_document("d".into(), &mut tx);
+        state.go(crate::route::Route::document("d"), &mut tx);
         jobs.try_iter().count();
         assert_eq!(marks(&mut state, &jobs), 0);
         for _ in 0..2 {

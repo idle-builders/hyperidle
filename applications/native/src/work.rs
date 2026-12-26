@@ -7,6 +7,7 @@ mod requests;
 #[path = "standards.rs"]
 mod standards;
 use crate::design::controls::{Css, button, chip, input};
+use crate::route::{Page, Route};
 use crate::{
     State,
     app::Session,
@@ -583,38 +584,15 @@ pub(crate) fn action(
     }
 }
 
+/// The work list as it was left, so that going back to it shows the same list.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ListReturn {
+pub(crate) struct ListState {
     query: String,
     team: Option<String>,
     custom: bool,
     expanded: bool,
     limit: usize,
     return_task: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ReturnOrigin {
-    Inbox(String),
-    Find(String),
-    Work(ListReturn),
-}
-
-pub(crate) struct ConversationReturn {
-    workspace: String,
-    user: String,
-    pub(crate) task_id: String,
-    origin: ReturnOrigin,
-    draft: String,
-}
-
-impl ConversationReturn {
-    // A reconnect replaces the session but keeps the same person and workspace.
-    pub(crate) fn owned_by(&self, status: &crate::app::Status) -> bool {
-        status
-            .as_ref()
-            .is_ok_and(|s| s.link.workspace == self.workspace && s.user == self.user)
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -691,7 +669,6 @@ pub struct Panel {
     selected: Option<String>,
     return_task: Option<String>,
     reload_return_list: bool,
-    pub(crate) from_message: bool,
     detail: Option<TaskDetail>,
     pending: Option<Pending<Output>>,
     notice: Option<&'static str>,
@@ -704,6 +681,49 @@ impl Panel {
     pub(crate) fn opened_task(&self) -> Option<&str> {
         let id = self.selected.as_deref()?;
         self.detail.as_ref().filter(|d| d.task.id == id).map(|_| id)
+    }
+
+    /// A save is in flight or unconfirmed, so the screen stays.
+    pub(crate) fn held(&self) -> bool {
+        self.writing()
+            || self
+                .planning
+                .as_ref()
+                .is_some_and(planning::Draft::is_locked)
+    }
+
+    /// What is being written on the open task, not sent yet.
+    pub(crate) fn draft(&self) -> &str {
+        &self.edit.text
+    }
+
+    pub(crate) fn set_draft(&mut self, draft: &str) {
+        self.edit = TextEdit::new(draft);
+    }
+
+    pub(crate) fn list_state(&self) -> ListState {
+        ListState {
+            query: self.order.loaded_query.clone(),
+            team: self.team.clone(),
+            custom: self.order.custom,
+            expanded: self.order.expanded,
+            limit: self.order.limit,
+            return_task: self.return_task.clone(),
+        }
+    }
+
+    pub(crate) fn restore_list(&mut self, list: Option<ListState>) {
+        let Some(list) = list else {
+            return;
+        };
+        self.query = TextEdit::new(&list.query);
+        self.order.loaded_query = list.query;
+        self.team = list.team;
+        self.order.custom = list.custom;
+        self.order.expanded = list.expanded;
+        self.order.limit = list.limit;
+        self.return_task = list.return_task;
+        self.reload_return_list = true;
     }
 
     pub(crate) fn cancel_refresh(&mut self) {
@@ -773,7 +793,6 @@ impl Panel {
         self.capped_before_team = false;
         self.selected = None;
         self.return_task = None;
-        self.from_message = false;
         self.reload_return_list = false;
         self.close_brief_preview();
         self.detail = None;
@@ -793,6 +812,7 @@ struct Load {
     query: String,
     team: Option<String>,
     id: Option<String>,
+    need_teams: bool,
 }
 
 enum Output {
@@ -807,9 +827,23 @@ enum Output {
         capped_before_team: bool,
         query: String,
     },
-    Detail(TaskDetail),
+    Detail(TaskDetail, Vec<Team>),
     ItemDenied(String),
     AccessDenied,
+}
+
+fn parse_teams(data: &Value) -> Option<Vec<Team>> {
+    let raw_teams = data.get("user")?.get("teams")?.as_array()?;
+    let mut seen = HashSet::new();
+    let mut teams = Vec::new();
+    for item in raw_teams {
+        let id = string(item, "id").and_then(non_empty)?;
+        let name = string(item, "name").and_then(non_empty)?;
+        if seen.insert(id.clone()) {
+            teams.push(Team { id, name });
+        }
+    }
+    Some(teams)
 }
 
 /// A task names its owner only by id. The owner's row has the name, and says
@@ -854,7 +888,15 @@ impl Request for Load {
                         return Err("Unexpected task response.");
                     };
                     read_owner(client, &session.link, &mut d);
-                    Ok(Output::Detail(d))
+                    let teams = if self.need_teams {
+                        action(client, &session.link, "open_user", object([]))
+                            .ok()
+                            .and_then(|u| parse_teams(&u))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(Output::Detail(d, teams))
                 }
                 Err(ApiError::Access) => Ok(Output::AccessDenied),
                 Err(ApiError::Denied) => Ok(Output::ItemDenied(id)),
@@ -881,28 +923,10 @@ impl Request for Load {
                 return Err(UNAVAILABLE);
             }
         };
-        let user = match user_data.get("user") {
-            Some(Value::Null) => return Ok(Output::AccessDenied),
-            Some(user) => user,
-            None => return Err("Unexpected teams response."),
-        };
-        let raw_teams = user
-            .get("teams")
-            .and_then(Value::as_array)
-            .ok_or("Unexpected teams response.")?;
-        let mut seen_teams = HashSet::new();
-        let mut teams = Vec::new();
-        for item in raw_teams {
-            let id = string(item, "id")
-                .and_then(non_empty)
-                .ok_or("Unexpected teams response.")?;
-            let name = string(item, "name")
-                .and_then(non_empty)
-                .ok_or("Unexpected teams response.")?;
-            if seen_teams.insert(id.clone()) {
-                teams.push(Team { id, name });
-            }
+        if matches!(user_data.get("user"), Some(Value::Null)) {
+            return Ok(Output::AccessDenied);
         }
+        let teams = parse_teams(&user_data).ok_or("Unexpected teams response.")?;
         let team = self
             .team
             .filter(|selected| teams.iter().any(|team| team.id == *selected));
@@ -1007,6 +1031,14 @@ impl State {
         self.load_work(query, true);
     }
 
+    /// A list reached from a task that was opened by its address has nothing yet.
+    pub(crate) fn load_work_list(&mut self) {
+        let p = &self.navigation.work;
+        if p.rows.is_empty() && p.pending.is_none() {
+            self.reload_work();
+        }
+    }
+
     fn reload_work(&mut self) {
         let query = self.navigation.work.order.loaded_query.clone();
         self.load_work(query, false);
@@ -1035,15 +1067,24 @@ impl State {
         p.detail = None;
         p.clear_follow();
         if p.selected.is_none() {
-            p.from_message = false;
             p.rows.clear();
             p.capped = false;
             p.capped_before_team = false;
         }
         let team = p.team.clone();
         let id = p.selected.clone();
+        let need_teams = p.teams.is_empty();
         if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            p.pending = navigation::dispatch(commands, session, Load { query, team, id });
+            p.pending = navigation::dispatch(
+                commands,
+                session,
+                Load {
+                    query,
+                    team,
+                    id,
+                    need_teams,
+                },
+            );
         }
         if p.pending.is_none() {
             p.notice = Some(UNAVAILABLE);
@@ -1057,8 +1098,7 @@ impl State {
         {
             return;
         }
-        self.find.clear_return();
-        self.navigation.inbox_return = None;
+        self.drop_task_address();
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
         self.navigation.work.reload_return_list = false;
@@ -1074,8 +1114,7 @@ impl State {
         {
             return;
         }
-        self.find.clear_return();
-        self.navigation.inbox_return = None;
+        self.drop_task_address();
         self.navigation.work.team = team;
         self.navigation.work.selected = None;
         self.navigation.work.return_task = None;
@@ -1085,78 +1124,41 @@ impl State {
         self.search_work();
     }
 
-    pub fn open_find_work(&mut self, id: String, return_to: String, tx: &mut Tx) -> bool {
-        if !self.open_source_work(id, tx) {
-            return false;
+    /// Searching or filtering shows the list, so the address no longer names a task.
+    fn drop_task_address(&mut self) {
+        let history = &mut self.navigation.places.history;
+        if matches!(history.current().page, Page::Task { .. }) {
+            history.replace(Page::Work.into());
         }
-        self.find.set_return(return_to);
-        true
     }
 
-    pub(crate) fn open_source_work(&mut self, id: String, tx: &mut Tx) -> bool {
-        if !self.open_destination(crate::navigation::Destination::Work, "work-list", tx) {
-            return false;
-        }
-        self.open_work_task(id, false, tx);
-        true
-    }
-
-    pub(crate) fn work_return_origin(&self) -> Option<(String, ReturnOrigin)> {
-        let id = self.navigation.work.task_id()?;
-        let origin = if let Some(key) = self.navigation.inbox_return.clone() {
-            ReturnOrigin::Inbox(key)
-        } else if let Some(key) = self.find.return_target() {
-            ReturnOrigin::Find(key)
-        } else {
-            let p = &self.navigation.work;
-            ReturnOrigin::Work(ListReturn {
-                query: p.order.loaded_query.clone(),
-                team: p.team.clone(),
-                custom: p.order.custom,
-                expanded: p.order.expanded,
-                limit: p.order.limit,
-                return_task: p.return_task.clone(),
-            })
-        };
-        Some((id, origin))
-    }
-
-    pub(crate) fn reopen_work_task(&mut self, id: String, origin: ReturnOrigin, tx: &mut Tx) {
-        if !self.open_destination(Destination::Work, "work-list", tx) {
-            return;
-        }
-        match origin {
-            ReturnOrigin::Inbox(key) => self.navigation.inbox_return = Some(key),
-            ReturnOrigin::Find(key) => self.find.set_return(key),
-            ReturnOrigin::Work(list) => {
-                let p = &mut self.navigation.work;
-                p.query = TextEdit::new(&list.query);
-                p.order.loaded_query = list.query;
-                p.team = list.team;
-                p.order.custom = list.custom;
-                p.order.expanded = list.expanded;
-                p.order.limit = list.limit;
-                p.return_task = list.return_task;
-                p.reload_return_list = true;
+    /// The task under the address, so that its parts keep its address.
+    fn part_route(&self, id: String) -> Route {
+        let p = &self.navigation.work;
+        let root = p
+            .detail
+            .as_ref()
+            .filter(|d| p.selected.as_deref() == Some(d.task.id.as_str()))
+            .map(|d| d.ancestors.first().map_or(&d.task.id, |a| &a.id).clone());
+        match root {
+            Some(root) if root != id => Page::Task {
+                id: root,
+                part: Some(id),
             }
+            .into(),
+            _ => Route::task(id),
         }
-        self.open_work_task(id, false, tx);
     }
 
-    pub(crate) fn return_to_task(&mut self, task: &str, tx: &mut Tx) {
-        if !self.navigation.is_home()
-            || !self
-                .reader
-                .return_work
-                .as_ref()
-                .is_some_and(|ret| ret.task_id == task && ret.owned_by(&self.status))
+    /// A row of the work list.
+    fn pick_work_task(&mut self, route: Route, from_list: bool, tx: &mut Tx) {
+        if from_list
+            && !self.navigation.work.held()
+            && let Page::Task { id, .. } = &route.page
         {
-            return;
+            self.navigation.work.return_task = Some(id.clone());
         }
-        if let Some(ret) = self.reader.return_work.take() {
-            self.reopen_work_task(ret.task_id, ret.origin, tx);
-            self.navigation.work.edit = TextEdit::new(&ret.draft);
-        }
+        self.go(route, tx);
     }
 
     pub(crate) fn open_work_task(&mut self, id: String, from_list: bool, tx: &mut Tx) {
@@ -1176,7 +1178,7 @@ impl State {
     }
 
     fn close_work_detail(&mut self, tx: &mut Tx) {
-        if self.navigation.work.writing() {
+        if self.navigation.work.held() {
             return;
         }
         if !self.navigation.same_session(&self.status) {
@@ -1184,21 +1186,19 @@ impl State {
             tx.clear_text_selection();
             return;
         }
-        let locked = self
-            .navigation
-            .work
-            .planning
-            .as_ref()
-            .is_some_and(planning::Draft::is_locked);
-        if locked || self.return_to_inbox(tx) {
-            return;
+        if !matches!(
+            self.navigation.places.history.current().page,
+            Page::Task { .. }
+        ) {
+            self.close_work_panel(tx);
+        } else if !self.back(tx) {
+            self.go(Page::Work.into(), tx);
         }
-        if self.find.can_go_back() {
-            self.show_find(tx);
-            return;
-        }
-        if self.navigation.work.from_message {
-            self.close_screen(tx);
+    }
+
+    /// Back from a task to the list, on the same screen.
+    pub(crate) fn close_work_panel(&mut self, tx: &mut Tx) {
+        if self.navigation.work.selected.is_none() && self.navigation.work.detail.is_none() {
             return;
         }
         let p = &mut self.navigation.work;
@@ -1308,6 +1308,7 @@ impl State {
                 query: p.order.loaded_query.clone(),
                 team: p.team.clone(),
                 id: p.selected.clone(),
+                need_teams: p.teams.is_empty(),
             },
             |d| tx.wake_after(d),
         ) else {
@@ -1336,7 +1337,10 @@ impl State {
                 p.capped = capped;
                 p.capped_before_team = capped_before_team;
             }
-            Output::Detail(mut detail) if p.selected.as_deref() == Some(&detail.task.id) => {
+            Output::Detail(mut detail, teams) if p.selected.as_deref() == Some(&detail.task.id) => {
+                if p.teams.is_empty() && !teams.is_empty() {
+                    p.teams = teams;
+                }
                 if let Some(old) = &p.detail {
                     if detail.owner_name.is_none() && detail.task.owner_id == old.task.owner_id {
                         detail.owner_name = old.owner_name.clone();
@@ -1472,7 +1476,10 @@ impl State {
                 p.notice = None;
                 order::restore_focus(p, tx);
             }
-            Ok(Output::Detail(detail)) => {
+            Ok(Output::Detail(detail, teams)) => {
+                if p.teams.is_empty() && !teams.is_empty() {
+                    p.teams = teams;
+                }
                 if p.selected.as_deref() == Some(detail.task.id.as_str()) {
                     let ids = crate::references::ids(
                         &detail.attachments,
@@ -1484,6 +1491,21 @@ impl State {
                     p.lifecycle.unlock();
                     p.clear_follow();
                     let id = detail.task.id.clone();
+                    // A part's own address leads to its task.
+                    if let Some(top) = detail.ancestors.first() {
+                        let history = &mut self.navigation.places.history;
+                        if history.current().app.is_none()
+                            && matches!(&history.current().page, Page::Task { id: cur, .. } if cur == &id)
+                        {
+                            history.replace(
+                                Page::Task {
+                                    id: top.id.clone(),
+                                    part: Some(id.clone()),
+                                }
+                                .into(),
+                            );
+                        }
+                    }
                     p.detail = Some(detail);
                     p.notice = None;
                     if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
@@ -1544,7 +1566,8 @@ fn task_button(key_prefix: &str, task: &TaskSummary, from_list: bool, extra: Opt
         None => format!("{} · {}", task.title, task.status_line()),
     };
     button(format!("{key_prefix}-{id}"), &label).on_press(move |s: &mut State, tx: &mut Tx| {
-        s.open_work_task(id.clone(), from_list, tx);
+        let route = s.part_route(id.clone());
+        s.pick_work_task(route, from_list, tx);
     })
 }
 
@@ -1563,7 +1586,8 @@ fn append_parts(mut container: El, parts: &[PartNode], depth: usize) -> El {
         }
         container = container.child(button(format!("work-part-{id}"), &label).on_press(
             move |s: &mut State, tx: &mut Tx| {
-                s.open_work_task(id.clone(), false, tx);
+                let route = s.part_route(id.clone());
+                s.go(route, tx);
             },
         ));
         container = append_parts(container, &part.children, depth + 1);
@@ -1685,10 +1709,10 @@ pub fn view(state: &State, base: El) -> El {
         body = body.child(
             button(
                 "work-list",
-                if p.from_message {
-                    "Back to conversation"
-                } else {
-                    "Back to results"
+                match state.previous_page() {
+                    Some(Page::Conversation { .. }) => "Back to conversation",
+                    Some(Page::Work) | None => "Back to results",
+                    Some(_) => "Back",
                 },
             )
             .off(p.writing())
@@ -1704,7 +1728,8 @@ pub fn view(state: &State, base: El) -> El {
                     crumbs = crumbs.child(
                         button(format!("work-ancestor-{id}"), &ancestor.title).on_press(
                             move |s: &mut State, tx: &mut Tx| {
-                                s.open_work_task(id.clone(), false, tx);
+                                let route = s.part_route(id.clone());
+                                s.go(route, tx);
                             },
                         ),
                     );
@@ -1792,14 +1817,18 @@ pub fn view(state: &State, base: El) -> El {
                                     d.task.id == task && d.workflow.as_ref() == Some(&source)
                                 })
                             {
-                                s.open_workflow_source(source.clone(), tx);
+                                let route = Page::Workflow {
+                                    id: source.0.clone(),
+                                };
+                                if s.record(route.into()) {
+                                    s.open_workflow_source(source.clone(), tx);
+                                }
                             }
                         }),
                 );
             }
             if let Ok(session) = &state.status {
                 let session = session.clone();
-                let task = detail.task.id.clone();
                 let thread = detail.thread_id.clone();
                 body = body.child(
                     button("work-open-conversation", "Open conversation")
@@ -1821,25 +1850,7 @@ pub fn view(state: &State, base: El) -> El {
                             {
                                 return;
                             }
-                            let Some((id, origin)) =
-                                s.work_return_origin().filter(|(id, _)| id == &task)
-                            else {
-                                return;
-                            };
-                            let draft = panel.edit.text.clone();
-                            s.navigation.reset();
-                            s.find.clear_return();
-                            s.navigate(crate::reader::Query::Window(
-                                thread.clone(),
-                                crate::reader::Window::Latest,
-                            ));
-                            s.reader.return_work = Some(ConversationReturn {
-                                workspace: session.link.workspace.clone(),
-                                user: session.user.clone(),
-                                task_id: id,
-                                origin,
-                                draft,
-                            });
+                            s.go(Route::conversation(&thread), tx);
                             tx.clear_text_selection();
                             tx.focus("thread-back-task", false);
                         }),
@@ -1926,7 +1937,7 @@ pub fn view(state: &State, base: El) -> El {
                     let label = known_title(p, detail, dep_id).unwrap_or("Task title unavailable");
                     body = body.child(button(format!("work-dep-{id}"), label).on_press(
                         move |s: &mut State, tx: &mut Tx| {
-                            s.open_work_task(id.clone(), false, tx);
+                            s.go(Route::task(&id), tx);
                         },
                     ));
                 }
@@ -2021,16 +2032,21 @@ pub(crate) mod tests {
     fn task_open_marks_once_after_success_and_never_when_denied_or_replaced() {
         const TASK: &str = r#"{"ok":true,"data":{"task":{"id":"root","teamId":"team","ownerAgentId":null,"title":"Root","description":null,"doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"2026-01-01T00:00:00Z"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}}"#;
         const DENIED: &str = r#"{"ok":false,"problems":[{"code":"not_found","message":"no"}]}"#;
+        const USER: &str =
+            r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team","name":"Studio"}]}}}"#;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
-            for (status, body) in [
-                ("200 OK", TASK),
-                ("200 OK", TASK),
-                ("422 Unprocessable Entity", DENIED),
+            for (action, status, body) in [
+                ("open_task", "200 OK", TASK),
+                ("open_user", "200 OK", USER),
+                ("open_task", "200 OK", TASK),
+                ("open_task", "422 Unprocessable Entity", DENIED),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
-                assert!(read_http(&mut stream).starts_with("POST /api/actions/open_task "));
+                assert!(
+                    read_http(&mut stream).starts_with(&format!("POST /api/actions/{action} "))
+                );
                 write_http(&mut stream, status, body);
             }
         });
@@ -2040,7 +2056,7 @@ pub(crate) mod tests {
         let (mut s, jobs) = state();
         s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
 
-        assert!(s.open_source_work("replaced".into(), &mut tx));
+        assert!(s.go(crate::route::Route::task("replaced"), &mut tx));
         let Command::Screen(session, replaced) = jobs.try_recv().unwrap() else {
             panic!()
         };
@@ -2773,6 +2789,7 @@ pub(crate) mod tests {
             query: String::new(),
             team: Some("team-1".into()),
             id: None,
+            need_teams: false,
         }
         .run(&client, &session)
         .unwrap()
@@ -2788,6 +2805,7 @@ pub(crate) mod tests {
             query: " trial ".into(),
             team: Some("team-1".into()),
             id: None,
+            need_teams: false,
         }
         .run(&client, &session)
         .unwrap() else {
@@ -2797,10 +2815,11 @@ pub(crate) mod tests {
         assert_eq!(rows[0].id, "a");
         assert!(!capped);
 
-        let Output::Detail(detail) = Load {
+        let Output::Detail(detail, _) = Load {
             query: String::new(),
             team: None,
             id: Some("f2deda0d".into()),
+            need_teams: false,
         }
         .run(&client, &session)
         .unwrap() else {
@@ -2838,7 +2857,7 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             match r.run(&client, &session).unwrap() {
-                Output::Detail(d) => d,
+                Output::Detail(d, _) => d,
                 _ => panic!(),
             }
         };
@@ -2983,6 +3002,7 @@ pub(crate) mod tests {
             query: "item".into(),
             team: Some("team-1".into()),
             id: None,
+            need_teams: false,
         }
         .run(&client, &session)
         .unwrap()
@@ -3002,6 +3022,7 @@ pub(crate) mod tests {
             query: String::new(),
             team: None,
             id: None,
+            need_teams: false,
         }
         .run(&client, &session)
         .unwrap()
@@ -3017,6 +3038,7 @@ pub(crate) mod tests {
                 query: String::new(),
                 team: None,
                 id: Some("t0".into()),
+                need_teams: false,
             }
             .run(&client, &session)
             .unwrap(),
@@ -3079,7 +3101,6 @@ pub(crate) mod tests {
         });
         let (mut s, jobs) = state();
         s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-        s.navigation.destination = Destination::Work;
         // open_work establishes the identity used by screen dispatch.
         s.open_work(&mut Tx::default());
         let _ = jobs.try_recv();
@@ -3234,6 +3255,7 @@ pub(crate) mod tests {
             query: String::new(),
             team: None,
             id: None,
+            need_teams: false,
         };
         let res = load.run(&client, s.status.as_ref().unwrap()).unwrap();
         assert!(matches!(res, Output::List { .. }));
@@ -3662,11 +3684,19 @@ pub(crate) mod tests {
             let task_v2 = format!(
                 r#"{{"ok":true,"data":{{"task":{{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Brief","description":{raw_v2_json},"descriptionFormat":"html","doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th-1","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"v2"}},"ancestors":[],"children":[],"openBelow":{{"input":0,"review":0}},"threadId":"th-1"}}}}"#
             );
-            // 1. open_task returns raw HTML with whitespace and newlines.
+            // 1. open_task returns raw HTML with whitespace and newlines, then teams load once.
             let (mut stream, _) = listener.accept().unwrap();
             let req = read_http(&mut stream);
             assert!(req.starts_with("POST /api/actions/open_task "));
             write_http(&mut stream, "200 OK", &task_v1);
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http(&mut stream);
+            assert!(req.starts_with("POST /api/actions/open_user "));
+            write_http(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"}]}}}"#,
+            );
 
             // 2. Title-only edit preserves HTML (omits description & descriptionFormat) and sends version.
             let (mut stream, _) = listener.accept().unwrap();

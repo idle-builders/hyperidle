@@ -690,6 +690,8 @@ pub struct Panel {
     uncertain_sources: HashSet<(SourceKind, String, String)>,
     teams: Vec<Team>,
     selected_team: Option<String>,
+    /// The team the address names, until the catalogue says which that is.
+    wanted_team: Option<String>,
     rows: Vec<Plugin>,
     notice: Option<&'static str>,
 }
@@ -697,6 +699,10 @@ pub struct Panel {
 impl Panel {
     fn preediting(&self) -> bool {
         self.query.preedit().is_some() || self.source_address.preedit().is_some()
+    }
+
+    pub(crate) fn want_team(&mut self, name: Option<String>) {
+        self.wanted_team = name;
     }
 
     fn selected_team_id(&self) -> Option<&str> {
@@ -1098,6 +1104,11 @@ impl State {
             Ok(catalog) => {
                 let panel = &mut self.navigation.plugins;
                 panel.teams = catalog.teams;
+                if let Some(name) = panel.wanted_team.take()
+                    && let Some(team) = panel.teams.iter().find(|team| team.name == name)
+                {
+                    panel.selected_team = Some(team.id.clone());
+                }
                 let keep_selected = panel
                     .selected_team
                     .as_deref()
@@ -2852,6 +2863,7 @@ mod tests {
             crate::reader::Reader::test_thread(),
         );
         state.open_composer("thread");
+        state.record(crate::route::Route::conversation("thread"));
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.frame(1. / 60.);
 

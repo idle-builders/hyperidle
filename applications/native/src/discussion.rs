@@ -5,7 +5,7 @@ use crate::{
     app::Session,
     knowledge::DocumentView,
     navigation::{self, Destination, Pending, Request},
-    reader::{Failure, Query, Window, object, post, string},
+    reader::{Failure, object, post, string},
 };
 use rune::{Color, El, Tx, col, text};
 use rune_http::{Client, Request as HttpRequest};
@@ -528,12 +528,8 @@ impl State {
                 self.deny_knowledge_document(&doc, tx);
             }
             Ok(Output::Thread(doc, id)) if opened.as_deref() == Some(doc.as_str()) => {
-                self.navigation.reset();
-                self.find.clear_return();
-                tx.clear_text_selection();
-                self.navigate(Query::Window(id, Window::Latest));
+                self.go(crate::route::Route::conversation(id), tx);
                 self.reader.document_discussion = true;
-                tx.focus("recent", false);
             }
             Err(e) => {
                 let p = &mut self.navigation.knowledge.discussion;
@@ -1183,8 +1179,10 @@ mod tests {
         step(&mut rt, None, false);
         assert_eq!(foc(&rt).as_deref(), Some("resolve-m1"));
         assert!(rt.find("resolve-notice-m1").is_some() && rt.find("resolve-notice-m2").is_none());
-        rt.state
-            .navigate(Query::Window("other".into(), Window::Latest));
+        rt.state.navigate(crate::reader::Query::Window(
+            "other".into(),
+            crate::reader::Window::Latest,
+        ));
         assert!(rt.state.reader.comment.notice.is_none());
         assert!(!rt.state.reader.document_discussion);
         srv.join().unwrap();

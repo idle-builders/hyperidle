@@ -196,8 +196,10 @@ mod tests {
             let md = r#"{"ok":true,"data":{"document":{"id":"d1","title":"D","body":"  # Exact\n\n[source](doc:x)  ","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}}"#;
             let ht = r#"{"ok":true,"data":{"document":{"id":"d2","title":"A","body":"<script>x</script>","format":"html","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}}"#;
             let no = r#"{"ok":false,"problems":[{"code":"not_found"}]}"#;
+            let me = r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"}]}}}"#;
             for (p, exp, st, out) in [
                 ("open_task", r#"{"id":"t1"}"#, ok, t),
+                ("open_user", "{}", ok, me),
                 ("search_documents", r#"{"ids":["d1","d2","d3"]}"#, ok, ls),
                 ("open_document", r#"{"id":"d1"}"#, ok, md),
                 (

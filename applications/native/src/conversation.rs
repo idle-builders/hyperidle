@@ -807,9 +807,12 @@ impl State {
             return;
         }
         let user = session.user.clone();
-        self.navigation.reset();
-        self.you.open = false;
-        self.open_conversation(tx);
+        if !self.go(
+            crate::route::Page::NewConversation { team: None }.into(),
+            tx,
+        ) {
+            return;
+        }
         if self.conversation.open && !self.conversation.creating && !self.conversation.unknown {
             for (id, name, agent) in people {
                 let (id, name) = (id.trim(), name.trim());
@@ -858,8 +861,25 @@ impl State {
         self.open_panel(None, tx);
     }
 
+    pub fn new_conversation(&mut self, tx: &mut Tx) {
+        self.go(
+            crate::route::Page::NewConversation { team: None }.into(),
+            tx,
+        );
+    }
+
     pub fn cancel_conversation(&mut self, tx: &mut Tx) {
         if !self.conversation.creating {
+            // Asking from Find lies over the page; a new conversation is a page to leave.
+            if !self.find.active
+                && matches!(
+                    self.navigation.places.history.current().page,
+                    crate::route::Page::NewConversation { .. }
+                )
+                && !self.back(tx)
+            {
+                self.go_new(crate::route::Page::Conversations.into(), tx);
+            }
             self.conversation = Panel::default();
             self.reader.refresh_now();
             tx.focus(
@@ -960,7 +980,16 @@ impl State {
                 self.conversation = Panel::default();
                 self.find.active = false;
                 self.find.purge();
-                self.find.clear_return();
+                let route = crate::route::Route::conversation(&id);
+                let history = &mut self.navigation.places.history;
+                if matches!(
+                    history.current().page,
+                    crate::route::Page::NewConversation { .. }
+                ) {
+                    history.replace(route);
+                } else {
+                    history.push(route);
+                }
                 tx.clear_text_selection();
                 tx.focus_when_shown("message-draft", false);
                 let pending_ask = if let (Some(text), Ok(session)) = (ask_text, &self.status) {

@@ -1,12 +1,14 @@
 #[path = "documents.rs"]
 mod documents;
 use crate::design::controls::{Css, button, input};
+use crate::route::{Page, Route};
 use crate::{
     State,
     app::Session,
     navigation::{self, Destination, Pending, Request},
     reader::{Failure, object, post, string},
 };
+pub(crate) use documents::{DraftKey, Editor as DocEditor};
 use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_http::Client;
 use rune_json::Value;
@@ -473,6 +475,28 @@ impl Panel {
     pub(crate) fn opened_id(&self) -> Option<&str> {
         self.opened.as_ref().map(|doc| doc.id.as_str())
     }
+
+    pub(crate) fn stash_drafts(&mut self) -> std::collections::HashMap<DraftKey, DocEditor> {
+        self.park_draft();
+        std::mem::take(&mut self.drafts)
+    }
+
+    pub(crate) fn restore_drafts(
+        &mut self,
+        drafts: std::collections::HashMap<DraftKey, DocEditor>,
+    ) {
+        self.drafts.extend(drafts);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn edit_body_for_test(&mut self, text: &str) {
+        self.editor.body.text = text.into();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn edit_body_text_for_test(&self) -> &str {
+        &self.editor.body.text
+    }
 }
 
 impl State {
@@ -517,21 +541,6 @@ impl State {
         }
     }
 
-    pub fn open_find_document(&mut self, id: String, return_to: String, tx: &mut Tx) -> bool {
-        if !self.open_source_document(id, tx) {
-            return false;
-        }
-        self.find.set_return(return_to);
-        true
-    }
-
-    pub(crate) fn open_source_document(&mut self, id: String, tx: &mut Tx) -> bool {
-        if !self.open_destination(Destination::Knowledge, "knowledge-close-doc", tx) {
-            return false;
-        }
-        self.open_knowledge_document(id, tx);
-        true
-    }
     pub fn mark_document_seen(&mut self, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
             return;
@@ -599,14 +608,22 @@ impl State {
         if self.navigation.destination != Destination::Knowledge {
             return;
         }
-        if self.return_to_inbox(tx) {
-            return;
+        if matches!(
+            self.navigation.places.history.current().page,
+            Page::Document { .. }
+        ) {
+            self.leave_to(Page::Knowledge.into(), tx);
+        } else {
+            self.close_knowledge_panel(tx);
         }
-        if self.find.can_go_back() {
-            self.show_find(tx);
-            return;
-        }
+    }
+
+    /// Back from a document to the list, on the same screen.
+    pub(crate) fn close_knowledge_panel(&mut self, tx: &mut Tx) {
         let p = &mut self.navigation.knowledge;
+        if p.selected.is_none() {
+            return;
+        }
         let return_id = p.selected.take();
         p.park_draft();
         p.sharing = crate::sharing::Panel::default();
@@ -641,8 +658,11 @@ impl State {
         if self.navigation.knowledge.query.preedit().is_some() {
             return;
         }
-        self.find.clear_return();
-        self.navigation.inbox_return = None;
+        // Searching shows the list, so the address no longer names a document.
+        let history = &mut self.navigation.places.history;
+        if matches!(history.current().page, Page::Document { .. }) {
+            history.replace(Page::Knowledge.into());
+        }
         let p = &mut self.navigation.knowledge;
         p.park_draft();
         p.sharing = crate::sharing::Panel::default();
@@ -663,6 +683,14 @@ impl State {
         }
         if p.pending.is_none() {
             p.search_notice = Some(UNAVAILABLE);
+        }
+    }
+
+    /// A list reached from a document that was opened by its address has nothing yet.
+    pub(crate) fn load_knowledge_list(&mut self, tx: &mut Tx) {
+        let p = &self.navigation.knowledge;
+        if p.rows.is_empty() && p.pending.is_none() {
+            self.search_knowledge(tx);
         }
     }
 
@@ -709,12 +737,16 @@ impl State {
                 Ok(OpenOutcome::Denied(id)) => {
                     if p.selected.as_deref() == Some(id.as_str()) {
                         p.drop_denied_document(&id, tx);
-                        let focus =
-                            if self.find.can_go_back() || self.navigation.inbox_return.is_some() {
-                                "knowledge-back"
-                            } else {
-                                "knowledge-query"
-                            };
+                        // Arriving from elsewhere, the way back comes first; in the list, the search.
+                        let history = &self.navigation.places.history;
+                        let came = history.previous().map(|route| &route.page);
+                        let focus = if matches!(history.current().page, Page::Document { .. })
+                            && !matches!(came, Some(Page::Knowledge) | None)
+                        {
+                            "knowledge-back"
+                        } else {
+                            "knowledge-query"
+                        };
                         tx.focus(focus, false);
                     }
                 }
@@ -779,7 +811,9 @@ fn tree_view(panel: &Panel) -> El {
         let mut item = button(format!("document-{}", doc.id), &tree_label(doc))
             .grow(1.)
             .shrink()
-            .on_press(move |s: &mut State, tx: &mut Tx| s.open_knowledge_document(id.clone(), tx));
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.go(Route::document(&id), tx);
+            });
         if selected {
             item = item.fill(crate::design::theme().sunk);
         }
@@ -855,7 +889,9 @@ fn detail_view(panel: &Panel) -> El {
             }
             crumbs = crumbs.child(line.child(
                 button(format!("ancestor-{}", ancestor.id), &ancestor.title).on_press(
-                    move |s: &mut State, tx: &mut Tx| s.open_knowledge_document(id.clone(), tx),
+                    move |s: &mut State, tx: &mut Tx| {
+                        s.go(Route::document(&id), tx);
+                    },
                 ),
             ));
         }
@@ -978,7 +1014,9 @@ fn detail_view(panel: &Panel) -> El {
             let id = child.id.clone();
             kids = kids.child(
                 button(format!("child-{}", child.id), &child.title).on_press(
-                    move |s: &mut State, tx: &mut Tx| s.open_knowledge_document(id.clone(), tx),
+                    move |s: &mut State, tx: &mut Tx| {
+                        s.go(Route::document(&id), tx);
+                    },
                 ),
             );
         }

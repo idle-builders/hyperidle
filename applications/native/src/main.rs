@@ -25,6 +25,7 @@ mod people;
 mod plugins;
 mod reader;
 mod references;
+mod route;
 mod routines;
 mod seen;
 mod send;
@@ -190,12 +191,18 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
         let switched = state.status != status;
         state.status = status;
+        state.adopt_history();
         if switched {
             state.resume_you();
             state.resume_conversation();
         }
         state.notice = next_notice;
         state.pending &= !finished;
+        changed = true;
+    }
+    if state.navigation.places.resume && state.adopt_history() {
+        state.navigation.places.resume = false;
+        state.show(None, tx);
         changed = true;
     }
     #[cfg(target_os = "macos")]
@@ -254,6 +261,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .padding(20.)
         .gap(9.)
         .fill(theme.canvas)
+        // The old window walks its history on the mouse's side buttons, and on nothing else.
+        .on_button(|s: &mut State, button, tx| match button {
+            rune::PointerButton::Back => {
+                s.back(tx);
+                true
+            }
+            rune::PointerButton::Forward => {
+                s.forward(tx);
+                true
+            }
+            _ => false,
+        })
         .child(title);
     let base = if state.lost {
         base.child(
@@ -300,7 +319,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     if s.find.active {
                         tx.focus("find-query", false);
                     } else {
-                        s.find.clear_return();
                         s.show_find(tx);
                     }
                     return true;
@@ -448,7 +466,9 @@ fn power(s: &mut State, event: rune::PowerEvent, tx: &mut Tx) {
             s.suspend_conversation(&Err("Reconnecting…"));
             s.suspend_you(&Err("Reconnecting…"));
             s.suspend_reader();
+            s.save_kept();
             s.suspend_screens();
+            s.navigation.places.resume = true;
             s.suspend_composer(&Err("Reconnecting…"));
             s.suspend_message_edit(&Err("Reconnecting…"));
             tx.clear_text_selection();

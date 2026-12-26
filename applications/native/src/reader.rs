@@ -107,14 +107,10 @@ fn body(state: &State, row: &Value, id: &str) -> El {
             {
                 return;
             }
-            if let Some(task) = task_link(href) {
-                if s.open_source_work(task.into(), tx) {
-                    s.navigation.work.from_message = true;
-                }
-            } else if href == "/people/me" {
-                s.open_people(tx);
-                s.edit_profile(Some(session.user.clone()), false);
-            } else if web_link(href) {
+            // The text's own parser makes links of in-app paths and web addresses only.
+            if href.starts_with('/') && !href.starts_with("//") {
+                s.follow(href, tx);
+            } else if href.starts_with("https://") || href.starts_with("http://") {
                 let _ = tx.open_url(href);
             }
         };
@@ -123,30 +119,6 @@ fn body(state: &State, row: &Value, id: &str) -> El {
         ))
         .key(key.clone())
     })
-}
-
-/// The task an in-app address names.
-fn task_link(href: &str) -> Option<&str> {
-    href.strip_prefix("/work/").filter(|id| {
-        !id.is_empty()
-            && *id != "."
-            && *id != ".."
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._~-".contains(&c))
-    })
-}
-
-/// A web address that may be opened: one with a sign-in part can disguise the real host.
-fn web_link(href: &str) -> bool {
-    let Some(rest) = href
-        .strip_prefix("https://")
-        .or_else(|| href.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    !host.contains('@')
 }
 
 fn redacted(row: &Value) -> bool {
@@ -968,7 +940,6 @@ pub type Reply = Sender<Result<Output, Failure>>;
 #[derive(Default)]
 pub struct Reader {
     pub(crate) marked_open: Option<crate::seen::Opened>,
-    pub(crate) return_work: Option<crate::work::ConversationReturn>,
     #[cfg(target_os = "macos")]
     pub(crate) wake: Option<rune::Waker>,
     #[cfg(target_os = "macos")]
@@ -1128,7 +1099,6 @@ impl State {
             wake: self.reader.wake.take(),
             thread: self.reader.thread.take(),
             document_discussion: self.reader.document_discussion,
-            return_work: self.reader.return_work.take(),
             ..Reader::default()
         };
     }
@@ -1136,7 +1106,6 @@ impl State {
     pub fn thread_denied(&mut self, cleared: bool) {
         self.find.ask = None;
         self.find.purge();
-        self.find.clear_return();
         let attempt_removed = self
             .status
             .as_ref()
@@ -1154,11 +1123,6 @@ impl State {
         self.reader = Reader {
             #[cfg(target_os = "macos")]
             wake: self.reader.wake.take(),
-            return_work: self
-                .reader
-                .return_work
-                .take()
-                .filter(|ret| ret.owned_by(&self.status)),
             notice: Some(if cleared {
                 "Conversation unavailable."
             } else {
@@ -1253,14 +1217,6 @@ impl State {
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
         if self
             .reader
-            .return_work
-            .as_ref()
-            .is_some_and(|ret| !ret.owned_by(&self.status))
-        {
-            self.reader.return_work = None;
-        }
-        if self
-            .reader
             .detail_session
             .as_ref()
             .is_some_and(|s| self.status.as_ref().ok() != Some(s))
@@ -1321,7 +1277,6 @@ impl State {
                         Output::Found(hits) => Ok(hits),
                         _ => Err(Failure::Other),
                     }),
-                    tx,
                 ),
                 (Query::Archive(..), Err(_)) => reader.notice = Some(ARCHIVE_UNCONFIRMED),
                 (query, Ok(Output::Recent(recent))) => {
@@ -1584,17 +1539,14 @@ pub fn view(state: &State, base: El) -> El {
     }
     let reader = &state.reader;
     let mut base = base;
-    if let Some(ret) = &reader.return_work
-        && ret.owned_by(&state.status)
+    if let Some(crate::route::Page::Task { .. }) = state.previous_page()
+        && state.on_conversation()
     {
-        let task = ret.task_id.clone();
-        base = base.child(
-            button("thread-back-task", "Back to task")
-                .on_press(move |s: &mut State, tx: &mut Tx| s.return_to_task(&task, tx)),
-        );
-    }
-    if state.find.can_go_back() {
-        base = base.child(button("back-to-find", "Back to search").on_press(State::show_find));
+        base = base.child(button("thread-back-task", "Back to task").on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.back(tx);
+            },
+        ));
     }
     if let Some(notice) = reader.notice {
         base = base.child(text(notice).color(Color::srgb(MUTED)).wrap());
@@ -1602,11 +1554,9 @@ pub fn view(state: &State, base: El) -> El {
     let Some(id) = reader.thread.as_ref() else {
         let list = crate::ordering::view(state, &reader.recent);
         return crate::navigation::home(base)
-            .child(button("open-you", "You").on_press(|s: &mut State| s.open_you()))
+            .child(button("open-you", "You").on_press(State::open_your_page))
             .child(button("open-find", "Find").on_press(State::show_find))
-            .child(
-                button("new-conversation", "New conversation").on_press(State::open_conversation),
-            )
+            .child(button("new-conversation", "New conversation").on_press(State::new_conversation))
             .child(
                 text("Conversations")
                     .font(TextStyle::new(19., 650.))
@@ -1622,11 +1572,12 @@ pub fn view(state: &State, base: El) -> El {
             );
     };
 
-    let top =
-        row().gap(8.).child(
-            button("recent", "All conversations").on_press(|s: &mut State| {
+    let top = row()
+        .gap(8.)
+        .child(
+            button("recent", "All conversations").on_press(|s: &mut State, tx: &mut Tx| {
                 s.find = Default::default();
-                s.navigate(Query::Recent);
+                s.go_new(crate::route::Page::Conversations.into(), tx);
             }),
         );
     #[cfg(target_os = "macos")]
@@ -3064,7 +3015,10 @@ fn rich_message_opens_task_and_preserves_reading_position() {
         let (mut rt, rx, session) = detail_fixture(
             r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"[Ship](/work/task-1) **today**"}}"#,
         );
-        rt.update(|s, _| s.status = Ok(session("ws", "me")));
+        rt.update(|s, _| {
+            s.status = Ok(session("ws", "me"));
+            s.record(crate::route::Route::conversation("t"));
+        });
         for _ in 0..3 {
             rt.frame(0.02);
         }
@@ -3141,8 +3095,17 @@ fn rich_message_links_follow_only_the_message_and_session_they_were_drawn_for() 
         click("https://x.co/p", same),
         (Destination::Home, vec!["https://x.co/p".to_owned()])
     );
-    assert_eq!(click("/people/me", same), (Destination::People, vec![]));
+    assert_eq!(click("/people/me", same), (Destination::Home, vec![]));
+    assert_eq!(click("/work/t1", same), (Destination::Work, vec![]));
     assert_eq!(click("/settings", same), (Destination::Home, vec![]));
+    for bad in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "data:text/html,hi",
+        "//evil.com/x",
+    ] {
+        assert_eq!(click(bad, same), (Destination::Home, vec![]), "{bad}");
+    }
     let changes: [Change; 4] = [
         |s| s.status.as_mut().unwrap().user = "other".into(),
         |s| s.status.as_mut().unwrap().link.workspace = "other".into(),

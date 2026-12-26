@@ -1,6 +1,7 @@
 #[path = "authoring.rs"]
 mod authoring;
 use crate::design::controls::{Css, button};
+use crate::route::Route;
 use crate::{
     State,
     app::Session,
@@ -452,9 +453,8 @@ pub fn view(state: &State, base: El) -> El {
                             tx.clear_text_selection();
                         } else if s.navigation.routines.pending.is_none()
                             && !s.navigation.routines.editor.pending()
-                            && s.open_destination(Destination::Knowledge, "knowledge-close-doc", tx)
                         {
-                            s.open_knowledge_document(doc.clone(), tx);
+                            s.go(Route::document(&doc), tx);
                         }
                     }),
                 );

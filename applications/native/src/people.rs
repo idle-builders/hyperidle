@@ -3,6 +3,7 @@ mod device;
 #[path = "profiles.rs"]
 mod profiles;
 use crate::design::controls::{Css, accent, button, input};
+use crate::route::{Page, Route};
 use crate::{
     State,
     app::Session,
@@ -336,7 +337,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    fn has_detail(&self) -> bool {
+    pub(crate) fn has_detail(&self) -> bool {
         self.selected.is_some()
             || self.detail.is_some()
             || self.inspecting.is_some()
@@ -437,7 +438,7 @@ impl State {
         }
     }
 
-    fn inspect_person(&mut self, id: String, tx: &mut Tx) {
+    pub(crate) fn inspect_person(&mut self, id: String, tx: &mut Tx) {
         if self.navigation.destination != Destination::People {
             return;
         }
@@ -583,8 +584,15 @@ impl State {
         }
     }
 
-    fn close_detail(&mut self, tx: &mut Tx) {
+    pub(crate) fn close_detail(&mut self, tx: &mut Tx) {
         let selected = self.navigation.people.selected.take();
+        // The list stays; the address goes back to what it was before this person.
+        if matches!(
+            self.navigation.places.history.current().page,
+            Page::Person { .. }
+        ) {
+            self.navigation.places.history.back();
+        }
         self.navigation.people.saving_team = None;
         self.navigation.people.team_name = TextEdit::default();
         self.navigation.people.team_notice = None;
@@ -629,8 +637,7 @@ impl State {
                 Ok((target, id))
                     if self.navigation.people.selected.as_deref() == Some(target.as_str()) =>
                 {
-                    self.open_knowledge(tx);
-                    self.open_knowledge_document(id, tx);
+                    self.go(Page::Document { id, edit: true }.into(), tx);
                     return true;
                 }
                 Ok(_) => {}
@@ -892,7 +899,7 @@ pub fn view(state: &State, base: El) -> El {
                                                 .flatten()
                                                 .any(|r| r.prompts.contains(&doc))
                                         {
-                                            s.open_source_document(doc.clone(), tx);
+                                            s.go(Route::document(&doc), tx);
                                         }
                                     }),
                             );
@@ -943,8 +950,7 @@ pub fn view(state: &State, base: El) -> El {
                             s.suspend_screens();
                             return tx.clear_text_selection();
                         }
-                        s.open_knowledge(tx);
-                        s.open_knowledge_document(id.clone(), tx);
+                        s.go(Route::document(&id), tx);
                     },
                 ));
         }
@@ -999,7 +1005,9 @@ pub fn view(state: &State, base: El) -> El {
                     if person.agent { "Agent" } else { "Person" }
                 ),
             )
-            .on_press(move |s: &mut State, tx: &mut Tx| s.inspect_person(id.clone(), tx)),
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.go(Route::person(&id), tx);
+            }),
         );
     }
     for person in &panel.rows {
@@ -1066,6 +1074,12 @@ pub fn view(state: &State, base: El) -> El {
                 let target = (team.id.clone(), team.name.clone());
                 s.start_conversation_with(vec![], tx);
                 if s.conversation.open {
+                    s.navigation.places.history.replace(
+                        Page::NewConversation {
+                            team: Some(target.0.clone()),
+                        }
+                        .into(),
+                    );
                     s.conversation.team = Some(target);
                 }
             }),
@@ -1341,8 +1355,7 @@ pub(crate) mod tests {
             Some("doc-exact-1")
         );
         assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-close-doc"));
-        // Drain search_knowledge + open_knowledge_document commands.
-        let _ = jobs.try_recv().unwrap();
+        // Drain the open_knowledge_document command.
         let _ = jobs.try_recv().unwrap();
 
         // 5. Uncertain failure clears detail, hides start button, and shows Retry details.
@@ -3082,6 +3095,7 @@ pub(crate) mod tests {
             crate::reader::Reader::test_thread(),
         );
         state.open_composer("thread");
+        state.record(crate::route::Route::conversation("thread"));
 
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.frame(1. / 60.);

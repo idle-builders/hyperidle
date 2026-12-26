@@ -4,6 +4,7 @@ use crate::{
     app::Session,
     navigation::{self, Destination, Pending, Request},
     reader::{object, post, string},
+    route::Route,
 };
 use rune::{Color, El, Key, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_http::Client;
@@ -475,10 +476,6 @@ impl State {
         self.inbox_request(None, None, None);
     }
 
-    pub(crate) fn refresh_inbox_focus(&mut self, key: String) {
-        self.inbox_request(None, Some(key), None);
-    }
-
     fn inbox_request(
         &mut self,
         update: Option<Mutation>,
@@ -548,18 +545,10 @@ impl State {
         if self.navigation.inbox.pending.is_some() {
             return;
         }
-        self.navigation.reset();
-        self.find.clear_return();
-        tx.clear_text_selection();
-        let window = match message_id {
-            Some(id) => crate::reader::Window::Match(id),
-            None => crate::reader::Window::Latest,
-        };
-        self.navigate(crate::reader::Query::Window(thread_id, window));
-        tx.focus("recent", false);
+        self.go_to_message(thread_id, message_id, tx);
     }
 
-    fn open_inbox_object(&mut self, source: Source, key: String, tx: &mut Tx) {
+    fn open_inbox_object(&mut self, source: Source, tx: &mut Tx) {
         if self.navigation.destination != Destination::Inbox {
             return;
         }
@@ -571,14 +560,11 @@ impl State {
         if self.navigation.inbox.pending.is_some() {
             return;
         }
-        let opened = match source {
-            Source::Task(id) => self.open_source_work(id, tx),
-            Source::Document(id) => self.open_source_document(id, tx),
+        match source {
+            Source::Task(id) => self.go(Route::task(id), tx),
+            Source::Document(id) => self.go(Route::document(id), tx),
             _ => false,
         };
-        if opened {
-            self.navigation.inbox_return = Some(key);
-        }
     }
 
     pub fn poll_inbox(&mut self, tx: &mut Tx) -> bool {
@@ -705,7 +691,7 @@ pub fn view(state: &State, base: El) -> El {
                             .off(busy)
                             .focusable(!busy)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
-                                s.open_inbox_object(source.clone(), key.clone(), tx);
+                                s.open_inbox_object(source.clone(), tx);
                             }),
                     );
                 }
@@ -1381,11 +1367,13 @@ pub(crate) mod tests {
                 ("open_user", r#"{"id":"u"}"#, "200 OK", row("task", "t1")),
                 ("search_tasks", r#"{"ids":["t1"]}"#, e, d.into()),
                 ("open_task", r#"{"id":"t1"}"#, e, d.into()),
-                ("open_user", r#"{"id":"u"}"#, "200 OK", row("user", "u2")),
             ] {
                 let (mut s, _) = listener.accept().unwrap();
                 let req = read_http(&mut s);
-                assert!(req.starts_with(&format!("POST /api/actions/{p} ")) && req.ends_with(exp));
+                assert!(
+                    req.starts_with(&format!("POST /api/actions/{p} ")) && req.ends_with(exp),
+                    "{req}"
+                );
                 write_http(&mut s, st, &body);
             }
         });
@@ -1412,70 +1400,32 @@ pub(crate) mod tests {
         let doc = || Source::Document("d1".into());
         let task = || Source::Task("t1".into());
 
-        // Denied Document -> knowledge-back focused (no empty notice), Escape reloads & restores source-n.
-        rt.update(|s, tx| s.open_inbox(tx));
-        step(&mut rt);
-        rt.update(|s, tx| s.open_inbox_object(doc(), "source-n".into(), tx));
-        assert!(!rt.state.find.can_go_back());
-        step(&mut rt);
-        let els = rt.elements();
-        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-back"));
-        assert!(
-            !els.iter()
-                .any(|e| e.key.as_deref() == Some("knowledge-empty"))
-        );
-        esc(&mut rt);
-        assert_eq!(rt.state.navigation.destination, Destination::Inbox);
-        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-back"));
-        step(&mut rt);
-        assert_eq!(focused_key(&rt).as_deref(), Some("source-n"));
-
-        // Denied Task -> Escape reloads; unsupported row keeps focus on inbox-back.
-        rt.update(|s, tx| s.open_inbox_object(task(), "source-n".into(), tx));
-        step(&mut rt);
-        esc(&mut rt);
-        step(&mut rt);
-        assert_eq!(focused_key(&rt).as_deref(), Some("inbox-back"));
+        // The Inbox lies over the page: a source opens its address and Back leaves
+        // to the page before, not to the Inbox.
+        let address =
+            |rt: &Runtime<State>| rt.state.navigation.places.history.current().to_string();
+        for (source, expected) in [(doc(), "/knowledge/d1"), (task(), "/work/t1")] {
+            rt.update(|s, tx| s.open_inbox(tx));
+            step(&mut rt);
+            rt.update(|s, tx| s.open_inbox_object(source, tx));
+            assert_eq!(address(&rt), expected);
+            step(&mut rt);
+            rt.update(|s, tx| assert!(s.back(tx)));
+            assert_eq!(address(&rt), "/conversations");
+            assert!(rt.state.navigation.is_home());
+        }
         srv.join().unwrap();
 
-        // Knowledge/Work search clears inbox_return; changed identity suspends on Escape or open without dispatching.
+        // Another person: nothing is dispatched for the old one's screen.
         rt.update(|s, tx| {
-            s.open_inbox_object(doc(), "source-n".into(), tx);
-            s.search_knowledge(tx);
+            s.open_inbox(tx);
+            s.navigation.inbox.pending = None;
         });
-        assert!(rt.state.navigation.inbox_return.is_none());
-        let prep = |rt: &mut Runtime<State>, open_task: bool| {
-            rt.state.status = Ok(session("ws", "u", port));
-            rt.update(|s, tx| {
-                s.open_inbox(tx);
-                s.navigation.inbox.pending = None;
-                if open_task {
-                    s.open_inbox_object(task(), "source-n".into(), tx);
-                }
-            });
-            rt.frame(1. / 60.);
-        };
-        prep(&mut rt, true);
-        rt.update(|_, tx| tx.focus("work-search", false));
-        rt.frame(1. / 60.);
-        let sp = key(Key::Text(" ".into()));
-        rt.key(sp.clone());
-        rt.key_up(sp);
-        rt.frame(1. / 60.);
-        assert!(rt.state.navigation.inbox_return.is_none());
-
-        for on_open in [false, true] {
-            prep(&mut rt, !on_open);
-            let _ = jobs.try_iter().count();
-            rt.state.status = Ok(session("ws", "other", port));
-            if on_open {
-                rt.update(|s, tx| s.open_inbox_object(doc(), "source-n".into(), tx));
-            } else {
-                esc(&mut rt);
-            }
-            assert_eq!(rt.state.navigation.destination, Destination::Home);
-            assert!(rt.state.navigation.inbox_return.is_none() && jobs.try_recv().is_err());
-        }
+        let _ = jobs.try_iter().count();
+        rt.state.status = Ok(session("ws", "other", port));
+        esc(&mut rt);
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
+        assert!(jobs.try_recv().is_err());
     }
 
     #[test]
@@ -1996,7 +1946,10 @@ pub(crate) mod tests {
 
         // 6. Modified Escape does not close Inbox; bare Escape closes and restores focus to home-inbox.
         rt.state.reader = Default::default();
-        rt.update(|s, tx| s.open_inbox(tx));
+        rt.update(|s, tx| {
+            s.record(crate::route::Route::parse("/conversations"));
+            s.open_inbox(tx);
+        });
         rt.frame(1. / 60.);
         let _ = jobs.try_recv().unwrap();
         rt.key(KeyEvent {
@@ -2042,6 +1995,7 @@ pub(crate) mod tests {
             crate::reader::Reader::test_thread(),
         );
         state.open_composer("thread");
+        state.record(crate::route::Route::conversation("thread"));
 
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.frame(1. / 60.);

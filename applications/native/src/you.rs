@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod pins;
 use crate::design::controls::{Css, accent, button};
+use crate::route::Route;
 use crate::{
     State,
     app::{Command, Session, Status},
@@ -392,18 +393,9 @@ fn same_identity(status: &Status, workspace: &str, user: &str) -> bool {
         .is_ok_and(|s| !s.user.is_empty() && s.link.workspace == workspace && s.user == user)
 }
 
-#[derive(Clone)]
-struct WorkReturn {
-    workspace: String,
-    user: String,
-    task_id: String,
-    origin: crate::work::ReturnOrigin,
-}
-
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
-    return_work: Option<WorkReturn>,
     generation: u64,
     address: Option<Address>,
     newer_rounds: Vec<Address>,
@@ -499,29 +491,25 @@ impl State {
             _ => false,
         };
         let generation = self.you.generation.wrapping_add(1);
-        self.you =
-            if same {
-                Panel {
-                    open: self.you.open,
-                    generation,
-                    return_work: self.you.return_work.clone().filter(|ret| {
-                        next.is_err() || same_identity(next, &ret.workspace, &ret.user)
-                    }),
-                    suspended_owner: if next.is_err() { owner } else { None },
-                    address: self.you.address.clone(),
-                    newer_rounds: std::mem::take(&mut self.you.newer_rounds),
-                    before: self.you.before.clone(),
-                    last_item: self.you.last_item.clone(),
-                    list_order: std::mem::take(&mut self.you.list_order),
-                    ..Panel::default()
-                }
-            } else {
-                Panel {
-                    open: self.you.open,
-                    generation,
-                    ..Panel::default()
-                }
-            };
+        self.you = if same {
+            Panel {
+                open: self.you.open,
+                generation,
+                suspended_owner: if next.is_err() { owner } else { None },
+                address: self.you.address.clone(),
+                newer_rounds: std::mem::take(&mut self.you.newer_rounds),
+                before: self.you.before.clone(),
+                last_item: self.you.last_item.clone(),
+                list_order: std::mem::take(&mut self.you.list_order),
+                ..Panel::default()
+            }
+        } else {
+            Panel {
+                open: self.you.open,
+                generation,
+                ..Panel::default()
+            }
+        };
     }
 
     pub fn open_you(&mut self) {
@@ -538,17 +526,11 @@ impl State {
         self.flush_you_draft();
         tx.clear_text_selection();
         let generation = self.you.generation.wrapping_add(1);
-        let return_work = self
-            .you
-            .return_work
-            .clone()
-            .filter(|ret| same_identity(&self.status, &ret.workspace, &ret.user));
         let last_item = self.you.last_item.clone();
         let list_order = std::mem::take(&mut self.you.list_order);
         self.you = Panel {
             open: true,
             generation,
-            return_work,
             last_item,
             list_order,
             ..Panel::default()
@@ -556,7 +538,7 @@ impl State {
         self.request_you(Request::List(None));
     }
 
-    fn close_you(&mut self, tx: &mut Tx) {
+    pub(crate) fn close_you(&mut self, tx: &mut Tx) {
         self.flush_you_draft();
         tx.clear_text_selection();
         let generation = self.you.generation.wrapping_add(1);
@@ -565,18 +547,6 @@ impl State {
             ..Panel::default()
         };
         self.reader.refresh_now();
-    }
-
-    fn return_to_work(&mut self, tx: &mut Tx) {
-        let target = self
-            .you
-            .return_work
-            .clone()
-            .filter(|ret| same_identity(&self.status, &ret.workspace, &ret.user));
-        self.close_you(tx);
-        if let Some(ret) = target {
-            self.reopen_work_task(ret.task_id, ret.origin, tx);
-        }
     }
 
     fn request_you(&mut self, request: Request) {
@@ -636,42 +606,21 @@ impl State {
         if address.0.trim().is_empty() || address.1.trim().is_empty() {
             return;
         }
-        let return_work = if self.navigation.destination == crate::navigation::Destination::Work
-            && self.navigation.same_session(&self.status)
-        {
-            self.status
-                .as_ref()
-                .ok()
-                .filter(|s| !s.user.is_empty())
-                .and_then(|s| {
-                    self.work_return_origin()
-                        .map(|(task_id, origin)| WorkReturn {
-                            workspace: s.link.workspace.clone(),
-                            user: s.user.clone(),
-                            task_id,
-                            origin,
-                        })
-                })
-        } else if self.navigation.is_home() && self.you.open {
-            self.you
-                .return_work
-                .clone()
-                .filter(|ret| same_identity(&self.status, &ret.workspace, &ret.user))
-        } else {
-            None
-        };
-        if !self.navigation.is_home() {
-            if !self.navigation.same_session(&self.status) {
-                self.suspend_screens();
-                tx.clear_text_selection();
-                return;
-            }
-            self.navigation.reset();
-            self.find.clear_return();
+        self.go(Route::review(address.0, address.1), tx);
+    }
+
+    /// The request list on your own page.
+    pub(crate) fn show_you(&mut self, tx: &mut Tx) {
+        if !self.you.open {
+            self.open_you();
+            tx.focus("you-back", false);
+        } else if self.you.address.is_some() {
+            self.return_to_list(tx);
         }
-        if !self.status.as_ref().is_ok_and(|s| !s.user.is_empty()) {
-            return;
-        }
+    }
+
+    /// One request, with the newer versions it was reached through.
+    pub(crate) fn show_card(&mut self, address: Address, rounds: Vec<Address>, tx: &mut Tx) {
         if !self.you.open {
             let generation = self.you.generation.wrapping_add(1);
             self.you = Panel {
@@ -681,32 +630,45 @@ impl State {
             };
             tx.focus("you-back", false);
         }
-        self.you.return_work = return_work;
-        self.you.newer_rounds.clear();
-        self.open_card_preserving_history(address, tx);
+        // Already being read, as after a wake: asking again would drop that request.
+        if self.you.address.as_ref() != Some(&address) || self.you.reply.is_none() {
+            self.you.newer_rounds = rounds;
+            self.open_card_preserving_history(address, tx);
+        }
+    }
+
+    pub(crate) fn rounds(&self) -> Option<Vec<Address>> {
+        self.you.open.then(|| self.you.newer_rounds.clone())
     }
 
     fn open_previous_card(&mut self, address: Address, tx: &mut Tx) {
-        if let Some(current) = self.you.address.clone() {
-            if current == address {
-                return;
-            }
-            if let Some(pos) = self.you.newer_rounds.iter().position(|a| a == &address) {
-                self.you.newer_rounds.truncate(pos);
-            } else {
-                self.you.newer_rounds.push(current);
-            }
+        let Some(current) = self.you.address.clone() else {
+            return;
+        };
+        if current == address || !self.record(Route::review(&address.0, &address.1)) {
+            return;
+        }
+        if let Some(pos) = self.you.newer_rounds.iter().position(|a| a == &address) {
+            self.you.newer_rounds.truncate(pos);
+        } else {
+            self.you.newer_rounds.push(current);
         }
         self.open_card_preserving_history(address, tx);
     }
 
     fn open_next_card(&mut self, tx: &mut Tx) {
-        if let Some(address) = self.you.newer_rounds.pop() {
+        if let Some(address) = self.you.newer_rounds.last().cloned()
+            && self.record(Route::review(&address.0, &address.1))
+        {
+            self.you.newer_rounds.pop();
             self.open_card_preserving_history(address, tx);
         }
     }
 
     fn open_current_card(&mut self, address: Address, tx: &mut Tx) {
+        if !self.record(Route::review(&address.0, &address.1)) {
+            return;
+        }
         if let Some(pos) = self.you.newer_rounds.iter().position(|a| a == &address) {
             self.you.newer_rounds.truncate(pos);
         } else {
@@ -1323,11 +1285,12 @@ pub(crate) fn route_button(key: impl Into<String>, label: &str, thread: &str, me
 pub fn view(state: &State, mut base: El) -> El {
     let panel = &state.you;
     let busy = panel.reply.is_some();
-    if let Some(ret) = &panel.return_work
-        && same_identity(&state.status, &ret.workspace, &ret.user)
-    {
-        base =
-            base.child(button("you-return-work", "Back to task").on_press(State::return_to_work));
+    if let Some(crate::route::Page::Task { .. }) = state.previous_page() {
+        base = base.child(button("you-return-work", "Back to task").on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.back(tx);
+            },
+        ));
     }
     base = base.child(
         button(
@@ -1340,9 +1303,9 @@ pub fn view(state: &State, mut base: El) -> El {
         )
         .on_press(|s: &mut State, tx: &mut Tx| {
             if s.you.address.is_some() {
-                s.return_to_list(tx);
+                s.leave_to(Route::person("me"), tx);
             } else {
-                s.close_you(tx);
+                s.close_screen(tx);
             }
         }),
     );
@@ -1420,12 +1383,11 @@ pub fn view(state: &State, mut base: El) -> El {
                                     s.you.notice = Some("Couldn’t save comment.".into());
                                     return;
                                 }
-                                s.close_you(tx);
-                                s.navigate(crate::reader::Query::Window(
+                                s.go_to_message(
                                     c.thread_id.clone(),
-                                    crate::reader::Window::Match(c.message_id.clone()),
-                                ));
-                                tx.focus("recent", false);
+                                    Some(c.message_id.clone()),
+                                    tx,
+                                );
                             }),
                     );
                 }

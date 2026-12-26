@@ -265,6 +265,7 @@ pub(super) fn poll(state: &mut State) -> bool {
                     query: p.query.text.clone(),
                     team: p.team.clone(),
                     id: Some(id),
+                    need_teams: p.teams.is_empty(),
                 };
                 p.pending = navigation::dispatch(commands, session, load);
             }

@@ -148,10 +148,7 @@ pub struct List {
 }
 
 pub fn view(state: &crate::State, rows: &[Item]) -> rune::El {
-    use crate::{
-        State,
-        reader::{Query, Window},
-    };
+    use crate::State;
     use rune::{Color, col, row, text};
     let list = &state.reader.ordering;
     let items = ordered(rows, list.mine, list.archived);
@@ -186,10 +183,11 @@ pub fn view(state: &crate::State, rows: &[Item]) -> rune::El {
         .child(row().gap(8.).child(b_in).child(b_my).child(b_ar));
     for (index, item) in items.iter().enumerate().skip(page * PAGE).take(PAGE) {
         let id = item.id.clone();
-        let open = button(format!("thread-{id}"), &item.title).on_press(move |s: &mut State| {
-            s.find.clear_return();
-            s.navigate(Query::Window(id.clone(), Window::Latest));
-        });
+        let open = button(format!("thread-{id}"), &item.title).on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
+                s.go(crate::route::Route::conversation(&id), tx);
+            },
+        );
         let mut line = row().key(format!("row-{}", item.id)).gap(8.).child(open);
         if let Some(label) = item.need {
             line = line.child(text(label).wrap());

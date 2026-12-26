@@ -2,6 +2,8 @@ use crate::design::controls::button;
 use crate::{
     State,
     app::{Command, Session, Status},
+    reader::{Query, Window},
+    route::{AppRef, History, Page, Route},
 };
 use rune::{El, Tx, row};
 use rune_http::Client;
@@ -129,7 +131,8 @@ pub enum Destination {
 }
 
 impl Destination {
-    fn return_key(self) -> Option<&'static str> {
+    /// The button on the conversation list that leads here.
+    fn home_button(self) -> Option<&'static str> {
         match self {
             Self::Home => None,
             Self::People => Some("home-people"),
@@ -142,6 +145,54 @@ impl Destination {
     }
 }
 
+/// What a history entry's screen needs to look the same on return.
+#[derive(Default)]
+pub(crate) struct Kept {
+    work: Option<crate::work::ListState>,
+    draft: String,
+    /// The newer versions a review was reached through.
+    rounds: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Places {
+    pub(crate) history: History<Kept>,
+    owner: Option<(String, String)>,
+    /// Unsaved document drafts parked when leaving Knowledge.
+    doc_drafts: std::collections::HashMap<crate::knowledge::DraftKey, crate::knowledge::DocEditor>,
+    /// The screen was locked away; the address is shown again once the person is back.
+    pub(crate) resume: bool,
+}
+
+/// The screen of today that shows a page.
+fn screen_of(page: &Page, me: &str) -> Destination {
+    match page {
+        Page::Work | Page::Task { .. } => Destination::Work,
+        Page::Knowledge | Page::Document { .. } => Destination::Knowledge,
+        Page::Person { id, open } if id == "me" || id == me => {
+            if open.as_deref() == Some("start") {
+                Destination::Inbox
+            } else {
+                Destination::Home
+            }
+        }
+        Page::Person { .. } | Page::Team { .. } => Destination::People,
+        Page::Workflow { .. } => Destination::Workflows,
+        Page::Plugin { .. } => Destination::Plugins,
+        _ => Destination::Home,
+    }
+}
+
+/// What an address shows: the thing `?app=` names, else its page; and a message to stop at.
+fn shown(route: Route) -> (Page, Option<String>) {
+    match route.app {
+        None => (route.page, None),
+        Some(AppRef::Task(id)) => (Route::task(id).page, None),
+        Some(AppRef::Document(id)) => (Route::document(id).page, None),
+        Some(AppRef::Message { thread, id }) => (Route::conversation(thread).page, Some(id)),
+    }
+}
+
 #[derive(Default)]
 pub struct Navigation {
     #[cfg(target_os = "macos")]
@@ -151,7 +202,7 @@ pub struct Navigation {
     pub(crate) marked_open: Option<crate::seen::Opened>,
     pub destination: Destination,
     owner: Option<(String, String)>,
-    pub(crate) inbox_return: Option<String>,
+    pub(crate) places: Places,
     pub(crate) routines: crate::routines::Panel,
     pub(crate) inbox: crate::inbox::Panel,
     pub(crate) people: crate::people::Panel,
@@ -178,6 +229,7 @@ impl Navigation {
         *self = Self {
             #[cfg(target_os = "macos")]
             finder: self.finder.take(),
+            places: std::mem::take(&mut self.places),
             ..Self::default()
         };
     }
@@ -198,34 +250,397 @@ impl State {
         }
         let owner = (session.link.workspace.clone(), session.user.clone());
         self.save_edit();
-        self.find.clear_return();
         self.navigation.reset();
         self.navigation.destination = destination;
         self.navigation.owner = Some(owner);
+        if destination == Destination::Knowledge {
+            self.restore_doc_drafts();
+        }
         tx.clear_text_selection();
         tx.focus(focus, false);
         true
     }
 
+    /// Another workspace or person starts a new history. False while nobody is signed in.
+    pub(crate) fn adopt_history(&mut self) -> bool {
+        let Ok(session) = &self.status else {
+            return false;
+        };
+        if session.user.is_empty() {
+            return false;
+        }
+        let owner = (session.link.workspace.clone(), session.user.clone());
+        let places = &mut self.navigation.places;
+        if places.owner.as_ref() != Some(&owner) {
+            *places = Places {
+                owner: Some(owner),
+                ..Places::default()
+            };
+        }
+        true
+    }
+
+    /// Whether a save in flight keeps the person here: no other task while one is being saved.
+    fn stays(&self, target: Option<&Route>) -> bool {
+        self.conversation.creating
+            || (self.navigation.destination == Destination::Work
+                && self.navigation.work.held()
+                && target.is_some_and(|route| matches!(route.page, Page::Work | Page::Task { .. })))
+    }
+
+    fn restore_doc_drafts(&mut self) {
+        let drafts = std::mem::take(&mut self.navigation.places.doc_drafts);
+        self.navigation.knowledge.restore_drafts(drafts);
+    }
+
+    /// Keeps what the open screen would otherwise lose when left or suspended.
+    pub(crate) fn save_kept(&mut self) {
+        if !self.adopt_history() {
+            return;
+        }
+        if self.navigation.is_home()
+            && let Some(rounds) = self.rounds()
+            && matches!(
+                self.navigation.places.history.current().page,
+                Page::Conversation {
+                    review: Some(_),
+                    ..
+                }
+            )
+        {
+            self.navigation.places.history.kept().rounds = rounds;
+        }
+        if self.navigation.destination == Destination::Work {
+            let (list, draft) = (
+                self.navigation.work.list_state(),
+                self.navigation.work.draft().to_owned(),
+            );
+            if matches!(
+                self.navigation.places.history.current().page,
+                Page::Work | Page::Task { .. }
+            ) {
+                *self.navigation.places.history.kept() = Kept {
+                    work: Some(list),
+                    draft,
+                    ..Kept::default()
+                };
+            }
+        }
+        if self.navigation.destination == Destination::Knowledge {
+            let drafts = self.navigation.knowledge.stash_drafts();
+            self.navigation.places.doc_drafts.extend(drafts);
+        }
+    }
+
+    /// Readies the history for a move away from what is on screen.
+    fn leaving(&mut self, target: Option<&Route>) -> bool {
+        // A screen read for another person is dropped, not left.
+        if !self.navigation.is_home() && !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            return false;
+        }
+        if self.stays(target) || !self.adopt_history() {
+            return false;
+        }
+        self.save_kept();
+        true
+    }
+
+    /// A new history entry without changing the screen: its own code does that.
+    pub(crate) fn record(&mut self, route: Route) -> bool {
+        if !self.leaving(Some(&route)) {
+            return false;
+        }
+        self.navigation.places.history.push(route);
+        true
+    }
+
+    /// `navigate(to)`.
+    pub(crate) fn go(&mut self, route: Route, tx: &mut Tx) -> bool {
+        let entered = self.record(route);
+        if entered {
+            self.show(None, tx);
+        }
+        entered
+    }
+
+    /// Goes to a conversation and stops at one of its messages.
+    pub(crate) fn go_to_message(&mut self, thread: String, message: Option<String>, tx: &mut Tx) {
+        if self.record(Route::conversation(thread)) {
+            self.show(message, tx);
+        }
+    }
+
+    /// Goes there unless the address already is that.
+    pub(crate) fn go_new(&mut self, route: Route, tx: &mut Tx) -> bool {
+        if !self.leaving(Some(&route)) {
+            return false;
+        }
+        if *self.navigation.places.history.current() != route {
+            self.navigation.places.history.push(route);
+        }
+        self.show(None, tx);
+        true
+    }
+
+    /// A link in the app: following one to where you are replaces the entry.
+    pub(crate) fn follow(&mut self, href: &str, tx: &mut Tx) {
+        let route = Route::parse(href);
+        if !self.leaving(Some(&route)) {
+            return;
+        }
+        let history = &mut self.navigation.places.history;
+        if history.current().to_string() == href {
+            history.replace(route);
+        } else {
+            history.push(route);
+        }
+        self.show(None, tx);
+    }
+
+    pub(crate) fn back(&mut self, tx: &mut Tx) -> bool {
+        // A screen without an address lies over the current one: lifting it is the step back.
+        let ours = self.navigation.is_home() || self.navigation.same_session(&self.status);
+        if ours && self.adopt_history() && self.overlaid() {
+            let lift = !self.conversation.creating;
+            if lift {
+                self.uncover(tx);
+            }
+            return lift;
+        }
+        let target = self.navigation.places.history.previous().cloned();
+        let moved = target.is_some()
+            && self.leaving(target.as_ref())
+            && self.navigation.places.history.back();
+        if moved {
+            self.uncover(tx);
+        }
+        moved
+    }
+
+    pub(crate) fn forward(&mut self, tx: &mut Tx) -> bool {
+        let target = self.navigation.places.history.next().cloned();
+        let moved = target.is_some()
+            && self.leaving(target.as_ref())
+            && self.navigation.places.history.forward();
+        if moved {
+            self.uncover(tx);
+        }
+        moved
+    }
+
+    /// Back to a list: through history when that is where we came from.
+    pub(crate) fn leave_to(&mut self, list: Route, tx: &mut Tx) {
+        if self.navigation.places.history.previous() == Some(&list) {
+            self.back(tx);
+        } else {
+            self.go(list, tx);
+        }
+    }
+
+    /// The page Back would show.
+    pub(crate) fn previous_page(&self) -> Option<&Page> {
+        Some(&self.navigation.places.history.previous()?.page)
+    }
+
+    pub(crate) fn on_conversation(&self) -> bool {
+        matches!(
+            self.navigation.places.history.current().page,
+            Page::Conversation { review: None, .. }
+        )
+    }
+
+    pub(crate) fn open_your_page(&mut self, tx: &mut Tx) {
+        self.go_new(Route::person("me"), tx);
+    }
+
+    /// Whether the screen is one without an address, lying over the current one.
+    fn overlaid(&self) -> bool {
+        let Ok(session) = &self.status else {
+            return false;
+        };
+        let (page, _) = shown(self.navigation.places.history.current().clone());
+        let screen = screen_of(&page, &session.user);
+        self.find.active
+            || self.navigation.destination != screen
+            || (screen == Destination::People
+                && matches!(page, Page::Person { .. })
+                && !self.navigation.people.has_detail())
+            || (screen == Destination::Home
+                && (self.conversation.open != matches!(page, Page::NewConversation { .. })
+                    || self.you.open != you_page(&page, &session.user)))
+    }
+
+    /// A screen's Back button and Escape.
     pub fn close_screen(&mut self, tx: &mut Tx) {
         if !self.navigation.is_home() && !self.navigation.same_session(&self.status) {
             self.suspend_screens();
             tx.clear_text_selection();
             return;
         }
-        if self.return_to_inbox(tx) {
+        if !self.adopt_history() {
             return;
         }
-        if self.find.can_go_back() {
-            self.show_find(tx);
+        if !self.back(tx) && !self.overlaid() {
+            self.go_new(Page::Conversations.into(), tx);
+        }
+    }
+
+    /// Lifts the screen lying over the current address.
+    fn uncover(&mut self, tx: &mut Tx) {
+        // A conversation stays loaded underneath, where the person had scrolled it.
+        let current = self.navigation.places.history.current();
+        let loaded = current.app.is_none()
+            && matches!(
+                &current.page,
+                Page::Conversation { id, review: None, .. } if self.reader.is_thread(id)
+            );
+        if loaded && (!self.navigation.is_home() || self.you.open) {
+            let left = self.navigation.destination;
+            if self.you.open {
+                self.close_you(tx);
+            }
+            self.navigation.reset();
+            tx.clear_text_selection();
+            self.reader.refresh_now();
+            if let Some(key) = left.home_button() {
+                tx.focus(key, false);
+            }
+        } else {
+            self.show(None, tx);
+        }
+    }
+
+    /// Puts the current address on screen.
+    pub(crate) fn show(&mut self, message: Option<String>, tx: &mut Tx) {
+        let Ok(session) = &self.status else {
+            return;
+        };
+        let me = session.user.clone();
+        if me.is_empty() {
             return;
         }
-        let return_key = self.navigation.destination.return_key();
-        self.navigation.reset();
-        self.reader.refresh_now();
-        tx.clear_text_selection();
-        if let Some(key) = return_key {
-            tx.focus(key, false);
+        // Signed in, `/start` leads to the conversations.
+        if self.navigation.places.history.current().page == Page::Start {
+            self.navigation
+                .places
+                .history
+                .replace(Page::Conversations.into());
+        }
+        let (page, named) = shown(self.navigation.places.history.current().clone());
+        let message = message.or(named);
+        let screen = screen_of(&page, &me);
+        let left = self.navigation.destination;
+        let was_plain = left == Destination::Home && !self.find.active && !self.you.open;
+        self.find.active = false;
+        self.find.purge();
+        if self.you.open && !you_page(&page, &me) {
+            self.close_you(tx);
+        }
+        if self.conversation.open && !matches!(page, Page::NewConversation { .. }) {
+            self.conversation = Default::default();
+        }
+        if screen == Destination::Home && left != Destination::Home {
+            self.navigation.reset();
+            tx.clear_text_selection();
+        }
+        match page {
+            Page::Conversations | Page::Start => {
+                if self.reader.thread.is_some() {
+                    self.navigate(Query::Recent);
+                } else {
+                    self.reader.refresh_now();
+                }
+                if let Some(key) = left.home_button() {
+                    tx.focus(key, false);
+                }
+            }
+            Page::NewConversation { .. } => {
+                if !self.conversation.open {
+                    self.open_conversation(tx);
+                }
+            }
+            Page::Conversation {
+                id, review: None, ..
+            } => {
+                if !was_plain || message.is_some() || !self.reader.is_thread(&id) {
+                    tx.clear_text_selection();
+                    let window = message.map_or(Window::Latest, Window::Match);
+                    self.navigate(Query::Window(id, window));
+                    tx.focus("recent", false);
+                }
+            }
+            Page::Conversation {
+                id,
+                review: Some(review),
+                ..
+            } => {
+                let rounds = self.navigation.places.history.kept().rounds.clone();
+                self.show_card((id, review), rounds, tx);
+            }
+            Page::Person { id, .. } if screen == Destination::Home && (id == "me" || id == me) => {
+                self.show_you(tx)
+            }
+            Page::Person { id, .. } if screen == Destination::People => {
+                if left != Destination::People {
+                    self.open_people(tx);
+                }
+                self.inspect_person(id, tx);
+            }
+            Page::Person { .. } => self.open_inbox(tx),
+            Page::Team { .. } => self.open_people(tx),
+            Page::Work => {
+                if left == Destination::Work {
+                    self.close_work_panel(tx);
+                    self.load_work_list();
+                } else if self.open_destination(Destination::Work, "work-query", tx) {
+                    let list = self.navigation.places.history.kept().work.clone();
+                    self.navigation.work.restore_list(list);
+                    self.search_work();
+                }
+            }
+            Page::Task { id, part } => {
+                let task = part.unwrap_or(id);
+                if left != Destination::Work {
+                    if !self.open_destination(Destination::Work, "work-list", tx) {
+                        return;
+                    }
+                    let list = self.navigation.places.history.kept().work.clone();
+                    self.navigation.work.restore_list(list);
+                }
+                if self.navigation.work.task_id().as_deref() != Some(&task) {
+                    self.open_work_task(task, false, tx);
+                    let draft = self.navigation.places.history.kept().draft.clone();
+                    if !draft.is_empty() {
+                        self.navigation.work.set_draft(&draft);
+                    }
+                }
+            }
+            Page::Knowledge => {
+                if left == Destination::Knowledge {
+                    self.restore_doc_drafts();
+                    self.close_knowledge_panel(tx);
+                    self.load_knowledge_list(tx);
+                } else {
+                    self.open_knowledge_list(tx);
+                }
+            }
+            Page::Document { id, .. } => {
+                if left != Destination::Knowledge
+                    && !self.open_destination(Destination::Knowledge, "knowledge-close-doc", tx)
+                {
+                    return;
+                }
+                self.restore_doc_drafts();
+                if self.navigation.knowledge.opened_id() != Some(&id) {
+                    self.open_knowledge_document(id, tx);
+                }
+            }
+            Page::Workflow { id } => self.open_workflow_source((id, None), tx),
+            Page::Plugin { team, .. } => {
+                self.open_plugins(tx);
+                self.navigation.plugins.want_team(team);
+            }
         }
     }
 
@@ -236,6 +651,10 @@ impl State {
     }
 
     pub fn open_knowledge(&mut self, tx: &mut Tx) {
+        self.go_new(Page::Knowledge.into(), tx);
+    }
+
+    fn open_knowledge_list(&mut self, tx: &mut Tx) {
         if self.open_destination(Destination::Knowledge, "knowledge-query", tx) {
             self.search_knowledge(tx);
         }
@@ -248,33 +667,13 @@ impl State {
     }
 
     pub fn open_work(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::Work, "work-query", tx) {
-            self.search_work();
-        }
+        self.go_new(Page::Work.into(), tx);
     }
 
     pub fn open_routines(&mut self, tx: &mut Tx) {
         if self.open_destination(Destination::Workflows, "workflows-refresh", tx) {
             self.load_routines(tx);
         }
-    }
-
-    pub(crate) fn return_to_inbox(&mut self, tx: &mut Tx) -> bool {
-        if self.navigation.inbox_return.is_none() {
-            return false;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            tx.clear_text_selection();
-            return true;
-        }
-        let Some(key) = self.navigation.inbox_return.take() else {
-            return false;
-        };
-        if self.open_destination(Destination::Inbox, "inbox-back", tx) {
-            self.refresh_inbox_focus(key);
-        }
-        true
     }
 
     pub fn open_inbox(&mut self, tx: &mut Tx) {
@@ -284,7 +683,6 @@ impl State {
     }
 
     pub fn suspend_screens(&mut self) {
-        self.find.clear_return();
         self.navigation.reset();
     }
 
@@ -306,6 +704,15 @@ impl State {
             Destination::Inbox => self.poll_inbox(tx),
             Destination::Knowledge => self.poll_knowledge(tx),
         }
+    }
+}
+
+/// Your own page, and the requests opened from it or a conversation: the You panel.
+fn you_page(page: &Page, me: &str) -> bool {
+    match page {
+        Page::Person { id, open } => (id == "me" || id == me) && open.as_deref() != Some("start"),
+        Page::Conversation { review, .. } => review.is_some(),
+        _ => false,
     }
 }
 
@@ -623,5 +1030,210 @@ pub(crate) mod refresh_tests {
         quiet = Quiet::default();
         job(&Client::new(), &s, &|| panic!("stale request sent"));
         assert_eq!(run(&mut quiet, 24), None);
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::{refresh_tests::Live, *};
+
+    fn at(live: &Live) -> (String, Destination) {
+        let navigation = &live.rt.state.navigation;
+        (
+            navigation.places.history.current().to_string(),
+            navigation.destination,
+        )
+    }
+
+    #[test]
+    fn back_and_forward_walk_the_screens_and_keep_what_was_being_written() {
+        use Destination::{Home, Knowledge, People, Work};
+        let mut live = Live::new();
+        let rt = &mut live.rt;
+        rt.update(|s, tx| {
+            s.go(Route::conversation("th"), tx);
+            s.go(Route::task("t1"), tx);
+            s.navigation.work.set_draft("Half a note");
+            s.go(Route::document("d1"), tx);
+            s.go(Route::person("mira"), tx);
+        });
+        assert_eq!(at(&live), ("/people/mira".into(), People));
+        live.rt.update(|s, tx| assert!(s.back(tx)));
+        assert_eq!(at(&live), ("/knowledge/d1".into(), Knowledge));
+        live.rt.update(|s, tx| assert!(s.back(tx)));
+        assert_eq!(at(&live), ("/work/t1".into(), Work));
+        assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
+        live.rt.update(|s, tx| assert!(s.back(tx)));
+        assert_eq!(at(&live), ("/conversations/th".into(), Home));
+        assert!(live.rt.state.reader.is_thread("th"));
+        live.rt.update(|s, tx| assert!(s.forward(tx)));
+        assert_eq!(at(&live), ("/work/t1".into(), Work));
+        assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
+
+        // Back first lifts a screen that has no address of its own.
+        live.rt.update(|s, tx| {
+            s.open_routines(tx);
+            assert!(s.back(tx));
+        });
+        assert_eq!(at(&live), ("/work/t1".into(), Work));
+
+        // Going somewhere after going back drops what was ahead.
+        live.rt.update(|s, tx| {
+            s.go(Route::task("t2"), tx);
+            assert!(!s.forward(tx));
+        });
+
+        // Another person starts with nothing to go back to.
+        live.rt.update(|s, tx| {
+            s.status.as_mut().unwrap().user = "other".into();
+            assert!(s.adopt_history());
+            assert!(!s.back(tx));
+        });
+        assert_eq!(
+            live.rt.state.navigation.places.history.current(),
+            &Route::default()
+        );
+    }
+
+    #[test]
+    fn links_open_the_screen_their_address_names() {
+        use Destination::{Home, Inbox, Knowledge, People, Plugins, Work, Workflows};
+        let mut live = Live::new();
+        for (href, address, screen) in [
+            ("/work/t1?part=t2", "/work/t1?part=t2", Work),
+            ("/knowledge/d1", "/knowledge/d1", Knowledge),
+            ("/people/mira", "/people/mira", People),
+            ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", People),
+            ("/workflows/w1", "/workflows/w1", Workflows),
+            ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugins),
+            ("/people/me?open=start", "/people/me?open=start", Inbox),
+            (
+                "/conversations/th?app=task%3At1",
+                "/conversations/th?app=task%3At1",
+                Work,
+            ),
+            ("/start", "/conversations", Home),
+            ("/settings", "/conversations", Home),
+        ] {
+            live.rt.update(|s, tx| s.follow(href, tx));
+            assert_eq!(at(&live), (address.into(), screen), "{href}");
+        }
+        // A link to where you are takes its place.
+        live.rt.update(|s, tx| {
+            s.follow("/work/t1", tx);
+            let before = s.navigation.places.history.previous().cloned();
+            s.follow("/work/t1", tx);
+            assert_eq!(s.navigation.places.history.previous().cloned(), before);
+        });
+    }
+
+    #[test]
+    fn direct_task_loads_team_name_and_uncover_keeps_app_param() {
+        let mut live = Live::new();
+        live.answer(
+            "open_task",
+            r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"v1"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}"#,
+        );
+        live.answer(
+            "open_user",
+            r#"{"user":{"id":"u","teams":[{"id":"team-1","name":"Product"}]}}"#,
+        );
+        // Opening a task directly (without visiting Work list) resolves its team name.
+        live.rt.update(|s, tx| {
+            s.go(Route::conversation("th"), tx);
+            s.follow("/conversations/th?app=task%3At1", tx);
+        });
+        live.settle();
+        assert!(live.shows("Team: Product"), "{:?}", live.shown());
+        assert!(!live.shows("Team: Team name unavailable"));
+
+        // Lifting an overlay over `/conversations/th?app=task%3At1` keeps the task, not the thread.
+        live.rt.update(|s, tx| {
+            s.open_inbox(tx);
+            assert!(s.back(tx));
+        });
+        assert_eq!(
+            at(&live),
+            ("/conversations/th?app=task%3At1".into(), Destination::Work)
+        );
+    }
+
+    #[test]
+    fn document_draft_survives_back_forward_and_sleep_and_drops_on_user_switch() {
+        let mut live = Live::new();
+        live.answer(
+            "open_document",
+            r#"{"document":{"id":"d1","title":"Plan","body":"Old","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#,
+        );
+        live.rt.update(|s, tx| {
+            s.go(Route::document("d1"), tx);
+        });
+        live.settle();
+        live.rt.update(|s, tx| {
+            s.edit_knowledge(false, tx);
+            s.navigation.knowledge.edit_body_for_test("Unsaved notes");
+        });
+        // Leave Knowledge via Back, then Forward back: draft is still parked for d1.
+        live.rt.update(|s, tx| assert!(s.back(tx)));
+        assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
+        live.rt.update(|s, tx| assert!(s.forward(tx)));
+        live.settle();
+        live.rt.update(|s, tx| s.edit_knowledge(false, tx));
+        assert_eq!(
+            live.rt.state.navigation.knowledge.edit_body_text_for_test(),
+            "Unsaved notes"
+        );
+
+        // Sleep and wake keep Work and Knowledge drafts and restore the screen.
+        let status = live.rt.state.status.clone();
+        live.rt.update(|s, tx| {
+            crate::power(s, rune::PowerEvent::WillSleep, tx);
+            assert!(s.navigation.is_home());
+            s.status = status.clone();
+            assert!(crate::poll(s, 0., tx));
+        });
+        live.settle();
+        assert_eq!(at(&live), ("/knowledge/d1".into(), Destination::Knowledge));
+        live.rt.update(|s, tx| s.edit_knowledge(false, tx));
+        assert_eq!(
+            live.rt.state.navigation.knowledge.edit_body_text_for_test(),
+            "Unsaved notes"
+        );
+
+        // Another person never inherits the previous person's stashed drafts.
+        live.rt.update(|s, tx| {
+            s.save_kept();
+            s.status.as_mut().unwrap().user = "other".into();
+            assert!(s.adopt_history());
+            assert!(s.navigation.places.doc_drafts.is_empty());
+            assert!(!s.back(tx));
+        });
+    }
+
+    #[test]
+    fn back_cancels_in_flight_reads_and_people_list_is_overlaid() {
+        let mut live = Live::new();
+        live.answer(
+            "open_task",
+            r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Late task","description":null,"doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"v1"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}"#,
+        );
+        // Back while open_task is still in flight drops the read before it can land.
+        live.rt.update(|s, tx| {
+            s.go(Route::task("t1"), tx);
+            assert!(s.back(tx));
+        });
+        live.settle();
+        assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
+        assert!(live.asked().is_empty());
+
+        // Closing person detail from /people/a -> /people/b leaves the People list overlaid over /people/a.
+        live.rt.update(|s, tx| {
+            s.go(Route::person("a"), tx);
+            s.go(Route::person("b"), tx);
+            s.close_detail(tx);
+            assert!(s.back(tx));
+        });
+        assert_eq!(at(&live), ("/people/a".into(), Destination::People));
+        assert!(live.rt.state.navigation.people.has_detail());
     }
 }
